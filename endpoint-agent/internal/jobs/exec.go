@@ -25,6 +25,10 @@ type ExecSpec struct {
 	// KillTreeOnExit also kills what the job left running when it ends normally (a timeout or cancellation always kills the whole tree,
 	// EXEC-A1-6). Off for the system context: a script may deliberately start a daemon or schedule a delayed action.
 	KillTreeOnExit bool
+	// As runs the process as another account (the current_user context, lane B2): its environment and working directory replace the minimal
+	// one of a system job (Env is still appended) and its credentials (Linux) or token (Windows) are set when the process is created. nil =
+	// the agent's own account.
+	As *Identity
 }
 
 // ExecResult is the outcome of RunBounded.
@@ -80,9 +84,16 @@ func RunBounded(ctx context.Context, s ExecSpec) ExecResult {
 	w := &capWriter{limit: s.MaxOutput + redactSlack}
 	tree := proctree.New(proctree.Options{HideWindow: true})
 	var res ExecResult
-	cmd, err := proctree.Start(tree, func() *exec.Cmd {
+	start, base := proctree.Start, minimalEnv()
+	if s.As != nil {
+		start, base = s.As.start, s.As.Env
+	}
+	cmd, err := start(tree, func() *exec.Cmd {
 		c := exec.CommandContext(tctx, s.Name, s.Args...)
-		c.Env = append(minimalEnv(), s.Env...)
+		c.Env = append(append([]string(nil), base...), s.Env...)
+		if s.As != nil {
+			c.Dir = s.As.Dir
+		}
 		c.Stdout, c.Stderr = w, w
 		c.WaitDelay = 3 * time.Second
 		return c

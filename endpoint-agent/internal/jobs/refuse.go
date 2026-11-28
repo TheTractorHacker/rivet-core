@@ -22,6 +22,10 @@ const maxRejectedMemo = 1024
 // refusalOf maps a refusal to the contract's reason code and a fixed word naming the cause. Neither ever carries job data (no script, no
 // parameter, no member name), so a report can never echo a secret.
 func refusalOf(err error) (reason, cause string) {
+	var cr *ContextRefusal
+	if errors.As(err, &cr) {
+		return cr.Reason, cr.Cause
+	}
 	switch {
 	case errors.Is(err, ErrContextUnsupported):
 		return RefuseContextUnsupported, "execution_context_unsupported"

@@ -457,8 +457,10 @@ Timeout is clamped to 1-3600 s, output cap to <= 1 MiB.
 
 **Strict decoding** (EXEC-A1-2). A job object has a closed member set (`job_id, device_id, attempt, type, script, params, timeout_s,
 max_output_bytes, issued_at, expires_at, signature`, plus `execution_context` / `user_session`), decoded with exact, case-sensitive names, each
-at most once. Any other member, another spelling (`Script`) or a wrong type makes the job refused after its signature is checked. This agent runs
-only the `system` context: a job with any other `execution_context` is refused (`context_unsupported`), never run as root/SYSTEM.
+at most once. Any other member, another spelling (`Script`) or a wrong type makes the job refused after its signature is checked. A job with
+an `execution_context` this agent does not run is refused (`context_unsupported`), never run as root/SYSTEM; `current_user` is run as
+described under "Current User execution context" below, any other non-system context is refused even if the verifier were configured to
+accept it.
 
 **Refusals are reported** (EXEC-A1-1). A job that is not run (bad or missing signature, expired, another device, undecodable, an execution
 context this agent cannot run, `disable_jobs`) is logged once and reported as state `refused` with a reason (`policy`, `context_unsupported`;
@@ -515,6 +517,32 @@ value, not recorded as a failed version). A restart adopts the file again, and a
 unit: **only a non-root job identity protects the trust files**, and it does, because the state directory is root-only (0700) and its files
 0600 (`TestANonRootJobCannotChangeOrReadTheAgentState`, run as root). That is what the restricted execution context relies on; a System job
 is trusted with the device by definition.
+
+**Current User execution context** (EXEC-B2, `internal/session`, `internal/jobs/currentuser*.go`; docs/rmm/EXECUTION_CONTEXTS.md section 11).
+A script job signed with `execution_context: current_user` runs as the user of one interactive session; the agent itself stays root / SYSTEM.
+The context is established BEFORE the job is recorded as running; if it cannot be, the job is refused and reported (`session_unavailable`,
+`context_unavailable`, `identity_failed` or `policy`, with a fixed cause word such as `no_session`, `ambiguous_session`, `session_locked`,
+`root_session`) and nothing runs: never as root / SYSTEM instead.
+- *Which session.* The signed `user_session` selector: empty = the single active, unlocked, local console session (Linux: a logind session
+  on a seat; Windows: the console session); a session id or an account name (Linux exact; Windows `name`, `DOMAIN\name`, `name@DOMAIN`) names
+  one, and only a named session may be remote (ssh, RDP). No eligible session, several and none named, a named one that is gone, locked,
+  inactive (another session holds the seat, closing, disconnected) or not interactive (greeter, cron, `systemd-run`): refused. A root (uid 0)
+  or Local SYSTEM session is never selected.
+- *Linux.* Sessions come from systemd-logind's state files (`/run/systemd/sessions`, root-owned or ignored; `LockedHint` from `loginctl`).
+  Without logind (utmp only) the context is unavailable. The account comes from passwd (local files, else NSS via `getent`), its groups from
+  NSS (`id -G`); uid 0, gid 0 as primary or supplementary group, or a passwd name that is not the session's user is refused. The job runs
+  with setgroups/setgid/setuid to that account and `no_new_privs` (set on a locked, discarded thread the child is cloned from: setuid
+  binaries such as sudo cannot raise it), inside its cgroup; environment: the fixed PATH, `LANG=C.UTF-8`, `HOME`, `USER`, `LOGNAME`,
+  `XDG_SESSION_ID/CLASS/TYPE`, and only when they exist and are the user's: `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`, `WAYLAND_DISPLAY`
+  (Wayland), `DISPLAY` + `XAUTHORITY` (X11 on a local display); nothing of the agent's. The staged script becomes the user's (0400) in a
+  root-owned 0711 directory with a private `tmp/` (0700, the user's, `TMPDIR`); the working directory is the home directory (else that
+  `tmp/`). Everything is removed after the job.
+- *Windows* (UNVERIFIED on a real machine): `WTSQueryUserToken` for the session, `DuplicateTokenEx` to a primary token, the user's
+  environment from `CreateEnvironmentBlock`, `CreateProcessAsUser` (os/exec with `SysProcAttr.Token`) suspended into the job's Job Object, on
+  the user's non-interactive window station (the script runs hidden). Session 0, a SYSTEM / LocalService / NetworkService token, an elevated
+  token (UAC off), a token of another session or account: refused.
+- *Bound to the session.* The job's whole process tree is killed when it ends (`KillTreeOnExit`) and when its session ends (checked every
+  2 s; state `failed`, local reason `session_ended`, a note in the output).
 
 **Account and privilege.** Jobs run as the service account, `LocalSystem`. That is a **high-privilege capability**: anyone who can submit a
 `powershell` job runs code as SYSTEM on the endpoint. It must be gated server-side by its own permission, separate from inventory viewing and

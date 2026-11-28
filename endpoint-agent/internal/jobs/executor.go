@@ -53,6 +53,9 @@ type Executor struct {
 	DisablePatching bool
 	// DisableSoftware (config.disable_software) does the same for software_detect and software_install.
 	DisableSoftware bool
+	// CurrentUser runs the jobs of the current_user execution context (lane B2). nil: this agent does not offer it and refuses such a job
+	// (context_unsupported), never running it in its own account.
+	CurrentUser *CurrentUser
 
 	mu        sync.Mutex
 	active    map[string]bool
@@ -207,6 +210,24 @@ func (e *Executor) process(j api.Job) {
 		}
 		return
 	}
+	// The execution context is established BEFORE the job is recorded as running. A context that cannot be established refuses the job
+	// (reported with its reason; nothing runs): a job is never run in the agent's own account (root / SYSTEM) instead of the one it was
+	// signed for.
+	var as *Identity
+	switch j.ExecutionContext {
+	case "", ContextSystem:
+	case ContextCurrentUser:
+		id, err := e.currentUser(j)
+		if err != nil {
+			e.refuseRun(ctx, j, err)
+			return
+		}
+		defer id.Close()
+		as = id
+	default:
+		e.refuseRun(ctx, j, contextRefusal(RefuseContextUnsupported, "execution_context_unsupported", nil))
+		return
+	}
 	started := e.now()
 	rec := Record{JobID: j.JobID, Attempt: j.Attempt, Type: j.Type, State: StateRunning, StartedAt: ts(started)}
 	if j.ExpiresAt.OK {
@@ -233,7 +254,7 @@ func (e *Executor) process(j api.Job) {
 	}
 	switch {
 	case j.Type == TypePowerShell || j.Type == TypeShell || j.Type == TypePython:
-		state, reason, output, exit = e.runScript(ctx, j, timeout, maxOut)
+		state, reason, output, exit = e.runScript(ctx, j, as, timeout, maxOut)
 	case IsHandlerType(j.Type):
 		state, reason, output, exit = e.runRemote(ctx, j, timeout, maxOut)
 	case j.Type == TypeCollect:
@@ -272,15 +293,34 @@ func capText(s string, max int) string {
 	return s[:max] + "\n[output truncated]"
 }
 
-func (e *Executor) runScript(ctx context.Context, j api.Job, timeout time.Duration, maxOut int) (state, reason, output string, exit *int) {
+// runScript runs a script job, in the agent's own account (as == nil, the system context) or as the account of an established context. A job
+// run as a session's user is bound to that session: its whole process tree is killed when it ends (KillTreeOnExit) and when the session ends.
+func (e *Executor) runScript(ctx context.Context, j api.Job, as *Identity, timeout time.Duration, maxOut int) (state, reason, output string, exit *int) {
 	sc, err := BuildJobCommand(j.Type, j.Script, j.Params)
 	if err != nil {
 		return StateFailed, "cannot_launch", err.Error(), nil
 	}
-	res := RunBounded(ctx, ExecSpec{Name: sc.Name, Args: sc.Args, Env: sc.Env, Cleanup: sc.Cleanup, Timeout: timeout, MaxOutput: maxOut, Secrets: e.secrets()})
+	spec := ExecSpec{Name: sc.Name, Args: sc.Args, Env: sc.Env, Cleanup: sc.Cleanup, Timeout: timeout, MaxOutput: maxOut, Secrets: e.secrets()}
+	rctx, ended := ctx, func() bool { return false }
+	if as != nil {
+		if err := as.stage(&sc); err != nil {
+			if sc.Cleanup != nil {
+				sc.Cleanup()
+			}
+			return StateFailed, "cannot_launch", "cannot stage the script for the job's account: " + Redact(err.Error()), nil
+		}
+		spec.As, spec.KillTreeOnExit = as, true
+		var stop func()
+		rctx, ended, stop = e.CurrentUser.watch(ctx, as)
+		defer stop()
+	}
+	res := RunBounded(rctx, spec)
 	if res.HaveExit {
 		c := res.ExitCode
 		exit = &c
+	}
+	if ended() && ctx.Err() == nil {
+		return StateFailed, "session_ended", res.Output + sessionEndedNote, exit
 	}
 	switch {
 	case res.StartErr != nil && !res.HaveExit:
