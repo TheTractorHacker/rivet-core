@@ -6,6 +6,7 @@ package restricted
 // machine: run them in the Go container with -u 0 (and --privileged --cgroupns=private for the cgroup path). As a normal user they skip.
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -13,6 +14,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -131,6 +133,12 @@ func (r *recorder) final(id string) (api.JobReport, bool) {
 // runJob runs one signed restricted shell job through a real executor (verify, establish the context, run, report) and returns its final report.
 func runJob(t *testing.T, l jobs.ContextRunner, script string, params map[string]any) api.JobReport {
 	t.Helper()
+	return runJobLogged(t, l, script, params, nil)
+}
+
+// runJobLogged is runJob with the executor's log written to logw (nil: the default logger).
+func runJobLogged(t *testing.T, l jobs.ContextRunner, script string, params map[string]any, logw io.Writer) api.JobReport {
+	t.Helper()
 	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
 	if params == nil {
 		params = map[string]any{}
@@ -160,6 +168,9 @@ func runJob(t *testing.T, l jobs.ContextRunner, script string, params map[string
 		Backoff:  api.Backoff{Base: time.Millisecond, Max: 5 * time.Millisecond},
 		Attempts: 3,
 		Secrets:  func() []string { return []string{"devtok_RESTRICTED_TEST_TOKEN_0123456789"} },
+	}
+	if logw != nil {
+		e.Log = slog.New(slog.NewTextHandler(logw, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	e.Start(ctx)
@@ -569,5 +580,47 @@ func TestRootTheHelperFailsClosed(t *testing.T) {
 	}
 	if err := run(&launchState{helper: testHelper, uid: 65534, gid: 65534}, "/nonexistent/interpreter"); err == nil || !strings.Contains(err.Error(), "exec") {
 		t.Fatalf("missing interpreter: %v", err)
+	}
+}
+
+// EXEC-B1-5: with the real account and helper, a restricted job's output goes through the agent's redaction (the credential literals and the
+// credential-shaped patterns, here a secret parameter printed as an assignment), and neither its parameters nor its output reach the agent's
+// log (executor and runner), whether it ran or was refused.
+func TestRootRestrictedJobOutputAndLogsAreRedacted(t *testing.T) {
+	needRoot(t)
+	const secret = "sk-live-B1ROOTPARAMSECRET0123456789"
+	var logs bytes.Buffer
+	l := runner(t, "rivet-rtest-redact")
+	l.Log = slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	script := strings.Join([]string{
+		`echo "agent token: devtok_RESTRICTED_TEST_TOKEN_0123456789"`,
+		`echo "API_KEY=$api_key"`,
+		`printenv RIVETIT_PARAM_api_key | sed 's/^/token=/'`,
+		`echo "who=$(id -u)"`,
+	}, "\n")
+	r := runJobLogged(t, l, script, map[string]any{"api_key": secret}, &logs)
+	if r.State != jobs.StateSucceeded || field(t, r.Output, "who") == "0" {
+		t.Fatalf("%+v", r)
+	}
+	t.Logf("restricted output:\n%s", r.Output)
+	for _, leak := range []string{"devtok_RESTRICTED_TEST_TOKEN_0123456789", secret} {
+		if strings.Contains(r.Output, leak) {
+			t.Errorf("%q in the output", leak)
+		}
+	}
+	if strings.Count(r.Output, "[REDACTED]") < 3 {
+		t.Errorf("expected three redactions: %s", r.Output)
+	}
+	// refused (an unsafe account): the parameters are not logged either
+	bad := runner(t, "rivet-rtest-redact-uid0")
+	bad.Log = l.Log
+	if out, err := exec.Command(lookTool("useradd"), "-o", "-u", "0", "-g", "0", "-M", "-s", nologinShell(), bad.User).CombinedOutput(); err != nil {
+		t.Fatalf("useradd: %v %s", err, out)
+	}
+	if r := runJobLogged(t, bad, script, map[string]any{"api_key": secret}, &logs); r.State != jobs.StateRefused {
+		t.Fatalf("%+v", r)
+	}
+	if lg := logs.String(); strings.Contains(lg, secret) || strings.Contains(lg, "devtok_RESTRICTED") || strings.Contains(lg, "API_KEY") {
+		t.Fatalf("job data in the agent log:\n%s", lg)
 	}
 }
