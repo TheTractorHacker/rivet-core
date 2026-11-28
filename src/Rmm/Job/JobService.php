@@ -6,6 +6,7 @@ namespace RivetCore\Rmm\Job;
 
 use RivetCore\Rmm\Crypto\Redactor;
 use RivetCore\Rmm\Device\DeviceState;
+use RivetCore\Rmm\Exec\ExecutionContext;
 use RivetCore\Rmm\Crypto\Signer;
 use RivetCore\Rmm\Http\ApiError;
 use RivetCore\Rmm\RmmProtocol;
@@ -24,6 +25,11 @@ use RivetCore\Rmm\Support\Sql;
  *  - Non-destructive jobs that were offered but never reported running may be re-offered with attempt + 1 after the ack timeout,
  *    up to job_max_attempts. A job that reported running is never re-offered: past its deadline it becomes timed_out.
  *  - Every offer is signed (Ed25519 over the canonical JSON of the job fields), and the signature covers the attempt.
+ *
+ * EXECUTION CONTEXT (1.0.0, {@see ExecutionContext}). A job runs as `system` unless its creator asked for `restricted` or `current_user` (`$opts['execution_context']`,
+ * script types only). A non-system job is created only for a device whose agent ANNOUNCED the strict capability of that context, is offered only while it still
+ * does (otherwise it fails with reason `context_unsupported`; it is never sent as a system job), and carries `execution_context` (and, for a chosen session,
+ * `user_session`) inside the signed job object. A system job's object has neither member, so it is byte for byte (and signature for signature) what it was.
  *
  * @api
  */
@@ -78,10 +84,12 @@ final class JobService
     /**
      * @param array<string,mixed> $dev the device row
      * @param array<array-key,mixed> $params
-     * @param array{job_id?:string,expires_in_s?:int,extra?:array{script_id?:?int,script_version?:?int,schedule_id?:?int,run_id?:?int,approval_id?:?int,idem_key?:?string,secret?:array<string,string>}} $opts
+     * @param array{job_id?:string,expires_in_s?:int,extra?:array{script_id?:?int,script_version?:?int,schedule_id?:?int,run_id?:?int,approval_id?:?int,idem_key?:?string,secret?:array<string,string>},execution_context?:string,user_session?:?string} $opts
      *        Phase 2: `job_id` (chosen by the caller), `expires_in_s` (how long the job may wait for the device, default job_expiry_s) and `extra`, the
      *        sidecar rows ({@see JobExtras}); with an `idem_key` already present nothing is created and `duplicate` is true. Secret parameters are listed in
-     *        `extra.secret` and carry {@see JobExtras::SECRET_MARK} in `$params`
+     *        `extra.secret` and carry {@see JobExtras::SECRET_MARK} in `$params`. 1.0.0: `execution_context` (default `system`) and, for `current_user`,
+     *        `user_session` (null = the single active console user). This method checks the context against the type and the device's announced capabilities
+     *        (code `context_unsupported`); WHO may ask for a context, and whether it needs an approval, is the caller's decision
      * @return array{ok:bool,error?:string,code?:string,job_id?:string,duplicate?:bool}
      */
     public function create(array $dev, string $type, ?string $script, array $params, ?int $timeout, bool $destructive, int $userId, array $opts = []): array
@@ -100,6 +108,28 @@ final class JobService
         }
         if ($def->capability !== null && $this->deviceState !== null && !in_array($def->capability, DeviceState::capabilitiesOf($this->deviceState->get((int) $dev['device_id'])), true)) {
             return ['ok' => false, 'error' => 'This device\'s agent does not support that yet. Update the agent first.', 'code' => 'unsupported'];
+        }
+        [$context, $cerr] = ExecutionContext::fromInput($opts['execution_context'] ?? null);
+        if ($context === null) {
+            return ['ok' => false, 'error' => (string) $cerr, 'code' => 'invalid'];
+        }
+        if (!in_array($context, $def->contexts, true)) {
+            return ['ok' => false, 'error' => 'That job type runs only in the System context.', 'code' => 'invalid'];
+        }
+        [$session, $serr] = ExecutionContext::sessionFromInput($opts['user_session'] ?? null, $context);
+        if ($serr !== null) {
+            return ['ok' => false, 'error' => $serr, 'code' => 'invalid'];
+        }
+        if ($context !== ExecutionContext::SYSTEM) {
+            // Strict: an agent that did not announce the context (every agent before it existed) is never assumed to support it, and the request is never
+            // turned into a System job. Without the device state there is no way to know: refused.
+            $caps = $this->deviceState === null ? [] : DeviceState::capabilitiesOf($this->deviceState->get((int) $dev['device_id']));
+            if (!ExecutionContext::deviceSupports($caps, $context)) {
+                return ['ok' => false, 'error' => 'This device\'s agent cannot run a job in the ' . ExecutionContext::label($context) . ' context (it did not announce ' . ExecutionContext::capability($context) . '). Update the agent, or choose another context.', 'code' => 'context_unsupported'];
+            }
+            if ($context === ExecutionContext::CURRENT_USER && ($opts['extra']['secret'] ?? []) !== []) {
+                return ['ok' => false, 'error' => 'A Current User job cannot carry secret parameters: the logged-on user could read them.', 'code' => 'invalid'];
+            }
         }
         if ($def->requiresScript) {
             if ($script === null || trim($script) === '' || strlen($script) > self::MAX_SCRIPT_BYTES || str_contains($script, "\0") || !mb_check_encoding($script, 'UTF-8')) {
@@ -136,14 +166,20 @@ final class JobService
         if ($extra !== null && $this->extras === null) {
             return ['ok' => false, 'error' => 'Library jobs are not available on this module.'];
         }
-        $insert = function () use ($id, $dev, $type, $script, $params, $timeout, $cfg, $destructive, $now, $userId, $expiresIn, $extra): bool {
+        $insert = function () use ($id, $dev, $type, $script, $params, $timeout, $cfg, $destructive, $now, $userId, $expiresIn, $extra, $context, $session): bool {
             if ($extra !== null && $this->extras !== null && !$this->extras->record($id, (int) $dev['device_id'], $extra)) {
                 return false;
             }
-            $this->sql->run("INSERT INTO endpoint_agent_jobs (job_id, device_id, asset_id, client_id, type, script, params_json, timeout_s, max_output_bytes, destructive, run_as, state,
-                attempt, issued_at, expires_at, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'SYSTEM', 'queued', 1, ?, ?, ?, ?)",
-                [$id, $dev['device_id'], empty($dev['asset_id']) ? null : $dev['asset_id'], (int) $dev['client_id'], $type, $script, $params !== [] ? json_encode($params) : '{}', $timeout,
-                    (int) $cfg['job_output_max_bytes'], $destructive ? 1 : 0, gmdate('Y-m-d H:i:s', $now), gmdate('Y-m-d H:i:s', $now + $expiresIn), $userId, gmdate('Y-m-d H:i:s', $now)]);
+            $values = [$id, $dev['device_id'], empty($dev['asset_id']) ? null : $dev['asset_id'], (int) $dev['client_id'], $type, $script, $params !== [] ? json_encode($params) : '{}', $timeout,
+                (int) $cfg['job_output_max_bytes'], $destructive ? 1 : 0, ExecutionContext::RUN_AS[$context], gmdate('Y-m-d H:i:s', $now), gmdate('Y-m-d H:i:s', $now + $expiresIn), $userId, gmdate('Y-m-d H:i:s', $now)];
+            if ($context === ExecutionContext::SYSTEM) {
+                // The statement of before: a System job's row is what it always was (the new columns keep their defaults).
+                $this->sql->run("INSERT INTO endpoint_agent_jobs (job_id, device_id, asset_id, client_id, type, script, params_json, timeout_s, max_output_bytes, destructive, run_as, state,
+                    attempt, issued_at, expires_at, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', 1, ?, ?, ?, ?)", $values);
+            } else {
+                $this->sql->run("INSERT INTO endpoint_agent_jobs (job_id, device_id, asset_id, client_id, type, script, params_json, timeout_s, max_output_bytes, destructive, run_as, state,
+                    attempt, issued_at, expires_at, created_by, created_at, execution_context_requested, user_session) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', 1, ?, ?, ?, ?, ?, ?)", [...$values, $context, $session]);
+            }
 
             return true;
         };
@@ -191,8 +227,15 @@ final class JobService
         // pending polls and drains at its shortest interval until the job expires.
         $caps = DeviceState::capabilitiesOf($this->deviceState->get($deviceId));
         $offerable = 0;
-        foreach ($this->sql->all("SELECT type, COUNT(*) AS c FROM endpoint_agent_jobs WHERE $where GROUP BY type", $params) as $r) {
-            if (self::deviceCanRun($caps, (string) $r['type'])) {
+        try {
+            $rows = $this->sql->all("SELECT type, execution_context_requested AS ctx, COUNT(*) AS c FROM endpoint_agent_jobs WHERE $where GROUP BY type, execution_context_requested", $params);
+        } catch (\Throwable) {
+            // migration 0056 not applied yet: every job is a System job
+            $rows = $this->sql->all("SELECT type, COUNT(*) AS c FROM endpoint_agent_jobs WHERE $where GROUP BY type", $params);
+        }
+        foreach ($rows as $r) {
+            // A non-system job for a device that does not announce its context is never offered (offer() fails it), so it is not pending either.
+            if (self::deviceCanRun($caps, (string) $r['type']) && ExecutionContext::deviceSupports($caps, ExecutionContext::ofRow($r, 'ctx'))) {
                 $offerable += (int) $r['c'];
             }
         }
@@ -224,6 +267,18 @@ final class JobService
                     $caps ??= DeviceState::capabilitiesOf($this->deviceState->get((int) $dev['device_id']));
                     if (!self::deviceCanRun($caps, (string) $j['type'])) {
                         continue;   // the device announced what it can run and this is not in it: leave the job queued (it expires), never send it
+                    }
+                }
+                $context = ExecutionContext::ofRow($j, 'execution_context_requested');
+                if ($context !== ExecutionContext::SYSTEM) {
+                    $def = $this->registry->get((string) $j['type']);
+                    $why = !ExecutionContext::valid($context) || $def === null || !in_array($context, $def->contexts, true) ? 'context_invalid'
+                        : ($this->deviceState === null || !ExecutionContext::deviceSupports($caps ?? [], $context) ? 'capability_missing' : null);
+                    if ($why !== null) {
+                        // Never sent without its context, and never as a System job: it fails, with the reason on the row.
+                        $this->sql->run("UPDATE endpoint_agent_jobs SET state = 'failed', reason = 'context_unsupported', context_reason = ?, finished_at = ? WHERE job_id = ? AND state = 'queued'",
+                            [$why, $this->sql->utcNow(), $j['job_id']]);
+                        continue;
                     }
                 }
                 $attempt = (int) $j['attempt'];
@@ -295,6 +350,16 @@ final class JobService
             'issued_at' => Sql::iso((string) $j['issued_at']),
             'expires_at' => Sql::iso((string) $j['expires_at']),
         ];
+        // 1.0.0: the context is signed only when it is not `system`, so a System job's object and signature are exactly what they were (the golden transcripts
+        // and the shared vectors pin that). The session selector is signed only for a current_user job that names one.
+        $context = ExecutionContext::ofRow($j, 'execution_context_requested');
+        if ($context !== ExecutionContext::SYSTEM) {
+            $obj['execution_context'] = $context;
+            $session = $j['user_session'] ?? null;
+            if ($context === ExecutionContext::CURRENT_USER && is_string($session) && $session !== '') {
+                $obj['user_session'] = $session;
+            }
+        }
         $obj['signature'] = Signer::sign(Signer::jobMessage($obj), $secretKey);
 
         return $obj;

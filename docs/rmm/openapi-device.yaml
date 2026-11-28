@@ -4387,6 +4387,8 @@ components:
         max_output_bytes: {type: integer}
         issued_at: {type: string, format: date-time}
         expires_at: {type: string, format: date-time}
+        execution_context: {type: string, enum: [restricted, current_user], description: '1.0.0. Signed. Present only when the job does not run as system (left out = system, so a System job is the job of before). Sent only to an agent that announced exec:restricted / exec:current_user; an agent that cannot run the context must refuse the job, never run it as SYSTEM or root. See EXECUTION_CONTEXTS.md'}
+        user_session: {type: string, maxLength: 64, description: '1.0.0. Signed. current_user only: the user name or session id to run in; left out = the single active console user'}
         signature: {type: string, description: Base64 Ed25519 over the canonical JSON of all other fields (the signature covers the attempt)}
     JobReport:
       type: object
@@ -4475,7 +4477,11 @@ components:
         reason: {type: [string, 'null']}
         attempt: {type: integer}
         destructive: {type: boolean}
-        run_as: {type: string}
+        run_as: {type: string, description: 'SYSTEM, RESTRICTED or CURRENT_USER (1.0.0; every job before it is SYSTEM)'}
+        execution_context: {type: string, enum: [system, restricted, current_user], description: '1.0.0. The context the job was queued for'}
+        execution_context_actual: {type: [string, 'null'], description: '1.0.0. The context the agent reported it ran in; null until it did'}
+        context_reason: {type: [string, 'null'], description: '1.0.0. Why the context was refused (capability_missing, context_invalid, or the agent''s refusal code)'}
+        user_session: {type: [string, 'null'], description: '1.0.0. current_user only: the session the job was asked to run in (null = the active console user)'}
         timeout_s: {type: integer}
         exit_code: {type: [integer, 'null']}
         created_by: {type: integer}

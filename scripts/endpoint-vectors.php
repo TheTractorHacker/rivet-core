@@ -16,7 +16,8 @@ declare(strict_types=1);
  * agent_check_os_vectors.json (ADDED in 1.0.0-rc.24: signed check definitions with the optional os member and the keys delivered per OS, replayed by the Go agent),
  * agent_change_monitor_vectors.json (ADDED in 1.0.0-rc.22: the watch policy decisions, the secret-name rule and one complete signed change configuration, replayed by the Go agent), and
  * agent_installer_mesh_vectors.json (ADDED in 1.0.0-rc.12: payloads that carry the optional `install_mesh_agent` / `mesh` members, plus the
- * Mesh agent-id and install-argument tables both sides must agree on; an additive file so the frozen one keeps its bytes). Ed25519 signatures are deterministic, so
+ * Mesh agent-id and install-argument tables both sides must agree on; an additive file so the frozen one keeps its bytes), and
+ * agent_job_context_vectors.json (ADDED in 1.0.0: signed jobs carrying the optional execution_context / user_session members, built by JobService::jobObject). Ed25519 signatures are deterministic, so
  * regenerating changes nothing. The key derives from a fixed seed; never use it anywhere real. The trailer vectors are written
  * with raw pack()/hash() on purpose (an independent statement of the format) and then cross-checked against Installer\InstallerStamp.
  * The bytes are the RivetIT origin/beta bytes: do not change generator output without changing the protocol.
@@ -678,6 +679,41 @@ function changeMonitorRc38Vectors(): string
     return json_encode($out, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR) . "\n";
 }
 
+/**
+ * 1.0.0 execution contexts: signed job objects exactly as {@see \RivetCore\Rmm\Job\JobService::jobObject()} builds them from a job row, for the agent lanes to replay.
+ * `execution_context` (and `user_session`) are members of the signed object only when the context is not `system`; the System case is byte for byte the
+ * legacy object (no member), so every older vector and signature still holds. An agent must refuse (never run as SYSTEM / root) a signed job whose
+ * `execution_context` it does not know or cannot establish.
+ */
+function jobContextVectors(): string
+{
+    $seed = hash('sha256', 'RivetIT-agent-TEST-seed', true);   // the same fixed TEST key as agent_job_signing_vectors.json
+    [$pub, $sec] = Signer::keypairFromSeed($seed);
+    $row = ['job_id' => 'c0c0c0c0-1111-4222-8333-444444444444', 'device_id' => 42, 'type' => 'shell', 'script' => 'id -un', 'params_json' => '{"Mode":"x"}', 'timeout_s' => 120,
+        'max_output_bytes' => 65536, 'issued_at' => '2026-11-28 12:00:00', 'expires_at' => '2026-11-28 13:00:00'];
+    $cases = [
+        ['name' => 'system (legacy row, no context column): no execution_context member', 'row' => $row, 'expect_member' => false],
+        ['name' => 'system (explicit): no execution_context member, same bytes as the legacy row', 'row' => $row + ['execution_context_requested' => 'system', 'user_session' => null], 'expect_member' => false],
+        ['name' => 'restricted', 'row' => ['execution_context_requested' => 'restricted', 'user_session' => null] + $row, 'expect_member' => true],
+        ['name' => 'current_user, the single active console user (no user_session member)', 'row' => ['execution_context_requested' => 'current_user', 'user_session' => null, 'type' => 'powershell', 'script' => 'whoami'] + $row, 'expect_member' => true],
+        ['name' => 'current_user with a session selector', 'row' => ['execution_context_requested' => 'current_user', 'user_session' => 'CORP\\alice', 'type' => 'powershell', 'script' => 'whoami'] + $row, 'expect_member' => true],
+        ['name' => 'unknown context (as a newer server might send): the agent must REFUSE it, reason context_unsupported', 'row' => ['execution_context_requested' => 'sandbox', 'user_session' => null] + $row, 'expect_member' => true, 'agent_must_refuse' => true],
+    ];
+    $out = [];
+    foreach ($cases as $c) {
+        $obj = \RivetCore\Rmm\Job\JobService::jobObject($c['row'], 1, $sec);
+        $sig = $obj['signature'];
+        unset($obj['signature']);
+        $out[] = ['name' => $c['name'], 'job_json' => json_encode($obj + ['signature' => $sig], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR),
+            'canonical' => CanonicalJson::encode($obj), 'signature' => $sig, 'execution_context' => $obj['execution_context'] ?? 'system', 'user_session' => $obj['user_session'] ?? '',
+            'agent_must_refuse' => $c['agent_must_refuse'] ?? false];
+    }
+
+    return json_encode(['description' => 'Signed jobs with an execution context (1.0.0). The signed message is the canonical form of the job object without "signature", exactly as in agent_job_signing_vectors.json; execution_context and user_session are signed members, present only when the context is not system. Strict capabilities: the server offers a restricted job only to an agent that announced exec:restricted, a current_user job only to one that announced exec:current_user. An agent never runs a job it cannot run in the signed context: it refuses it and reports the refusal.',
+        'public_key_base64' => $pub, 'contexts' => \RivetCore\Rmm\Exec\ExecutionContext::ALL, 'capabilities' => \RivetCore\Rmm\Exec\ExecutionContext::CAPABILITIES, 'jobs' => $out],
+        JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR) . "\n";
+}
+
 $files = [
     'agent_installer_trailer_vectors.json' => installerTrailerVectors(),
     'agent_job_signing_vectors.json' => jobSigningVectors(),
@@ -688,6 +724,7 @@ $files = [
     'agent_hypervisor_vectors.json' => hypervisorVectors(),   // rc.29: additive again
     'agent_change_monitor_rc31_vectors.json' => changeMonitorRc31Vectors(),   // rc.31: redaction and the extra deny-list rows; the rc.22 file is untouched
     'agent_change_monitor_rc38_vectors.json' => changeMonitorRc38Vectors(),   // rc.38: quoted values, directives and the panel credentials; both older change-monitor files are untouched
+    'agent_job_context_vectors.json' => jobContextVectors(),   // 1.0.0: jobs with an execution context; every older file is untouched
 ];
 $sums = '';
 foreach ($files as $name => $bytes) {

@@ -20,6 +20,12 @@ namespace RivetCore\Rmm\Authz;
  * decline, scan, dry run, rules, rings and patch policies) like `job.run_saved` and `patch.install` (a real installation) like `job.reboot` or stronger: give it to fewer
  * people. The change abilities (change monitoring): `change.view` maps like `job.run_saved` (read only, a change record can hold configuration text), `change.manage` (presets, custom watches, rules) like `alert.manage`. A policy that enforces anything must deny an ability it does not know.
  *
+ * The execution-context abilities (1.0.0, docs/rmm/EXECUTION_CONTEXTS.md): running a script (library, free-form or edition-saved) needs, BESIDES `job.run_saved` /
+ * `job.run_script`, the ability of the context it runs in: `script.run_system` (as SYSTEM / root), `script.run_restricted` (as the device's fixed non-administrative
+ * account) or `script.run_current_user` (as the logged-on user). `script.approve_final` is the final approval of a run that needs it (a System run, or a context a
+ * client's policy raised to the full chain): an administrator (`rmm.admin`) always may; this ability lets an edition give that status to a non-administrator. None of
+ * the four is administrative. An edition whose policy denies unknown abilities (RivetIT's `default => false`) denies all four, administrators included, until it maps them.
+ *
  * @api
  */
 final class RmmAbility
@@ -69,6 +75,18 @@ final class RmmAbility
     public const HYPERVISOR_VIEW = 'rmm.hypervisor.view';
     /** Ignore a VM (templates, dev guests) and set the hypervisor alert thresholds. Needs `rmm.hypervisor.view` too. The `hypervisor` switch itself needs `rmm.admin`. */
     public const HYPERVISOR_MANAGE = 'rmm.hypervisor.manage';
+    /** Run a script (library, free-form or edition-saved) in the System context: as Local SYSTEM / root. Needed besides `rmm.job.run_saved` or `rmm.job.run_script`. */
+    public const SCRIPT_RUN_SYSTEM = 'rmm.script.run_system';
+    /** Run a script in the Restricted context: as the device's fixed non-administrative account. Needed besides `rmm.job.run_saved` or `rmm.job.run_script`. */
+    public const SCRIPT_RUN_RESTRICTED = 'rmm.script.run_restricted';
+    /** Run a script in the Current User context: as the user logged on to the device. Needed besides `rmm.job.run_saved` or `rmm.job.run_script`. */
+    public const SCRIPT_RUN_CURRENT_USER = 'rmm.script.run_current_user';
+    /**
+     * Give the FINAL approval of a run whose approval chain ends with it (every System run asked for by someone who is not an administrator, and a context a
+     * client's policy raised to the full chain). Administrators (`rmm.admin`) always may; this lets an administrator hand the status to a non-administrator. Never
+     * on one's own request, and never by the person who gave the earlier approval of the same request. Needs `rmm.job.approve` too.
+     */
+    public const SCRIPT_APPROVE_FINAL = 'rmm.script.approve_final';
     /** Module settings, switches, signing key, MeshCentral settings. */
     public const ADMIN = 'rmm.admin';
 
@@ -76,7 +94,8 @@ final class RmmAbility
     public static function all(): array
     {
         return [self::DEVICE_VIEW, self::DEVICE_MANAGE, self::JOB_RUN_SAVED, self::JOB_REBOOT, self::JOB_RUN_SCRIPT, self::JOB_APPROVE, self::REMOTE_LAUNCH,
-            self::TOKEN_MANAGE, self::BINARY_PUBLISH, self::ALERT_MANAGE, self::REMOTE_MANAGE, self::PATCH_VIEW, self::PATCH_MANAGE, self::PATCH_INSTALL, self::SOFTWARE_VIEW, self::SOFTWARE_MANAGE, self::SOFTWARE_DEPLOY, self::CHANGE_VIEW, self::CHANGE_MANAGE, self::HYPERVISOR_VIEW, self::HYPERVISOR_MANAGE, self::ADMIN];
+            self::TOKEN_MANAGE, self::BINARY_PUBLISH, self::ALERT_MANAGE, self::REMOTE_MANAGE, self::PATCH_VIEW, self::PATCH_MANAGE, self::PATCH_INSTALL, self::SOFTWARE_VIEW, self::SOFTWARE_MANAGE, self::SOFTWARE_DEPLOY, self::CHANGE_VIEW, self::CHANGE_MANAGE, self::HYPERVISOR_VIEW, self::HYPERVISOR_MANAGE,
+            self::SCRIPT_RUN_SYSTEM, self::SCRIPT_RUN_RESTRICTED, self::SCRIPT_RUN_CURRENT_USER, self::SCRIPT_APPROVE_FINAL, self::ADMIN];
     }
 
     /** Abilities of the administration side: they do not need the technician's `device.view` grant. */
@@ -106,6 +125,10 @@ final class RmmAbility
             self::CHANGE_MANAGE => 'Your role cannot manage change monitoring.',
             self::HYPERVISOR_VIEW => 'Your role cannot view hypervisor hosts.',
             self::HYPERVISOR_MANAGE => 'Your role cannot manage hypervisor monitoring.',
+            self::SCRIPT_RUN_SYSTEM => 'Your role cannot run scripts in the System context.',
+            self::SCRIPT_RUN_RESTRICTED => 'Your role cannot run scripts in the Restricted context.',
+            self::SCRIPT_RUN_CURRENT_USER => 'Your role cannot run scripts in the Current User context.',
+            self::SCRIPT_APPROVE_FINAL => 'Your role cannot give the final approval of a run.',
             self::ADMIN, self::DEVICE_MANAGE, self::TOKEN_MANAGE, self::BINARY_PUBLISH => 'Administrator access is required.',
             default => 'Unknown action.',
         };
