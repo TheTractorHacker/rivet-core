@@ -220,8 +220,17 @@ final class TechnicianActions
             return $this->refused($r, $who, $type, $deviceId, $client, $asset, $savedId > 0 ? 'saved' : 'free_form');
         }
         $jobId = (string) ($r['job_id'] ?? '');
-        $this->audit->record('Job Submitted', "{$who->userName} submitted $type job $jobId on device $deviceId" . ($isDestructive ? ' (destructive)' : '')
-            . ($def->requiresScript ? ', script sha256 ' . substr(hash('sha256', (string) $script), 0, 16) : '') . ($ctx === 'system' ? '' : ' in the ' . \RivetCore\Rmm\Exec\ExecutionContext::label($ctx) . ' context'), $client, $asset);
+        $line = "{$who->userName} submitted $type job $jobId on device $deviceId" . ($isDestructive ? ' (destructive)' : '')
+            . ($def->requiresScript ? ', script sha256 ' . substr(hash('sha256', (string) $script), 0, 16) : '') . ($ctx === 'system' ? '' : ' in the ' . \RivetCore\Rmm\Exec\ExecutionContext::label($ctx) . ' context');
+        if ($def->requiresScript && $this->library !== null) {
+            // a script run: part of the execution audit trail, with the FULL hash of the text (never the text)
+            $this->library->execAudit()->event(\RivetCore\Rmm\Exec\ExecAudit::EVENT_RUN_QUEUED, 'Job Submitted', $line, $who->userId, $client, $asset, 'rmm_job', $jobId,
+                ['trigger' => 'device', 'source' => $savedId > 0 ? 'saved' : 'free_form', 'job_id' => $jobId, 'device_id' => $deviceId, 'requested_by' => $who->userId, 'job_type' => $type,
+                    'script_sha256' => hash('sha256', (string) $script), 'execution_context' => $ctx, 'user_session' => $session, 'destructive' => $isDestructive,
+                    'self_approved' => $plan['self_approved'], 'created' => 1] + ($savedId > 0 ? ['saved_script_id' => $savedId] : []));
+        } else {
+            $this->audit->record('Job Submitted', $line, $client, $asset);
+        }
         if ($plan !== null && $plan['self_approved']) {
             $this->library?->execAudit()->event('self_approved', 'Execution Self-Approved', "{$who->userName} ran a " . ($savedId > 0 ? 'saved' : 'free-form') . " $type script on device $deviceId in the "
                 . \RivetCore\Rmm\Exec\ExecutionContext::label($ctx) . ' context on their own final approval (allow_admin_self_approval is on)', $who->userId, $client, $asset, 'rmm_job', $jobId,

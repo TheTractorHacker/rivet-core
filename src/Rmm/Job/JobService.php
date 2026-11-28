@@ -77,6 +77,17 @@ final class JobService
         return $this->registry;
     }
 
+    private ?\RivetCore\Rmm\Exec\ExecOutcomes $outcomes = null;
+
+    /**
+     * 1.0.0: where the outcome of a script job goes when its agent reports the final state (the execution audit trail, {@see \RivetCore\Rmm\Exec\ExecOutcomes}).
+     * RmmModule sets it; housekeeping writes the outcomes of the jobs that end any other way.
+     */
+    public function setExecOutcomes(?\RivetCore\Rmm\Exec\ExecOutcomes $outcomes): void
+    {
+        $this->outcomes = $outcomes;
+    }
+
     /** @var (\Closure(array<string,mixed>,string,string,string):void)|null */
     private ?\Closure $finishedListener = null;
 
@@ -517,7 +528,8 @@ final class JobService
         $emit = null;
         $finalType = null;
         $refusedRow = null;
-        $expired = $this->sql->transaction(function () use ($dev, $jobId, $attempt, $state, $exit, $output, $started, $finished, $cfg, $refusal, &$emit, &$finalType, &$refusedRow): bool {
+        $wasLate = false;
+        $expired = $this->sql->transaction(function () use ($dev, $jobId, $attempt, $state, $exit, $output, $started, $finished, $cfg, $refusal, &$emit, &$finalType, &$refusedRow, &$wasLate): bool {
             $j = $this->sql->one('SELECT * FROM endpoint_agent_jobs WHERE job_id = ? AND device_id = ? FOR UPDATE', [$jobId, $dev['device_id']]);
             if ($j === null) {
                 throw new ApiError(404, 'not_found', 'Unknown job.');
@@ -538,6 +550,7 @@ final class JobService
                 if (!($isFinal && $late)) {
                     throw new ApiError(409, 'conflict', "Job is already $cur.");
                 }
+                $wasLate = true;
                 // The agent finally reports what happened to a job whose result was lost: the real outcome wins.
             } elseif ($cur === 'queued' && Sql::ts((string) $j['expires_at']) <= $this->sql->time()) {
                 $this->sql->run("UPDATE endpoint_agent_jobs SET state = 'expired', reason = 'expired_before_run', finished_at = ? WHERE job_id = ?", [$now, $jobId]);
@@ -581,6 +594,18 @@ final class JobService
             // after the commit, once per refusal (an idempotent replay returns before $refusedRow is set); no output, no parameters
             $this->audit->record('Job Refused', sprintf('Device %d refused %s job %s (attempt %d, reason %s); nothing was executed',
                 (int) $dev['device_id'], (string) $refusedRow['type'], $jobId, $attempt, (string) $refusal), (int) ($dev['client_id'] ?? 0), (int) ($dev['asset_id'] ?? 0));
+        }
+        if ($finalType !== null && $this->outcomes !== null && $this->outcomes->audited($finalType)) {
+            // After the commit, once per final report (an idempotent replay returns before $finalType is set): the outcome of a script job, with what only the
+            // report knows. Housekeeping writes it later if this fails (ExecOutcomes::reconcile()).
+            try {
+                $row = $this->sql->one('SELECT * FROM endpoint_agent_jobs WHERE job_id = ?', [$jobId]);
+                if ($row !== null) {
+                    $this->outcomes->record($row, $wasLate ? ['late' => true] : []);
+                }
+            } catch (\Throwable $e) {
+                error_log('rmm job outcome audit: ' . get_class($e));
+            }
         }
         if ($finalType !== null && $this->finishedListener !== null) {
             try {

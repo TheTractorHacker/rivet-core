@@ -87,6 +87,43 @@ final class ApprovedRunExecutor
 
     private ?\RivetCore\Rmm\Exec\ExecPolicy $execPolicy = null;
 
+    private ?\RivetCore\Rmm\Exec\ExecAudit $execAudit = null;
+
+    /**
+     * 1.0.0: the execution audit trail. With it, "Approved Run Queued" / "Approved Run Refused" are also structured `rmm.exec.run_queued` / `run_refused` rows
+     * carrying the requester, every approver, the script (id, version, FULL SHA-256), the context and the counts; RmmModule sets it. Without it the free-text lines only.
+     */
+    public function setExecAudit(?\RivetCore\Rmm\Exec\ExecAudit $audit): void
+    {
+        $this->execAudit = $audit;
+    }
+
+    /**
+     * Write an approved run's audit line (and, with the trail, its structured row).
+     *
+     * @param array<string,mixed> $approval
+     * @param array<string,mixed> $meta
+     */
+    private function runAudit(string $event, string $action, string $line, array $approval, int $clientId, int $entityId, array $meta): void
+    {
+        if ($this->execAudit === null) {
+            $this->audit->record($action, $line, $clientId, $entityId);
+
+            return;
+        }
+        $approvers = [];
+        foreach ((array) ($approval['steps'] ?? []) as $st) {
+            if (is_array($st) && ($st['decision'] ?? '') === 'approve' && is_numeric($st['by'] ?? null)) {
+                $approvers[] = (int) $st['by'];
+            }
+        }
+        if ($approvers === [] && is_int($approval['decided_by'] ?? null)) {
+            $approvers[] = $approval['decided_by'];   // a request decided before the approval chain existed
+        }
+        $this->execAudit->event($event, $action, $line, 0, $clientId, $entityId, 'rmm_approval', (int) $approval['approval_id'], $meta + ['trigger' => 'approved', 'approval_id' => (int) $approval['approval_id'],
+            'approval_kind' => (string) ($approval['kind'] ?? ''), 'approval_chain' => (string) ($approval['chain'] ?? 'single'), 'requested_by' => (int) $approval['requested_by'], 'approved_by' => array_values(array_unique($approvers))]);
+    }
+
     /** The execution policy {@see requesterGrant()} asks which ability a context needs (`exec_approval_enforcement`); RmmModule sets it. */
     public function setExecPolicy(?\RivetCore\Rmm\Exec\ExecPolicy $policy): void
     {
@@ -145,7 +182,9 @@ final class ApprovedRunExecutor
         if (($why = $this->targetChanged($request, $requester, $loaded)) !== null) {
             $res = ['created' => 0, 'device_count' => 0, 'skipped_denied' => 0, 'skipped_error' => 0, 'skipped_suspended' => 0, 'errors' => [$why], 'target_changed' => true];
             $this->approvals->recordResult($id, $res);
-            $this->audit->record('Approved Run Refused', "Approved request #$id was not run: $why", 0, (int) $loaded['script']['script_id']);
+            $this->runAudit(\RivetCore\Rmm\Exec\ExecAudit::EVENT_RUN_REFUSED, 'Approved Run Refused', "Approved request #$id was not run: $why", $approval, 0, (int) $loaded['script']['script_id'],
+                ['reason' => 'target_changed', 'source' => 'library', 'target' => $target, 'client_ids' => is_array($request['client_ids'] ?? null) ? $request['client_ids'] : [],
+                    'script_id' => (int) $loaded['script']['script_id'], 'script_version' => (int) $loaded['version']['version'], 'script_sha256' => (string) $loaded['version']['body_sha256']]);
 
             return $res;
         }
@@ -158,8 +197,12 @@ final class ApprovedRunExecutor
         }
         $res = $this->bulk->run($loaded, $target, $params, $timeout, $requester, $visible, $allowed, 'approval', $id, $this->settings->limits()['bulk_run_max'], $context, $session);
         $this->approvals->recordResult($id, $res);
-        $this->audit->record('Approved Run Queued', "Approved request #$id queued {$res['created']} job(s) of {$res['device_count']} device(s) for script \"{$loaded['script']['name']}\" version {$loaded['version']['version']}"
-            . ($res['skipped_suspended'] > 0 ? "; {$res['skipped_suspended']} device(s) skipped: script execution is suspended there" : ''), 0, (int) $loaded['script']['script_id']);
+        $this->runAudit(\RivetCore\Rmm\Exec\ExecAudit::EVENT_RUN_QUEUED, 'Approved Run Queued', "Approved request #$id queued {$res['created']} job(s) of {$res['device_count']} device(s) for script \"{$loaded['script']['name']}\" version {$loaded['version']['version']}"
+            . ($res['skipped_suspended'] > 0 ? "; {$res['skipped_suspended']} device(s) skipped: script execution is suspended there" : ''), $approval, 0, (int) $loaded['script']['script_id'],
+            ['source' => 'library', 'target' => $target, 'client_ids' => is_array($request['client_ids'] ?? null) ? $request['client_ids'] : [], 'device_ids' => is_array($request['device_ids'] ?? null) ? $request['device_ids'] : [],
+                'script_id' => (int) $loaded['script']['script_id'], 'script_version' => (int) $loaded['version']['version'], 'script_sha256' => (string) $loaded['version']['body_sha256'],
+                'job_type' => ScriptLanguage::jobType((string) $loaded['script']['language']), 'execution_context' => $context, 'user_session' => $session, 'device_count' => $res['device_count'], 'created' => $res['created'],
+                'skipped_denied' => $res['skipped_denied'], 'skipped_error' => $res['skipped_error'], 'skipped_suspended' => $res['skipped_suspended']]);
 
         return $res;
     }
@@ -209,12 +252,17 @@ final class ApprovedRunExecutor
                 }
             }
         }
+        $adhocMeta = ['source' => (string) ($request['source'] ?? 'free_form'), 'device_id' => $deviceId, 'job_type' => (string) ($request['job_type'] ?? ''), 'script_sha256' => (string) ($request['body_sha256'] ?? ''),
+            'execution_context' => $context, 'user_session' => $session, 'client_ids' => is_array($request['client_ids'] ?? null) ? $request['client_ids'] : []]
+            + (isset($request['saved_script_id']) && is_int($request['saved_script_id']) ? ['saved_script_id' => $request['saved_script_id']] : []);
         if ($why !== null) {
             $res['skipped_error'] = $res['skipped_denied'] === 0 && $res['skipped_suspended'] === 0 ? 1 : 0;
             $res['errors'][] = $why;
-            $this->audit->record('Approved Run Refused', "Approved request #$id was not run: $why", (int) ($dev['client_id'] ?? 0), (int) ($dev['asset_id'] ?? 0));
+            $this->runAudit(\RivetCore\Rmm\Exec\ExecAudit::EVENT_RUN_REFUSED, 'Approved Run Refused', "Approved request #$id was not run: $why", $approval, (int) ($dev['client_id'] ?? 0), (int) ($dev['asset_id'] ?? 0),
+                $adhocMeta + ['reason' => $res['skipped_suspended'] === 1 ? 'suspended' : ($res['skipped_denied'] === 1 ? 'requester_grant' : 'not_runnable')]);
         } else {
-            $this->audit->record('Approved Run Queued', "Approved request #$id queued its " . ExecutionContext::label((string) $context) . ' job on device ' . $deviceId . ' (script sha256 ' . (string) ($request['body_sha256'] ?? '') . ')', (int) $dev['client_id'], (int) ($dev['asset_id'] ?? 0));
+            $this->runAudit(\RivetCore\Rmm\Exec\ExecAudit::EVENT_RUN_QUEUED, 'Approved Run Queued', "Approved request #$id queued its " . ExecutionContext::label((string) $context) . ' job on device ' . $deviceId . ' (script sha256 ' . (string) ($request['body_sha256'] ?? '') . ')',
+                $approval, (int) $dev['client_id'], (int) ($dev['asset_id'] ?? 0), $adhocMeta + ['job_id' => $res['job_id'] ?? null, 'created' => $res['created']]);
         }
         $this->approvals->recordResult($id, $res);
 

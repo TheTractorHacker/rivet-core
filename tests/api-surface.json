@@ -4700,6 +4700,25 @@
                 "context": "readonly string"
             }
         },
+        "RivetCore\\Rmm\\Exec\\ExecOutcomes": {
+            "kind": "final class",
+            "constants": {
+                "BATCH": 500,
+                "FIRST_LOOKBACK_S": 86400,
+                "GRACE_S": 120,
+                "MAX_PER_RUN": 2000,
+                "WATERMARK": "exec_audit_outcomes"
+            },
+            "methods": {
+                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Rmm\\Exec\\ExecAudit $audit, RivetCore\\Rmm\\Job\\JobTypeRegistry $registry, RivetCore\\Rmm\\Storage\\StorageState $state)",
+                "audited": "audited(string $type): bool",
+                "eventFor": "static eventFor(string $state, ?string $reason): string",
+                "facts": "facts(array $job): array",
+                "has": "has(string $jobId, string $state): bool",
+                "reconcile": "reconcile(int $graceS = 120, int $max = 2000): int",
+                "record": "record(array $job, array $reported = [], ?string $action = NULL, ?string $line = NULL): void"
+            }
+        },
         "RivetCore\\Rmm\\Exec\\ExecPolicy": {
             "kind": "final class",
             "methods": {
@@ -5358,6 +5377,7 @@
                 "report": "report(array $dev, array $b): void",
                 "sanitizeOutput": "static sanitizeOutput(string $out, int $cap): array",
                 "setAudit": "setAudit(?RivetCore\\Rmm\\Contracts\\RmmAuditInterface $audit): void",
+                "setExecOutcomes": "setExecOutcomes(?RivetCore\\Rmm\\Exec\\ExecOutcomes $outcomes): void",
                 "setExecutionGate": "setExecutionGate(?RivetCore\\Rmm\\Suspension\\ExecutionGate $gate): void",
                 "sweep": "sweep(?int $deviceId = NULL): int",
                 "uuid": "static uuid(): string"
@@ -5481,7 +5501,8 @@
             },
             "methods": {
                 "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Rmm\\Settings\\RmmSettings $settings, RivetCore\\Rmm\\Contracts\\RmmBridgeInterface $bridge, RivetCore\\Rmm\\Job\\JobService $jobs, ?Closure $pause = NULL, ?RivetCore\\Rmm\\Capacity\\LoadShedder $shedder = NULL, ?RivetCore\\Rmm\\Capacity\\IngestQueue $ingest = NULL, ?RivetCore\\Rmm\\Support\\RmmEventPublisher $events = NULL, ?RivetCore\\Rmm\\Device\\DeviceState $deviceState = NULL, ?RivetCore\\Rmm\\Support\\DatabaseMetricSink $metricSink = NULL, ?RivetCore\\Rmm\\Scripts\\ScheduleRunner $schedules = NULL, ?RivetCore\\Rmm\\Approvals\\ApprovalService $approvals = NULL, ?RivetCore\\Rmm\\Scripts\\ApprovedRunExecutor $approvedRuns = NULL, ?RivetCore\\Rmm\\Job\\JobExtras $extras = NULL, ?RivetCore\\Rmm\\Policy\\PolicyStore $policies = NULL, ?RivetCore\\Rmm\\Alerting\\AlertingHousekeeping $alerting = NULL, ?RivetCore\\Rmm\\Storage\\StorageMaintenance $storage = NULL, ?RivetCore\\Rmm\\Support\\RmmCache $cache = NULL, ?RivetCore\\Rmm\\Metrics\\ExternalMetricSink $external = NULL, ?RivetCore\\Rmm\\Logs\\LogService $logs = NULL, ?RivetCore\\Rmm\\Logs\\LogRuleService $logRules = NULL, ?RivetCore\\Rmm\\Remote\\TransferService $transfers = NULL, ?RivetCore\\Rmm\\Patch\\PatchScheduler $patches = NULL, ?RivetCore\\Rmm\\Deploy\\DeployScheduler $deploy = NULL, ?RivetCore\\Rmm\\Change\\ChangeService $changes = NULL, ?RivetCore\\Rmm\\Change\\ChangeRuleService $changeRules = NULL, ?RivetCore\\Rmm\\Hypervisor\\HypervisorService $hypervisor = NULL, ?RivetCore\\Rmm\\Store\\CheckHistoryStore $checkHistory = NULL, ?RivetCore\\Rmm\\Store\\SoftwareHistoryStore $softwareHistory = NULL, ?RivetCore\\Rmm\\Store\\MetricStore $metricStore = NULL, ?RivetCore\\Rmm\\Store\\StoreMaintenance $storeMaintenance = NULL, ?RivetCore\\Rmm\\Store\\RmmDataStores $stores = NULL, ?RivetCore\\Rmm\\Remote\\RemoteSettings $remoteSettings = NULL, ?RivetCore\\Rmm\\Remote\\ConsoleRetention $console = NULL, ?Closure $meshVerify = NULL)",
-                "run": "run(): array"
+                "run": "run(): array",
+                "setExecOutcomes": "setExecOutcomes(?RivetCore\\Rmm\\Exec\\ExecOutcomes $outcomes): void"
             }
         },
         "RivetCore\\Rmm\\Mesh\\MeshAfterApproval": {
@@ -7117,6 +7138,7 @@
                 "escalation": "escalation(): RivetCore\\Rmm\\Alerting\\EscalationService",
                 "eventPublisher": "eventPublisher(): RivetCore\\Rmm\\Support\\RmmEventPublisher",
                 "execAudit": "execAudit(): RivetCore\\Rmm\\Exec\\ExecAudit",
+                "execOutcomes": "execOutcomes(): RivetCore\\Rmm\\Exec\\ExecOutcomes",
                 "execPolicy": "execPolicy(): RivetCore\\Rmm\\Exec\\ExecPolicy",
                 "execPolicySettings": "execPolicySettings(): RivetCore\\Rmm\\Exec\\ExecPolicySettingsService",
                 "execPolicyStore": "execPolicyStore(): RivetCore\\Rmm\\Exec\\ExecPolicyStore",
@@ -7453,6 +7475,7 @@
                 "frozenContext": "static frozenContext(array $request): array",
                 "requesterGrant": "requesterGrant(array $request, int $requesterId): ?Closure",
                 "resume": "resume(): int",
+                "setExecAudit": "setExecAudit(?RivetCore\\Rmm\\Exec\\ExecAudit $audit): void",
                 "setExecPolicy": "setExecPolicy(?RivetCore\\Rmm\\Exec\\ExecPolicy $policy): void",
                 "targetChanged": "targetChanged(array $request, int $requesterId, array $loaded): ?string"
             }

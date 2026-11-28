@@ -372,6 +372,7 @@ final class RmmModule
         if ($this->jobs === null) {
             $this->jobs = new JobService($this->sql(), $this->settings(), $this->registry ?? JobTypeRegistry::withDefaults(), $this->eventPublisher(), $this->jobExtras(), $this->deviceState());
             $this->jobs->setAudit($this->audit);   // EXEC-A1-1: refusals reported by agents are audited
+            $this->jobs->setExecOutcomes($this->execOutcomes());   // 1.0.0: a script job's reported outcome goes to the execution audit trail at once
             // Execution hardening P2: the emergency suspension of script execution is enforced when a job is created and when it is offered.
             $this->jobs->setExecutionGate($this->executionGate());
             // Phase 4: a finished patch job is applied as soon as its report arrives (the patch services are only built when one does).
@@ -980,11 +981,14 @@ final class RmmModule
 
     public function housekeeping(): Housekeeping
     {
-        return new Housekeeping($this->sql(), $this->settings(), $this->bridge, $this->jobs(), null, $this->shedder(), $this->ingestQueue(), $this->eventPublisher(), $this->deviceState(),
+        $h = new Housekeeping($this->sql(), $this->settings(), $this->bridge, $this->jobs(), null, $this->shedder(), $this->ingestQueue(), $this->eventPublisher(), $this->deviceState(),
             null, $this->scheduleRunner(), $this->approvals(), $this->approvedRunExecutor(), $this->jobExtras(), $this->policyStore(),
             new AlertingHousekeeping($this->maintenance(), $this->escalation(), $this->alerts(), $this->storm(), $this->checkEval()), null, $this->cache(), $this->externalSink(),
             $this->logService(), $this->logRules(), $this->transfers(), $this->patchScheduler(), $this->deployScheduler(), $this->changeService(), $this->changeRules(), $this->hypervisorService(),
             $this->dataStores()->checkHistory(), $this->dataStores()->softwareHistory(), $this->metricStore(), $this->dataStores()->maintenance(), $this->dataStores(), $this->remoteSettings(), new \RivetCore\Rmm\Remote\ConsoleRetention($this->sql()), fn () => $this->meshVerifyService());
+        $h->setExecOutcomes($this->execOutcomes());   // 1.0.0: the outcome of every script job in the execution audit trail
+
+        return $h;
     }
 
     /**
@@ -1345,6 +1349,7 @@ final class RmmModule
             $this->approvedRunExecutor = new ApprovedRunExecutor($this->sql(), $this->settings(), $this->approvals(), $this->scripts(), $this->bulkRunner(), $this->tenancy, $this->audit,
                 $this->authorizer(), $this->targets(), $this->jobs());
             $this->approvedRunExecutor->setExecPolicy($this->execPolicy());   // exec_approval_enforcement decides whether a System run needs rmm.script.run_system
+            $this->approvedRunExecutor->setExecAudit($this->execAudit());     // approved runs queued or refused are part of the execution audit trail
         }
 
         return $this->approvedRunExecutor;
@@ -1376,6 +1381,17 @@ final class RmmModule
     public function execAudit(): \RivetCore\Rmm\Exec\ExecAudit
     {
         return $this->execAudit ??= new \RivetCore\Rmm\Exec\ExecAudit($this->audit, $this->structuredAudit());
+    }
+
+    private ?\RivetCore\Rmm\Exec\ExecOutcomes $execOutcomes = null;
+
+    /**
+     * 1.0.0: the outcome of every script job in the execution audit trail ({@see \RivetCore\Rmm\Exec\ExecOutcomes}): written at once when the agent reports, and by
+     * housekeeping for every other way a job ends (expired, lost, cancelled, failed at delivery) and for an outcome whose first write failed.
+     */
+    public function execOutcomes(): \RivetCore\Rmm\Exec\ExecOutcomes
+    {
+        return $this->execOutcomes ??= new \RivetCore\Rmm\Exec\ExecOutcomes($this->sql(), $this->execAudit(), $this->jobs()->registry(), new \RivetCore\Rmm\Storage\StorageState($this->sql()));
     }
 
     /** 1.0.0: reading and changing the execution-context approval policy (administrators; audited, fail closed). */

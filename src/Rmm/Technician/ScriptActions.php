@@ -324,7 +324,10 @@ final class ScriptActions
         }
         $this->selfApproved($who, $plan, $ctx, $client, $asset, "library script \"{$script['name']}\" v{$loaded['version']['version']} on device $deviceId", ['job_id' => $r['job_id'] ?? null, 'device_id' => $deviceId,
             'script_id' => (int) $script['script_id'], 'script_version' => (int) $loaded['version']['version'], 'body_sha256' => (string) $loaded['version']['body_sha256']]);
-        $this->audit->record('Script Run', "{$who->userName} ran library script \"{$script['name']}\" version {$loaded['version']['version']} (sha256 " . substr((string) $loaded['version']['body_sha256'], 0, 16) . ") on device $deviceId" . self::ctxNote($ctx) . ', job ' . ($r['job_id'] ?? ''), $client, $asset);
+        $this->execAudit()->event(ExecAudit::EVENT_RUN_QUEUED, 'Script Run', "{$who->userName} ran library script \"{$script['name']}\" version {$loaded['version']['version']} (sha256 " . substr((string) $loaded['version']['body_sha256'], 0, 16) . ") on device $deviceId" . self::ctxNote($ctx) . ', job ' . ($r['job_id'] ?? ''),
+            $who->userId, $client, $asset, 'rmm_job', $r['job_id'] ?? null, ['trigger' => 'device', 'source' => 'library', 'job_id' => $r['job_id'] ?? null, 'device_id' => $deviceId, 'requested_by' => $who->userId,
+                'script_id' => (int) $script['script_id'], 'script_version' => (int) $loaded['version']['version'], 'script_sha256' => (string) $loaded['version']['body_sha256'], 'job_type' => $prep['type'],
+                'execution_context' => $ctx, 'user_session' => $session, 'destructive' => (int) $script['destructive'] === 1, 'self_approved' => $plan['self_approved'], 'created' => empty($r['duplicate']) ? 1 : 0]);
 
         return ActionResult::ok('Job queued.', 201, 'queued', ['job_id' => $r['job_id'] ?? '', 'execution_context' => $ctx]);
     }
@@ -403,8 +406,13 @@ final class ScriptActions
             && ($ability === null || $this->authz->allowed($who->userId, $ability, $client)), 'manual', null, $limits['bulk_run_max'], $ctx, $session);
         $this->selfApproved($who, $plan, $ctx, 0, 0, "library script \"{$script['name']}\" v{$loaded['version']['version']} on target {$target['type']} {$target['id']}", ['target' => $target, 'device_count' => $res['device_count'],
             'script_id' => (int) $script['script_id'], 'script_version' => (int) $loaded['version']['version'], 'body_sha256' => (string) $loaded['version']['body_sha256']]);
-        $this->audit->record('Script Run', "{$who->userName} ran library script \"{$script['name']}\" version {$loaded['version']['version']} (sha256 " . substr((string) $loaded['version']['body_sha256'], 0, 16)
-            . ") on target {$target['type']} {$target['id']}" . self::ctxNote($ctx) . ": {$res['created']} job(s) of {$res['device_count']} device(s)" . ($res['skipped_suspended'] > 0 ? ", {$res['skipped_suspended']} skipped (execution suspended)" : ''), 0, (int) $script['script_id']);
+        $this->execAudit()->event(ExecAudit::EVENT_RUN_QUEUED, 'Script Run', "{$who->userName} ran library script \"{$script['name']}\" version {$loaded['version']['version']} (sha256 " . substr((string) $loaded['version']['body_sha256'], 0, 16)
+            . ") on target {$target['type']} {$target['id']}" . self::ctxNote($ctx) . ": {$res['created']} job(s) of {$res['device_count']} device(s)" . ($res['skipped_suspended'] > 0 ? ", {$res['skipped_suspended']} skipped (execution suspended)" : ''),
+            $who->userId, 0, (int) $script['script_id'], 'rmm_script', (int) $script['script_id'], ['trigger' => 'target', 'source' => 'library', 'target' => $target, 'client_ids' => $clients, 'requested_by' => $who->userId,
+                'script_id' => (int) $script['script_id'], 'script_version' => (int) $loaded['version']['version'], 'script_sha256' => (string) $loaded['version']['body_sha256'],
+                'job_type' => \RivetCore\Rmm\Scripts\ScriptLanguage::jobType((string) $script['language']), 'execution_context' => $ctx, 'user_session' => $session, 'destructive' => (int) $script['destructive'] === 1,
+                'self_approved' => $plan['self_approved'], 'device_count' => $res['device_count'], 'created' => $res['created'], 'skipped_denied' => $res['skipped_denied'], 'skipped_error' => $res['skipped_error'],
+                'skipped_suspended' => $res['skipped_suspended']]);
 
         return ActionResult::ok("{$res['created']} job(s) queued.", 201, 'queued', $res);
     }
