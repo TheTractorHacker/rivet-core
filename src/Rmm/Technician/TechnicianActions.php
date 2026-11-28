@@ -197,7 +197,7 @@ final class TechnicianActions
             // queued is refused now, not after the approvers said yes.
             $plan = $this->execPolicy()->plan($who->userId, $ctx, [$client], false);
             if ($plan['stages'] !== [] && ($bad = $this->jobs->check($dev, $type, $script, $params, $timeout, $destructive, ['execution_context' => $ctx, 'user_session' => $session])) !== null) {
-                return ActionResult::fail(422, $bad['code'] === 'context_unsupported' ? 'context_unsupported' : 'invalid', $bad['error']);
+                return $this->refused($bad, $who, $type, $deviceId, $client, $asset);
             }
             if ($plan['stages'] !== []) {
                 if ($this->library === null || !is_string($script)) {
@@ -209,7 +209,7 @@ final class TechnicianActions
         }
         $r = $this->jobs->create($dev, $type, $script, $params, $timeout, $destructive, $who->userId, ['execution_context' => $ctx, 'user_session' => $session]);
         if (!$r['ok']) {
-            return ActionResult::fail(422, ($r['code'] ?? '') === 'context_unsupported' ? 'context_unsupported' : 'invalid', (string) ($r['error'] ?? 'The job could not be created.'));
+            return $this->refused($r, $who, $type, $deviceId, $client, $asset);
         }
         $jobId = (string) ($r['job_id'] ?? '');
         $this->audit->record('Job Submitted', "{$who->userName} submitted $type job $jobId on device $deviceId" . ($isDestructive ? ' (destructive)' : '')
@@ -221,6 +221,41 @@ final class TechnicianActions
         }
 
         return ActionResult::ok('Job queued.', 201, 'queued', ['job_id' => $jobId]);
+    }
+
+    /**
+     * A refused free-form or saved-script job: an execution suspension is audited ("Job Refused (Execution Suspended)") before the refusal is answered.
+     *
+     * @param array{ok?:bool,error?:string,code?:?string,suspension_id?:int} $r
+     */
+    private function refused(array $r, RmmPrincipal $who, string $type, int $deviceId, int $client, int $asset): ActionResult
+    {
+        if (($r['code'] ?? '') === 'suspended') {
+            $this->audit->record('Job Refused (Execution Suspended)', "User {$who->userId} was refused a $type job on device $deviceId: script execution is suspended (suspension #" . (int) ($r['suspension_id'] ?? 0) . ')', $client, $asset);
+        }
+
+        return self::refusal($r);
+    }
+
+    /**
+     * A refusal of {@see JobService::create()} (or {@see JobService::check()}) as an action result: a switch that is off is a 409 `feature_disabled` (as for every
+     * other switched-off feature), an execution suspension a 409 `suspended` carrying the `suspension_id`, a context the device cannot run the 422
+     * `context_unsupported` of 1.0.0, anything else the 422 `invalid` it always was. Shared with {@see ScriptActions}.
+     *
+     * @internal
+     * @param array{ok?:bool,error?:string,code?:?string,suspension_id?:int} $r
+     */
+    public static function refusal(array $r): ActionResult
+    {
+        $code = $r['code'] ?? '';
+        $message = (string) ($r['error'] ?? 'The job could not be created.');
+
+        return match ($code) {
+            'context_unsupported' => ActionResult::fail(422, $code, $message),
+            'feature_disabled' => ActionResult::fail(409, $code, $message),
+            'suspended' => ActionResult::fail(409, $code, $message, ['suspension_id' => (int) ($r['suspension_id'] ?? 0)]),
+            default => ActionResult::fail(422, 'invalid', $message),
+        };
     }
 
     public function cancelJob(RmmPrincipal $who, int $deviceId, string $jobId): ActionResult

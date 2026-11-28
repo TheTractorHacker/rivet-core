@@ -56,6 +56,7 @@ use RivetCore\Rmm\Migration\Migration0053MeshTokenExact;
 use RivetCore\Rmm\Migration\Migration0054SignedContracts;
 use RivetCore\Rmm\Migration\Migration0055HardeningRepair;
 use RivetCore\Rmm\Migration\Migration0056ExecutionContext;
+use RivetCore\Rmm\Migration\Migration0057ExecSuspensions;
 use RivetCore\Reporting\Migration\Migration0047ReportingViews;
 use RivetCore\Webhooks\Migration\Migration0005WebhookDeliveries;
 use RivetCore\Workflow\Migration\Migration0007WorkflowTables;
@@ -125,6 +126,7 @@ final class CoreMigrations
             new Migration0054SignedContracts(),
             new Migration0055HardeningRepair(),
             new Migration0056ExecutionContext(),
+            new Migration0057ExecSuspensions(),
         ];
     }
 }

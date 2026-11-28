@@ -91,9 +91,34 @@ final class JobService
         $this->finishedListener = $listener;
     }
 
-    // ------------------------------------------------------------------ creation (a technician, after the caller's authorization)
+    private ?\RivetCore\Rmm\Suspension\ExecutionGate $executionGate = null;
 
     /**
+     * The emergency suspension of remote script execution ({@see \RivetCore\Rmm\Suspension\ExecutionGate}): with a gate, {@see create()} refuses a script job
+     * (code `suspended`) for a suspended device and {@see offer()} cancels a queued one instead of sending it. {@see \RivetCore\Rmm\RmmModule::jobs()} sets it; without
+     * one (a JobService built by hand) nothing is suspended.
+     */
+    public function setExecutionGate(?\RivetCore\Rmm\Suspension\ExecutionGate $gate): void
+    {
+        $this->executionGate = $gate;
+    }
+
+    // ------------------------------------------------------------------ creation (a technician, after the caller's authorization)
+
+    /** The refusal of {@see create()} while the `jobs` sub-switch is off. */
+    public const JOBS_OFF = 'Jobs are switched off on this server, so nothing can be queued. An administrator can turn them on in the RMM settings.';
+    /** The refusal of {@see create()} for a library script job while the `scripts` sub-switch is off. */
+    public const SCRIPTS_OFF = 'The script library is switched off on this server, so library scripts cannot run. An administrator can turn it on in the RMM settings.';
+
+    /**
+     * SWITCHES (refused before anything else is checked, code `feature_disabled`): with the `jobs` sub-switch off no job of any type is queued (devices cannot fetch or
+     * report one either, see {@see \RivetCore\Rmm\Http\DeviceApi::jobs()}), and with the `scripts` sub-switch off no LIBRARY script job is queued (a job with
+     * `extra.script_id`: manual, bulk, approved and scheduled runs of the script library). Free-form script text and the edition's saved scripts are governed by
+     * `jobs` alone, as before the library existed.
+     *
+     * SUSPENSION: a script job (powershell, shell, python) for a device an active execution suspension reaches is refused with code `suspended` and its
+     * `suspension_id` ({@see setExecutionGate()}); every other job type is created as usual.
+     *
      * @param array<string,mixed> $dev the device row
      * @param array<array-key,mixed> $params
      * @param array{job_id?:string,expires_in_s?:int,extra?:array{script_id?:?int,script_version?:?int,schedule_id?:?int,run_id?:?int,approval_id?:?int,idem_key?:?string,secret?:array<string,string>},execution_context?:string,user_session?:?string} $opts
@@ -102,14 +127,14 @@ final class JobService
      *        `extra.secret` and carry {@see JobExtras::SECRET_MARK} in `$params`. 1.0.0: `execution_context` (default `system`) and, for `current_user`,
      *        `user_session` (null = the single active console user). This method checks the context against the type and the device's announced capabilities
      *        (code `context_unsupported`); WHO may ask for a context, and whether it needs an approval, is the caller's decision
-     * @return array{ok:bool,error?:string,code?:string,job_id?:string,duplicate?:bool}
+     * @return array{ok:bool,error?:string,code?:string,job_id?:string,duplicate?:bool,suspension_id?:int}
      */
     public function create(array $dev, string $type, ?string $script, array $params, ?int $timeout, bool $destructive, int $userId, array $opts = []): array
     {
         $cfg = $this->settings->get();
         $v = $this->validate($dev, $type, $script, $params, $timeout, $destructive, $opts);
         if (!$v['ok']) {
-            return ['ok' => false, 'error' => $v['error']] + ($v['code'] !== null ? ['code' => $v['code']] : []);
+            return ['ok' => false, 'error' => $v['error']] + ($v['code'] !== null ? ['code' => $v['code']] : []) + (isset($v['suspension_id']) ? ['suspension_id' => $v['suspension_id']] : []);
         }
         ['script' => $script, 'params' => $params, 'timeout' => $timeout, 'destructive' => $destructive, 'context' => $context, 'session' => $session] = $v;
         $id = isset($opts['job_id']) && preg_match(self::UUID_RE, $opts['job_id']) === 1 ? $opts['job_id'] : self::uuid();
@@ -151,13 +176,13 @@ final class JobService
      * @param array<string,mixed> $dev
      * @param array<array-key,mixed> $params
      * @param array{execution_context?:string,user_session?:?string,extra?:array{secret?:array<string,string>}} $opts
-     * @return array{error:string,code:?string}|null
+     * @return array{error:string,code:?string,suspension_id?:int}|null
      */
     public function check(array $dev, string $type, ?string $script, array $params, ?int $timeout, bool $destructive, array $opts = []): ?array
     {
         $v = $this->validate($dev, $type, $script, $params, $timeout, $destructive, $opts);
 
-        return $v['ok'] ? null : ['error' => $v['error'], 'code' => $v['code']];
+        return $v['ok'] ? null : ['error' => $v['error'], 'code' => $v['code']] + (isset($v['suspension_id']) ? ['suspension_id' => $v['suspension_id']] : []);
     }
 
     /** @return array{ok:false,error:string,code:?string} */
@@ -170,7 +195,7 @@ final class JobService
      * @param array<string,mixed> $dev
      * @param array<array-key,mixed> $params
      * @param array<string,mixed> $opts
-     * @return array{ok:false,error:string,code:?string}|array{ok:true,script:?string,params:array<array-key,mixed>,timeout:int,destructive:bool,context:string,session:?string}
+     * @return array{ok:false,error:string,code:?string,suspension_id?:int}|array{ok:true,script:?string,params:array<array-key,mixed>,timeout:int,destructive:bool,context:string,session:?string}
      */
     private function validate(array $dev, string $type, ?string $script, array $params, ?int $timeout, bool $destructive, array $opts): array
     {
@@ -178,9 +203,18 @@ final class JobService
         if ($dev['revoked_at'] !== null || $dev['retired_at'] !== null || $dev['link_state'] === 'rejected') {
             return self::bad('This device is revoked or retired and cannot receive jobs.');
         }
+        if (!$this->settings->featureOn('jobs')) {
+            return ['ok' => false, 'error' => self::JOBS_OFF, 'code' => 'feature_disabled'];   // a job queued now would wait unseen and run whenever the switch came back
+        }
+        if (($opts['extra']['script_id'] ?? null) !== null && !$this->settings->featureOn('scripts')) {
+            return ['ok' => false, 'error' => self::SCRIPTS_OFF, 'code' => 'feature_disabled'];
+        }
         $def = $this->registry->get($type);
         if ($def === null) {
             return self::bad('Unknown job type.');
+        }
+        if ($this->executionGate !== null && $this->executionGate->isExecutionType($type) && ($s = $this->executionGate->check($dev)) !== null) {
+            return ['ok' => false, 'error' => \RivetCore\Rmm\Suspension\ExecutionGate::message($s), 'code' => 'suspended', 'suspension_id' => (int) $s['suspension_id']];
         }
         $os = (string) ($dev['os'] ?? '');
         if ($def->platforms !== [] && $os !== '' && !in_array($os, $def->platforms, true)) {
@@ -307,13 +341,16 @@ final class JobService
         $cfg = $this->settings->get();
         $this->sweep((int) $dev['device_id']);
         [$sec] = $this->settings->signingKey();
+        $suspension = null;
+        $cancelled = [];
 
-        return $this->sql->transaction(function () use ($dev, $cfg, $sec): array {
+        $offered = $this->sql->transaction(function () use ($dev, $cfg, $sec, &$suspension, &$cancelled): array {
             $out = [];
             $ackBefore = gmdate('Y-m-d H:i:s', $this->sql->time() - (int) $cfg['job_ack_timeout_s']);
             $rows = $this->sql->all("SELECT * FROM endpoint_agent_jobs WHERE device_id = ? AND state = 'queued' AND expires_at > ? ORDER BY created_at, job_id LIMIT " . RmmProtocol::JOBS_OFFER_LIMIT . ' FOR UPDATE',
                 [$dev['device_id'], $this->sql->utcNow()]);
             $caps = null;
+            $checked = false;
             foreach ($rows as $j) {
                 if ($this->deviceState !== null) {
                     $caps ??= DeviceState::capabilitiesOf($this->deviceState->get((int) $dev['device_id']));
@@ -331,6 +368,23 @@ final class JobService
                         // Never sent without its context, and never as a System job: it fails, with the reason on the row.
                         $this->sql->run("UPDATE endpoint_agent_jobs SET state = 'failed', reason = 'context_unsupported', context_reason = ?, finished_at = ? WHERE job_id = ? AND state = 'queued'",
                             [$why, $this->sql->utcNow(), $j['job_id']]);
+                        continue;
+                    }
+                }
+                if ($this->executionGate !== null && $this->executionGate->isExecutionType((string) $j['type'])) {
+                    if (!$checked) {
+                        $suspension = $this->executionGate->check($dev);   // asked once per poll, and only when a script job is waiting
+                        $checked = true;
+                    }
+                    if ($suspension !== null) {
+                        // A script job that slipped in while the suspension was being written is cancelled, never sent. When the state cannot be read it is
+                        // held instead (fail closed, nothing lost).
+                        if (empty($suspension['unreadable'])) {
+                            $this->sql->run("UPDATE endpoint_agent_jobs SET state = 'cancelled', reason = ?, finished_at = ? WHERE job_id = ? AND state = 'queued'",
+                                [\RivetCore\Rmm\Suspension\SuspensionStore::JOB_REASON, $this->sql->utcNow(), $j['job_id']]);
+                            $this->extras?->wipe((string) $j['job_id']);
+                            $cancelled[] = (string) $j['job_id'];
+                        }
                         continue;
                     }
                 }
@@ -354,6 +408,11 @@ final class JobService
 
             return $out;
         });
+        if ($cancelled !== [] && $suspension !== null && $this->executionGate !== null) {
+            $this->executionGate->recordCancelledAtDelivery($dev, $cancelled, $suspension);
+        }
+
+        return $offered;
     }
 
     /**

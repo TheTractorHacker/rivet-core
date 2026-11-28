@@ -72,6 +72,11 @@ final class TenantMatrixEnv
         file_put_contents($this->meshLog, '');
         putenv('MOCK_MESH_LOG=' . $this->meshLog);
         $this->bus = new InMemoryRmmEvents();
+        $m = ScratchDb::connect();
+        if ($m !== null) {
+            (new \RivetCore\Audit\Migration\Migration0001AuditEvents())->up(new MysqliDatabase($m));   // a resume of an execution suspension writes its audit event first
+            $m->close();
+        }
         $policy = new AllowUsersPolicy([1 => true, 20 => true, 21 => true]);
         $this->h = new RmmHarness(null, null, ['allow_linux' => true, 'transfer_dir' => $this->transferDir], false, null, $policy, new \RivetCore\Webhooks\UrlPolicy(true), $this->bus);
         // 1.0.0 execution contexts: every principal here holds every ability, rmm.admin included; with allow_admin_self_approval on their System runs are the
@@ -253,6 +258,7 @@ final class TenantMatrixEnv
         $b['approval_patch'] = $this->newPatchApproval($this->devB);
         $b['patch_rule'] = $this->newPatchRule($this->h->clientB);
         $b['esc_all'] = $this->newEscalation('all', 0);
+        $b['suspension'] = $this->newSuspension($this->h->clientB);
         $this->h->module->settings()->refresh();
     }
 
@@ -341,6 +347,16 @@ final class TenantMatrixEnv
         self::must($r->ok, 'escalation ' . $r->message);
 
         return (int) $r->data['policy']['policy_id'];
+    }
+
+    /** An execution suspension of a fresh device of the client (a device of its own, so no other row's device is suspended). */
+    public function newSuspension(int $client): int
+    {
+        $dev = $this->linked('SUSP-' . (++$this->seq), $client)[0];
+        $r = $this->h->module->suspensionActions()->suspend($this->admin, ['scope_type' => 'device', 'scope_id' => $dev, 'reason' => 'matrix']);
+        self::must($r->ok, 'suspension ' . $r->message);
+
+        return (int) $r->data['suspension']['suspension_id'];
     }
 
     public function newLogRule(int $client): int
@@ -582,6 +598,7 @@ final class TenantMatrixEnv
             'approval_patch' => $this->newPatchApproval($this->devA),
             'ppolicy' => $this->newPatchPolicy(),
             'patch_rule' => $this->newPatchRule($a),
+            'suspension' => $this->newSuspension($a),
             'esc_all' => $this->newEscalation('all', 0),
             default => throw new \LogicException("no own factory for $key"),
         };

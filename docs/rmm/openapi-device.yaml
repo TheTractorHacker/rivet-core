@@ -440,7 +440,7 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFoundOrDisabled'}
-        '409': {description: 'The device is not linked to an asset (`conflict`)', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '409': {description: 'The device is not linked to an asset (`conflict`); the `jobs` switch (or, for a library script, the `scripts` switch) is off (`feature_disabled`); script execution is suspended for this device (`suspended`, with `suspension_id`)', content: {application/json: {schema: {$ref: '#/components/schemas/SuspendedError'}}}}
         '413': {$ref: '#/components/responses/TooLarge'}
         '422': {description: 'Unknown job type, unusable script or parameters, or `confirmation_required`', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
   /endpoint_devices/{id}/jobs/{job_id}/cancel:
@@ -1404,10 +1404,12 @@ paths:
                   created: {type: integer}
                   skipped_denied: {type: integer}
                   skipped_error: {type: integer}
+                  skipped_suspended: {type: integer, description: 'Devices an execution suspension reaches (no job)'}
                   errors: {type: array, items: {type: string}}
         '202': {description: Waiting for approval, content: {application/json: {schema: {$ref: '#/components/schemas/PendingApproval'}}}}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {description: 'The `jobs` or `scripts` switch is off (`feature_disabled`), or the whole instance is suspended (`suspended`, with `suspension_id`): nothing is queued and no approval is asked for', content: {application/json: {schema: {$ref: '#/components/schemas/SuspendedError'}}}}
         '422': {description: 'Invalid, no device, `too_many` or `confirmation_required`', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
   /endpoint_devices/exec_policy:
     get:
@@ -3582,6 +3584,127 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFoundOrDisabled'}
+  /endpoint_devices/suspensions:
+    get:
+      tags: [Technician]
+      operationId: listExecutionSuspensions
+      summary: Emergency suspensions of script execution the caller may see, newest first
+      description: |
+        Needs `rmm.device.view`. A caller limited to some clients sees the instance-wide suspensions and those of his clients (never another client's, never a
+        group's). Without `include_lifted=1` only the active ones.
+      security: [{userToken: []}]
+      parameters:
+        - {name: include_lifted, in: query, schema: {type: string, enum: ['0', '1']}}
+        - {name: scope_type, in: query, schema: {type: string, enum: [instance, client, site, group, device]}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 500}}
+        - {name: offset, in: query, schema: {type: integer, minimum: 0}}
+      responses:
+        '200':
+          description: A page
+          content: {application/json: {schema: {type: object, required: [data, total], properties: {data: {type: array, items: {$ref: '#/components/schemas/ExecutionSuspension'}}, total: {type: integer}}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFoundOrDisabled'}
+        '422': {$ref: '#/components/responses/Invalid'}
+    post:
+      tags: [Technician]
+      operationId: suspendScriptExecution
+      summary: Suspend remote script execution on the instance, a client, a site, a group or a device
+      description: |
+        Needs `rmm.exec.suspend` at the scope's client; a `group` also needs access to every client and the `instance` also `rmm.admin`. The ability is checked
+        before the body is read and every refusal is audited. A client, site or device outside the caller's clients is a 404, the same as a missing one; a site
+        needs its `client_id`. The queued script jobs (powershell, shell, python) of every device the scope reaches are cancelled (`execution_suspended`, counted
+        in `cancelled_jobs`), and until the suspension is lifted no script job is created for or delivered to them. Check-ins, monitoring, metrics, inventory,
+        other job types and the reports of running jobs are not affected. Audited (`rmm.exec.suspended`: actor, scope, reason, cancelled job count).
+      security: [{userToken: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [scope_type, reason]
+              properties:
+                scope_type: {type: string, enum: [instance, client, site, group, device]}
+                scope_id: {type: integer, minimum: 1, description: 'Required except for instance'}
+                client_id: {type: integer, minimum: 1, description: 'Sites only: the client the site belongs to'}
+                reason: {type: string, minLength: 1, maxLength: 500}
+      responses:
+        '201':
+          description: Suspended
+          content: {application/json: {schema: {type: object, required: [suspension, cancelled_jobs], properties: {suspension: {$ref: '#/components/schemas/ExecutionSuspension'}, cancelled_jobs: {type: integer}}}}}
+        '400': {description: 'The body is not a JSON object', content: {application/json: {schema: {type: object, properties: {error: {type: string}}}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFoundOrDisabled'}
+        '409': {description: 'This scope is already suspended (`conflict`, with the active `suspension_id`)', content: {application/json: {schema: {$ref: '#/components/schemas/SuspendedError'}}}}
+        '413': {$ref: '#/components/responses/TooLarge'}
+        '422': {$ref: '#/components/responses/Invalid'}
+  /endpoint_devices/suspensions/{suspension_id}:
+    get:
+      tags: [Technician]
+      operationId: getExecutionSuspension
+      summary: One emergency suspension of script execution
+      description: |
+        Needs `rmm.device.view`; one the caller may not see is a 404.
+      security: [{userToken: []}]
+      parameters:
+        - {name: suspension_id, in: path, required: true, schema: {type: integer}}
+      responses:
+        '200': {description: Found, content: {application/json: {schema: {type: object, required: [suspension], properties: {suspension: {$ref: '#/components/schemas/ExecutionSuspension'}}}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFoundOrDisabled'}
+  /endpoint_devices/suspensions/{suspension_id}/resume:
+    post:
+      tags: [Technician]
+      operationId: resumeScriptExecution
+      summary: Lift an emergency suspension of script execution
+      description: |
+        Needs `rmm.exec.suspend` with the same scope rules as suspending (checked before the body is read; refusals audited). The audit event (`rmm.exec.resumed`)
+        is written first: if it cannot be written nothing is lifted (500). Cancelled jobs are not re-queued; schedules continue from their next slot.
+      security: [{userToken: []}]
+      parameters:
+        - {name: suspension_id, in: path, required: true, schema: {type: integer}}
+      requestBody:
+        required: true
+        content: {application/json: {schema: {type: object, additionalProperties: false, required: [reason], properties: {reason: {type: string, minLength: 1, maxLength: 500}}}}}
+      responses:
+        '200': {description: Lifted, content: {application/json: {schema: {type: object, required: [suspension], properties: {suspension: {$ref: '#/components/schemas/ExecutionSuspension'}}}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFoundOrDisabled'}
+        '409': {description: 'Already lifted (`conflict`)', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '422': {$ref: '#/components/responses/Invalid'}
+  /endpoint_devices/{id}/suspension:
+    get:
+      tags: [Technician]
+      operationId: getDeviceExecutionSuspension
+      summary: Is script execution suspended for this device, and by which suspensions
+      description: |
+        Needs `rmm.device.view` for the device. Lists every active suspension that reaches the device (instance, client, site, group, device). When the
+        suspension state cannot be read the answer is `suspended: true` with `unreadable: true` (enforcement fails closed the same way).
+      security: [{userToken: []}]
+      parameters:
+        - {$ref: '#/components/parameters/DeviceId'}
+      responses:
+        '200':
+          description: The state
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [device_id, suspended, unreadable, suspensions, job_types]
+                properties:
+                  device_id: {type: integer}
+                  suspended: {type: boolean}
+                  unreadable: {type: boolean}
+                  suspensions: {type: array, items: {$ref: '#/components/schemas/ExecutionSuspension'}}
+                  job_types: {type: array, items: {type: string}, description: 'The job types a suspension stops'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFoundOrDisabled'}
   /endpoint_devices/hypervisor:
     get:
       tags: [Technician]
@@ -3975,6 +4098,29 @@ components:
       headers: {Retry-After: {schema: {type: integer}}}
       content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}
   schemas:
+    ExecutionSuspension:
+      type: object
+      required: [suspension_id, scope_type, scope_id, client_id, reason, created_by, created_at, cancelled_jobs, active]
+      properties:
+        suspension_id: {type: integer}
+        scope_type: {type: string, enum: [instance, client, site, group, device]}
+        scope_id: {type: integer, description: '0 for instance'}
+        client_id: {type: integer, description: 'The client the scope belongs to; 0 for instance and group'}
+        reason: {type: string}
+        created_by: {type: integer}
+        created_at: {type: string, format: date-time}
+        cancelled_jobs: {type: integer}
+        active: {type: boolean}
+        lifted_by: {type: [integer, 'null']}
+        lifted_at: {type: [string, 'null'], format: date-time}
+        lift_reason: {type: [string, 'null']}
+    SuspendedError:
+      type: object
+      required: [error, code]
+      properties:
+        error: {type: string}
+        code: {type: string}
+        suspension_id: {type: integer, description: 'With `suspended` and with the `conflict` of an already suspended scope; 0 when the suspension state could not be read'}
     DevicePatches:
       type: object
       properties:
@@ -4212,7 +4358,7 @@ components:
         code:
           type: string
           description: The contract. One of the codes listed in PROTOCOL.md.
-          enum: [invalid_token, revoked, expired, forbidden, not_found, method_not_allowed, conflict, too_large, invalid, tls_required, rate_limited, internal, unavailable, token_in_url, device_limit, module_disabled, feature_disabled, confirmation_required, device_offline, unmapped, not_configured, device_retired, mesh_unavailable, disabled, protected, unsupported, path_denied, checksum_mismatch]
+          enum: [invalid_token, revoked, expired, forbidden, not_found, method_not_allowed, conflict, too_large, invalid, tls_required, rate_limited, internal, unavailable, token_in_url, device_limit, module_disabled, feature_disabled, confirmation_required, device_offline, unmapped, not_configured, device_retired, mesh_unavailable, disabled, protected, unsupported, path_denied, checksum_mismatch, suspended]
     EnrollRequest:
       type: object
       required: [enrollment_token, device]

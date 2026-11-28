@@ -20,6 +20,9 @@ use RivetCore\Rmm\Support\Sql;
  * `rmm_job_extra`: crashes, overlapping cron processes and retries cannot queue a device twice, and an agent that was offline picks the job up when it
  * returns (the job waits `expires_s`).
  *
+ * SUSPENSION. A device an execution suspension reaches ({@see \RivetCore\Rmm\Suspension\ExecutionGate}) gets no job: it is counted in `skipped_gate`, like a
+ * maintenance-window skip, and that slot is not run later.
+ *
  * CAPACITY. A pass creates at most `schedule_batch` jobs per run, divided by 2 at load-shedding level 1 and by 4 at level 2, and nothing at level 3
  * (the runs wait; the window decides whether they still matter when the load drops). Devices are spread over `jitter_s` by a stable hash of the device.
  *
@@ -269,7 +272,12 @@ final class ScheduleRunner
                     ['schedule_id' => (int) $s['schedule_id'], 'run_id' => $runId, 'idem_key' => $key, 'expires_in_s' => (int) $s['expires_s'], 'execution_context' => $context, 'user_session' => $session]) : ['ok' => false];
                 if (!$r['ok']) {
                     $this->extras->markHandled($key, $id, (int) $s['schedule_id'], $runId);
-                    ++$st['other'];
+                    // an execution suspension reaching the device is a gate decision (the slot is not caught up after the suspension is lifted)
+                    if (($r['code'] ?? '') === 'suspended') {
+                        ++$st['gate'];
+                    } else {
+                        ++$st['other'];
+                    }
                 } elseif (empty($r['duplicate'])) {
                     ++$st['created'];
                 }

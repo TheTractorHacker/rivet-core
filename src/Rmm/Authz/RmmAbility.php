@@ -87,6 +87,12 @@ final class RmmAbility
      * on one's own request, and never by the person who gave the earlier approval of the same request. Needs `rmm.job.approve` too.
      */
     public const SCRIPT_APPROVE_FINAL = 'rmm.script.approve_final';
+    /**
+     * Suspend and resume remote script execution (the emergency stop, {@see \RivetCore\Rmm\Suspension\SuspensionActions}) on a client, site or device of the caller's
+     * clients; a group also needs access to every client and the whole instance also `rmm.admin`. Map it like `rmm.admin` (administrators have it); an edition may
+     * give it to an incident responder without full administration. Needs `rmm.device.view` too. Unknown to a policy written before it: such a policy denies it.
+     */
+    public const EXEC_SUSPEND = 'rmm.exec.suspend';
     /** Module settings, switches, signing key, MeshCentral settings. */
     public const ADMIN = 'rmm.admin';
 
@@ -95,7 +101,7 @@ final class RmmAbility
     {
         return [self::DEVICE_VIEW, self::DEVICE_MANAGE, self::JOB_RUN_SAVED, self::JOB_REBOOT, self::JOB_RUN_SCRIPT, self::JOB_APPROVE, self::REMOTE_LAUNCH,
             self::TOKEN_MANAGE, self::BINARY_PUBLISH, self::ALERT_MANAGE, self::REMOTE_MANAGE, self::PATCH_VIEW, self::PATCH_MANAGE, self::PATCH_INSTALL, self::SOFTWARE_VIEW, self::SOFTWARE_MANAGE, self::SOFTWARE_DEPLOY, self::CHANGE_VIEW, self::CHANGE_MANAGE, self::HYPERVISOR_VIEW, self::HYPERVISOR_MANAGE,
-            self::SCRIPT_RUN_SYSTEM, self::SCRIPT_RUN_RESTRICTED, self::SCRIPT_RUN_CURRENT_USER, self::SCRIPT_APPROVE_FINAL, self::ADMIN];
+            self::SCRIPT_RUN_SYSTEM, self::SCRIPT_RUN_RESTRICTED, self::SCRIPT_RUN_CURRENT_USER, self::SCRIPT_APPROVE_FINAL, self::EXEC_SUSPEND, self::ADMIN];
     }
 
     /** Abilities of the administration side: they do not need the technician's `device.view` grant. */
@@ -129,6 +135,7 @@ final class RmmAbility
             self::SCRIPT_RUN_RESTRICTED => 'Your role cannot run scripts in the Restricted context.',
             self::SCRIPT_RUN_CURRENT_USER => 'Your role cannot run scripts in the Current User context.',
             self::SCRIPT_APPROVE_FINAL => 'Your role cannot give the final approval of a run.',
+            self::EXEC_SUSPEND => 'Your role cannot suspend or resume script execution.',
             self::ADMIN, self::DEVICE_MANAGE, self::TOKEN_MANAGE, self::BINARY_PUBLISH => 'Administrator access is required.',
             default => 'Unknown action.',
         };

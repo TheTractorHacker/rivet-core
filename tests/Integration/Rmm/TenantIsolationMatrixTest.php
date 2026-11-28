@@ -47,7 +47,7 @@ final class TenantIsolationMatrixTest extends TestCase
         \RivetCore\Rmm\Technician\FieldActions::class, \RivetCore\Rmm\Technician\PolicyActions::class,
         \RivetCore\Rmm\Http\TechnicianApi::class, \RivetCore\Rmm\Http\AlertingApi::class, \RivetCore\Rmm\Http\ChangeApi::class, \RivetCore\Rmm\Http\DeployApi::class,
         \RivetCore\Rmm\Http\PatchApi::class, \RivetCore\Rmm\Http\RemoteApi::class, \RivetCore\Rmm\Http\HypervisorApi::class, \RivetCore\Rmm\Http\AutoInstallApi::class,
-        \RivetCore\Rmm\Http\StarterApi::class,
+        \RivetCore\Rmm\Http\StarterApi::class, \RivetCore\Rmm\Suspension\SuspensionActions::class, \RivetCore\Rmm\Http\SuspensionApi::class,
     ];
 
     /**
@@ -146,7 +146,7 @@ final class TenantIsolationMatrixTest extends TestCase
         }
         $rows = [];
         foreach ([...self::technicianRows(), ...self::scriptRows(), ...self::deployRows(), ...self::remoteRows(), ...self::patchRows(), ...self::alertingRows(),
-            ...self::logChangeHypervisorRows(), ...self::inventoryRows(), ...self::adminRows(), ...self::restRows()] as $r) {
+            ...self::logChangeHypervisorRows(), ...self::inventoryRows(), ...self::adminRows(), ...self::suspensionRows(), ...self::restRows()] as $r) {
             $name = $r['name'] ?? $r['m'];
             if (isset($rows[$name])) {
                 throw new \LogicException("duplicate matrix row $name");
@@ -1123,6 +1123,56 @@ final class TenantIsolationMatrixTest extends TestCase
      *
      * @return list<array<string,mixed>>
      */
+    /**
+     * The emergency suspension of script execution (execution hardening P2). A suspension the control writes on client A, a site of A or a device of A is lifted again
+     * at once through the store, so no later row finds client A suspended.
+     *
+     * @return list<array<string,mixed>>
+     */
+    private static function suspensionRows(): array
+    {
+        $su = static fn (string $m, array $ab, string $where, bool $w, \Closure $f, array $o = []): array => self::row('SuspensionActions::' . $m, $ab, $where, $w, $f, $o);
+        $sa = static fn (E $e) => $e->h->module->suspensionActions();
+        $andLift = static function (E $e, ActionResult $r): ActionResult {
+            if ($r->ok) {
+                $e->h->module->suspensions()->lift((int) $r->data['suspension']['suspension_id'], 1, 'matrix control');
+            }
+
+            return $r;
+        };
+
+        return [
+            $su('suspend#client', [A::EXEC_SUSPEND], 'scopeAccess(): the client must exist and be inside the caller\'s clients -> 404 (nothing written)', true,
+                fn (E $e, string $t, RmmPrincipal $p) => fn () => $andLift($e, $sa($e)->suspend($p, ['scope_type' => 'client', 'scope_id' => $e->client($t), 'reason' => 'matrix']))),
+            $su('suspend#device', [A::EXEC_SUSPEND], 'scopeAccess(): the device\'s client must be inside the caller\'s clients -> 404', true,
+                function (E $e, string $t, RmmPrincipal $p) use ($sa, $andLift) {
+                    $d = $t === E::OWN ? (int) $e->get(E::OWN, 'device') : $e->dev($t);
+
+                    return fn () => $andLift($e, $sa($e)->suspend($p, ['scope_type' => 'device', 'scope_id' => $d, 'reason' => 'matrix']));
+                }),
+            $su('suspend#site', [A::EXEC_SUSPEND], 'scopeAccess(): the site must belong to the given client, inside the caller\'s clients -> 404', true,
+                function (E $e, string $t, RmmPrincipal $p) use ($sa, $andLift) {
+                    [$site, $client] = match ($t) {
+                        E::FOREIGN => [$e->locationB, $e->clientB()],
+                        E::MISSING => [E::NO_ID, $e->clientA()],
+                        default => [$e->h->tenancy->addLocation($e->clientA()), $e->clientA()],
+                    };
+
+                    return fn () => $andLift($e, $sa($e)->suspend($p, ['scope_type' => 'site', 'scope_id' => $site, 'client_id' => $client, 'reason' => 'matrix']));
+                }),
+            $su('resume', [A::EXEC_SUSPEND], 'recordAccess(): the suspension\'s client (and a device\'s current client) must be inside the caller\'s clients -> 404', true,
+                fn (E $e, string $t, RmmPrincipal $p) => (static function (int $id) use ($e, $p, $sa) {
+                    return fn () => $sa($e)->resume($p, $id, ['reason' => 'matrix']);
+                })((int) $e->get($t, 'suspension'))),
+            $su('get', [A::DEVICE_VIEW], 'visible(): another client\'s (or a group\'s) suspension is 404', false,
+                fn (E $e, string $t, RmmPrincipal $p) => (static function (int $id) use ($e, $p, $sa) {
+                    return fn () => $sa($e)->get($p, $id);
+                })((int) $e->get($t, 'suspension'))),
+            $su('deviceState', [A::DEVICE_VIEW], 'DEVICE_VIEW for the device\'s client -> 404', false,
+                fn (E $e, string $t, RmmPrincipal $p) => fn () => $sa($e)->deviceState($p, $e->dev($t))),
+        ];
+    }
+
     private static function restRows(): array
     {
         $routes = [
@@ -1255,6 +1305,10 @@ final class TenantIsolationMatrixTest extends TestCase
             ['AutoInstallApi', 'PUT', 'software_autoinstall/{pkg}', ['scope' => 'all'], [A::SOFTWARE_DEPLOY], null, 'fleet-wide', ['ctl' => 'admin']],
             ['AutoInstallApi', 'PUT', 'software_params/{pkgfix}', ['name' => 'LICENSE', 'value' => 'x', 'scope' => 'client', 'scope_id' => '{client}'], [A::SOFTWARE_MANAGE], [200, 422]],
             ['AutoInstallApi', 'DELETE', 'software_files/{fileid}', null, [A::SOFTWARE_MANAGE], [404], 'fleet-wide', ['ctl' => 'admin']],
+            ['SuspensionApi', 'GET', '{d}/suspension', null, [A::DEVICE_VIEW]],
+            ['SuspensionApi', 'GET', 'suspensions/{susp}', null, [A::DEVICE_VIEW]],
+            ['SuspensionApi', 'POST', 'suspensions/{susp}/resume', ['reason' => 'matrix'], [A::EXEC_SUSPEND]],
+            ['SuspensionApi', 'POST', 'suspensions', ['scope_type' => 'device', 'scope_id' => '{dq}', 'reason' => 'matrix'], [A::EXEC_SUSPEND], null, 'device scope (a fresh device of A)'],
         ];
         $rows = [];
         foreach ($routes as $i => $r) {
@@ -1313,7 +1367,7 @@ final class TenantIsolationMatrixTest extends TestCase
         $keys = ['{job}' => 'job', '{tooljob}' => 'tooljob', '{tid}' => 'transfer', '{alert}' => 'alert', '{appr}' => 'approval', '{ad}' => 'assign_device', '{ac}' => 'assign_client',
             '{win}' => 'window_client', '{wind}' => 'window_device', '{esc}' => 'esc_client', '{lr}' => 'log_rule', '{cr}' => 'change_rule', '{pac}' => 'pol_assign_client',
             '{pad}' => 'pol_assign_device', '{sched}' => 'schedule', '{vm}' => 'vm', '{pkg}' => 'package', '{script}' => 'script', '{policy}' => 'policy', '{field}' => 'field',
-            '{group}' => 'group', '{prule}' => 'patch_rule', '{ppolicy}' => 'ppolicy'];
+            '{group}' => 'group', '{prule}' => 'patch_rule', '{ppolicy}' => 'ppolicy', '{susp}' => 'suspension'];
         foreach ($keys as $token => $key) {
             if (str_contains($template, $token)) {
                 $map[$token] = (string) $e->get($t, $key);

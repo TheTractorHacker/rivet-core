@@ -77,6 +77,9 @@ use RivetCore\Rmm\Technician\TechnicianActions;
  * Phase 3 additions (alerts, maintenance windows, escalation policies, device parents, thresholds, the check type catalog) are routed to
  * {@see AlertingApi}, which lists them.
  *
+ * Execution hardening: the emergency suspension of script execution (`endpoint_devices/suspensions`, `endpoint_devices/{id}/suspension`) is routed to
+ * {@see SuspensionApi}, which lists them. A job or run refused because script execution is suspended answers 409 `suspended` with its `suspension_id`.
+ *
  * Responses are `{"error": "...", "code": "..."}` for errors, with the status codes of {@see ActionResult}. A device outside the caller's
  * clients is the same 404 as a missing one; a role that cannot view devices at all is a 403. A response carries no CORS headers and no
  * cache headers: those are the edition front controller's (the transcripts pin this).
@@ -132,6 +135,7 @@ final class TechnicianApi
         private readonly ?AutoInstallApi $autoInstallApi = null,
         private readonly ?HypervisorApi $hypervisorApi = null,
         private readonly ?\RivetCore\Rmm\Exec\ExecPolicySettingsService $execPolicy = null,
+        private readonly ?SuspensionApi $suspensionApi = null,
     ) {
     }
 
@@ -186,6 +190,9 @@ final class TechnicianApi
             }
             if ($seg !== [] && $this->hypervisorApi !== null && in_array($seg[0], HypervisorApi::FLEET, true)) {
                 return $this->hypervisorApi->fleet($req, $who, $seg);
+            }
+            if ($seg !== [] && $this->suspensionApi !== null && in_array($seg[0], SuspensionApi::FLEET, true)) {
+                return $this->suspensionApi->fleet($req, $who, $seg);
             }
             if ($seg !== [] && $this->starterApi !== null && in_array($seg[0], StarterApi::FLEET, true)) {
                 return $this->starterApi->fleet($req, $who, $seg);
@@ -319,6 +326,9 @@ final class TechnicianApi
             return $routed;
         }
         if ($what === 'hypervisor' && $this->hypervisorApi !== null && ($routed = $this->hypervisorApi->device($req, $who, $id, $seg)) !== null) {
+            return $routed;
+        }
+        if ($what === 'suspension' && $this->suspensionApi !== null && ($routed = $this->suspensionApi->device($req, $who, $id, $seg)) !== null) {
             return $routed;
         }
         if ($what === 'autoinstall' && $this->autoInstallApi !== null && ($routed = $this->autoInstallApi->device($req, $who, $id, $seg)) !== null) {
@@ -1032,6 +1042,10 @@ final class TechnicianApi
 
     private static function failure(ActionResult $r): RmmResponse
     {
+        if ($r->code === 'suspended' && isset($r->data['suspension_id'])) {
+            return self::json($r->http, ['error' => $r->message, 'code' => $r->code, 'suspension_id' => $r->data['suspension_id']]);   // which suspension to lift
+        }
+
         return self::json($r->http, ['error' => $r->message, 'code' => $r->code]);
     }
 

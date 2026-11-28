@@ -25,13 +25,14 @@ final class BulkRunner
      * @param (\Closure(int):bool)|null $allowed whether the caller may run jobs on a client (null = yes); the caller includes the context's ability in it
      * @param string $context 1.0.0: the execution context of every job ({@see \RivetCore\Rmm\Exec\ExecutionContext}); a device that cannot run it is skipped
      *        as an error, never given a System job instead
-     * @return array{device_count:int,created:int,skipped_denied:int,skipped_error:int,errors:list<string>}
+     * @return array{device_count:int,created:int,skipped_denied:int,skipped_error:int,skipped_suspended:int,errors:list<string>} `skipped_suspended`: devices an
+     *         execution suspension reaches (their job was refused, see {@see \RivetCore\Rmm\Suspension\ExecutionGate})
      */
     public function run(array $loaded, array $target, array $params, ?int $timeoutS, int $userId, ?array $visible, ?\Closure $allowed, string $origin, ?int $approvalId, int $max,
         string $context = \RivetCore\Rmm\Exec\ExecutionContext::SYSTEM, ?string $userSession = null): array
     {
         $platforms = ScriptLanguage::platforms((string) $loaded['script']['language']);
-        $out = ['device_count' => 0, 'created' => 0, 'skipped_denied' => 0, 'skipped_error' => 0, 'errors' => []];
+        $out = ['device_count' => 0, 'created' => 0, 'skipped_denied' => 0, 'skipped_error' => 0, 'skipped_suspended' => 0, 'errors' => []];
         $cursor = 0;
         $clientOk = [];
         while ($out['device_count'] < $max) {
@@ -62,7 +63,9 @@ final class BulkRunner
                     $opts = ($approvalId === null ? [] : ['approval_id' => $approvalId, 'idem_key' => hash('sha256', "approval:$approvalId:device:" . $d['device_id'])])
                         + ['execution_context' => $context, 'user_session' => $userSession];
                     $r = $this->runner->dispatch($loaded, $d, $prep, $userId, $origin, $opts);
-                    if (!$r['ok']) {
+                    if (!$r['ok'] && ($r['code'] ?? '') === 'suspended') {
+                        ++$out['skipped_suspended'];
+                    } elseif (!$r['ok']) {
                         ++$out['skipped_error'];
                         if (count($out['errors']) < 5) {
                             $out['errors'][] = ($d['hostname'] ?? 'device ' . $d['device_id']) . ': ' . ($r['error'] ?? 'could not be queued');

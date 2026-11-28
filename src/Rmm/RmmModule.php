@@ -266,6 +266,10 @@ final class RmmModule
     private ?\RivetCore\Rmm\Change\ChangeService $changeService = null;
     private ?\RivetCore\Rmm\Change\ChangeActions $changeActions = null;
     private ?\RivetCore\Rmm\Http\ChangeApi $changeApi = null;
+    private ?\RivetCore\Rmm\Suspension\SuspensionStore $suspensionStore = null;
+    private ?\RivetCore\Rmm\Suspension\ExecutionGate $executionGate = null;
+    private ?\RivetCore\Rmm\Suspension\SuspensionActions $suspensionActions = null;
+    private ?\RivetCore\Audit\AuditService $structuredAudit = null;
     private ?\RivetCore\Rmm\Hypervisor\HypervisorSettings $hypervisorSettings = null;
     private ?\RivetCore\Rmm\Hypervisor\HypervisorAlerts $hypervisorAlerts = null;
     private ?\RivetCore\Rmm\Hypervisor\HypervisorService $hypervisorService = null;
@@ -368,6 +372,8 @@ final class RmmModule
         if ($this->jobs === null) {
             $this->jobs = new JobService($this->sql(), $this->settings(), $this->registry ?? JobTypeRegistry::withDefaults(), $this->eventPublisher(), $this->jobExtras(), $this->deviceState());
             $this->jobs->setAudit($this->audit);   // EXEC-A1-1: refusals reported by agents are audited
+            // Execution hardening P2: the emergency suspension of script execution is enforced when a job is created and when it is offered.
+            $this->jobs->setExecutionGate($this->executionGate());
             // Phase 4: a finished patch job is applied as soon as its report arrives (the patch services are only built when one does).
             $this->jobs->onJobFinished(function (array $dev, string $jobId, string $type, string $state): void {
                 if (PatchProtocol::isPatchJob($type) && $this->settings()->featureOn(PatchProtocol::FEATURE)) {
@@ -1384,8 +1390,54 @@ final class RmmModule
     /** The script library, library runs, approvals and schedules for technicians (needs the edition's AccessPolicy). */
     public function scriptActions(): ScriptActions
     {
-        return $this->scriptActions ??= new ScriptActions($this->devices(), $this->authorizer(), $this->settings(), $this->scripts(), $this->scriptRunner(), $this->bulkRunner(), $this->targets(),
-            $this->approvals(), $this->schedules(), $this->approvedRunExecutor(), $this->audit, $this->eventPublisher(), $this->execPolicy(), $this->execAudit());
+        if ($this->scriptActions === null) {
+            $this->scriptActions = new ScriptActions($this->devices(), $this->authorizer(), $this->settings(), $this->scripts(), $this->scriptRunner(), $this->bulkRunner(), $this->targets(),
+                $this->approvals(), $this->schedules(), $this->approvedRunExecutor(), $this->audit, $this->eventPublisher(), $this->execPolicy(), $this->execAudit());
+            $this->scriptActions->setExecutionGate($this->executionGate());
+        }
+
+        return $this->scriptActions;
+    }
+
+    // ------------------------------------------------------------------ execution hardening P2: emergency suspension of script execution
+
+    /** The suspension records (migration 0057). Raw storage: suspend and resume through {@see suspensionActions()}. */
+    public function suspensions(): \RivetCore\Rmm\Suspension\SuspensionStore
+    {
+        return $this->suspensionStore ??= new \RivetCore\Rmm\Suspension\SuspensionStore($this->sql());
+    }
+
+    /** Is a device suspended, and does a job type stop for it: what {@see jobs()} and {@see scriptActions()} enforce. */
+    public function executionGate(): \RivetCore\Rmm\Suspension\ExecutionGate
+    {
+        if ($this->executionGate === null) {
+            $registry = $this->jobs()->registry();   // building the job service asks for the gate itself: build it once, with the same registry
+            $this->executionGate ??= new \RivetCore\Rmm\Suspension\ExecutionGate($this->suspensions(), $registry, $this->audit);
+        }
+
+        return $this->executionGate;
+    }
+
+    /**
+     * Suspend and resume remote script execution (instance, client, site, group, device), with the `rmm.exec.suspend` permission, tenant isolation and structured
+     * audit events (needs the edition's AccessPolicy). The structured events go through the option `audit_service` (an {@see \RivetCore\Audit\AuditService} with the
+     * edition's request context and, when it uses one, the hash chain); without it Core writes them to `audit_events` itself, unchained and without request facts.
+     */
+    public function suspensionActions(): \RivetCore\Rmm\Suspension\SuspensionActions
+    {
+        return $this->suspensionActions ??= new \RivetCore\Rmm\Suspension\SuspensionActions($this->suspensions(), $this->executionGate(), $this->authorizer(), $this->tenancy,
+            $this->devices(), $this->groups(), $this->audit, $this->structuredAudit());
+    }
+
+    /** The suspension routes of the technician REST API (mounted by {@see technicianApi()}). */
+    public function suspensionApi(): \RivetCore\Rmm\Http\SuspensionApi
+    {
+        return new \RivetCore\Rmm\Http\SuspensionApi($this->suspensionActions());
+    }
+
+    private function structuredAudit(): \RivetCore\Audit\AuditService
+    {
+        return $this->structuredAudit ??= $this->options['audit_service'] ?? new \RivetCore\Audit\AuditService($this->database, new \RivetCore\Support\NullRequestContext());
     }
 
     /** Custom field definitions and values (needs the edition's AccessPolicy). */
@@ -1585,7 +1637,7 @@ final class RmmModule
     /** The technician REST API handler (`endpoint_devices`): the edition authenticates and passes the principal. */
     public function technicianApi(): TechnicianApi
     {
-        return new TechnicianApi($this->authorizer(), $this->technician(), $this->readModel(), $this->inventory(), $this->policyActions(), $this->scriptActions(), $this->fieldActions(), $this->alertingApi(), $this->remoteApi(), $this->starterApi(), $this->patchApi(), $this->deployApi(), $this->changeApi(), $this->autoInstallApi(), $this->hypervisorApi(), $this->execPolicySettings());
+        return new TechnicianApi($this->authorizer(), $this->technician(), $this->readModel(), $this->inventory(), $this->policyActions(), $this->scriptActions(), $this->fieldActions(), $this->alertingApi(), $this->remoteApi(), $this->starterApi(), $this->patchApi(), $this->deployApi(), $this->changeApi(), $this->autoInstallApi(), $this->hypervisorApi(), $this->execPolicySettings(), $this->suspensionApi());
     }
 
     /** The alerts, maintenance windows, escalation policies and thresholds routes (mounted by {@see technicianApi()}). */
