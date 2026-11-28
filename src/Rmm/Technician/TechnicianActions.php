@@ -157,13 +157,28 @@ final class TechnicianActions
         $timeout = isset($in['timeout_s']) && is_numeric($in['timeout_s']) ? (int) $in['timeout_s'] : null;
         $r = $this->jobs->create($dev, $type, $script, $params, $timeout, $destructive, $who->userId);
         if (!$r['ok']) {
-            return ActionResult::fail(422, 'invalid', (string) ($r['error'] ?? 'The job could not be created.'));
+            return self::refusal($r);
         }
         $jobId = (string) ($r['job_id'] ?? '');
         $this->audit->record('Job Submitted', "{$who->userName} submitted $type job $jobId on device $deviceId" . ($isDestructive ? ' (destructive)' : '')
             . ($def->requiresScript ? ', script sha256 ' . substr(hash('sha256', (string) $script), 0, 16) : ''), $client, $asset);
 
         return ActionResult::ok('Job queued.', 201, 'queued', ['job_id' => $jobId]);
+    }
+
+    /**
+     * A refusal of {@see JobService::create()} as an action result: a switch that is off is a 409 `feature_disabled` (as for every other switched-off feature), anything
+     * else the 422 `invalid` it always was. Shared with {@see ScriptActions}.
+     *
+     * @internal
+     * @param array{ok:bool,error?:string,code?:string} $r
+     */
+    public static function refusal(array $r): ActionResult
+    {
+        $code = $r['code'] ?? '';
+        $message = (string) ($r['error'] ?? 'The job could not be created.');
+
+        return $code === 'feature_disabled' ? ActionResult::fail(409, $code, $message) : ActionResult::fail(422, 'invalid', $message);
     }
 
     public function cancelJob(RmmPrincipal $who, int $deviceId, string $jobId): ActionResult

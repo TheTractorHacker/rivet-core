@@ -75,7 +75,17 @@ final class JobService
 
     // ------------------------------------------------------------------ creation (a technician, after the caller's authorization)
 
+    /** The refusal of {@see create()} while the `jobs` sub-switch is off. */
+    public const JOBS_OFF = 'Jobs are switched off on this server, so nothing can be queued. An administrator can turn them on in the RMM settings.';
+    /** The refusal of {@see create()} for a library script job while the `scripts` sub-switch is off. */
+    public const SCRIPTS_OFF = 'The script library is switched off on this server, so library scripts cannot run. An administrator can turn it on in the RMM settings.';
+
     /**
+     * SWITCHES (refused before anything else is checked, code `feature_disabled`): with the `jobs` sub-switch off no job of any type is queued (devices cannot fetch or
+     * report one either, see {@see \RivetCore\Rmm\Http\DeviceApi::jobs()}), and with the `scripts` sub-switch off no LIBRARY script job is queued (a job with
+     * `extra.script_id`: manual, bulk, approved and scheduled runs of the script library). Free-form script text and the edition's saved scripts are governed by
+     * `jobs` alone, as before the library existed.
+     *
      * @param array<string,mixed> $dev the device row
      * @param array<array-key,mixed> $params
      * @param array{job_id?:string,expires_in_s?:int,extra?:array{script_id?:?int,script_version?:?int,schedule_id?:?int,run_id?:?int,approval_id?:?int,idem_key?:?string,secret?:array<string,string>}} $opts
@@ -89,6 +99,12 @@ final class JobService
         $cfg = $this->settings->get();
         if ($dev['revoked_at'] !== null || $dev['retired_at'] !== null || $dev['link_state'] === 'rejected') {
             return ['ok' => false, 'error' => 'This device is revoked or retired and cannot receive jobs.'];
+        }
+        if (!$this->settings->featureOn('jobs')) {
+            return ['ok' => false, 'error' => self::JOBS_OFF, 'code' => 'feature_disabled'];   // a job queued now would wait unseen and run whenever the switch came back
+        }
+        if (($opts['extra']['script_id'] ?? null) !== null && !$this->settings->featureOn('scripts')) {
+            return ['ok' => false, 'error' => self::SCRIPTS_OFF, 'code' => 'feature_disabled'];
         }
         $def = $this->registry->get($type);
         if ($def === null) {

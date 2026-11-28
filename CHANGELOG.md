@@ -4,6 +4,8 @@ All notable changes to RivetCore. Semantic versioning.
 
 ## [Unreleased]
 
+- **Security (execution hardening P2): the `jobs` and `scripts` sub-switches now stop job CREATION, not only delivery.** Up to rc.79 the `jobs` switch only made `agent_jobs` answer 503: every path (technician, library, remote tools, patch and software jobs) still queued jobs, which waited unseen and ran when the switch came back; the `scripts` switch stopped only the scheduler and the housekeeping automation, so a manual library run still queued jobs. Now `JobService::create()` refuses every job type while `jobs` is off and every library script job (one with `extra.script_id`) while `scripts` is off, with code `feature_disabled` (`JobService::JOBS_OFF` / `SCRIPTS_OFF`); `TechnicianActions::submitJob()`, `ScriptActions::runOnDevice()`, `runOnTarget()` and `decide()` (approving a run) answer 409 `feature_disabled` before an approval is asked for or used up (the request stays pending). Free-form script text and the edition's saved scripts are governed by `jobs` alone, exactly as before: the legacy defaults (NULL `features_json`: `jobs` on, `scripts` off) keep free-form runs working. Installs with `jobs` on see no change; a caller that queued jobs while `jobs` was off now gets the 409 instead of a job that would never be delivered. Delivery and reports while `jobs` is off are unchanged (503). Test: `ExecutionSwitchesTest`.
+
 ## 1.0.0-rc.79
 
 Red-team fixes of 2026-11-21 (pentest_reports/redteam/2026-11-21/rivetcore-REPORT.md).

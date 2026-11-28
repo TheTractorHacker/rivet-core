@@ -154,7 +154,7 @@ Capacity numbers for the new write paths are in [CAPACITY.md](../rmm/CAPACITY.md
 
 ## Phase 2: policies, script library, schedules, approvals, custom fields
 
-Added in the release after v1.0.0-rc.9 (migration `0019_rmm_policies_and_scripts`, DB-additive: eleven new tables, nothing existing is altered). Two new sub-switches, both off until an administrator turns them on: `policies` (the check-in delivers the effective policy) and `scripts` (the scheduler, approvals housekeeping and library jobs run). Without them a check-in, a job and a cron run behave exactly as before and the golden transcripts replay identically. Nothing here is adopted by an edition yet.
+Added in the release after v1.0.0-rc.9 (migration `0019_rmm_policies_and_scripts`, DB-additive: eleven new tables, nothing existing is altered). Two new sub-switches, both off until an administrator turns them on: `policies` (the check-in delivers the effective policy) and `scripts` (the scheduler, approvals housekeeping and library jobs run; after rc.79 a manual, target or approved library run is refused with `409 feature_disabled` while it is off, see [CAPACITY.md](../rmm/CAPACITY.md) 1.1; free-form script text follows the `jobs` switch only). Without them a check-in, a job and a cron run behave exactly as before and the golden transcripts replay identically. Nothing here is adopted by an edition yet.
 
 | Area | What it does | Core classes | Storage |
 |---|---|---|---|

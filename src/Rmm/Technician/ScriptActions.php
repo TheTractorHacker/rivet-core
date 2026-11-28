@@ -30,6 +30,7 @@ use RivetCore\Rmm\Support\RmmEventPublisher;
  *  - run a library script on a device or a target: `rmm.job.run_saved` for each client reached. A script flagged `requires_approval`, or a run on more
  *    devices than the `approval_bulk_threshold` limit, waits for someone else with `rmm.job.approve` for every client reached.
  *  - A destructive script still needs `confirm`.
+ *  - A run, and the approval of one, needs the `jobs` and `scripts` sub-switches on (409 `feature_disabled` otherwise).
  *
  * Script text never reaches the audit log: a line carries the script's name, version and the first 16 characters of the SHA-256 of its text.
  *
@@ -74,6 +75,19 @@ final class ScriptActions
         $why = $this->authz->check($userId, $ability, 0);
 
         return $why === null ? null : ActionResult::fail(403, 'forbidden', $why);
+    }
+
+    /**
+     * A library run needs both the `jobs` and the `scripts` sub-switch (409 `feature_disabled` otherwise, before an approval is asked for or a job is queued). Up to
+     * 1.0.0-rc.79 the `scripts` switch stopped only the scheduler and the housekeeping automation: a manual run still queued jobs while it was off.
+     */
+    private function switchesOff(): ?ActionResult
+    {
+        if (!$this->settings->featureOn('jobs')) {
+            return ActionResult::fail(409, 'feature_disabled', \RivetCore\Rmm\Job\JobService::JOBS_OFF);
+        }
+
+        return $this->settings->featureOn('scripts') ? null : ActionResult::fail(409, 'feature_disabled', \RivetCore\Rmm\Job\JobService::SCRIPTS_OFF);
     }
 
     /** Library scripts are shared by every client and get signed with the instance key: a user limited to some clients may run them, not change them (CORE-03). */
@@ -191,6 +205,9 @@ final class ScriptActions
 
             return ActionResult::fail(403, 'forbidden', $denied);
         }
+        if (($off = $this->switchesOff()) !== null) {
+            return $off;
+        }
         if ($dev['link_state'] !== 'linked') {
             return ActionResult::fail(409, 'conflict', 'Only a device linked to an asset can receive jobs. Approve it first.');
         }
@@ -216,7 +233,7 @@ final class ScriptActions
         }
         $r = $this->runner->dispatch($loaded, $dev, $prep, $who->userId, 'manual');
         if (!$r['ok']) {
-            return ActionResult::fail(422, 'invalid', (string) ($r['error'] ?? 'The job could not be created.'));
+            return TechnicianActions::refusal($r);
         }
         $this->audit->record('Script Run', "{$who->userName} ran library script \"{$script['name']}\" version {$loaded['version']['version']} (sha256 " . substr((string) $loaded['version']['body_sha256'], 0, 16) . ") on device $deviceId, job " . ($r['job_id'] ?? ''), $client, $asset);
 
@@ -233,6 +250,9 @@ final class ScriptActions
     {
         if (($e = $this->role($who->userId, RmmAbility::JOB_RUN_SAVED)) !== null) {
             return $e;
+        }
+        if (($off = $this->switchesOff()) !== null) {
+            return $off;
         }
         [$loaded, $res] = $this->loadFor($in);
         if ($loaded === null) {
@@ -359,6 +379,9 @@ final class ScriptActions
         if ($approve) {
             // The approver must be allowed to approve for every client the request reaches.
             if ($a['kind'] === 'run') {
+                if (($off = $this->switchesOff()) !== null) {
+                    return $off;   // approving now would queue nothing: the request stays pending until the switches are back on
+                }
                 [$loaded, $res] = $this->pinned($req);
                 if ($loaded === null) {
                     return $res ?? ActionResult::fail(409, 'conflict', 'The script changed since this was requested. Ask again.');

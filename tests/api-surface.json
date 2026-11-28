@@ -5129,7 +5129,9 @@
         "RivetCore\\Rmm\\Job\\JobService": {
             "kind": "final class",
             "constants": {
-                "MAX_SCRIPT_BYTES": 102400
+                "JOBS_OFF": "Jobs are switched off on this server, so nothing can be queued. An administrator can turn them on in the RMM settings.",
+                "MAX_SCRIPT_BYTES": 102400,
+                "SCRIPTS_OFF": "The script library is switched off on this server, so library scripts cannot run. An administrator can turn it on in the RMM settings."
             },
             "methods": {
                 "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Rmm\\Settings\\RmmSettings $settings, RivetCore\\Rmm\\Job\\JobTypeRegistry $registry, ?RivetCore\\Rmm\\Support\\RmmEventPublisher $events = NULL, ?RivetCore\\Rmm\\Job\\JobExtras $extras = NULL, ?RivetCore\\Rmm\\Device\\DeviceState $deviceState = NULL)",
@@ -9028,6 +9030,7 @@
                 "launchRemote": "launchRemote(RivetCore\\Rmm\\Authz\\RmmPrincipal $who, int $deviceId, bool $force = false, ?string $ip = NULL, ?string $userAgent = NULL, string $view = 'desktop', bool $console = false, ?string $consoleKind = NULL): RivetCore\\Rmm\\Technician\\ActionResult",
                 "meshMapping": "meshMapping(RivetCore\\Rmm\\Authz\\RmmPrincipal $who, int $deviceId): RivetCore\\Rmm\\Technician\\ActionResult",
                 "meshMappings": "meshMappings(RivetCore\\Rmm\\Authz\\RmmPrincipal $who, array $filters = [], int $limit = 100, int $offset = 0): RivetCore\\Rmm\\Technician\\ActionResult",
+                "refusal": "static refusal(array $r): RivetCore\\Rmm\\Technician\\ActionResult",
                 "resolvePending": "resolvePending(RivetCore\\Rmm\\Authz\\RmmPrincipal $who, int $deviceId, string $action, ?int $assetId = NULL): RivetCore\\Rmm\\Technician\\ActionResult",
                 "retire": "retire(RivetCore\\Rmm\\Authz\\RmmPrincipal $who, int $deviceId): RivetCore\\Rmm\\Technician\\ActionResult",
                 "revoke": "revoke(RivetCore\\Rmm\\Authz\\RmmPrincipal $who, int $deviceId, string $reason = ''): RivetCore\\Rmm\\Technician\\ActionResult",
