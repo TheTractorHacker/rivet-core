@@ -5,9 +5,11 @@ declare(strict_types=1);
 namespace RivetCore\Rmm\Exec;
 
 /**
- * Thrown from inside a save (a schedule's approval check) when the caller may not run scripts in the execution context: the message is the safe denial reason.
+ * Thrown from inside a save (the `$needsApproval` check {@see \RivetCore\Rmm\Technician\ScriptActions::saveSchedule()} passes to
+ * {@see \RivetCore\Rmm\Scripts\ScheduleService::save()}) when the caller may not run scripts in the execution context: the message is the safe denial
+ * reason and `$context` the context that was refused. Nothing was written when it is thrown.
  *
- * @internal
+ * @api
  */
 final class ExecDenied extends \RuntimeException
 {

@@ -4612,6 +4612,20 @@
                 "event": "event(string $event, ?string $action, string $description, int $actorUserId, int $clientId, int $entityId, string $entityType, mixed $entityRef, array $meta = []): void"
             }
         },
+        "RivetCore\\Rmm\\Exec\\ExecDenied": {
+            "kind": "final class",
+            "extends": "RuntimeException",
+            "implements": [
+                "Stringable",
+                "Throwable"
+            ],
+            "methods": {
+                "__construct": "__construct(string $reason, string $context)"
+            },
+            "properties": {
+                "context": "readonly string"
+            }
+        },
         "RivetCore\\Rmm\\Exec\\ExecPolicy": {
             "kind": "final class",
             "methods": {
@@ -10381,7 +10395,6 @@
         "RivetCore\\Panel\\Migration\\Migration0040PanelApi",
         "RivetCore\\Reporting\\Migration\\Migration0047ReportingViews",
         "RivetCore\\Retention\\Migration\\Migration0013RetentionIndexes",
-        "RivetCore\\Rmm\\Exec\\ExecDenied",
         "RivetCore\\Rmm\\Migration\\AlertingSchema",
         "RivetCore\\Rmm\\Migration\\AutoInstallSchema",
         "RivetCore\\Rmm\\Migration\\BudgetSchema",
