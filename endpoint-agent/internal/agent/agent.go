@@ -106,6 +106,7 @@ type Agent struct {
 	logs         *logs.Manager        // RMM Phase 8 log collection; idle until a check-in offers logs:collect
 	hv           *hypervisor.Manager  // Proxmox / Hyper-V visibility; idle until a check-in offers "hypervisor" with a signed configuration
 	chg          *change.Manager      // change monitoring; idle until a check-in offers change:monitor with a signed configuration
+	contexts     *contextSet          // the non-system execution contexts this build runs (EXEC-B1-3, contexts.go)
 	trustPin     atomic.Value         // trustPrint of the trust settings this process adopted or wrote (EXEC-A1-4, trust.go)
 	trustWarned  atomic.Value         // the last differing trustPrint that was logged
 	signedSeen   atomic.Int32         // highest signed_config version announced since start
@@ -192,6 +193,7 @@ func New(o Options) (*Agent, error) {
 	a.runner = collect.NewCheckRunner(a.col)
 	a.ring = buffer.Open(o.Store.BufferPath(), cfg.BufferMaxSamples, cfg.BufferMaxBytes)
 	a.verifier = &jobs.Verifier{Now: a.securityNow} // expiry is a security decision: never earlier than the server-time floor (CORE-AGENT-3)
+	a.setupContexts(cfg)                            // the execution contexts besides system this build runs (EXEC-B1-3)
 	a.logs = logs.New(logs.Options{
 		Offset:    func() time.Duration { a.mu.Lock(); defer a.mu.Unlock(); return a.skew },
 		Readers:   logs.PlatformReaders(remote.ExecRunner{}),
@@ -389,6 +391,7 @@ func (a *Agent) newExecutor(ctx context.Context) {
 	}
 	e.DisableSoftware = cfg.DisableSoftware
 	e.OnRevoked = func(err error) { a.goDormant(revokedMessage + " (" + err.Error() + ")") }
+	e.Contexts = a.contextRunners() // EXEC-B1-3: the runners of the contexts the Verifier accepts
 	e.Recover()
 	e.Start(ctx)
 	a.mu.Lock()
@@ -635,7 +638,7 @@ func (a *Agent) capabilities() []string {
 	a.mu.Lock()
 	cfg := a.cfg
 	a.mu.Unlock()
-	caps := Capabilities()
+	caps := a.withContextCaps(Capabilities()) // exec:<context> only while that context can run here (EXEC-B1-3)
 	if !cfg.DisableRemote && !cfg.DisableLogs && !cfg.DisablePatching && !cfg.DisableSoftware && !cfg.DisableChange && !cfg.DisableHypervisor {
 		return caps
 	}

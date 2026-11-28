@@ -213,6 +213,7 @@ func (e *Executor) process(j api.Job) {
 	// A non-system execution context is established BEFORE the job is marked running: when it cannot be, the job is refused and nothing runs
 	// (EXEC-B1). An unsupported platform type is left to the unsupported_platform answer below (nothing runs either).
 	var launch *ContextLaunch
+	endLaunch := func() {}
 	if !isSystemContext(j.ExecutionContext) && SupportsType(j.Type) {
 		l, err := e.beginContext(ctx, j)
 		if err != nil {
@@ -220,11 +221,15 @@ func (e *Executor) process(j api.Job) {
 			return
 		}
 		launch = l
-		defer func() {
-			if launch.End != nil {
-				launch.End()
-			}
-		}()
+		var once sync.Once
+		endLaunch = func() {
+			once.Do(func() {
+				if l.End != nil {
+					l.End()
+				}
+			})
+		}
+		defer endLaunch()
 	}
 	started := e.now()
 	rec := Record{JobID: j.JobID, Attempt: j.Attempt, Type: j.Type, State: StateRunning, StartedAt: ts(started)}
@@ -274,6 +279,7 @@ func (e *Executor) process(j api.Job) {
 	if ctx.Err() != nil && state != StateTimedOut {
 		state, reason = StateCancelled, "agent_stopping"
 	}
+	endLaunch() // a non-system context's leftovers (processes, files, the work directory) are gone before the result is reported
 	e.finish(ctx, j, rec, state, reason, output, exit)
 }
 

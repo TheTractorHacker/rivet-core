@@ -459,7 +459,10 @@ Timeout is clamped to 1-3600 s, output cap to <= 1 MiB.
 **Strict decoding** (EXEC-A1-2). A job object has a closed member set (`job_id, device_id, attempt, type, script, params, timeout_s,
 max_output_bytes, issued_at, expires_at, signature`, plus `execution_context` / `user_session`), decoded with exact, case-sensitive names, each
 at most once. Any other member, another spelling (`Script`) or a wrong type makes the job refused after its signature is checked. This agent runs
-only the `system` context: a job with any other `execution_context` is refused (`context_unsupported`), never run as root/SYSTEM.
+the `system` context and the `restricted` one (EXEC-B1: Linux; Windows only with `windows_exec_contexts`); a job with any other `execution_context`
+is refused (`context_unsupported`), never run as root/SYSTEM. It announces `exec:restricted` in the check-in only while the restricted context
+can be used now (root/SYSTEM, the account sound or creatable, the launch helper usable, no failure in the last 10 minutes; re-checked at most
+every 2 minutes and right after a restricted job could not be established, and the reason it is not announced is logged when it changes).
 
 **Refusals are reported** (EXEC-A1-1). A job that is not run (bad or missing signature, expired, another device, undecodable, an execution
 context this agent cannot run, `disable_jobs`) is logged once and reported as state `refused` with a reason (`policy`, `context_unsupported`;
@@ -725,6 +728,12 @@ crash-loop and deadline rollback, last good kept, fixed staging path), credentia
 Linux additions: table tests of every `/proc`/`/sys`/systemd parser (they run on any host), the platform against a fake root tree and shim programs, the unit file and systemd
 calls (with a recording `systemctl`), the whole install/uninstall path against the real service layer, the shell runner (file modes, no script in argv, process-group kill, cleanup),
 `unsupported_platform`, reboot scheduling, `module_disabled` back-off, jitter bounds and the platform/capabilities block.
+
+Restricted execution context (EXEC-B1): the root-only tests of `internal/restricted` create real accounts with `useradd` and run real jobs; run them
+on a throwaway machine or in the Go container as root (`docker run -u 0 --privileged --cgroupns=private --init ... go test ./internal/restricted/`; as a
+normal user they skip). `e2e/run_restricted_e2e.sh` (real binary installed by `install-linux.sh`, as root in ubuntu:24.04; `PRIVILEGED=1` for the
+per-job cgroup mode) checks the capability, a restricted job's identity and lockdown, what it cannot reach, the reported actual context, the cleanup,
+a refused non-script type, that no file the account can read holds a credential, that the agent has no listening socket, and an unsafe account.
 
 End-to-end: `e2e/run_linux_container_e2e.sh` (Linux as root in a container, see above) and `e2e/run_e2e.sh` (self-contained against `e2e/fakeserver`, or against a real scratch server with `RIVETIT_E2E_SERVER_URL`/`RIVETIT_E2E_TOKEN`/`RIVETIT_E2E_CA`).
 

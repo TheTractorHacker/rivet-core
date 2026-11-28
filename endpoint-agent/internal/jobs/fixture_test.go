@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"slices"
 	"testing"
 	"time"
 
@@ -126,5 +127,64 @@ func TestServerSigningVectors(t *testing.T) {
 	}
 	if err := (&Verifier{PublicKey: pub}).VerifyObject([]byte(cd.CheckJSON), cd.Signature); err != nil {
 		t.Errorf("check definition signature: %v", err)
+	}
+}
+
+// EXEC-B1-3: the shared execution-context vectors (agent_job_context_vectors.json, signed by the server's JobService::jobObject). An agent that
+// runs the restricted context verifies the restricted job; the system ones verify as before; a context the build does not run (current_user
+// here, lane B2) and an unknown one ("sandbox", agent_must_refuse) are refused, never run as root/SYSTEM.
+func TestServerContextVectors(t *testing.T) {
+	b, err := os.ReadFile("../../testdata/vectors/agent_job_context_vectors.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v struct {
+		PublicKey string `json:"public_key_base64"`
+		Jobs      []struct {
+			Name             string `json:"name"`
+			JobJSON          string `json:"job_json"`
+			Signature        string `json:"signature"`
+			ExecutionContext string `json:"execution_context"`
+			MustRefuse       bool   `json:"agent_must_refuse"`
+		} `json:"jobs"`
+	}
+	if err := json.Unmarshal(b, &v); err != nil || len(v.Jobs) == 0 {
+		t.Fatalf("vectors: %v", err)
+	}
+	pubB, _ := base64.StdEncoding.DecodeString(v.PublicKey)
+	contexts := []string{ContextRestricted}
+	for _, c := range v.Jobs {
+		var obj map[string]any
+		d := json.NewDecoder(stringsReader(c.JobJSON))
+		d.UseNumber()
+		if err := d.Decode(&obj); err != nil {
+			t.Fatal(err)
+		}
+		issued, _ := time.Parse(time.RFC3339, obj["issued_at"].(string))
+		fixed := issued.Add(time.Minute)
+		obj["signature"] = c.Signature
+		delivered, _ := json.Marshal(obj)
+		list, err := api.UnmarshalJobs([]byte(`{"jobs":[` + string(delivered) + `]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ver := &Verifier{PublicKey: ed25519.PublicKey(pubB), DeviceID: string(list[0].DeviceID), Now: func() time.Time { return fixed }, Contexts: contexts}
+		err = ver.Verify(list[0])
+		ctx := list[0].ExecutionContext
+		switch {
+		case c.MustRefuse || (ctx != "" && ctx != ContextSystem && !slices.Contains(contexts, ctx)):
+			if !errors.Is(err, ErrContextUnsupported) {
+				t.Errorf("%s: want ErrContextUnsupported, got %v", c.Name, err)
+			}
+		default:
+			if err != nil {
+				t.Errorf("%s: %v", c.Name, err)
+			}
+		}
+		// and without the context in the build: every non-system vector is refused
+		ver.Contexts = nil
+		if err := ver.Verify(list[0]); (ctx == "" || ctx == ContextSystem) != (err == nil) {
+			t.Errorf("%s (no contexts): %v", c.Name, err)
+		}
 	}
 }

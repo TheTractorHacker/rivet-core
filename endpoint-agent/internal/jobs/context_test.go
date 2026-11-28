@@ -289,3 +289,33 @@ func TestTheReportCarriesTheActualContext(t *testing.T) {
 		t.Fatalf("refused after running: %+v", r)
 	}
 }
+
+// EXEC-B1-6/B1-1: the launch is ended (its processes killed, its files and work directory removed) BEFORE the final report is sent, so a
+// result the server holds means nothing of the job is left; and it is ended exactly once.
+func TestALaunchEndsBeforeTheResultIsReported(t *testing.T) {
+	k, dir := newKeys(t), t.TempDir()
+	work := filepath.Join(dir, "work")
+	if err := os.Mkdir(work, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	rep := &fakeReporter{}
+	e := newExec(t, k, OpenStore(filepath.Join(dir, "jobs.json")), rep)
+	e.Verifier.Contexts = []string{ContextRestricted}
+	fc := &fakeContext{dir: work, env: []string{"PATH=/usr/bin:/bin"}}
+	e.Contexts = map[string]ContextRunner{ContextRestricted: fc}
+	endedAtReport := -1
+	rep.hook = func(r api.JobReport) {
+		if r.JobID == "e1" && r.State == StateSucceeded {
+			_, _, endedAtReport, _ = fc.counts()
+		}
+	}
+	start(t, e)
+	e.Submit([]api.Job{k.signJob(t, restrictedJob("e1", "echo hi"))})
+	waitIdle(t, e)
+	if endedAtReport != 1 {
+		t.Fatalf("the launch had ended %d times when the final report was sent", endedAtReport)
+	}
+	if _, _, ended, _ := fc.counts(); ended != 1 {
+		t.Fatalf("ended %d times", ended)
+	}
+}
