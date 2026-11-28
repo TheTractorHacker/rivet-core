@@ -48,6 +48,11 @@ func contextRefusal(reason, cause string, err error) error {
 	return &ContextRefusal{Reason: reason, Cause: cause, Err: err}
 }
 
+// isScriptType reports whether typ is a script job type (the only types that take an execution context other than system).
+func isScriptType(typ string) bool {
+	return typ == TypePowerShell || typ == TypeShell || typ == TypePython
+}
+
 // SessionSource lists the device's sessions.
 type SessionSource interface {
 	Discover() (session.List, error)
@@ -107,6 +112,11 @@ func (id *Identity) Close() {
 
 // establish binds a current_user job to a session and an account. Every failure is a *ContextRefusal: nothing has run yet.
 func (c *CurrentUser) establish(j api.Job) (*Identity, error) {
+	// Only a script runs as the user. reboot, collect, the remote tools, MeshCentral, patch and software jobs act on the machine or the agent
+	// as root / SYSTEM by design: signed with current_user they are refused, never carried out in the agent's account (EXEC-B2-4).
+	if !isScriptType(j.Type) {
+		return nil, contextRefusal(RefusePolicy, "context_job_type", nil)
+	}
 	if !c.available() {
 		return nil, contextRefusal(RefuseContextUnavailable, session.CauseNoSessionSource, nil)
 	}

@@ -240,3 +240,25 @@ no exit code, no start time) and nothing runs. It is never run as root / SYSTEM 
   session ends: the session is re-read every 2 s; when it is no longer the same login (gone, another user or another leader in that id) or is
   closing, the job is stopped: state `failed`, local reason `session_ended`, the output ends with a note. Locking or switching away from the
   session does not stop a running job.
+
+### 11.4 What a current_user job cannot do (EXEC-B2-4)
+
+* **Change the agent.** Only the script types (`powershell`, `shell`, `python`) run in this context. Any other type signed with
+  `current_user` (reboot, collect, the remote tools, MeshCentral, patch, software, which act on the machine or the agent as root / SYSTEM by
+  design) is refused, reason `policy`, cause `context_job_type`, before anything runs (the server never signs one, `JobType::$contexts`; this
+  is the agent's own check).
+* **Read or change the agent's credentials and state.** Linux: the state directory is root's 0700 and its files 0600, so the session user
+  cannot read `device.token`, `state.json`, `jobs.json`, write `state.json` / `config.json`, list, rename or empty the directory, nor signal
+  the agent (root). Tested as a real account in a root container, with a control that loosens the permissions and sees the read succeed
+  (`TestCurrentUserJobCannotReadOrChangeTheAgentState`). Windows: the state directory's protected DACL grants SYSTEM and Administrators
+  only, and the session token is never elevated (a filtered administrator token holds Administrators for deny only); Windows-unverified.
+* **Escalate.** no_new_privs (Linux): a setuid-root copy of `id` run by the job reports the user's uid (the same binary run as that user
+  without no_new_privs reports 0: the control), and the job's permitted, effective and ambient capability sets are empty
+  (`TestCurrentUserJobCannotEscalate`). Windows: never an elevated token, never SYSTEM.
+* **Outlive its time.** The timeout (and the end of the job, and the end of its session) kills the whole tree, a `setsid` child included:
+  the job's cgroup (the job's processes are in `rivet-job-<id>`), else the process group + marker fallback (EXEC-A1-6); Windows: the Job
+  Object.
+* **Leak secrets through the agent.** The job's output is redacted like a System job's (the device and enrollment token literals,
+  credential shapes); a refusal report carries a fixed text only and the agent's log line no script and no parameter value
+  (`TestCurrentUserOutputAndRefusalsAreRedacted`). Secret parameters are refused for this context by the server (section 3): the user can
+  read its own process environment, and the signed job does not mark which parameters were secret, so the agent cannot refuse them itself.

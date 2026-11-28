@@ -543,6 +543,14 @@ The context is established BEFORE the job is recorded as running; if it cannot b
   token (UAC off), a token of another session or account: refused.
 - *Bound to the session.* The job's whole process tree is killed when it ends (`KillTreeOnExit`) and when its session ends (checked every
   2 s; state `failed`, local reason `session_ended`, a note in the output).
+- *What it cannot do* (EXEC-B2-4). Only a script job runs as the user: a `reboot`, `collect`, remote-tool, MeshCentral, patch or software job
+  signed with `current_user` is refused (`policy`, `context_job_type`), never carried out as root. As the session user the job cannot read
+  the device token, `state.json` or `jobs.json`, write `state.json` or `config.json`, list or rename the state directory, or signal the agent
+  (root-only 0700 directory, 0600 files; Windows: the SYSTEM + Administrators DACL, and a non-elevated token holds Administrators for deny
+  only); it cannot climb back (no_new_privs: a setuid-root binary keeps the user's uid; no capabilities); its timeout kills the whole tree,
+  `setsid` escapees included (the job cgroup, else the marker fallback); its output is redacted like a System job's, and a refusal report
+  or log line never carries its script or parameter values. Secret parameters are refused for this context by the server (the user could
+  read its own environment); the signed job does not mark them, so the agent cannot.
 
 **Account and privilege.** Jobs run as the service account, `LocalSystem`. That is a **high-privilege capability**: anyone who can submit a
 `powershell` job runs code as SYSTEM on the endpoint. It must be gated server-side by its own permission, separate from inventory viewing and
