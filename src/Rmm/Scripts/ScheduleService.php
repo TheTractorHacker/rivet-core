@@ -20,7 +20,9 @@ use RivetCore\Rmm\Support\Sql;
  *
  * 1.0.0: a schedule runs in an execution context (`execution_context`, default: the pinned version's default context; `user_session` for `current_user`),
  * which is part of what is approved (a change is a material change). Whether it needs an approval is the caller's decision when it passes `$needsApproval`
- * ({@see \RivetCore\Rmm\Technician\ScriptActions} applies the context's approval chain).
+ * ({@see \RivetCore\Rmm\Technician\ScriptActions} applies the context's approval chain). A schedule that is waiting for its approval is NEVER approved by an
+ * edit that is not material (before 1.0.0 it was, when the script's `requires_approval` flag had been cleared in the meantime): the request it waits for must
+ * be decided, or a material change must ask again.
  *
  * Throws \InvalidArgumentException with a message that is safe to show.
  *
@@ -204,11 +206,10 @@ final class ScheduleService
             $approvedAt = $needs ? null : gmdate('Y-m-d H:i:s', $now);
             $approvalId = null;
         } else {
+            // Not a material change: the approval state stays exactly as it was. A schedule waiting for its approval is never approved by an edit (the
+            // requirement may only have gone away because someone cleared the script's flag): the request must be decided, or a material change asks again.
             $approvedAt = $cur['approved_at'];
             $approvalId = $cur['approval_id'];
-            if ($approvedAt === null && !$needs) {
-                $approvedAt = gmdate('Y-m-d H:i:s', $now);   // the need went away (the script no longer requires approval)
-            }
         }
 
         $t = gmdate('Y-m-d H:i:s', $now);

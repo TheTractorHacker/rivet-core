@@ -352,6 +352,38 @@ final class ExecutionApprovalChainTest extends AutomationTestCase
         $this->assertSame(['restricted'], array_column($this->jobs($this->lin), 'execution_context_requested'));
     }
 
+    public function testATechnicianCannotClearRequiresApprovalToRunAlone(): void
+    {
+        $s = $this->script(['requires_approval' => true]);
+        $r = $this->actions()->updateScript($this->tech, (int) $s['script_id'], ['requires_approval' => false]);
+        $this->assertSame([403, 'forbidden'], [$r->http, $r->code]);
+        $this->assertTrue($this->h->module->scripts()->get((int) $s['script_id'])['requires_approval'], 'unchanged');
+        $this->assertSame(403, $this->actions()->updateScript($this->tech, (int) $s['script_id'], ['destructive' => false, 'requires_approval' => false])->http);
+        $this->assertSame('flag_lowering_needs_admin', json_decode((string) $this->events('rmm.exec.denied')[0]['metadata_json'], true)['reason']);
+        $this->assertTrue($this->actions()->updateScript($this->tech, (int) $s['script_id'], ['description' => 'only text'])->ok, 'other settings still change');
+        $this->assertTrue($this->actions()->updateScript($this->tech, (int) $s['script_id'], ['requires_approval' => true])->ok, 'raising is anyone\'s');
+        $this->assertTrue($this->actions()->updateScript($this->admin, (int) $s['script_id'], ['requires_approval' => false])->ok, 'an administrator may lower it');
+        $this->assertStringContainsString('Script Flag Cleared', $this->auditActions());
+    }
+
+    public function testAPendingScheduleIsNotApprovedByClearingTheFlagAndEditingIt(): void
+    {
+        $this->announce($this->linT, ['exec:restricted']);
+        $s = $this->script(['requires_approval' => true, 'execution_context' => 'restricted']);
+        $this->assertSame('restricted', $s['current']['execution_context'], 'a version carries its default context');
+        $r = $this->actions()->saveSchedule($this->admin, null, ['name' => 'Flagged', 'library_script_id' => $s['script_id'], 'target' => ['type' => 'device', 'id' => $this->lin], 'kind' => 'interval', 'interval_s' => 3600]);
+        $this->assertSame([true, 'pending_approval', ['second']], [$r->ok, $r->code, $r->data['chain']]);
+        $sid = (int) $r->data['schedule']['schedule_id'];
+        $this->assertSame('restricted', $r->data['schedule']['execution_context']);
+        // Before 1.0.0: clear the flag, touch the schedule, and it was approved with nobody deciding the request.
+        $this->assertTrue($this->actions()->updateScript($this->admin, (int) $s['script_id'], ['requires_approval' => false])->ok);
+        $e = $this->actions()->saveSchedule($this->admin, $sid, ['name' => 'Flagged, renamed']);
+        $this->assertTrue($e->ok, $e->message);
+        $this->assertFalse($this->h->module->schedules()->get($sid)['approved'], 'still waiting for its approval');
+        $this->assertSame('approved', $this->actions()->decide($this->approver, (int) $r->data['approval_id'], true)->code);
+        $this->assertTrue($this->h->module->schedules()->get($sid)['approved']);
+    }
+
     public function testASystemScheduleNeedsTheFinalApprovalAndRunsInItsContextOnlyWhileItsCreatorMay(): void
     {
         $s = $this->script();

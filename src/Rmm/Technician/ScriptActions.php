@@ -43,7 +43,7 @@ use RivetCore\Rmm\Support\RmmEventPublisher;
  * administrator only while `allow_admin_self_approval` is on), Restricted and Current User what the clients' policy says (default: the permission alone), and a
  * script flagged `requires_approval` or a run over the bulk threshold at least a second person. The request freezes the context, the session, the chain and the
  * clients reached (all inside its hash), {@see decide()} records one stage at a time and runs the request only after the last one; nobody approves their own
- * request or two stages of the same one.
+ * request or two stages of the same one. Clearing a script's `requires_approval` or `destructive` flag needs `rmm.admin`.
  *
  * Script text never reaches the audit log: a line carries the script's name, version and the first 16 characters of the SHA-256 of its text; the structured
  * events of {@see ExecAudit} carry the full SHA-256.
@@ -152,12 +152,30 @@ final class ScriptActions
         if ($before === null) {
             return ActionResult::fail(404, 'not_found', 'Script not found.');
         }
+        // 1.0.0: the flags that make a run wait for a second person, or ask for confirmation, are only ever LOWERED by an administrator (whoever can write the
+        // library could otherwise clear `requires_approval` and run the script alone the next minute).
+        $lowered = [];
+        foreach (['requires_approval', 'destructive'] as $flag) {
+            if (array_key_exists($flag, $in) && !(bool) $in[$flag] && !empty($before[$flag])) {
+                $lowered[] = $flag;
+            }
+        }
+        if ($lowered !== [] && ($why = $this->authz->check($who->userId, RmmAbility::ADMIN, 0)) !== null) {
+            $this->execAudit()->event('denied', 'Script Update Denied', "User {$who->userId} denied clearing " . implode(' and ', $lowered) . " of library script #$scriptId: only an administrator may", $who->userId, 0, $scriptId, 'rmm_script', $scriptId,
+                ['reason' => 'flag_lowering_needs_admin', 'flags' => $lowered, 'script_id' => $scriptId]);
+
+            return ActionResult::fail(403, 'forbidden', 'Only an administrator can clear a script\'s requires_approval or destructive flag.');
+        }
         try {
             $s = $this->scripts->update($scriptId, $in, $who->userId);
         } catch (\InvalidArgumentException $ex) {
             return ActionResult::fail(422, 'invalid', $ex->getMessage());
         }
         $this->audit->record('Script Updated', "{$who->userName} changed library script \"{$s['name']}\" (#$scriptId)" . ($s['current_version'] !== $before['current_version'] ? " to version {$s['current_version']}, sha256 " . substr((string) ($s['current']['body_sha256'] ?? ''), 0, 16) : ' (settings only)'), 0, $scriptId);
+        if ($lowered !== []) {
+            $this->execAudit()->event('flag_lowered', 'Script Flag Cleared', "{$who->userName} cleared " . implode(' and ', $lowered) . " of library script \"{$s['name']}\" (#$scriptId)", $who->userId, 0, $scriptId, 'rmm_script', $scriptId,
+                ['flags' => $lowered, 'script_id' => $scriptId]);
+        }
 
         return ActionResult::ok('Script saved.', 200, 'ok', ['script' => $s]);
     }
