@@ -388,6 +388,10 @@ func (a *Agent) newExecutor(ctx context.Context) {
 		e.Remote[typ] = h
 	}
 	e.DisableSoftware = cfg.DisableSoftware
+	// The current_user execution context (lane B2): the runner when this build offers it; the verifier's contexts as the next check-in will
+	// announce them (a job can arrive before the first check-in of this process).
+	e.CurrentUser = jobs.NewCurrentUser(cfg.WindowsExecContexts)
+	a.execCapabilities(cfg)
 	e.OnRevoked = func(err error) { a.goDormant(revokedMessage + " (" + err.Error() + ")") }
 	e.Recover()
 	e.Start(ctx)
@@ -635,7 +639,8 @@ func (a *Agent) capabilities() []string {
 	a.mu.Lock()
 	cfg := a.cfg
 	a.mu.Unlock()
-	caps := Capabilities()
+	caps := append(Capabilities(), a.execCapabilities(cfg)...) // exec:<context> (lane B2): also what the job verifier accepts from now on
+	sort.Strings(caps)
 	if !cfg.DisableRemote && !cfg.DisableLogs && !cfg.DisablePatching && !cfg.DisableSoftware && !cfg.DisableChange && !cfg.DisableHypervisor {
 		return caps
 	}

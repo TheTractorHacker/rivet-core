@@ -16,6 +16,8 @@ type platformIdentity struct{}
 
 func (platformIdentity) close() {}
 
+func currentUserBuilt(bool) bool { return false }
+
 func platformIdentityFor(session.Session) (*Identity, error) {
 	return nil, contextRefusal(RefuseContextUnavailable, session.CauseNoSessionSource, nil)
 }

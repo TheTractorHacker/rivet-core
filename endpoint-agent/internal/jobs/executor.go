@@ -230,6 +230,10 @@ func (e *Executor) process(j api.Job) {
 	}
 	started := e.now()
 	rec := Record{JobID: j.JobID, Attempt: j.Attempt, Type: j.Type, State: StateRunning, StartedAt: ts(started)}
+	if as != nil {
+		// bound to that session's account: the reports say which (requested vs actual context, the user; never a secret)
+		rec.Context, rec.ContextUser, rec.ContextUserID, rec.ContextSession = as.Context, as.User, as.UserID, as.Session
+	}
 	if j.ExpiresAt.OK {
 		rec.ExpiresAt = j.ExpiresAt.T.UTC().Format(time.RFC3339)
 	}
@@ -422,6 +426,9 @@ func (e *Executor) toReport(r Record, attempt int) api.JobReport {
 	rep := api.JobReport{JobID: r.JobID, Attempt: attempt, State: r.State, ExitCode: r.ExitCode, Output: r.Output}
 	if r.State == StateRefused {
 		rep.Reason, rep.ExitCode = r.Reason, nil // the reason travels only with a refusal; other reports are unchanged on the wire
+	} else if r.Context != "" {
+		// the context the job actually ran in and as whom (a system job carries none: its report is unchanged on the wire)
+		rep.ExecutionContext, rep.ContextUser, rep.ContextUserID, rep.ContextSession = r.Context, r.ContextUser, r.ContextUserID, r.ContextSession
 	}
 	if r.StartedAt != "" {
 		s := r.StartedAt

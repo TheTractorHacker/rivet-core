@@ -333,7 +333,7 @@ On Linux the default is `/var/lib/rivetit-agent` (override with `--state-dir DIR
 
 | File | Contents |
 |---|---|
-| `config.json` | operator config (also `disable_change`, `change_extra_roots`): `server_url`, `ca_file`, `pin_spki_sha256`, `department`, `mesh_node_id` (override), `max_concurrent_jobs` (default 1), `disable_jobs`, `disable_script_checks`, `disable_update`, `require_signed_config`, `allow_unsigned_checks` (undo the learned signed-checks rule), `checks_block_private` (network checks also refuse loopback and private addresses), `update_hosts`, `buffer_max_samples` (100), `buffer_max_bytes` (1 MiB), `software_store_apps` (Windows: also list Microsoft Store apps in the software inventory; default off) |
+| `config.json` | operator config (also `disable_change`, `change_extra_roots`): `server_url`, `ca_file`, `pin_spki_sha256`, `department`, `mesh_node_id` (override), `max_concurrent_jobs` (default 1), `disable_jobs`, `disable_script_checks`, `disable_update`, `require_signed_config`, `allow_unsigned_checks` (undo the learned signed-checks rule), `checks_block_private` (network checks also refuse loopback and private addresses), `update_hosts`, `buffer_max_samples` (100), `buffer_max_bytes` (1 MiB), `software_store_apps` (Windows: also list Microsoft Store apps in the software inventory; default off), `windows_exec_contexts` (Windows: offer the execution contexts other than system, i.e. `current_user`; default off because they are unverified on real Windows machines; ignored on Linux) |
 | `state.json` | `install_id`, `device_id`, status, `seq`, pinned `signing_public_key`, server config (checks/intervals), last check-in/error, update failure |
 | `device.token` | the device credential: `v1:dpapi:<base64>` on Windows (`CryptProtectData`, machine scope + entropy), `v1:plain:<token>` `0600` on Linux |
 | `enroll.token` | one-shot enrollment token, only between an offline install and the first successful enrollment |
@@ -523,6 +523,11 @@ A script job signed with `execution_context: current_user` runs as the user of o
 The context is established BEFORE the job is recorded as running; if it cannot be, the job is refused and reported (`session_unavailable`,
 `context_unavailable`, `identity_failed` or `policy`, with a fixed cause word such as `no_session`, `ambiguous_session`, `session_locked`,
 `root_session`) and nothing runs: never as root / SYSTEM instead.
+- *Announced only when it can run.* The strict capability `exec:current_user` is in the check-in only while the context is available
+  (Linux: systemd-logind / elogind keeps session state; Windows: the Terminal Services API and `windows_exec_contexts` in `config.json`,
+  off by default), and the job verifier accepts the context exactly while it is announced (both decided at every check-in). Every report of
+  a job that ran in it carries `execution_context: current_user`, `context_user`, `context_user_id` (uid / SID) and `context_session`; a
+  system job's and a refusal's reports are unchanged.
 - *Which session.* The signed `user_session` selector: empty = the single active, unlocked, local console session (Linux: a logind session
   on a seat; Windows: the console session); a session id or an account name (Linux exact; Windows `name`, `DOMAIN\name`, `name@DOMAIN`) names
   one, and only a named session may be remote (ssh, RDP). No eligible session, several and none named, a named one that is gone, locked,

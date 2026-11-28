@@ -35,6 +35,10 @@ func (p platformIdentity) close() {
 	}
 }
 
+// currentUserBuilt: the Windows implementation is UNVERIFIED on real machines, so it is offered only when the local configuration sets
+// windows_exec_contexts (default false).
+func currentUserBuilt(windowsExecContexts bool) bool { return windowsExecContexts }
+
 var enablePrivilegesOnce sync.Once
 
 // enableLaunchPrivileges enables SeAssignPrimaryTokenPrivilege and SeIncreaseQuotaPrivilege, which Local SYSTEM holds (disabled) and

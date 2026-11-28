@@ -4577,6 +4577,11 @@ components:
         output: {type: string}
         started_at: {type: [string, 'null'], format: date-time}
         finished_at: {type: [string, 'null'], format: date-time}
+        execution_context: {type: string, enum: [current_user], description: '1.0.0 (agent lane B2). The context the job ACTUALLY ran in; sent only for a job that ran in a context other than `system` (never with `refused`). Absent = system. A server that predates it ignores it.'}
+        context_user: {type: string, maxLength: 256, description: '1.0.0. With `execution_context`: the account the job ran as (Linux user name, Windows DOMAIN
+ame). Never a secret.'}
+        context_user_id: {type: string, maxLength: 256, description: '1.0.0. With `execution_context`: the Linux uid in decimal or the Windows SID.'}
+        context_session: {type: string, maxLength: 64, description: '1.0.0. With `execution_context` `current_user`: the id of the session the job was bound to.'}
     InstallerRequest:
       type: object
       required: [arch]

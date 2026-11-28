@@ -407,6 +407,14 @@ type JobReport struct {
 	// Reason is sent only with state "refused" (the agent executed nothing): one of the refusal codes of the execution-context contract
 	// (context_unavailable, context_unsupported, session_unavailable, identity_failed, policy). A server that predates "refused" answers 422.
 	Reason string `json:"reason,omitempty"`
+	// The execution context the job ACTUALLY ran in and the account it ran as (1.0.0, lane B2), sent only for a job that ran in a context
+	// other than system: ExecutionContext "current_user", ContextUser the account name (Windows DOMAIN\name), ContextUserID the Linux uid in
+	// decimal or the Windows SID, ContextSession the session id. Never a secret. Absent for a system job and for a refusal (nothing ran), so
+	// those reports are byte-identical to before; a server that predates them ignores them.
+	ExecutionContext string `json:"execution_context,omitempty"`
+	ContextUser      string `json:"context_user,omitempty"`
+	ContextUserID    string `json:"context_user_id,omitempty"`
+	ContextSession   string `json:"context_session,omitempty"`
 }
 
 // ServerTime accepts RFC 3339, "YYYY-MM-DD HH:MM:SS" (UTC) or unix seconds.

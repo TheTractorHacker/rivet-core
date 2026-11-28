@@ -48,6 +48,26 @@ func contextRefusal(reason, cause string, err error) error {
 	return &ContextRefusal{Reason: reason, Cause: cause, Err: err}
 }
 
+// CurrentUserOffered reports whether this build, with this configuration, implements the current_user context: Linux always, Windows only
+// when the local configuration sets windows_exec_contexts (off by default: UNVERIFIED on real Windows machines), other systems never.
+func CurrentUserOffered(windowsExecContexts bool) bool { return currentUserBuilt(windowsExecContexts) }
+
+// CurrentUserAvailable reports whether the context is offered AND this OS's session source is present right now (systemd-logind / elogind
+// on Linux, the Terminal Services API on Windows). The agent announces the strict capability exec:current_user, and its verifier accepts the
+// context, only while this is true.
+func CurrentUserAvailable(windowsExecContexts bool) bool {
+	return CurrentUserOffered(windowsExecContexts) && session.Available()
+}
+
+// NewCurrentUser is the runner an agent gives its executor: nil when the context is not offered (such a job is then refused,
+// context_unsupported). It checks the session source itself when a job arrives (context_unavailable when it is gone).
+func NewCurrentUser(windowsExecContexts bool) *CurrentUser {
+	if !CurrentUserOffered(windowsExecContexts) {
+		return nil
+	}
+	return &CurrentUser{}
+}
+
 // isScriptType reports whether typ is a script job type (the only types that take an execution context other than system).
 func isScriptType(typ string) bool {
 	return typ == TypePowerShell || typ == TypeShell || typ == TypePython

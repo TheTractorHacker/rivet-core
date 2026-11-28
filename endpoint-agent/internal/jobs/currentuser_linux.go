@@ -35,6 +35,9 @@ type platformIdentity struct {
 
 func (platformIdentity) close() {}
 
+// currentUserBuilt: the Linux agent implements the current_user context (it is AVAILABLE only where logind is, see CurrentUserAvailable).
+func currentUserBuilt(bool) bool { return true }
+
 // account is a passwd entry.
 type account struct {
 	name     string

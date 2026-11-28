@@ -46,6 +46,12 @@ type Record struct {
 	FinishedAt string `json:"finished_at,omitempty"`
 	Reported   bool   `json:"reported"`
 	UpdatedAt  string `json:"updated_at"`
+	// The execution context the job actually ran in and the account it ran as, kept so a re-sent report still carries them (lane B2; empty
+	// for a system job).
+	Context        string `json:"execution_context,omitempty"`
+	ContextUser    string `json:"context_user,omitempty"`
+	ContextUserID  string `json:"context_user_id,omitempty"`
+	ContextSession string `json:"context_session,omitempty"`
 	// ExpiresAt is the signed job's expiry. The record is the dedupe entry that stops a re-offered job from running twice, so it is kept at least
 	// until then (CORE-DS-76).
 	ExpiresAt string `json:"expires_at,omitempty"`

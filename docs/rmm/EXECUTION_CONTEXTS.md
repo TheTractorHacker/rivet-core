@@ -189,7 +189,7 @@ script id and version and the FULL SHA-256 of the text; never a script body, a p
 ## 11. Agent side: the Current User context (lane B2)
 
 Status: built in the endpoint agent for Linux; Windows written, cross-compiled and unit-tested where possible, **UNVERIFIED on a real Windows
-machine** and announced only when the local configuration enables it (section 11.3). The agent keeps running as root / Local SYSTEM: only the
+machine** and announced only when the local configuration enables it (`windows_exec_contexts`, section 11.3). The agent keeps running as root / Local SYSTEM: only the
 job's process tree changes identity.
 
 ### 11.1 Choosing the session
@@ -240,6 +240,22 @@ no exit code, no start time) and nothing runs. It is never run as root / SYSTEM 
   session ends: the session is re-read every 2 s; when it is no longer the same login (gone, another user or another leader in that id) or is
   closing, the job is stopped: state `failed`, local reason `session_ended`, the output ends with a note. Locking or switching away from the
   session does not stop a running job.
+
+### 11.3 Announcing, accepting and reporting the context (EXEC-B2-3)
+
+* **Capability.** The agent announces the strict capability `exec:current_user` in its check-in only while it can run the context right
+  now: Linux while systemd-logind (or elogind) keeps session state (`/run/systemd/sessions`, root-owned); Windows while the Terminal Services
+  API answers AND the local `config.json` sets `windows_exec_contexts` (default false: the Windows path is UNVERIFIED on real machines; the
+  same flag will gate `exec:restricted` on Windows); never on other systems. Section 3: the server never queues a `current_user` job for a
+  device that did not announce it.
+* **Verifier.** The job verifier accepts `current_user` exactly while the capability is announced: one function decides both at every
+  check-in (and when the executor starts, so a job fetched before the first check-in of a new process is judged the same way). Otherwise:
+  refused, `context_unsupported`. A job accepted while logind was present whose session source is gone when it runs: `context_unavailable`.
+* **Actual context and account.** Every report of a job that ran in the context (`running` and the final one) carries `execution_context`
+  (`current_user`), `context_user` (the account name; Windows `DOMAIN\name`), `context_user_id` (Linux uid, Windows SID) and
+  `context_session` (the session id); the stored job record keeps them for a re-sent report. Never with `refused` (nothing ran) and never
+  for a system job, whose report is unchanged byte for byte. Core stores them as the job's actual context (`execution_context_actual`) and
+  actual user (lane B3); a server that predates them ignores them. PROTOCOL.md 3.3, `openapi-device.yaml` `JobReport`.
 
 ### 11.4 What a current_user job cannot do (EXEC-B2-4)
 
