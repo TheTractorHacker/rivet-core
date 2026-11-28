@@ -200,7 +200,11 @@ final class ExecAuditTrailTest extends AutomationTestCase
         $this->assertSame(409, $this->h->module->technician()->submitJob($this->tech, $this->lin, ['type' => 'shell', 'script' => "echo $bodySecret", 'params' => ['pw' => $plainParam]])->http);
 
         $this->assertCount(4, $this->h->rows("SELECT audit_id FROM audit_events WHERE event_type IN ('rmm.exec.job_finished', 'rmm.exec.job_refused')"), 'every outcome is there');
-        $all = $this->everythingAudited();
+        // ... and the read API, as an unrestricted administrator, over the whole trail
+        [$c, , $resp] = $this->h->tech('GET', ['exec_audit'], $this->admin, null, ['per_page' => '200']);
+        $this->assertSame(200, $c);
+        $this->assertGreaterThan(8, count(json_decode((string) $resp->body, true)['data']));
+        $all = $this->everythingAudited() . (string) $resp->body;
         foreach ([$secretParam, $plainParam, $bodySecret, 'admin:', 'example.invalid'] as $needle) {
             $this->assertStringNotContainsString($needle, $all, "$needle must never reach the audit trail");
         }

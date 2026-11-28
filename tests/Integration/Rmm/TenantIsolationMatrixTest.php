@@ -48,6 +48,8 @@ final class TenantIsolationMatrixTest extends TestCase
         \RivetCore\Rmm\Http\TechnicianApi::class, \RivetCore\Rmm\Http\AlertingApi::class, \RivetCore\Rmm\Http\ChangeApi::class, \RivetCore\Rmm\Http\DeployApi::class,
         \RivetCore\Rmm\Http\PatchApi::class, \RivetCore\Rmm\Http\RemoteApi::class, \RivetCore\Rmm\Http\HypervisorApi::class, \RivetCore\Rmm\Http\AutoInstallApi::class,
         \RivetCore\Rmm\Http\StarterApi::class, \RivetCore\Rmm\Suspension\SuspensionActions::class, \RivetCore\Rmm\Http\SuspensionApi::class,
+        // 1.0.0 lane B3: the execution audit trail reader (filters only, no id parameter; its tenant isolation is ExecAuditReaderTest's)
+        \RivetCore\Rmm\Exec\ExecAuditReader::class, \RivetCore\Rmm\Http\ExecAuditApi::class,
     ];
 
     /**

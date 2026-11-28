@@ -1383,6 +1383,20 @@ final class RmmModule
         return $this->execAudit ??= new \RivetCore\Rmm\Exec\ExecAudit($this->audit, $this->structuredAudit());
     }
 
+    private ?\RivetCore\Rmm\Exec\ExecAuditReader $execAuditReader = null;
+
+    /** 1.0.0: reading the execution audit trail: filters, tenant isolation, paging; `rmm.audit.read` or `rmm.admin` (needs the edition's AccessPolicy). */
+    public function execAuditReader(): \RivetCore\Rmm\Exec\ExecAuditReader
+    {
+        return $this->execAuditReader ??= new \RivetCore\Rmm\Exec\ExecAuditReader($this->sql(), $this->authorizer(), $this->execAudit());
+    }
+
+    /** The execution audit trail route of the technician REST API (mounted by {@see technicianApi()}). */
+    public function execAuditApi(): \RivetCore\Rmm\Http\ExecAuditApi
+    {
+        return new \RivetCore\Rmm\Http\ExecAuditApi($this->execAuditReader());
+    }
+
     private ?\RivetCore\Rmm\Exec\ExecOutcomes $execOutcomes = null;
 
     /**
@@ -1666,7 +1680,7 @@ final class RmmModule
     /** The technician REST API handler (`endpoint_devices`): the edition authenticates and passes the principal. */
     public function technicianApi(): TechnicianApi
     {
-        return new TechnicianApi($this->authorizer(), $this->technician(), $this->readModel(), $this->inventory(), $this->policyActions(), $this->scriptActions(), $this->fieldActions(), $this->alertingApi(), $this->remoteApi(), $this->starterApi(), $this->patchApi(), $this->deployApi(), $this->changeApi(), $this->autoInstallApi(), $this->hypervisorApi(), $this->execPolicySettings(), $this->suspensionApi());
+        return new TechnicianApi($this->authorizer(), $this->technician(), $this->readModel(), $this->inventory(), $this->policyActions(), $this->scriptActions(), $this->fieldActions(), $this->alertingApi(), $this->remoteApi(), $this->starterApi(), $this->patchApi(), $this->deployApi(), $this->changeApi(), $this->autoInstallApi(), $this->hypervisorApi(), $this->execPolicySettings(), $this->suspensionApi(), $this->execAuditApi());
     }
 
     /** The alerts, maintenance windows, escalation policies and thresholds routes (mounted by {@see technicianApi()}). */

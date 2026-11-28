@@ -93,6 +93,13 @@ final class RmmAbility
      * give it to an incident responder without full administration. Needs `rmm.device.view` too. Unknown to a policy written before it: such a policy denies it.
      */
     public const EXEC_SUSPEND = 'rmm.exec.suspend';
+    /**
+     * Read the execution audit trail ({@see \RivetCore\Rmm\Exec\ExecAuditReader}, `GET endpoint_devices/exec_audit`): who ran which script where, in which context
+     * and with which result, who approved it, every denial, refusal, context failure and suspension; per client (a caller limited to some clients reads only
+     * theirs). Never script text, parameters or output. `rmm.admin` reads it too. Map it like `rmm.admin`, or give it to an auditor without full administration.
+     * Needs `rmm.device.view` too. Unknown to a policy written before it: such a policy denies it (administrators still read through `rmm.admin`).
+     */
+    public const AUDIT_READ = 'rmm.audit.read';
     /** Module settings, switches, signing key, MeshCentral settings. */
     public const ADMIN = 'rmm.admin';
 
@@ -101,7 +108,7 @@ final class RmmAbility
     {
         return [self::DEVICE_VIEW, self::DEVICE_MANAGE, self::JOB_RUN_SAVED, self::JOB_REBOOT, self::JOB_RUN_SCRIPT, self::JOB_APPROVE, self::REMOTE_LAUNCH,
             self::TOKEN_MANAGE, self::BINARY_PUBLISH, self::ALERT_MANAGE, self::REMOTE_MANAGE, self::PATCH_VIEW, self::PATCH_MANAGE, self::PATCH_INSTALL, self::SOFTWARE_VIEW, self::SOFTWARE_MANAGE, self::SOFTWARE_DEPLOY, self::CHANGE_VIEW, self::CHANGE_MANAGE, self::HYPERVISOR_VIEW, self::HYPERVISOR_MANAGE,
-            self::SCRIPT_RUN_SYSTEM, self::SCRIPT_RUN_RESTRICTED, self::SCRIPT_RUN_CURRENT_USER, self::SCRIPT_APPROVE_FINAL, self::EXEC_SUSPEND, self::ADMIN];
+            self::SCRIPT_RUN_SYSTEM, self::SCRIPT_RUN_RESTRICTED, self::SCRIPT_RUN_CURRENT_USER, self::SCRIPT_APPROVE_FINAL, self::EXEC_SUSPEND, self::AUDIT_READ, self::ADMIN];
     }
 
     /** Abilities of the administration side: they do not need the technician's `device.view` grant. */
@@ -136,6 +143,7 @@ final class RmmAbility
             self::SCRIPT_RUN_CURRENT_USER => 'Your role cannot run scripts in the Current User context.',
             self::SCRIPT_APPROVE_FINAL => 'Your role cannot give the final approval of a run.',
             self::EXEC_SUSPEND => 'Your role cannot suspend or resume script execution.',
+            self::AUDIT_READ => 'Your role cannot read the execution audit trail.',
             self::ADMIN, self::DEVICE_MANAGE, self::TOKEN_MANAGE, self::BINARY_PUBLISH => 'Administrator access is required.',
             default => 'Unknown action.',
         };

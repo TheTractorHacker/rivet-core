@@ -3327,6 +3327,7 @@
             "constants": {
                 "ADMIN": "rmm.admin",
                 "ALERT_MANAGE": "rmm.alert.manage",
+                "AUDIT_READ": "rmm.audit.read",
                 "BINARY_PUBLISH": "rmm.binary.publish",
                 "CHANGE_MANAGE": "rmm.change.manage",
                 "CHANGE_VIEW": "rmm.change.view",
@@ -4686,6 +4687,30 @@
                 "structured": "structured(): bool"
             }
         },
+        "RivetCore\\Rmm\\Exec\\ExecAuditReader": {
+            "kind": "final class",
+            "constants": {
+                "DEFAULT_PER_PAGE": 50,
+                "FILTERS": [
+                    "device_id",
+                    "client_id",
+                    "requested_by",
+                    "approver_id",
+                    "context",
+                    "actual_context",
+                    "result",
+                    "event",
+                    "job_id",
+                    "from",
+                    "to"
+                ],
+                "MAX_PER_PAGE": 200
+            },
+            "methods": {
+                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Rmm\\Authz\\RmmAuthorizer $authz, ?RivetCore\\Rmm\\Exec\\ExecAudit $audit = NULL)",
+                "page": "page(RivetCore\\Rmm\\Authz\\RmmPrincipal $who, array $filters = [], int $page = 1, int $perPage = 50): RivetCore\\Rmm\\Technician\\ActionResult"
+            }
+        },
         "RivetCore\\Rmm\\Exec\\ExecDenied": {
             "kind": "final class",
             "extends": "RuntimeException",
@@ -4961,6 +4986,18 @@
                 "update": "update(RivetCore\\Rmm\\Http\\RmmRequest $req): RivetCore\\Rmm\\Http\\RmmResponse"
             }
         },
+        "RivetCore\\Rmm\\Http\\ExecAuditApi": {
+            "kind": "final class",
+            "constants": {
+                "FLEET": [
+                    "exec_audit"
+                ]
+            },
+            "methods": {
+                "__construct": "__construct(RivetCore\\Rmm\\Exec\\ExecAuditReader $reader)",
+                "fleet": "fleet(RivetCore\\Rmm\\Http\\RmmRequest $req, RivetCore\\Rmm\\Authz\\RmmPrincipal $who, array $seg): RivetCore\\Rmm\\Http\\RmmResponse"
+            }
+        },
         "RivetCore\\Rmm\\Http\\FileDownload": {
             "kind": "final class",
             "constants": {
@@ -5117,7 +5154,7 @@
                 "MAX_BODY": 1048576
             },
             "methods": {
-                "__construct": "__construct(RivetCore\\Rmm\\Authz\\RmmAuthorizer $authz, RivetCore\\Rmm\\Technician\\TechnicianActions $actions, RivetCore\\Rmm\\Read\\RmmReadModel $read, ?RivetCore\\Rmm\\Technician\\InventoryActions $inventory = NULL, ?RivetCore\\Rmm\\Technician\\PolicyActions $policies = NULL, ?RivetCore\\Rmm\\Technician\\ScriptActions $scripts = NULL, ?RivetCore\\Rmm\\Technician\\FieldActions $fields = NULL, ?RivetCore\\Rmm\\Http\\AlertingApi $alerting = NULL, ?RivetCore\\Rmm\\Http\\RemoteApi $remoteApi = NULL, ?RivetCore\\Rmm\\Http\\StarterApi $starterApi = NULL, ?RivetCore\\Rmm\\Http\\PatchApi $patchApi = NULL, ?RivetCore\\Rmm\\Http\\DeployApi $deployApi = NULL, ?RivetCore\\Rmm\\Http\\ChangeApi $changeApi = NULL, ?RivetCore\\Rmm\\Http\\AutoInstallApi $autoInstallApi = NULL, ?RivetCore\\Rmm\\Http\\HypervisorApi $hypervisorApi = NULL, ?RivetCore\\Rmm\\Exec\\ExecPolicySettingsService $execPolicy = NULL, ?RivetCore\\Rmm\\Http\\SuspensionApi $suspensionApi = NULL)",
+                "__construct": "__construct(RivetCore\\Rmm\\Authz\\RmmAuthorizer $authz, RivetCore\\Rmm\\Technician\\TechnicianActions $actions, RivetCore\\Rmm\\Read\\RmmReadModel $read, ?RivetCore\\Rmm\\Technician\\InventoryActions $inventory = NULL, ?RivetCore\\Rmm\\Technician\\PolicyActions $policies = NULL, ?RivetCore\\Rmm\\Technician\\ScriptActions $scripts = NULL, ?RivetCore\\Rmm\\Technician\\FieldActions $fields = NULL, ?RivetCore\\Rmm\\Http\\AlertingApi $alerting = NULL, ?RivetCore\\Rmm\\Http\\RemoteApi $remoteApi = NULL, ?RivetCore\\Rmm\\Http\\StarterApi $starterApi = NULL, ?RivetCore\\Rmm\\Http\\PatchApi $patchApi = NULL, ?RivetCore\\Rmm\\Http\\DeployApi $deployApi = NULL, ?RivetCore\\Rmm\\Http\\ChangeApi $changeApi = NULL, ?RivetCore\\Rmm\\Http\\AutoInstallApi $autoInstallApi = NULL, ?RivetCore\\Rmm\\Http\\HypervisorApi $hypervisorApi = NULL, ?RivetCore\\Rmm\\Exec\\ExecPolicySettingsService $execPolicy = NULL, ?RivetCore\\Rmm\\Http\\SuspensionApi $suspensionApi = NULL, ?RivetCore\\Rmm\\Http\\ExecAuditApi $execAuditApi = NULL)",
                 "handle": "handle(RivetCore\\Rmm\\Http\\RmmRequest $req, ?RivetCore\\Rmm\\Authz\\RmmPrincipal $who): RivetCore\\Rmm\\Http\\RmmResponse"
             }
         },
@@ -7150,6 +7187,8 @@
                 "escalation": "escalation(): RivetCore\\Rmm\\Alerting\\EscalationService",
                 "eventPublisher": "eventPublisher(): RivetCore\\Rmm\\Support\\RmmEventPublisher",
                 "execAudit": "execAudit(): RivetCore\\Rmm\\Exec\\ExecAudit",
+                "execAuditApi": "execAuditApi(): RivetCore\\Rmm\\Http\\ExecAuditApi",
+                "execAuditReader": "execAuditReader(): RivetCore\\Rmm\\Exec\\ExecAuditReader",
                 "execOutcomes": "execOutcomes(): RivetCore\\Rmm\\Exec\\ExecOutcomes",
                 "execPolicy": "execPolicy(): RivetCore\\Rmm\\Exec\\ExecPolicy",
                 "execPolicySettings": "execPolicySettings(): RivetCore\\Rmm\\Exec\\ExecPolicySettingsService",
