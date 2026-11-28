@@ -6,6 +6,7 @@ namespace RivetCore\Rmm\Scripts;
 
 use RivetCore\Rmm\Crypto\CanonicalJson;
 use RivetCore\Rmm\Crypto\Signer;
+use RivetCore\Rmm\Exec\ExecutionContext;
 use RivetCore\Rmm\RmmProtocol;
 use RivetCore\Rmm\Settings\RmmSettings;
 use RivetCore\Rmm\Support\Sql;
@@ -18,6 +19,12 @@ use RivetCore\Rmm\Support\Sql;
  * over the canonical JSON of {script id, version, language, platform, SHA-256 of the body, SHA-256 of the definition}; {@see load()} verifies
  * that signature and the hash before anything runs, so a script edited directly in the database is refused, not executed. Bodies are
  * never written to the audit log: callers record {@see bodyHash()} instead.
+ *
+ * EXECUTION CONTEXT (1.0.0). A version carries its DEFAULT execution context (`execution_context`: `system`, `restricted` or `current_user`), used when a run
+ * does not ask for one. It is part of the immutable version, not of the script's mutable settings: changing it publishes a new version, and a non-system
+ * default is inside the signed message (`v` 2, see {@see signedMessage()}), so it cannot be changed in the database either. A `system` version is signed exactly
+ * as before (`v` 1), so every existing signature still verifies. The default never decides who may run what: every run is checked against the context it
+ * really runs in.
  *
  * Every method throws \InvalidArgumentException with a message that is safe to show.
  *
@@ -42,7 +49,7 @@ final class ScriptService
     /**
      * Create a script and publish its first version.
      *
-     * @param array<string,mixed> $in {name, description?, language, body, params?, tags?, requires_approval?, destructive?, timeout_s?, note?}
+     * @param array<string,mixed> $in {name, description?, language, body, params?, tags?, requires_approval?, destructive?, timeout_s?, note?, execution_context?}
      * @return array<string,mixed> the script with its current version (body included)
      */
     public function create(array $in, int $userId): array
@@ -54,6 +61,7 @@ final class ScriptService
         }
         $meta = $this->meta($in, null);
         [$body, $schema] = $this->content($language, $in['body'] ?? null, $in['params'] ?? null);
+        $context = self::contextOf($in, ExecutionContext::SYSTEM);
         if ((int) $this->sql->val('SELECT COUNT(*) FROM rmm_scripts_v2') >= self::MAX_SCRIPTS) {
             throw new \InvalidArgumentException('The library holds at most ' . self::MAX_SCRIPTS . ' scripts.');
         }
@@ -63,18 +71,18 @@ final class ScriptService
         $now = $this->sql->utcNow();
         $note = self::text($in['note'] ?? '', 200);
 
-        return $this->sql->transaction(function () use ($name, $language, $meta, $body, $schema, $userId, $now, $note): array {
+        return $this->sql->transaction(function () use ($name, $language, $meta, $body, $schema, $userId, $now, $note, $context): array {
             $id = $this->sql->insert('INSERT INTO rmm_scripts_v2 (name, description, language, platform, tags_json, owner_id, requires_approval, destructive, timeout_s, current_version, created_at, updated_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)', [$name, $meta['description'], $language, ScriptLanguage::defaultPlatform($language), (string) json_encode($meta['tags']), $userId,
                 $meta['requires_approval'] ? 1 : 0, $meta['destructive'] ? 1 : 0, $meta['timeout_s'], $now, $now]);
-            $this->publish($id, 1, $language, $body, $schema, $note, $userId, $now);
+            $this->publish($id, 1, $language, $body, $schema, $note, $userId, $now, true, $context);
 
             return $this->get($id, true) ?? [];
         });
     }
 
     /**
-     * Change a script. A new `body` or `params` publishes a new version; description, tags, flags and timeout change in place (they are not part
+     * Change a script. A new `body`, `params` or `execution_context` publishes a new version; description, tags, flags and timeout change in place (they are not part
      * of the signed text but of the script's policy, and apply to every version).
      *
      * @param array<string,mixed> $in
@@ -98,19 +106,22 @@ final class ScriptService
             $meta = $this->meta($in, $cur);
             $this->sql->run('UPDATE rmm_scripts_v2 SET name = ?, description = ?, tags_json = ?, requires_approval = ?, destructive = ?, timeout_s = ?, updated_at = ? WHERE script_id = ?',
                 [$name, $meta['description'], (string) json_encode($meta['tags']), $meta['requires_approval'] ? 1 : 0, $meta['destructive'] ? 1 : 0, $meta['timeout_s'], $now, $scriptId]);
-            if (array_key_exists('body', $in) || array_key_exists('params', $in)) {
+            if (array_key_exists('body', $in) || array_key_exists('params', $in) || array_key_exists('execution_context', $in)) {
                 $current = $this->versionRow($scriptId, (int) $cur['current_version']);
                 $language = (string) $cur['language'];
                 $bodyIn = array_key_exists('body', $in) ? $in['body'] : ($current['body'] ?? null);
                 $paramsIn = array_key_exists('params', $in) ? $in['params'] : json_decode((string) ($current['params_schema_json'] ?? '[]'), true);
                 [$body, $schema] = $this->content($language, $bodyIn, $paramsIn);
-                $same = $current !== null && self::bodyHash($body) === $current['body_sha256'] && self::schemaHash($schema) === self::schemaHash(self::decodeSchema($current['params_schema_json']));
+                $currentContext = $current === null ? ExecutionContext::SYSTEM : ExecutionContext::ofRow($current);
+                $context = self::contextOf($in, $currentContext);
+                $same = $current !== null && self::bodyHash($body) === $current['body_sha256'] && self::schemaHash($schema) === self::schemaHash(self::decodeSchema($current['params_schema_json']))
+                    && $context === $currentContext;
                 if (!$same) {
                     $next = $this->nextVersion($scriptId);
                     if ($next > self::MAX_VERSIONS) {
                         throw new \InvalidArgumentException('A script keeps at most ' . self::MAX_VERSIONS . ' versions.');
                     }
-                    $this->publish($scriptId, $next, $language, $body, $schema, self::text($in['note'] ?? '', 200), $userId, $now);
+                    $this->publish($scriptId, $next, $language, $body, $schema, self::text($in['note'] ?? '', 200), $userId, $now, true, $context);
                 }
             }
 
@@ -122,7 +133,7 @@ final class ScriptService
      * Publish a new numbered version WITHOUT making it the current one: the script keeps running what it ran, and the new text waits in the version
      * list (signed like any other) for an administrator to look at it. Used by the starter pack to offer an update of a script an administrator edited.
      *
-     * @param array<string,mixed> $in {body, params?, note?}
+     * @param array<string,mixed> $in {body, params?, note?, execution_context? (default: the current version's)}
      * @return int the version number
      */
     public function stage(int $scriptId, array $in, int $userId): int
@@ -133,11 +144,13 @@ final class ScriptService
                 throw new \InvalidArgumentException('Script not found.');
             }
             [$body, $schema] = $this->content((string) $cur['language'], $in['body'] ?? null, $in['params'] ?? null);
+            $current = $this->versionRow($scriptId, (int) $cur['current_version']);
+            $context = self::contextOf($in, $current === null ? ExecutionContext::SYSTEM : ExecutionContext::ofRow($current));
             $next = $this->nextVersion($scriptId);
             if ($next > self::MAX_VERSIONS) {
                 throw new \InvalidArgumentException('A script keeps at most ' . self::MAX_VERSIONS . ' versions.');
             }
-            $this->publish($scriptId, $next, (string) $cur['language'], $body, $schema, self::text($in['note'] ?? '', 200), $userId, $this->sql->utcNow(), false);
+            $this->publish($scriptId, $next, (string) $cur['language'], $body, $schema, self::text($in['note'] ?? '', 200), $userId, $this->sql->utcNow(), false, $context);
 
             return $next;
         });
@@ -267,7 +280,8 @@ final class ScriptService
         }
         $n = 0;
         foreach ($this->sql->all('SELECT * FROM rmm_script_versions WHERE script_id = ?' . ($version === null ? '' : ' AND version = ?'), $version === null ? [$scriptId] : [$scriptId, $version]) as $v) {
-            [$sig, $keyId] = $this->sign($scriptId, (int) $v['version'], (string) $s['language'], (string) $s['platform'], self::bodyHash((string) $v['body']), self::schemaHash(self::decodeSchema($v['params_schema_json'])));
+            [$sig, $keyId] = $this->sign($scriptId, (int) $v['version'], (string) $s['language'], (string) $s['platform'], self::bodyHash((string) $v['body']), self::schemaHash(self::decodeSchema($v['params_schema_json'])),
+                ExecutionContext::ofRow($v));
             $this->sql->run('UPDATE rmm_script_versions SET body_sha256 = ?, signature = ?, signing_key_id = ? WHERE script_id = ? AND version = ?', [self::bodyHash((string) $v['body']), $sig, $keyId, $scriptId, $v['version']]);
             ++$n;
         }
@@ -292,7 +306,11 @@ final class ScriptService
         } catch (\RuntimeException) {
             return 'The instance signing key is not available.';
         }
-        $msg = self::signedMessage((int) $s['script_id'], (int) $v['version'], (string) $s['language'], (string) $s['platform'], $bodyHash, self::schemaHash(self::decodeSchema($v['params_schema_json'])));
+        $context = ExecutionContext::ofRow($v);
+        if (!ExecutionContext::valid($context)) {
+            return 'The script version has an unknown execution context. It was not run.';
+        }
+        $msg = self::signedMessage((int) $s['script_id'], (int) $v['version'], (string) $s['language'], (string) $s['platform'], $bodyHash, self::schemaHash(self::decodeSchema($v['params_schema_json'])), $context);
         if (!Signer::verify($msg, (string) $v['signature'], $pub)) {
             return 'The script signature does not verify (edited outside the library, or signed with an earlier key: ask an administrator to re-sign it). It was not run.';
         }
@@ -301,20 +319,25 @@ final class ScriptService
     }
 
     /** @param list<array<string,mixed>> $schema */
-    private function publish(int $scriptId, int $version, string $language, string $body, array $schema, string $note, int $userId, string $now, bool $makeCurrent = true): void
+    private function publish(int $scriptId, int $version, string $language, string $body, array $schema, string $note, int $userId, string $now, bool $makeCurrent = true, string $context = ExecutionContext::SYSTEM): void
     {
         $platform = ScriptLanguage::defaultPlatform($language);
         $hash = self::bodyHash($body);
-        [$sig, $keyId] = $this->sign($scriptId, $version, $language, $platform, $hash, self::schemaHash($schema));
-        $this->sql->run('INSERT INTO rmm_script_versions (script_id, version, body, body_sha256, params_schema_json, signature, signing_key_id, note, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-            [$scriptId, $version, $body, $hash, (string) json_encode($schema), $sig, $keyId, $note, $userId, $now]);
+        [$sig, $keyId] = $this->sign($scriptId, $version, $language, $platform, $hash, self::schemaHash($schema), $context);
+        if ($context === ExecutionContext::SYSTEM) {
+            $this->sql->run('INSERT INTO rmm_script_versions (script_id, version, body, body_sha256, params_schema_json, signature, signing_key_id, note, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                [$scriptId, $version, $body, $hash, (string) json_encode($schema), $sig, $keyId, $note, $userId, $now]);
+        } else {
+            $this->sql->run('INSERT INTO rmm_script_versions (script_id, version, body, body_sha256, params_schema_json, signature, signing_key_id, note, created_by, created_at, execution_context) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                [$scriptId, $version, $body, $hash, (string) json_encode($schema), $sig, $keyId, $note, $userId, $now, $context]);
+        }
         if ($makeCurrent) {
             $this->sql->run('UPDATE rmm_scripts_v2 SET current_version = ?, updated_at = ? WHERE script_id = ?', [$version, $now, $scriptId]);
         }
     }
 
     /** @return array{0:string,1:string} [signature, key id] */
-    private function sign(int $scriptId, int $version, string $language, string $platform, string $bodyHash, string $schemaHash): array
+    private function sign(int $scriptId, int $version, string $language, string $platform, string $bodyHash, string $schemaHash, string $context = ExecutionContext::SYSTEM): array
     {
         try {
             [$sec, , $keyId] = $this->settings->signingKey();
@@ -322,13 +345,41 @@ final class ScriptService
             throw new \InvalidArgumentException('The instance signing key is not available: generate it in the module settings first.');
         }
 
-        return [Signer::sign(self::signedMessage($scriptId, $version, $language, $platform, $bodyHash, $schemaHash), $sec), $keyId];
+        return [Signer::sign(self::signedMessage($scriptId, $version, $language, $platform, $bodyHash, $schemaHash, $context), $sec), $keyId];
     }
 
-    public static function signedMessage(int $scriptId, int $version, string $language, string $platform, string $bodySha256, string $schemaSha256): string
+    /**
+     * The signed message of a version. A `system` version (every version before 1.0.0) is `v` 1, exactly as before; a version whose default execution context is
+     * not `system` is `v` 2 with an `execution_context` member, so its default cannot be changed without breaking the signature.
+     */
+    public static function signedMessage(int $scriptId, int $version, string $language, string $platform, string $bodySha256, string $schemaSha256, string $context = ExecutionContext::SYSTEM): string
     {
-        return CanonicalJson::encode(['kind' => 'rmm_script', 'v' => 1, 'script_id' => $scriptId, 'version' => $version, 'language' => $language, 'platform' => $platform,
-            'body_sha256' => $bodySha256, 'schema_sha256' => $schemaSha256]);
+        $m = ['kind' => 'rmm_script', 'v' => 1, 'script_id' => $scriptId, 'version' => $version, 'language' => $language, 'platform' => $platform,
+            'body_sha256' => $bodySha256, 'schema_sha256' => $schemaSha256];
+        if ($context !== ExecutionContext::SYSTEM) {
+            $m['v'] = 2;
+            $m['execution_context'] = $context;
+        }
+
+        return CanonicalJson::encode($m);
+    }
+
+    /**
+     * The default execution context a create or update input asks for (absent: `$fallback`).
+     *
+     * @param array<string,mixed> $in
+     */
+    private static function contextOf(array $in, string $fallback): string
+    {
+        if (!array_key_exists('execution_context', $in)) {
+            return $fallback;
+        }
+        [$c, $err] = ExecutionContext::fromInput($in['execution_context'], ExecutionContext::SYSTEM);
+        if ($c === null) {
+            throw new \InvalidArgumentException((string) $err);
+        }
+
+        return $c;
     }
 
     /** @param list<array<string,mixed>> $schema */
@@ -437,7 +488,8 @@ final class ScriptService
     private static function versionOut(array $v, bool $withBody): array
     {
         $out = ['version' => (int) $v['version'], 'body_sha256' => (string) $v['body_sha256'], 'params' => self::decodeSchema($v['params_schema_json']), 'signing_key_id' => (string) $v['signing_key_id'],
-            'note' => (string) $v['note'], 'created_by' => (int) $v['created_by'], 'created_at' => Sql::iso((string) $v['created_at']), 'size_bytes' => strlen((string) $v['body'])];
+            'note' => (string) $v['note'], 'created_by' => (int) $v['created_by'], 'created_at' => Sql::iso((string) $v['created_at']), 'size_bytes' => strlen((string) $v['body']),
+            'execution_context' => ExecutionContext::ofRow($v)];
         if ($withBody) {
             $out['body'] = (string) $v['body'];
         }

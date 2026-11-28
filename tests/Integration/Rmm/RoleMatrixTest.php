@@ -105,10 +105,12 @@ final class RoleMatrixTest extends RmmTestCase
     public static function matrix(): array
     {
         //                  view  free-form  saved  reboot  remote  (status codes for device 1, client A)
+        // 1.0.0: a script run in the System context answers 202: it waits for its approval chain (one other final approval for an administrator, a second
+        // person and then a final approval for everyone else); a reboot is not a script and is not part of it.
         return [
-            'admin' => ['admin', [200, 201, 201, 201, 200]],
-            'tech' => ['tech', [200, 201, 201, 201, 200]],
-            'rebootonly' => ['rebootonly', [200, 403, 201, 201, 403]],
+            'admin' => ['admin', [200, 202, 202, 201, 200]],
+            'tech' => ['tech', [200, 202, 202, 201, 200]],
+            'rebootonly' => ['rebootonly', [200, 403, 202, 201, 403]],
             'viewer' => ['viewer', [200, 403, 403, 403, 403]],
             'remoteonly' => ['remoteonly', [200, 403, 403, 403, 200]],
             'moduleonly' => ['moduleonly', [200, 403, 403, 403, 403]],
@@ -148,7 +150,7 @@ final class RoleMatrixTest extends RmmTestCase
         [$c] = $this->api('deptb', 'POST', [(string) $this->D2, 'remote'], []);
         $this->assertSame(200, $c);
         [$c] = $this->api('deptb', 'POST', [(string) $this->D2, 'jobs'], ['type' => 'powershell', 'script' => 'x']);
-        $this->assertSame(201, $c);
+        $this->assertSame(202, $c, '1.0.0: a System script run waits for its approval chain');
         [$c, $r] = $this->api('admin', 'GET', []);
         $this->assertSame(200, $c);
         $this->assertCount(3, $r['data']);

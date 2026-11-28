@@ -32,6 +32,10 @@ Required (all in `RivetCore\Rmm\Contracts`):
 | `rmm.job.reboot` | queue a reboot | the same as run_saved |
 | `rmm.job.run_script` | queue free-form script text; publish scripts to the library (Phase 2) | `module_rmm_scripts >= 3`, not a module-only login |
 | `rmm.job.approve` | Phase 2: approve or reject a run or schedule that needs a second person (a script flagged `requires_approval`, or a run on more devices than the `approval_bulk_threshold` limit); never one's own request | new: give it to fewer people than `run_saved`, e.g. `role_is_admin` or `module_rmm_scripts >= 4` |
+| `rmm.script.run_system` | 1.0.0: run a script (library, free-form, edition-saved, schedule) in the System context, BESIDES its run grant; a System run waits for its approval chain ([EXECUTION_CONTEXTS.md](../rmm/EXECUTION_CONTEXTS.md)) | not mapped yet (denied): recommended like `rmm.job.run_saved` |
+| `rmm.script.run_restricted` | 1.0.0: run a script in the Restricted context (the device's non-administrative account), besides its run grant | not mapped yet (denied): recommended like `rmm.job.run_saved` |
+| `rmm.script.run_current_user` | 1.0.0: run a script in the Current User context (the logged-on user), besides its run grant | not mapped yet (denied): recommended like `rmm.job.run_saved` |
+| `rmm.script.approve_final` | 1.0.0: give the final approval of a run whose chain ends with one (administrators always may); needs `rmm.job.approve` too | not mapped yet: recommended for administrators plus whoever an administrator grants it to |
 | `rmm.remote.launch` | open a MeshCentral session | `module_rmm_remote_connect >= 1`, not a module-only login |
 | `rmm.device.manage` | approve, reject, revoke, retire, transfer, re-enroll, rotate, set ring, map a MeshCentral node | `role_is_admin` |
 | `rmm.token.manage` | create and revoke enrollment tokens, issue installers | `role_is_admin` |
@@ -189,6 +193,16 @@ Added in the release after v1.0.0-rc.9 (migration `0019_rmm_policies_and_scripts
 5. Render the new pages from `readModel()->automation()` (`AutomationReader`) and the actions `policyActions()`, `scriptActions()`, `fieldActions()`; the REST routes are served by `technicianApi()` unchanged.
 
 Capacity numbers for the scheduler and the check-in policy read are in [CAPACITY.md](../rmm/CAPACITY.md).
+
+## Execution contexts and the approval chain (1.0.0, migration 0056)
+
+A script job runs in the System, Restricted or Current User context; the context is a signed member of the job object only when it is not System (System jobs
+are byte-identical to before), and a non-system job is only queued for and offered to an agent that announced `exec:restricted` / `exec:current_user`. Every
+script run needs the context's ability besides its run grant. A technician's System run needs a second person and then a final approval by an administrator or a
+holder of `rmm.script.approve_final` (three different people); an administrator's needs another final-level approval unless `allow_admin_self_approval` is on.
+Restricted and Current User follow the clients' policy (`rmm_exec_policy`, default: the permission alone). Free-form and edition-saved scripts go through the same
+gate (an `adhoc` request freezes the text). Classes: `Exec\ExecutionContext`, `Exec\ApprovalChain`, `Exec\ExecPolicy`, `Exec\ExecPolicyStore`,
+`Exec\ExecPolicySettingsService`, `Exec\ExecAudit`. Full contract and edition checklist: [docs/rmm/EXECUTION_CONTEXTS.md](../rmm/EXECUTION_CONTEXTS.md).
 
 ## Phase 3: alerting maturity
 
@@ -628,6 +642,7 @@ MeshCentral does not separate clients: one Mesh account reaches every device of 
 | `PatchInstallService::queue` | n/a | no (not client-scoped) | Service layer: PatchActions::install() resolves the device, the client scope and the ability first (matrix rows). |
 | `PatchInstallService::applyJob` | n/a | no (not client-scoped) | Agent-facing: applies the report of a job to the device that authenticated. |
 | `RemoteActions::installMeshAgentAfterApproval` | n/a | no (not client-scoped) | Server-side (MeshAfterApproval), no principal: the administrator's tick-box on the installer was the decision; it takes the device row of the device that was just approved. |
+| `ScriptActions::requestAdhoc` | n/a | no (not client-scoped) | Called only by TechnicianActions::submitJob() (in the matrix) after deviceFor() resolved the device inside the caller's clients and the run and context abilities were checked for that client; $savedId names the edition's saved script whose body submitJob() already read and which is frozen in the request. |
 
 REST routes (`{d}` is the device id, `{dq}` a device a request may queue on; the other `{...}` are the object of the same name: all go through the same checks; the matrix asserts unknown and another client's id answer identically at the HTTP layer):
 

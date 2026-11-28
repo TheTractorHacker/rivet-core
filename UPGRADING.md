@@ -76,6 +76,21 @@ the public API freeze (docblock `@api`/`@internal` and array-shape annotations, 
 (`docs/security/`), and the adapter conformance kit under `RivetCore\Testing` ([ADR-009](docs/architecture/ADR-009-test-helpers-in-package.md)).
 If a release candidate breaks something that this guide did not warn about, that is a bug in the release candidate: report it.
 
+## Execution contexts and the approval chain (unreleased; migration 0056; ACTION REQUIRED before running scripts)
+
+Contract: [docs/rmm/EXECUTION_CONTEXTS.md](docs/rmm/EXECUTION_CONTEXTS.md). Behaviour changes an edition and its operators will notice:
+
+| Change | Who is affected | What to do |
+|---|---|---|
+| Migration `0056_rmm_execution_context` (additive: four last columns on `endpoint_agent_jobs`, columns on `rmm_script_versions`, `rmm_schedules`, `rmm_approvals`, new table `rmm_exec_policy`). Job polling falls back to the old query until it is applied; creating jobs, schedules and approvals needs it. | Every edition | Add a DB step that re-runs `CoreMigrations::all()`; add the columns and the table to `db.sql`. |
+| New abilities `rmm.script.run_system`, `rmm.script.run_restricted`, `rmm.script.run_current_user`, `rmm.script.approve_final`. Every script run (library, free-form, edition-saved, schedule) needs the context's ability besides its run grant. | Every edition; RivetIT's policy (`default => false`) denies them to everyone, administrators included | Map them in the access policy before (or with) the Core bump. Recommended: the three run abilities like `rmm.job.run_saved`, `approve_final` to administrators plus whoever an administrator grants it to. |
+| A script run in the System context now waits for approvals: a technician's needs a second person and then the final approval of an administrator or a holder of `rmm.script.approve_final` (three different people); an administrator's needs another final-level approval. `POST {d}/jobs`, `POST runs` and schedules answer 202 `pending_approval` with `chain`. Pending requests made before the update are raised to the same chain when decided. | Technicians, administrators, the edition's own automation that queues scripts as a user | Run day-to-day scripts in the Restricted context once agents announce `exec:restricted` (one person by default), or let administrators run System scripts alone by switching on `allow_admin_self_approval` (`PUT endpoint_devices/exec_policy`, audited). Show `chain` / `next_stage` / `steps` on the approval pages. |
+| Free-form and edition-saved script runs that need approval become `adhoc` approval requests that freeze the script TEXT. | Editions that list approvals by kind | Accept `kind` `adhoc`; show the frozen text (`request.script`) to approvers. |
+| Clearing a library script's `requires_approval` or `destructive` flag needs `rmm.admin`. A pending schedule is no longer approved by an edit that is not material. | Technicians who edit the library | None. |
+| Schedules re-check their creator's grants (run grant and context ability) per client at run time. | Schedules of users who lost a grant or were switched off | Recreate the schedule under an account that still holds the grants. |
+| Job rows show `run_as` `RESTRICTED` / `CURRENT_USER` and carry `execution_context`, `execution_context_actual`, `context_reason`, `user_session`. | Pages that show jobs | Optional: show the context. |
+| Optional `audit_service` module option (Core's `AuditService`): structured `rmm.exec.*` audit rows besides the usual free-text line. | Editions that want them | Pass it. |
+
 ## Red team 2026-11-21 fixes (unreleased; no migration; read before updating)
 
 Fixes for the 2026-11-21 red-team report (agent, panel/data and RMM server/inbound monitoring). No migration and no breaking signature change (new

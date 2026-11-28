@@ -1,0 +1,145 @@
+# Execution contexts: System, Restricted and Current User (server side)
+
+Status: Core 1.0.0, unreleased. This document is the server-side contract: data model, signed job members, strict capabilities, permissions, the approval
+chain and the REST surface. The agent side (creating the Restricted account, launching in a user session, refusing what it cannot run) is the endpoint
+agent's, built in a separate step; the Windows contexts ship behind an agent capability flag that is off until they are verified on real machines.
+
+## 1. The three contexts
+
+| Context | Runs as | Announced capability | Before 1.0.0 |
+|---|---|---|---|
+| `system` | the agent's own identity: Local SYSTEM on Windows, root on Linux | none (every agent) | the only context; every legacy job, script version, schedule and approval is `system` |
+| `restricted` | one fixed, non-administrative local account the agent creates on the device (Linux `rivet-restricted`, no login shell, no sudo) | `exec:restricted` | n/a |
+| `current_user` | the interactive user of the device; `user_session` picks one when several are logged on (empty = the single active console user) | `exec:current_user` | n/a |
+
+Only the script job types (`powershell`, `shell`, `python`) take another context than `system` (`JobType::$contexts`); reboot, collect, the remote tools,
+patch and software jobs are `system` only.
+
+## 2. The signed job object
+
+A job whose context is not `system` carries two OPTIONAL members, both inside the signed canonical form (PROTOCOL.md 3.3 and 4):
+
+* `execution_context`: `restricted` or `current_user`. **Left out for `system`**, so a System job is byte for byte, and signature for signature, the job of
+  before: the golden transcripts and every older vector still hold (`agent_job_context_vectors.json` adds cases, `JobContextSigningTest` pins the identity).
+* `user_session`: `current_user` only, and only when a session was named.
+
+The approval request hash (`rmm_approvals.request_sha256`) covers the same two values plus the approval chain and the clients reached, so an approved request
+cannot be re-pointed to another context.
+
+## 3. Strict capabilities, never a downgrade
+
+* `JobService::create()` refuses (`code` `context_unsupported`) a non-system job for a device whose agent did not ANNOUNCE the context's capability at
+  check-in. Unlike the lenient `job:<type>` rule, an agent that announced nothing (every agent before 1.0.0) is never assumed to have it.
+* `JobService::offer()` never sends a queued non-system job to a device that no longer announces the capability (an older agent put back), or whose stored
+  context is not one of the three: it fails the job with reason `context_unsupported` and `context_reason` `capability_missing` / `context_invalid`.
+  `pendingCount()` does not count such jobs.
+* Nothing ever turns a non-system request into a System job. A run on one device (library or free-form) checks the capability BEFORE it creates an
+  approval request, so nobody is asked to approve a job that could not run; a run on a target skips, as an error of that device, every device that cannot
+  run the context.
+* A `current_user` job never carries secret parameters (refused): the logged-on user could read them.
+
+## 4. Permissions (abilities)
+
+| Ability | Grants | Administrative |
+|---|---|---|
+| `rmm.script.run_system` | run a script (library, free-form or edition-saved) in the System context | no |
+| `rmm.script.run_restricted` | run a script in the Restricted context | no |
+| `rmm.script.run_current_user` | run a script in the Current User context | no |
+| `rmm.script.approve_final` | give the FINAL approval of a run whose chain ends with one (administrators always may) | no |
+
+A run needs the context's ability **besides** its run grant (`rmm.job.run_saved` for a library or edition-saved script, `rmm.job.run_script` for free-form
+text), for every client it reaches. Approving needs `rmm.job.approve` (unchanged); the final stage also needs `rmm.admin` or `rmm.script.approve_final`.
+
+**Adapter contract.** The abilities are asked through the existing `AccessPolicyInterface::can($userId, $ability, 'client', $clientId)`; nothing in that
+contract changes. The four are in `RmmAbility::all()`. A policy that denies abilities it does not know (RivetIT's `EndpointAccessPolicy`, `default => false`)
+denies all four, **administrators included**, until it maps them: after the Core bump nobody can run a script until the edition does. Recommended mapping (what
+`tests/Support/RoleMatrixPolicy.php` models):
+
+| Ability | Recommended mapping |
+|---|---|
+| `rmm.script.run_system`, `run_restricted`, `run_current_user` | like `rmm.job.run_saved` (whoever could run a script may still ask for one; the approval chain decides when a System run happens). An edition may split them, e.g. Restricted for level 2 and System for level 3. |
+| `rmm.script.approve_final` | administrators, plus whoever an administrator grants it to through an edition setting (that is the point of the ability) |
+
+## 5. The approval chain
+
+| Context | Requester | Approvals needed (in order) |
+|---|---|---|
+| System | not final-level (a technician) | `second` (another person with `rmm.job.approve`), then `final` (a third person with `rmm.admin` or `rmm.script.approve_final`) |
+| System | final-level (an administrator, or a holder of `rmm.script.approve_final`, for every client reached) | `final` by another final-level person |
+| System | an administrator while `allow_admin_self_approval` is on | none (audited `Execution Self-Approved`) |
+| Restricted / Current User | anyone | the clients' policy: `none` (default: the permission is enough), `second`, or `chain` (as System) |
+| any | a script flagged `requires_approval`, or a run over `approval_bulk_threshold` | at least `second` (self-approval never satisfies it) |
+
+Rules of every decision (`ScriptActions::decide()`, `ApprovalService::decideStep()`):
+
+* The requester never decides their own request (403 `own_request`), and nobody approves two stages of the same request (403 `own_stage`): a technician's
+  System run takes three different people.
+* The approver must be inside the clients of every device the request reaches and hold `rmm.job.approve` for each (the frozen clients and the target as it is
+  now); the final approver also `rmm.admin` or `rmm.script.approve_final` for each.
+* One stage per decision, under the row lock; a decision made against a stage that another approver already passed is refused (409). A rejection at any stage
+  ends the request. Nothing runs until the last stage is approved.
+* A request freezes its context, session, chain and clients inside its hash. When decided, the chain it needs is recomputed from the policy and the
+  requester's CURRENT status and the stricter of the two wins (never fewer approvals than frozen). A request made before 1.0.0 (no frozen chain) is read as one
+  approval and then raised: a technician's pending System run now also needs the final approval.
+* The row's `execution_context` copy must equal the frozen one (else 409, audited `approval_tampered`); a request that no longer matches its hash is 409 as
+  before (also audited now).
+* When the request runs, the requester must still hold the run grant and the context's ability for each client (`ApprovedRunExecutor::requesterGrant()`).
+
+**Rulings recorded for this lane.** (1) An administrator's own System run needs another final-level approval unless the instance switch
+`allow_admin_self_approval` is on (default off); with it on the run happens at once and is audited as self-approved. (2) Three DIFFERENT people for a
+technician's System run: an administrator who gives the second approval does not also give the final one. (3) "Administrator" means `rmm.admin` for every client
+reached; a holder of `rmm.script.approve_final` is final-level but never self-approves. (4) The System chain cannot be configured down; Restricted and Current
+User can be raised up to the full chain, per client.
+
+## 6. Per-client policy
+
+Table `rmm_exec_policy` (migration 0056): client 0 is the instance default (seeded `none` / `none`, self-approval off), a row per client overrides it (a NULL
+mode inherits). Change it only through `RmmModule::execPolicySettings()` (`ExecPolicySettingsService`): `rmm.admin`; the instance row and the self-approval
+switch need an administrator whose access is not limited to some clients; a client's row an administrator who can access that client; one audit event with
+the old and the new values BEFORE the change (no event, no change); a refused change is audited. A policy that cannot be read counts as `chain` (fail closed).
+
+REST: `GET endpoint_devices/exec_policy`, `PUT endpoint_devices/exec_policy` `{client_id?, restricted_approval?, current_user_approval?, allow_admin_self_approval?}`
+(openapi-device.yaml).
+
+## 7. Where runs come from
+
+* **Library runs** (`runOnDevice`, `runOnTarget`, REST `POST {d}/jobs` with `library_script_id`, `POST runs`): `execution_context` in the body, else the
+  version's default context. A version's default is part of the immutable, signed version (`ScriptService::signedMessage` `v` 2 when not `system`): changing it
+  publishes a new version. The default never decides who may run what.
+* **Free-form and edition-saved scripts** (`TechnicianActions::submitJob`, REST `POST {d}/jobs` with `script` or `script_id`): the same permission and the same
+  chain. When approvals are needed the TEXT is frozen in an `adhoc` approval request (with its SHA-256, the job type, the parameters, the device, the context);
+  approvers read it through `GET approvals/{id}` (`request`, shown to holders of `rmm.job.approve` or `rmm.job.run_saved` on the device's client); what runs is
+  exactly that text, whatever the edition's script table says later. The job is checked as `JobService::check()` would before the request is made.
+* **Schedules**: `execution_context` (default: the schedule's own, else the pinned version's) and `user_session` are part of what is approved (a change is a
+  material change). The creator needs the context's ability for every client the target reaches; the chain decides whether the schedule waits. At run time
+  `ScheduleRunner` queues a device only while the creator still holds `rmm.job.run_saved` and the context's ability on its client (`Schedule Skipped` audit
+  line otherwise).
+* **Edition automation** that queues through `POST {d}/jobs` goes through the same gate as the user it acts as.
+
+**Bypasses closed.** Clearing a script's `requires_approval` or `destructive` flag needs `rmm.admin` (403 and audited otherwise; audited when done). A schedule
+waiting for its approval is never approved by an edit that is not material (it used to be, once the flag had been cleared): the request must be decided.
+
+## 8. Storage (migration 0056, additive and idempotent)
+
+`endpoint_agent_jobs`: `execution_context_requested` (default `system`), `execution_context_actual` (filled from the agent's report by the agent lane),
+`context_reason`, `user_session`; `run_as` now shows `SYSTEM`, `RESTRICTED` or `CURRENT_USER`. `rmm_script_versions.execution_context`;
+`rmm_schedules.execution_context`, `user_session`; `rmm_approvals.execution_context`, `chain` (default `single`), `stage`, `steps_json`. New table
+`rmm_exec_policy`. Every column is the last of its table, with a default that keeps every existing row as it was.
+
+## 9. Audit
+
+Every event is written as the module's usual free-text line (`RmmAuditInterface`) and, when the edition passes Core's `AuditService` as the module option
+`audit_service`, as a structured `audit_events` row of type `rmm.exec.<event>`: `denied` (permission, approver scope, final-approval permission, own request,
+own stage, flag lowering), `approval_requested`, `approval_step`, `approval_granted`, `approval_rejected`, `approval_tampered`, `self_approved`, `flag_lowered`,
+`policy_changed`, `policy_denied`. Metadata carries the requester, the approver(s), the stage and chain, the context, the clients, the device or target, the
+script id and version and the FULL SHA-256 of the text; never a script body, a parameter value or a secret.
+
+## 10. Edition adoption checklist
+
+1. Bump Core and add a DB step that re-runs `CoreMigrations::all()` (migration 0056); update `db.sql`.
+2. Map the four abilities in the access policy (section 4). Until then nobody can run a script.
+3. Pass `audit_service` to `RmmModule` if the edition wants the structured events.
+4. UI: a context picker on the script editor (default context), the run dialog, the schedule form; show `chain`, `next_stage` and `steps` on the approval
+   pages and the frozen text of an `adhoc` request; an administration page for `exec_policy`.
+5. Expect 202 `pending_approval` for every System script run from `POST {d}/jobs`, including the edition's own automation that queues scripts as a user.
+6. Route the edition's own bypasses (legacy Tactical runs, saved-script paths that do not call Core) through `submitJob()`.

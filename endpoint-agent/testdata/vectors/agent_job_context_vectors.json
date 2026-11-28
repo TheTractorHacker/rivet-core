@@ -1,0 +1,69 @@
+{
+    "description": "Signed jobs with an execution context (1.0.0). The signed message is the canonical form of the job object without \"signature\", exactly as in agent_job_signing_vectors.json; execution_context and user_session are signed members, present only when the context is not system. Strict capabilities: the server offers a restricted job only to an agent that announced exec:restricted, a current_user job only to one that announced exec:current_user. An agent never runs a job it cannot run in the signed context: it refuses it and reports the refusal.",
+    "public_key_base64": "iMb1UVs5sfHsmc8uRi4z7vPgUMwAmKcMd2dCQj8E5BE=",
+    "contexts": [
+        "system",
+        "restricted",
+        "current_user"
+    ],
+    "capabilities": {
+        "restricted": "exec:restricted",
+        "current_user": "exec:current_user"
+    },
+    "jobs": [
+        {
+            "name": "system (legacy row, no context column): no execution_context member",
+            "job_json": "{\"job_id\":\"c0c0c0c0-1111-4222-8333-444444444444\",\"device_id\":42,\"attempt\":1,\"type\":\"shell\",\"script\":\"id -un\",\"params\":{\"Mode\":\"x\"},\"timeout_s\":120,\"max_output_bytes\":65536,\"issued_at\":\"2026-11-28T12:00:00Z\",\"expires_at\":\"2026-11-28T13:00:00Z\",\"signature\":\"i1vNUCpNygngaNi6e4P1ep2Nbxh3b1ER36dZkRmx1kZrIS/xW06VCnmktH+7Di33k5M/MDeCSNtr0gbW60QGDw==\"}",
+            "canonical": "{\"attempt\":1,\"device_id\":42,\"expires_at\":\"2026-11-28T13:00:00Z\",\"issued_at\":\"2026-11-28T12:00:00Z\",\"job_id\":\"c0c0c0c0-1111-4222-8333-444444444444\",\"max_output_bytes\":65536,\"params\":{\"Mode\":\"x\"},\"script\":\"id -un\",\"timeout_s\":120,\"type\":\"shell\"}",
+            "signature": "i1vNUCpNygngaNi6e4P1ep2Nbxh3b1ER36dZkRmx1kZrIS/xW06VCnmktH+7Di33k5M/MDeCSNtr0gbW60QGDw==",
+            "execution_context": "system",
+            "user_session": "",
+            "agent_must_refuse": false
+        },
+        {
+            "name": "system (explicit): no execution_context member, same bytes as the legacy row",
+            "job_json": "{\"job_id\":\"c0c0c0c0-1111-4222-8333-444444444444\",\"device_id\":42,\"attempt\":1,\"type\":\"shell\",\"script\":\"id -un\",\"params\":{\"Mode\":\"x\"},\"timeout_s\":120,\"max_output_bytes\":65536,\"issued_at\":\"2026-11-28T12:00:00Z\",\"expires_at\":\"2026-11-28T13:00:00Z\",\"signature\":\"i1vNUCpNygngaNi6e4P1ep2Nbxh3b1ER36dZkRmx1kZrIS/xW06VCnmktH+7Di33k5M/MDeCSNtr0gbW60QGDw==\"}",
+            "canonical": "{\"attempt\":1,\"device_id\":42,\"expires_at\":\"2026-11-28T13:00:00Z\",\"issued_at\":\"2026-11-28T12:00:00Z\",\"job_id\":\"c0c0c0c0-1111-4222-8333-444444444444\",\"max_output_bytes\":65536,\"params\":{\"Mode\":\"x\"},\"script\":\"id -un\",\"timeout_s\":120,\"type\":\"shell\"}",
+            "signature": "i1vNUCpNygngaNi6e4P1ep2Nbxh3b1ER36dZkRmx1kZrIS/xW06VCnmktH+7Di33k5M/MDeCSNtr0gbW60QGDw==",
+            "execution_context": "system",
+            "user_session": "",
+            "agent_must_refuse": false
+        },
+        {
+            "name": "restricted",
+            "job_json": "{\"job_id\":\"c0c0c0c0-1111-4222-8333-444444444444\",\"device_id\":42,\"attempt\":1,\"type\":\"shell\",\"script\":\"id -un\",\"params\":{\"Mode\":\"x\"},\"timeout_s\":120,\"max_output_bytes\":65536,\"issued_at\":\"2026-11-28T12:00:00Z\",\"expires_at\":\"2026-11-28T13:00:00Z\",\"execution_context\":\"restricted\",\"signature\":\"HZlBl4IQGfWZNoCL+ryBqmdhSfl2chy3kNeFgqKVtARP5OU18oWMnKMgBtysI8kvv5Qmoqj9QZJY2jlXN9v4Aw==\"}",
+            "canonical": "{\"attempt\":1,\"device_id\":42,\"execution_context\":\"restricted\",\"expires_at\":\"2026-11-28T13:00:00Z\",\"issued_at\":\"2026-11-28T12:00:00Z\",\"job_id\":\"c0c0c0c0-1111-4222-8333-444444444444\",\"max_output_bytes\":65536,\"params\":{\"Mode\":\"x\"},\"script\":\"id -un\",\"timeout_s\":120,\"type\":\"shell\"}",
+            "signature": "HZlBl4IQGfWZNoCL+ryBqmdhSfl2chy3kNeFgqKVtARP5OU18oWMnKMgBtysI8kvv5Qmoqj9QZJY2jlXN9v4Aw==",
+            "execution_context": "restricted",
+            "user_session": "",
+            "agent_must_refuse": false
+        },
+        {
+            "name": "current_user, the single active console user (no user_session member)",
+            "job_json": "{\"job_id\":\"c0c0c0c0-1111-4222-8333-444444444444\",\"device_id\":42,\"attempt\":1,\"type\":\"powershell\",\"script\":\"whoami\",\"params\":{\"Mode\":\"x\"},\"timeout_s\":120,\"max_output_bytes\":65536,\"issued_at\":\"2026-11-28T12:00:00Z\",\"expires_at\":\"2026-11-28T13:00:00Z\",\"execution_context\":\"current_user\",\"signature\":\"XcrY5O3pSpc4OBBYtP9ZdFNglCd948NxZFUBrFYhiBRm3ydSb/ZPyD7nIdFxbs9IiPwWwOSqeydZfvx0fm3mDA==\"}",
+            "canonical": "{\"attempt\":1,\"device_id\":42,\"execution_context\":\"current_user\",\"expires_at\":\"2026-11-28T13:00:00Z\",\"issued_at\":\"2026-11-28T12:00:00Z\",\"job_id\":\"c0c0c0c0-1111-4222-8333-444444444444\",\"max_output_bytes\":65536,\"params\":{\"Mode\":\"x\"},\"script\":\"whoami\",\"timeout_s\":120,\"type\":\"powershell\"}",
+            "signature": "XcrY5O3pSpc4OBBYtP9ZdFNglCd948NxZFUBrFYhiBRm3ydSb/ZPyD7nIdFxbs9IiPwWwOSqeydZfvx0fm3mDA==",
+            "execution_context": "current_user",
+            "user_session": "",
+            "agent_must_refuse": false
+        },
+        {
+            "name": "current_user with a session selector",
+            "job_json": "{\"job_id\":\"c0c0c0c0-1111-4222-8333-444444444444\",\"device_id\":42,\"attempt\":1,\"type\":\"powershell\",\"script\":\"whoami\",\"params\":{\"Mode\":\"x\"},\"timeout_s\":120,\"max_output_bytes\":65536,\"issued_at\":\"2026-11-28T12:00:00Z\",\"expires_at\":\"2026-11-28T13:00:00Z\",\"execution_context\":\"current_user\",\"user_session\":\"CORP\\\\alice\",\"signature\":\"azDG1Y7JDSrQvMYFpwamQlgZ7p4I+jviCYQkFVfMveJkZzHBIUHpA5Bghcwf0HFrTxOMIxCpUvxSy9vCL3E8DQ==\"}",
+            "canonical": "{\"attempt\":1,\"device_id\":42,\"execution_context\":\"current_user\",\"expires_at\":\"2026-11-28T13:00:00Z\",\"issued_at\":\"2026-11-28T12:00:00Z\",\"job_id\":\"c0c0c0c0-1111-4222-8333-444444444444\",\"max_output_bytes\":65536,\"params\":{\"Mode\":\"x\"},\"script\":\"whoami\",\"timeout_s\":120,\"type\":\"powershell\",\"user_session\":\"CORP\\\\alice\"}",
+            "signature": "azDG1Y7JDSrQvMYFpwamQlgZ7p4I+jviCYQkFVfMveJkZzHBIUHpA5Bghcwf0HFrTxOMIxCpUvxSy9vCL3E8DQ==",
+            "execution_context": "current_user",
+            "user_session": "CORP\\alice",
+            "agent_must_refuse": false
+        },
+        {
+            "name": "unknown context (as a newer server might send): the agent must REFUSE it, reason context_unsupported",
+            "job_json": "{\"job_id\":\"c0c0c0c0-1111-4222-8333-444444444444\",\"device_id\":42,\"attempt\":1,\"type\":\"shell\",\"script\":\"id -un\",\"params\":{\"Mode\":\"x\"},\"timeout_s\":120,\"max_output_bytes\":65536,\"issued_at\":\"2026-11-28T12:00:00Z\",\"expires_at\":\"2026-11-28T13:00:00Z\",\"execution_context\":\"sandbox\",\"signature\":\"JTVHNqklBGMTnbFZlg1Z0he6CshYSV0jNoViMvSAyBEQYTaBBF0RrhMhRUvVFB0iUhUwXPfRkvCUdsdeK3UsCg==\"}",
+            "canonical": "{\"attempt\":1,\"device_id\":42,\"execution_context\":\"sandbox\",\"expires_at\":\"2026-11-28T13:00:00Z\",\"issued_at\":\"2026-11-28T12:00:00Z\",\"job_id\":\"c0c0c0c0-1111-4222-8333-444444444444\",\"max_output_bytes\":65536,\"params\":{\"Mode\":\"x\"},\"script\":\"id -un\",\"timeout_s\":120,\"type\":\"shell\"}",
+            "signature": "JTVHNqklBGMTnbFZlg1Z0he6CshYSV0jNoViMvSAyBEQYTaBBF0RrhMhRUvVFB0iUhUwXPfRkvCUdsdeK3UsCg==",
+            "execution_context": "sandbox",
+            "user_session": "",
+            "agent_must_refuse": true
+        }
+    ]
+}

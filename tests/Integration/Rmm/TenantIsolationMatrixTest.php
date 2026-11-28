@@ -82,6 +82,8 @@ final class TenantIsolationMatrixTest extends TestCase
         'PatchInstallService::applyJob' => 'Agent-facing: applies the report of a job to the device that authenticated.',
         // ---- the Mesh install after approval: server side, system principal
         'RemoteActions::installMeshAgentAfterApproval' => 'Server-side (MeshAfterApproval), no principal: the administrator\'s tick-box on the installer was the decision; it takes the device row of the device that was just approved.',
+        // ---- 1.0.0 execution contexts
+        'ScriptActions::requestAdhoc' => 'Called only by TechnicianActions::submitJob() (in the matrix) after deviceFor() resolved the device inside the caller\'s clients and the run and context abilities were checked for that client; $savedId names the edition\'s saved script whose body submitJob() already read and which is frozen in the request.',
     ];
 
     /** Route words that carry no id (settings, lists, catalogs, verbs): the route guard does not ask for a row for them. */
@@ -92,6 +94,8 @@ final class TenantIsolationMatrixTest extends TestCase
         'assignments', 'resolve', 'remote', 'mesh', 'changes', 'fields', 'patches', 'deployments', 'autoinstall', 'approvals', 'schedules', 'scripts', 'logs', 'files', 'processes', 'services',
         'software_files', 'software_params', 'software_templates', 'software_autoinstall', 'software_assignments', 'software_packages', 'patch_policies', 'escalation_policies', 'maintenance',
         'alerts', 'vms', 'parent', 'verify',
+        // 1.0.0: the execution-context approval policy; a client named in the BODY is checked by ExecPolicySettingsService (ExecutionApprovalChainTest)
+        'exec_policy',
     ];
 
     private static ?E $env = null;

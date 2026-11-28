@@ -85,6 +85,11 @@ switch ($cmd) {
             $q('DELETE FROM rmm_hardening_settings');
         } catch (\Throwable) {
         }
+        // 1.0.0 execution contexts: the recorded scenario has the administrator (#2) queue a PowerShell job alone through the technician API. A System run by an
+        // administrator now needs another final approval unless allow_admin_self_approval is on, so this edition switches it on: the job (and every byte the
+        // device sees) is then exactly the recorded one. The approval chain is covered by ExecutionApprovalChainTest.
+        $q("INSERT INTO rmm_exec_policy (client_id, restricted_approval, current_user_approval, allow_admin_self_approval, updated_by) VALUES (0, 'none', 'none', 1, 0)
+            ON DUPLICATE KEY UPDATE restricted_approval = 'none', current_user_approval = 'none', allow_admin_self_approval = 1");
         @unlink("$state/edition.ser");
         foreach (glob("$state/bin/*") ?: [] as $f) {
             @unlink($f);
@@ -204,6 +209,9 @@ switch ($cmd) {
                 }
                 if ($t === 'endpoint_agent_releases' || $t === 'endpoint_agent_binaries') {
                     unset($r['os']);   // rc.30 (migration 0037): not part of the baseline
+                }
+                if ($t === 'endpoint_agent_jobs') {
+                    unset($r['execution_context_requested'], $r['execution_context_actual'], $r['context_reason'], $r['user_session']);   // 1.0.0 execution contexts (migration 0056): not part of the baseline
                 }
                 $rows[] = $r;
             }

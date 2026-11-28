@@ -74,6 +74,9 @@ final class TenantMatrixEnv
         $this->bus = new InMemoryRmmEvents();
         $policy = new AllowUsersPolicy([1 => true, 20 => true, 21 => true]);
         $this->h = new RmmHarness(null, null, ['allow_linux' => true, 'transfer_dir' => $this->transferDir], false, null, $policy, new \RivetCore\Webhooks\UrlPolicy(true), $this->bus);
+        // 1.0.0 execution contexts: every principal here holds every ability, rmm.admin included; with allow_admin_self_approval on their System runs are the
+        // one-person runs the fixtures and the positive controls expect (the approval chain is ExecutionApprovalChainTest's subject).
+        $this->h->allowAdminSelfApproval();
         $this->admin = new RmmPrincipal(1, 'Admin');
         $this->tech = new RmmPrincipal(20, 'ScopedTech');
         $this->other = new RmmPrincipal(21, 'Other');

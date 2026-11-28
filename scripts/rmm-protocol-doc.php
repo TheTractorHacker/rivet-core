@@ -209,7 +209,7 @@ function vectorsBlock(string $root): string
     $t = json_decode((string) file_get_contents($dir . '/agent_installer_trailer_vectors.json'), true);
     $out = "Both files live in `endpoint-agent/testdata/vectors/` and are read by the Go agent and by the PHP tests; `php scripts/endpoint-vectors.php --check` regenerates them and fails on any byte difference.\n\n";
     $out .= "| File | SHA-256 |\n|---|---|\n";
-    foreach (['agent_job_signing_vectors.json', 'agent_installer_trailer_vectors.json', 'agent_installer_mesh_vectors.json', 'agent_software_deploy_vectors.json', 'agent_change_monitor_vectors.json', 'agent_check_os_vectors.json', 'agent_hypervisor_vectors.json', 'agent_change_monitor_rc31_vectors.json', 'agent_change_monitor_rc38_vectors.json'] as $f) {
+    foreach (['agent_job_signing_vectors.json', 'agent_installer_trailer_vectors.json', 'agent_installer_mesh_vectors.json', 'agent_software_deploy_vectors.json', 'agent_change_monitor_vectors.json', 'agent_check_os_vectors.json', 'agent_hypervisor_vectors.json', 'agent_change_monitor_rc31_vectors.json', 'agent_change_monitor_rc38_vectors.json', 'agent_job_context_vectors.json'] as $f) {
         $out .= '| `' . $f . '` | `' . hash_file('sha256', $dir . '/' . $f) . "` |\n";
     }
     $out .= "\n**Job signing** (`agent_job_signing_vectors.json`). Test key: " . trim((string) preg_replace('/\s+/', ' ', $j['test_key']['seed_derivation'])) . '; public key `' . $j['test_key']['public_key_base64'] . "`.\n\n";
@@ -238,6 +238,9 @@ function vectorsBlock(string $root): string
     $out .= "\n**Change monitoring, rc.31** (`agent_change_monitor_rc31_vectors.json`, added in 1.0.0-rc.31; the files above are unchanged): " . count($c31['redaction']) . ' text rows that the agent (Go `Display`) and the server (`ChangeProtocol::redact`) must mask to exactly the same output, and ' . count($c31['policy']['file']) . " credential-file rows for the watch policy's deny list. The Go agent replays the file in `internal/change`.\n";
     $c38 = json_decode((string) file_get_contents($dir . '/agent_change_monitor_rc38_vectors.json'), true);
     $out .= "\n**Change monitoring, rc.38** (`agent_change_monitor_rc38_vectors.json`, added in 1.0.0-rc.38; the files above are unchanged): " . count($c38['redaction']) . ' more text rows for the same contract as rc.31 (agent `Display` and server `ChangeProtocol::redact` give the same output): a quoted value is masked up to its closing quote, a secret directive written with a space (`requirepass x`) is masked, `psk` and `passw0rd` are secret names, and the panel credentials `rvpd_`, `rvtp1.` and `rvte1.` are masked whole. The Go agent replays the file in `internal/change`.' . "\n";
+    $jc = json_decode((string) file_get_contents($dir . '/agent_job_context_vectors.json'), true);
+    $out .= "\n**Execution contexts** (`agent_job_context_vectors.json`, added in 1.0.0; the files above are unchanged): " . count($jc['jobs']) . ' signed jobs built by `JobService::jobObject()` with the same test key: '
+        . implode('; ', array_column($jc['jobs'], 'name')) . '. `execution_context` (and `user_session`) are signed members present only when the context is not `system`, so the System cases are the legacy bytes. An agent that runs the signed context must refuse, never run as SYSTEM / root, every case marked `agent_must_refuse`.' . "\n";
 
     return rtrim($out, "\n");
 }

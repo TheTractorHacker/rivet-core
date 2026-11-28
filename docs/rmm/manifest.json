@@ -183,6 +183,15 @@
       "status": "current",
       "github": "https://github.com/TheTractorHacker/rivet-core/blob/main/docs/rmm/starter-pack.manifest.json",
       "raw": "https://raw.githubusercontent.com/TheTractorHacker/rivet-core/main/docs/rmm/starter-pack.manifest.json"
+    },
+    {
+      "id": "execution-contexts",
+      "title": "Execution contexts and the approval chain (server side)",
+      "summary": "System, Restricted and Current User: the signed job members, the strict exec:* capabilities, the per-context abilities, the System approval chain (second, then final), the per-client policy, the REST routes, the audit events and the edition adoption checklist",
+      "path": "docs/rmm/EXECUTION_CONTEXTS.md",
+      "status": "current",
+      "github": "https://github.com/TheTractorHacker/rivet-core/blob/main/docs/rmm/EXECUTION_CONTEXTS.md",
+      "raw": "https://raw.githubusercontent.com/TheTractorHacker/rivet-core/main/docs/rmm/EXECUTION_CONTEXTS.md"
     }
   ]
 }

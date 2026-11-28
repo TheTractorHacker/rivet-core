@@ -23,7 +23,7 @@ use RivetCore\Rmm\Technician\TechnicianActions;
  *   GET  endpoint_devices                      list devices in the caller's clients (filters: status, limit, offset)
  *   GET  endpoint_devices/{id}                 device detail, checks, recent jobs
  *   GET  endpoint_devices/{id}/jobs            job history (output only with the run-saved grant)
- *   POST endpoint_devices/{id}/jobs            {type: powershell|reboot|collect, script|script_id, params, timeout_s, destructive, confirm}
+ *   POST endpoint_devices/{id}/jobs            {type: powershell|reboot|collect, script|script_id, params, timeout_s, destructive, confirm, execution_context?, user_session?}
  *   POST endpoint_devices/{id}/jobs/{job}/cancel
  *   POST endpoint_devices/{id}/remote          {force?} -> {url, session_id}
  *   POST endpoint_devices/{id}/remote          {console: true, console_kind?, view?, force?} -> {url, session_id, console: {url, fallback_url}} (only with the remote_console switch on and console_public_url set; otherwise the plain result or 409 not_configured)
@@ -61,6 +61,13 @@ use RivetCore\Rmm\Technician\TechnicianActions;
  *
  * Starter pack (administrators; routed to {@see StarterApi}, which lists them): GET endpoint_devices/starter/catalog, POST starter/plan, POST starter/install,
  * POST starter/uninstall.
+ *
+ * 1.0.0 execution contexts (docs/rmm/EXECUTION_CONTEXTS.md): `POST {id}/jobs`, `POST runs` and the schedule bodies take `execution_context` (system,
+ * restricted, current_user) and `user_session`; a script run that needs approvals answers 202 `pending_approval` with its `chain`, a free-form or
+ * edition-saved one as an `adhoc` request whose frozen text `GET approvals/{id}` shows (`request`) to approvers; `POST approvals/{id}/approve` may answer
+ * 200 `pending_approval` with `next_stage` when a later stage is still missing. Administrators:
+ *   GET    endpoint_devices/exec_policy                       the approval policy of the contexts (instance default, self-approval switch, client rows)
+ *   PUT    endpoint_devices/exec_policy                       {client_id?, restricted_approval?, current_user_approval?, allow_admin_self_approval?} (audited)
  *
  * Phase 6 and 8 additions (service and process managers, file transfer, the Mesh terminal and files views, collected logs and log rules) are routed to
  * {@see RemoteApi}, which lists them; `POST endpoint_devices/{id}/remote` also takes `view` (desktop, terminal or files).
@@ -105,6 +112,7 @@ final class TechnicianApi
         [['#', 'mesh', 'uninstall'], ['POST'], [RmmAbility::REMOTE_MANAGE]],
         [['#', 'tags'], ['POST'], [RmmAbility::DEVICE_MANAGE]],
         [['#', 'hypervisor'], ['PUT', 'PATCH'], [RmmAbility::HYPERVISOR_MANAGE]],
+        [['exec_policy'], ['PUT', 'PATCH', 'POST'], [RmmAbility::ADMIN]],
     ];
 
     public function __construct(
@@ -123,6 +131,7 @@ final class TechnicianApi
         private readonly ?ChangeApi $changeApi = null,
         private readonly ?AutoInstallApi $autoInstallApi = null,
         private readonly ?HypervisorApi $hypervisorApi = null,
+        private readonly ?\RivetCore\Rmm\Exec\ExecPolicySettingsService $execPolicy = null,
     ) {
     }
 
@@ -183,6 +192,31 @@ final class TechnicianApi
             }
             if ($seg !== [] && in_array($seg[0], ['policies', 'scripts', 'runs', 'approvals', 'schedules', 'fields'], true) && $this->read->automation() !== null) {
                 return $this->automationRoute($req, $who, $method, $seg);
+            }
+            if ($seg !== [] && $seg[0] === 'exec_policy' && $this->execPolicy !== null) {
+                // 1.0.0: the approval policy of the execution contexts (administrators).
+                if (isset($seg[1])) {
+                    return self::notFound();
+                }
+                if ($method === 'GET') {
+                    return self::action($this->execPolicy->get($who), static fn (ActionResult $r): array => ['policy' => $r->data['policy'] ?? null]);
+                }
+                if ($method !== 'PUT' && $method !== 'PATCH') {
+                    return self::json(405, ['error' => 'Method not allowed', 'code' => 'method_not_allowed']);
+                }
+                [$in, $bad] = $this->jsonBody($req);
+                if ($bad !== null) {
+                    return $bad;
+                }
+                $client = $in['client_id'] ?? 0;
+                $mode = static fn (mixed $v): ?string => is_string($v) ? $v : null;
+                $self = $in['allow_admin_self_approval'] ?? null;
+                if (!is_int($client) || ($self !== null && !is_bool($self))) {
+                    return self::json(422, ['error' => 'client_id is a number and allow_admin_self_approval true or false.', 'code' => 'invalid']);
+                }
+
+                return self::action($this->execPolicy->set($who, $client, $mode($in['restricted_approval'] ?? null), $mode($in['current_user_approval'] ?? null), $self),
+                    static fn (ActionResult $r): array => ['client_id' => $r->data['client_id'] ?? null, 'old' => $r->data['old'] ?? null, 'new' => $r->data['new'] ?? null]);
             }
             if ($seg !== [] && $this->inventory !== null && in_array($seg[0], ['tags', 'groups', 'software'], true)) {
                 return $this->fleetRoute($req, $who, $method, $seg);
@@ -577,6 +611,15 @@ final class TechnicianApi
                 return self::json(404, ['error' => 'Approval not found.', 'code' => 'not_found']);
             }
             if ($sub === null && $method === 'GET') {
+                // 1.0.0: a free-form or edition-saved run froze its TEXT: whoever may approve (or run saved scripts) on its client reads exactly what would run.
+                if ($a['kind'] === 'adhoc' && ($frozen = $svc->requestOf($rid)) !== null) {
+                    $c = (int) (($frozen['client_ids'] ?? [0])[0] ?? 0);
+                    if ($this->authz->allowed($uid, RmmAbility::JOB_APPROVE, $c) || $this->authz->allowed($uid, RmmAbility::JOB_RUN_SAVED, $c)) {
+                        $a['request'] = ['source' => $frozen['source'] ?? null, 'job_type' => $frozen['job_type'] ?? null, 'script' => $frozen['script'] ?? null, 'body_sha256' => $frozen['body_sha256'] ?? null,
+                            'params' => $frozen['params'] ?? null, 'timeout_s' => $frozen['timeout_s'] ?? null, 'target' => $frozen['target'] ?? null, 'user_session' => $frozen['user_session'] ?? null];
+                    }
+                }
+
                 return self::json(200, ['approval' => $a]);
             }
             if ($method === 'POST' && $this->scripts !== null && !isset($seg[3])) {
@@ -586,7 +629,8 @@ final class TechnicianApi
                 }
                 $note = is_string($in['note'] ?? null) ? $in['note'] : '';
                 if ($sub === 'approve' || $sub === 'reject') {
-                    return self::action($this->scripts->decide($who, $rid, $sub === 'approve', $note), static fn (ActionResult $r): array => ['approval_id' => $r->data['approval_id'] ?? null, 'state' => $r->data['state'] ?? null, 'result' => $r->data['result'] ?? null]);
+                    return self::action($this->scripts->decide($who, $rid, $sub === 'approve', $note), static fn (ActionResult $r): array => ['approval_id' => $r->data['approval_id'] ?? null, 'state' => $r->data['state'] ?? null, 'result' => $r->data['result'] ?? null]
+                        + (isset($r->data['next_stage']) ? ['next_stage' => $r->data['next_stage']] : []));
                 }
                 if ($sub === 'cancel') {
                     return self::action($this->scripts->cancel($who, $rid), static fn (ActionResult $r): array => ['ok' => true]);

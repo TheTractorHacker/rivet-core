@@ -283,7 +283,7 @@ final class RmmModule
     private readonly RmmEventsInterface $events;
 
     /**
-     * @param array{binary_dir?:?string,transfer_dir?:?string,allow_insecure_http?:bool,allow_linux?:bool,host_fallback?:?string,integration_name?:string,installer_prefix?:string,max_upload_bytes?:?int,hosted_max_bytes?:?int,client_label?:string,denial_reasons?:array<string,string>,remote_session_policy?:\RivetCore\Rmm\Contracts\RemoteSessionPolicyStoreInterface,escalation?:RmmEscalationInterface,threshold_resolver?:ThresholdResolverInterface,cache?:\Psr\SimpleCache\CacheInterface,redis?:\RivetCore\Redis\RedisClientProviderInterface,metric_reader?:RmmMetricReaderInterface,starter_packs?:list<string>,retention_floors?:\RivetCore\Rmm\Settings\RetentionFloorsInterface,postgres?:PostgresConnectionInterface|PostgresConfig|\Closure():(PostgresConnectionInterface|PostgresConfig|null)|null} $options
+     * @param array{binary_dir?:?string,transfer_dir?:?string,allow_insecure_http?:bool,allow_linux?:bool,host_fallback?:?string,integration_name?:string,installer_prefix?:string,max_upload_bytes?:?int,hosted_max_bytes?:?int,client_label?:string,denial_reasons?:array<string,string>,remote_session_policy?:\RivetCore\Rmm\Contracts\RemoteSessionPolicyStoreInterface,escalation?:RmmEscalationInterface,audit_service?:\RivetCore\Audit\AuditService,threshold_resolver?:ThresholdResolverInterface,cache?:\Psr\SimpleCache\CacheInterface,redis?:\RivetCore\Redis\RedisClientProviderInterface,metric_reader?:RmmMetricReaderInterface,starter_packs?:list<string>,retention_floors?:\RivetCore\Rmm\Settings\RetentionFloorsInterface,postgres?:PostgresConnectionInterface|PostgresConfig|\Closure():(PostgresConnectionInterface|PostgresConfig|null)|null} $options
      */
     public function __construct(
         private readonly DatabaseInterface $database,
@@ -1313,13 +1313,60 @@ final class RmmModule
 
     public function scheduleRunner(): ScheduleRunner
     {
-        return $this->scheduleRunner ??= new ScheduleRunner($this->sql(), $this->settings(), $this->scripts(), $this->scriptRunner(), $this->targets(), $this->jobExtras(),
-            $this->scheduleGate ?? new MaintenanceScheduleGate($this->maintenance(), $this->settings()), $this->audit);
+        if ($this->scheduleRunner === null) {
+            $this->scheduleRunner = new ScheduleRunner($this->sql(), $this->settings(), $this->scripts(), $this->scriptRunner(), $this->targets(), $this->jobExtras(),
+                $this->scheduleGate ?? new MaintenanceScheduleGate($this->maintenance(), $this->settings()), $this->audit);
+            if ($this->policy !== null) {
+                // 1.0.0: a schedule queues only while its creator may still run library scripts in its context on each client.
+                $this->scheduleRunner->setGrantCheck(function (int $userId, int $clientId, string $context): bool {
+                    $ability = \RivetCore\Rmm\Exec\ExecutionContext::ability($context);
+
+                    return $ability !== null && $this->authorizer()->allowed($userId, \RivetCore\Rmm\Authz\RmmAbility::JOB_RUN_SAVED, $clientId) && $this->authorizer()->allowed($userId, $ability, $clientId);
+                });
+            }
+        }
+
+        return $this->scheduleRunner;
     }
 
     public function approvedRunExecutor(): ApprovedRunExecutor
     {
-        return $this->approvedRunExecutor ??= new ApprovedRunExecutor($this->sql(), $this->settings(), $this->approvals(), $this->scripts(), $this->bulkRunner(), $this->tenancy, $this->audit, $this->authorizer(), $this->targets());
+        return $this->approvedRunExecutor ??= new ApprovedRunExecutor($this->sql(), $this->settings(), $this->approvals(), $this->scripts(), $this->bulkRunner(), $this->tenancy, $this->audit,
+            $this->authorizer(), $this->targets(), $this->jobs());
+    }
+
+    private ?\RivetCore\Rmm\Exec\ExecPolicyStore $execPolicyStore = null;
+    private ?\RivetCore\Rmm\Exec\ExecPolicy $execPolicy = null;
+    private ?\RivetCore\Rmm\Exec\ExecAudit $execAudit = null;
+    private ?\RivetCore\Rmm\Exec\ExecPolicySettingsService $execPolicySettings = null;
+
+    /** 1.0.0: the per-client approval policy of the Restricted and Current User contexts (Core's table `rmm_exec_policy`). */
+    public function execPolicyStore(): \RivetCore\Rmm\Exec\ExecPolicyStore
+    {
+        return $this->execPolicyStore ??= new \RivetCore\Rmm\Exec\ExecPolicyStore($this->sql());
+    }
+
+    /** 1.0.0: who may run what in which execution context, and which approvals a run needs (needs the edition's AccessPolicy). */
+    public function execPolicy(): \RivetCore\Rmm\Exec\ExecPolicy
+    {
+        return $this->execPolicy ??= new \RivetCore\Rmm\Exec\ExecPolicy($this->authorizer(), $this->execPolicyStore(), $this->deviceState());
+    }
+
+    /**
+     * 1.0.0: the audit events of the execution contexts: the module's free-text line plus, when the edition passed Core's AuditService as the `audit_service`
+     * option, a structured `rmm.exec.*` row.
+     */
+    public function execAudit(): \RivetCore\Rmm\Exec\ExecAudit
+    {
+        $structured = $this->options['audit_service'] ?? null;
+
+        return $this->execAudit ??= new \RivetCore\Rmm\Exec\ExecAudit($this->audit, $structured instanceof \RivetCore\Audit\AuditService ? $structured : null);
+    }
+
+    /** 1.0.0: reading and changing the execution-context approval policy (administrators; audited, fail closed). */
+    public function execPolicySettings(): \RivetCore\Rmm\Exec\ExecPolicySettingsService
+    {
+        return $this->execPolicySettings ??= new \RivetCore\Rmm\Exec\ExecPolicySettingsService($this->authorizer(), $this->execPolicyStore(), $this->execAudit());
     }
 
     /** The Phase 2 reads (also reachable as `readModel()->automation()`). */
@@ -1338,7 +1385,7 @@ final class RmmModule
     public function scriptActions(): ScriptActions
     {
         return $this->scriptActions ??= new ScriptActions($this->devices(), $this->authorizer(), $this->settings(), $this->scripts(), $this->scriptRunner(), $this->bulkRunner(), $this->targets(),
-            $this->approvals(), $this->schedules(), $this->approvedRunExecutor(), $this->audit, $this->eventPublisher());
+            $this->approvals(), $this->schedules(), $this->approvedRunExecutor(), $this->audit, $this->eventPublisher(), $this->execPolicy(), $this->execAudit());
     }
 
     /** Custom field definitions and values (needs the edition's AccessPolicy). */
@@ -1467,7 +1514,7 @@ final class RmmModule
     public function technician(): TechnicianActions
     {
         return $this->technician ??= new TechnicianActions($this->sql(), $this->devices(), $this->deviceService(), $this->enrollment(), $this->jobs(), $this->updates(),
-            $this->mesh(), $this->authorizer(), $this->bridge, $this->audit, $this->clientLabel(), $this->scriptActions(), $this->settings(), $this->consoleSessions(), $this->meshMapping(), $this->meshAgents());
+            $this->mesh(), $this->authorizer(), $this->bridge, $this->audit, $this->clientLabel(), $this->scriptActions(), $this->settings(), $this->consoleSessions(), $this->meshMapping(), $this->meshAgents(), $this->execPolicy());
     }
 
     /** The per-client remote-session policy store: the Core table (migration 0050) unless the edition passes its own `remote_session_policy` option. */
@@ -1538,7 +1585,7 @@ final class RmmModule
     /** The technician REST API handler (`endpoint_devices`): the edition authenticates and passes the principal. */
     public function technicianApi(): TechnicianApi
     {
-        return new TechnicianApi($this->authorizer(), $this->technician(), $this->readModel(), $this->inventory(), $this->policyActions(), $this->scriptActions(), $this->fieldActions(), $this->alertingApi(), $this->remoteApi(), $this->starterApi(), $this->patchApi(), $this->deployApi(), $this->changeApi(), $this->autoInstallApi(), $this->hypervisorApi());
+        return new TechnicianApi($this->authorizer(), $this->technician(), $this->readModel(), $this->inventory(), $this->policyActions(), $this->scriptActions(), $this->fieldActions(), $this->alertingApi(), $this->remoteApi(), $this->starterApi(), $this->patchApi(), $this->deployApi(), $this->changeApi(), $this->autoInstallApi(), $this->hypervisorApi(), $this->execPolicySettings());
     }
 
     /** The alerts, maintenance windows, escalation policies and thresholds routes (mounted by {@see technicianApi()}). */

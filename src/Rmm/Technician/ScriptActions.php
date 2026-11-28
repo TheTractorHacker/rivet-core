@@ -10,6 +10,10 @@ use RivetCore\Rmm\Authz\RmmAuthorizer;
 use RivetCore\Rmm\Authz\RmmPrincipal;
 use RivetCore\Rmm\Contracts\RmmAuditInterface;
 use RivetCore\Rmm\Device\DeviceRepository;
+use RivetCore\Rmm\Exec\ApprovalChain;
+use RivetCore\Rmm\Exec\ExecAudit;
+use RivetCore\Rmm\Exec\ExecPolicy;
+use RivetCore\Rmm\Exec\ExecutionContext;
 use RivetCore\Rmm\RmmEvent;
 use RivetCore\Rmm\Scripts\ApprovedRunExecutor;
 use RivetCore\Rmm\Scripts\BulkRunner;
@@ -31,7 +35,18 @@ use RivetCore\Rmm\Support\RmmEventPublisher;
  *    devices than the `approval_bulk_threshold` limit, waits for someone else with `rmm.job.approve` for every client reached.
  *  - A destructive script still needs `confirm`.
  *
- * Script text never reaches the audit log: a line carries the script's name, version and the first 16 characters of the SHA-256 of its text.
+ * EXECUTION CONTEXTS AND THE APPROVAL CHAIN (1.0.0, docs/rmm/EXECUTION_CONTEXTS.md). Every run (library, target, schedule, and through
+ * {@see TechnicianActions::submitJob()} free-form and edition-saved text) runs in an execution context: the one asked for (`execution_context`), else the script
+ * version's default, else `system`. The requester needs the context's ability (`rmm.script.run_system` / `run_restricted` / `run_current_user`) for each client
+ * reached, besides the run grant. The approvals the run needs come from {@see ExecPolicy::plan()}: System always needs the chain (a second person, then the final
+ * approval of an administrator or a holder of `rmm.script.approve_final`; one final approval when the requester already has that status; none for an
+ * administrator only while `allow_admin_self_approval` is on), Restricted and Current User what the clients' policy says (default: the permission alone), and a
+ * script flagged `requires_approval` or a run over the bulk threshold at least a second person. The request freezes the context, the session, the chain and the
+ * clients reached (all inside its hash), {@see decide()} records one stage at a time and runs the request only after the last one; nobody approves their own
+ * request or two stages of the same one. Clearing a script's `requires_approval` or `destructive` flag needs `rmm.admin`.
+ *
+ * Script text never reaches the audit log: a line carries the script's name, version and the first 16 characters of the SHA-256 of its text; the structured
+ * events of {@see ExecAudit} carry the full SHA-256.
  *
  * @api
  */
@@ -50,7 +65,23 @@ final class ScriptActions
         private readonly ApprovedRunExecutor $executor,
         private readonly RmmAuditInterface $audit,
         private readonly ?RmmEventPublisher $events = null,
+        private readonly ?ExecPolicy $exec = null,
+        private readonly ?ExecAudit $execAudit = null,
     ) {
+    }
+
+    private ?ExecPolicy $execFallback = null;
+    private ?ExecAudit $execAuditFallback = null;
+
+    /** The execution-context decisions (the module passes its own; without one: no client policy rows, and no device supports a non-system context). */
+    public function execPolicy(): ExecPolicy
+    {
+        return $this->exec ?? ($this->execFallback ??= new ExecPolicy($this->authz));
+    }
+
+    public function execAudit(): ExecAudit
+    {
+        return $this->execAudit ?? ($this->execAuditFallback ??= new ExecAudit($this->audit));
     }
 
     private ?\RivetCore\Rmm\Patch\PatchActions $patchActions = null;
@@ -121,12 +152,30 @@ final class ScriptActions
         if ($before === null) {
             return ActionResult::fail(404, 'not_found', 'Script not found.');
         }
+        // 1.0.0: the flags that make a run wait for a second person, or ask for confirmation, are only ever LOWERED by an administrator (whoever can write the
+        // library could otherwise clear `requires_approval` and run the script alone the next minute).
+        $lowered = [];
+        foreach (['requires_approval', 'destructive'] as $flag) {
+            if (array_key_exists($flag, $in) && !(bool) $in[$flag] && !empty($before[$flag])) {
+                $lowered[] = $flag;
+            }
+        }
+        if ($lowered !== [] && ($why = $this->authz->check($who->userId, RmmAbility::ADMIN, 0)) !== null) {
+            $this->execAudit()->event('denied', 'Script Update Denied', "User {$who->userId} denied clearing " . implode(' and ', $lowered) . " of library script #$scriptId: only an administrator may", $who->userId, 0, $scriptId, 'rmm_script', $scriptId,
+                ['reason' => 'flag_lowering_needs_admin', 'flags' => $lowered, 'script_id' => $scriptId]);
+
+            return ActionResult::fail(403, 'forbidden', 'Only an administrator can clear a script\'s requires_approval or destructive flag.');
+        }
         try {
             $s = $this->scripts->update($scriptId, $in, $who->userId);
         } catch (\InvalidArgumentException $ex) {
             return ActionResult::fail(422, 'invalid', $ex->getMessage());
         }
         $this->audit->record('Script Updated', "{$who->userName} changed library script \"{$s['name']}\" (#$scriptId)" . ($s['current_version'] !== $before['current_version'] ? " to version {$s['current_version']}, sha256 " . substr((string) ($s['current']['body_sha256'] ?? ''), 0, 16) : ' (settings only)'), 0, $scriptId);
+        if ($lowered !== []) {
+            $this->execAudit()->event('flag_lowered', 'Script Flag Cleared', "{$who->userName} cleared " . implode(' and ', $lowered) . " of library script \"{$s['name']}\" (#$scriptId)", $who->userId, 0, $scriptId, 'rmm_script', $scriptId,
+                ['flags' => $lowered, 'script_id' => $scriptId]);
+        }
 
         return ActionResult::ok('Script saved.', 200, 'ok', ['script' => $s]);
     }
@@ -199,6 +248,17 @@ final class ScriptActions
             return $res ?? ActionResult::fail(422, 'invalid', 'Script not found.');
         }
         $script = $loaded['script'];
+        [$ctx, $session, $cres] = $this->contextFor($in, ExecutionContext::ofRow($loaded['version']));
+        if ($ctx === null) {
+            return $cres ?? ActionResult::fail(422, 'invalid', 'Invalid execution context.');
+        }
+        if (($e = $this->contextDenied($who, $ctx, $client, $asset, "library script #{$script['script_id']} on device $deviceId", ['device_id' => $deviceId, 'script_id' => (int) $script['script_id'],
+            'script_version' => (int) $loaded['version']['version'], 'body_sha256' => (string) $loaded['version']['body_sha256']])) !== null) {
+            return $e;
+        }
+        if (!$this->execPolicy()->deviceSupports($deviceId, $ctx)) {
+            return self::unsupported($ctx);
+        }
         if ((int) $script['destructive'] === 1 && empty($in['confirm'])) {
             return ActionResult::fail(422, 'confirmation_required', 'This script is destructive. Confirm it explicitly.');
         }
@@ -207,20 +267,24 @@ final class ScriptActions
             return ActionResult::fail(422, 'invalid', $params);
         }
         $timeout = isset($in['timeout_s']) && is_numeric($in['timeout_s']) ? (int) $in['timeout_s'] : null;
-        if ((int) $script['requires_approval'] === 1) {
-            return $this->requestRun($who, $loaded, ['type' => 'device', 'id' => $deviceId], $params, $timeout, 1, $client, $asset, [$deviceId]);
-        }
+        $plan = $this->execPolicy()->plan($who->userId, $ctx, [$client], (int) $script['requires_approval'] === 1);
+        // Checked for THIS device before anything else (fields, parameters, platform): a run that could not be queued is refused now, not after the approvals.
         $prep = $this->runner->prepare($loaded, $dev, $params, $timeout);
         if (!$prep['ok']) {
             return ActionResult::fail(422, 'invalid', $prep['error']);
         }
-        $r = $this->runner->dispatch($loaded, $dev, $prep, $who->userId, 'manual');
-        if (!$r['ok']) {
-            return ActionResult::fail(422, 'invalid', (string) ($r['error'] ?? 'The job could not be created.'));
+        if ($plan['stages'] !== []) {
+            return $this->requestRun($who, $loaded, ['type' => 'device', 'id' => $deviceId], $params, $timeout, 1, $client, $asset, [$deviceId], $ctx, $session, $plan, [$client]);
         }
-        $this->audit->record('Script Run', "{$who->userName} ran library script \"{$script['name']}\" version {$loaded['version']['version']} (sha256 " . substr((string) $loaded['version']['body_sha256'], 0, 16) . ") on device $deviceId, job " . ($r['job_id'] ?? ''), $client, $asset);
+        $r = $this->runner->dispatch($loaded, $dev, $prep, $who->userId, 'manual', ['execution_context' => $ctx, 'user_session' => $session]);
+        if (!$r['ok']) {
+            return ActionResult::fail(422, ($r['code'] ?? '') === 'context_unsupported' ? 'context_unsupported' : 'invalid', (string) ($r['error'] ?? 'The job could not be created.'));
+        }
+        $this->selfApproved($who, $plan, $ctx, $client, $asset, "library script \"{$script['name']}\" v{$loaded['version']['version']} on device $deviceId", ['job_id' => $r['job_id'] ?? null, 'device_id' => $deviceId,
+            'script_id' => (int) $script['script_id'], 'script_version' => (int) $loaded['version']['version'], 'body_sha256' => (string) $loaded['version']['body_sha256']]);
+        $this->audit->record('Script Run', "{$who->userName} ran library script \"{$script['name']}\" version {$loaded['version']['version']} (sha256 " . substr((string) $loaded['version']['body_sha256'], 0, 16) . ") on device $deviceId" . self::ctxNote($ctx) . ', job ' . ($r['job_id'] ?? ''), $client, $asset);
 
-        return ActionResult::ok('Job queued.', 201, 'queued', ['job_id' => $r['job_id'] ?? '']);
+        return ActionResult::ok('Job queued.', 201, 'queued', ['job_id' => $r['job_id'] ?? '', 'execution_context' => $ctx]);
     }
 
     /**
@@ -239,6 +303,14 @@ final class ScriptActions
             return $res ?? ActionResult::fail(422, 'invalid', 'Script not found.');
         }
         $script = $loaded['script'];
+        [$ctx, $session, $cres] = $this->contextFor($in, ExecutionContext::ofRow($loaded['version']));
+        if ($ctx === null) {
+            return $cres ?? ActionResult::fail(422, 'invalid', 'Invalid execution context.');
+        }
+        if (($e = $this->contextDenied($who, $ctx, 0, 0, "library script #{$script['script_id']} on a target", ['script_id' => (int) $script['script_id'], 'script_version' => (int) $loaded['version']['version'],
+            'body_sha256' => (string) $loaded['version']['body_sha256']])) !== null) {
+            return $e;
+        }
         $visible = $this->authz->visibleClientIds($who->userId);
         [$target, $terr] = $this->targets->validateFor($in['target'] ?? null, $visible);   // TEN-9: a device or client outside the caller's scope "does not exist"
         if ($target === null) {
@@ -262,15 +334,25 @@ final class ScriptActions
             return ActionResult::fail(422, 'too_many', "That reaches $count devices; one run is limited to {$limits['bulk_run_max']}.");
         }
         $threshold = $limits['approval_bulk_threshold'];
-        if ((int) $script['requires_approval'] === 1 || ($threshold > 0 && $count > $threshold)) {
-            // CR19: freeze WHICH devices the approver is shown, not only how many
-            $ids = array_map(static fn (array $d): int => (int) $d['device_id'], $this->targets->devices($target['type'], $target['id'], $visible, $platforms, 0, $limits['bulk_run_max']));
-
-            return $this->requestRun($who, $loaded, $target, $params, $timeout, $count, 0, 0, $ids);
+        // CR19: freeze WHICH devices the approver is shown, not only how many; 1.0.0: and the clients they belong to (the approval policy is per client)
+        $ids = [];
+        $clients = [];
+        foreach ($this->targets->devices($target['type'], $target['id'], $visible, $platforms, 0, $limits['bulk_run_max']) as $d) {
+            $ids[] = (int) $d['device_id'];
+            $clients[(int) $d['client_id']] = (int) $d['client_id'];
         }
-        $res = $this->bulk->run($loaded, $target, $params, $timeout, $who->userId, $visible, fn (int $client): bool => $this->authz->allowed($who->userId, RmmAbility::JOB_RUN_SAVED, $client), 'manual', null, $limits['bulk_run_max']);
+        $clients = array_values($clients);
+        $plan = $this->execPolicy()->plan($who->userId, $ctx, $clients, (int) $script['requires_approval'] === 1 || ($threshold > 0 && $count > $threshold));
+        if ($plan['stages'] !== []) {
+            return $this->requestRun($who, $loaded, $target, $params, $timeout, $count, 0, 0, $ids, $ctx, $session, $plan, $clients);
+        }
+        $ability = (string) ExecutionContext::ability($ctx);
+        $res = $this->bulk->run($loaded, $target, $params, $timeout, $who->userId, $visible, fn (int $client): bool => $this->authz->allowed($who->userId, RmmAbility::JOB_RUN_SAVED, $client)
+            && $this->authz->allowed($who->userId, $ability, $client), 'manual', null, $limits['bulk_run_max'], $ctx, $session);
+        $this->selfApproved($who, $plan, $ctx, 0, 0, "library script \"{$script['name']}\" v{$loaded['version']['version']} on target {$target['type']} {$target['id']}", ['target' => $target, 'device_count' => $res['device_count'],
+            'script_id' => (int) $script['script_id'], 'script_version' => (int) $loaded['version']['version'], 'body_sha256' => (string) $loaded['version']['body_sha256']]);
         $this->audit->record('Script Run', "{$who->userName} ran library script \"{$script['name']}\" version {$loaded['version']['version']} (sha256 " . substr((string) $loaded['version']['body_sha256'], 0, 16)
-            . ") on target {$target['type']} {$target['id']}: {$res['created']} job(s) of {$res['device_count']} device(s)", 0, (int) $script['script_id']);
+            . ") on target {$target['type']} {$target['id']}" . self::ctxNote($ctx) . ": {$res['created']} job(s) of {$res['device_count']} device(s)", 0, (int) $script['script_id']);
 
         return ActionResult::ok("{$res['created']} job(s) queued.", 201, 'queued', $res);
     }
@@ -280,8 +362,10 @@ final class ScriptActions
      * @param array{type:string,id:int} $target
      * @param array<array-key,mixed> $params
      * @param list<int> $deviceIds the devices the target reached when it was asked for (frozen in the request)
+     * @param array{stages:list<string>,self_approved:bool} $plan the approvals the run needs ({@see ExecPolicy::plan()})
+     * @param list<int> $clientIds the clients the run reaches (frozen: the approval policy and the approvers' grants are per client)
      */
-    private function requestRun(RmmPrincipal $who, array $loaded, array $target, array $params, ?int $timeout, int $count, int $client, int $asset, array $deviceIds = []): ActionResult
+    private function requestRun(RmmPrincipal $who, array $loaded, array $target, array $params, ?int $timeout, int $count, int $client, int $asset, array $deviceIds, string $ctx, ?string $session, array $plan, array $clientIds): ActionResult
     {
         $err = $this->runner->checkStatic($loaded['schema'], $params, true);
         if ($err !== null) {
@@ -289,13 +373,149 @@ final class ScriptActions
         }
         $script = $loaded['script'];
         $req = ['type' => 'run', 'script_id' => (int) $script['script_id'], 'script_version' => (int) $loaded['version']['version'], 'body_sha256' => (string) $loaded['version']['body_sha256'],
-            'params' => $params === [] ? new \stdClass() : $params, 'timeout_s' => $timeout, 'target' => $target, 'confirmed' => (int) $script['destructive'] === 1, 'device_count' => $count] + ($deviceIds === [] ? [] : ['device_ids' => $deviceIds]);
-        $summary = "Run \"{$script['name']}\" v{$loaded['version']['version']} on " . ($target['type'] === 'all' ? 'all devices' : "{$target['type']} {$target['id']}") . " ($count device" . ($count === 1 ? '' : 's') . ')';
-        $a = $this->approvals->request('run', $req, $summary, $count, (int) $script['script_id'], (int) $loaded['version']['version'], $who->userId);
-        $this->audit->record('Approval Requested', "{$who->userName} requested approval #{$a['approval_id']}: $summary (script sha256 " . substr((string) $loaded['version']['body_sha256'], 0, 16) . ')', $client, $asset);
+            'params' => $params === [] ? new \stdClass() : $params, 'timeout_s' => $timeout, 'target' => $target, 'confirmed' => (int) $script['destructive'] === 1, 'device_count' => $count] + ($deviceIds === [] ? [] : ['device_ids' => $deviceIds])
+            + self::frozenExec($ctx, $session, $plan, $clientIds);
+        $summary = "Run \"{$script['name']}\" v{$loaded['version']['version']} as " . ExecutionContext::label($ctx) . ' on ' . ($target['type'] === 'all' ? 'all devices' : "{$target['type']} {$target['id']}") . " ($count device" . ($count === 1 ? '' : 's') . ')';
+        $a = $this->approvals->request('run', $req, $summary, $count, (int) $script['script_id'], (int) $loaded['version']['version'], $who->userId, ['execution_context' => $ctx, 'chain' => ApprovalChain::name($plan['stages'])]);
+        $this->requested($who, $a, $summary, $ctx, $plan, $client, $asset, ['script_id' => (int) $script['script_id'], 'script_version' => (int) $loaded['version']['version'],
+            'body_sha256' => (string) $loaded['version']['body_sha256'], 'target' => $target, 'device_count' => $count, 'client_ids' => $clientIds], ' (script sha256 ' . substr((string) $loaded['version']['body_sha256'], 0, 16) . ')');
         $this->events?->emitScoped(RmmEvent::APPROVAL_REQUESTED, $client, ['approval_id' => $a['approval_id'], 'kind' => 'run', 'summary' => $summary, 'device_count' => $count, 'requested_by' => $who->userId]);
 
-        return ActionResult::ok('This run needs a second person to approve it.', 202, 'pending_approval', ['approval_id' => $a['approval_id'], 'state' => 'pending_approval', 'device_count' => $count]);
+        return ActionResult::ok(self::waitingMessage($plan['stages']), 202, 'pending_approval', ['approval_id' => $a['approval_id'], 'state' => 'pending_approval', 'device_count' => $count,
+            'chain' => $plan['stages'], 'execution_context' => $ctx]);
+    }
+
+    /**
+     * Ask for the approval of a free-form or edition-saved script ({@see TechnicianActions::submitJob()}): the request freezes the TEXT itself (with its SHA-256),
+     * the job type, the parameters, the device, the context and the chain, so what the approvers read is exactly what runs.
+     *
+     * @param array<string,mixed> $dev the device row
+     * @param array<array-key,mixed> $params
+     * @param array{stages:list<string>,self_approved:bool} $plan
+     */
+    public function requestAdhoc(RmmPrincipal $who, array $dev, string $jobType, string $script, string $source, int $savedId, array $params, ?int $timeout, bool $destructive, string $ctx, ?string $session, array $plan): ActionResult
+    {
+        $deviceId = (int) $dev['device_id'];
+        $client = (int) $dev['client_id'];
+        $asset = (int) ($dev['asset_id'] ?? 0);
+        $sha = hash('sha256', $script);
+        $req = ['type' => 'adhoc', 'source' => $source, 'job_type' => $jobType, 'script' => $script, 'body_sha256' => $sha, 'params' => $params === [] ? new \stdClass() : $params, 'timeout_s' => $timeout,
+            'destructive' => $destructive, 'confirmed' => $destructive, 'target' => ['type' => 'device', 'id' => $deviceId], 'device_count' => 1, 'device_ids' => [$deviceId]]
+            + ($savedId > 0 ? ['saved_script_id' => $savedId] : []) + self::frozenExec($ctx, $session, $plan, [$client]);
+        $what = $source === 'saved' ? "saved script #$savedId" : 'free-form ' . $jobType . ' script';
+        $summary = 'Run ' . $what . ' as ' . ExecutionContext::label($ctx) . " on device $deviceId (sha256 " . substr($sha, 0, 16) . ')';
+        $a = $this->approvals->request('adhoc', $req, $summary, 1, null, null, $who->userId, ['execution_context' => $ctx, 'chain' => ApprovalChain::name($plan['stages'])]);
+        $this->requested($who, $a, $summary, $ctx, $plan, $client, $asset, ['source' => $source, 'saved_script_id' => $savedId > 0 ? $savedId : null, 'job_type' => $jobType, 'body_sha256' => $sha,
+            'device_id' => $deviceId, 'client_ids' => [$client]], '');
+        $this->events?->emitScoped(RmmEvent::APPROVAL_REQUESTED, $client, ['approval_id' => $a['approval_id'], 'kind' => 'adhoc', 'summary' => $summary, 'device_count' => 1, 'requested_by' => $who->userId]);
+
+        return ActionResult::ok(self::waitingMessage($plan['stages']), 202, 'pending_approval', ['approval_id' => $a['approval_id'], 'state' => 'pending_approval', 'device_count' => 1,
+            'chain' => $plan['stages'], 'execution_context' => $ctx]);
+    }
+
+    /**
+     * What a request freezes about its execution (inside its hash).
+     *
+     * @param array{stages:list<string>,self_approved:bool} $plan
+     * @param list<int> $clientIds
+     * @return array<string,mixed>
+     */
+    private static function frozenExec(string $ctx, ?string $session, array $plan, array $clientIds): array
+    {
+        sort($clientIds);
+
+        return ['execution_context' => $ctx] + ($session !== null ? ['user_session' => $session] : []) + ['approval_chain' => $plan['stages'], 'client_ids' => array_values(array_unique($clientIds))]
+            + ($plan['self_approved'] ? ['final_self_approved' => true] : []);
+    }
+
+    /** @param list<string> $stages */
+    private static function waitingMessage(array $stages): string
+    {
+        return match ($stages) {
+            [ApprovalChain::STAGE_SECOND, ApprovalChain::STAGE_FINAL] => 'This run needs a second person to approve it, and then the final approval of an administrator.',
+            [ApprovalChain::STAGE_FINAL] => 'This run needs the final approval of another administrator.',
+            default => 'This run needs a second person to approve it.',
+        };
+    }
+
+    /**
+     * Audit lines of a new approval request: the usual free-text one and the structured one.
+     *
+     * @param array<string,mixed> $a the approval row
+     * @param array{stages:list<string>,self_approved:bool} $plan
+     * @param array<string,mixed> $meta
+     */
+    private function requested(RmmPrincipal $who, array $a, string $summary, string $ctx, array $plan, int $client, int $asset, array $meta, string $suffix): void
+    {
+        $this->execAudit()->event('approval_requested', 'Approval Requested', "{$who->userName} requested approval #{$a['approval_id']}: $summary$suffix" . ($plan['stages'] === [] ? '' : ' [needs: ' . implode(', then ', $plan['stages']) . ']'),
+            $who->userId, $client, $asset, 'rmm_approval', (int) $a['approval_id'], $meta + ['approval_id' => (int) $a['approval_id'], 'kind' => (string) $a['kind'], 'requested_by' => $who->userId, 'execution_context' => $ctx,
+                'chain' => $plan['stages'], 'final_self_approved' => $plan['self_approved']]);
+        if ($plan['self_approved']) {
+            $this->execAudit()->event('self_approved', 'Execution Self-Approved', "{$who->userName} gave the final approval of their own request #{$a['approval_id']} (allow_admin_self_approval is on); it still needs a second person", $who->userId, $client, $asset,
+                'rmm_approval', (int) $a['approval_id'], ['approval_id' => (int) $a['approval_id'], 'execution_context' => $ctx]);
+        }
+    }
+
+    /**
+     * An administrator ran something whose final approval was their own (`allow_admin_self_approval`): audited, never silent.
+     *
+     * @param array{stages:list<string>,self_approved:bool} $plan
+     * @param array<string,mixed> $meta
+     */
+    private function selfApproved(RmmPrincipal $who, array $plan, string $ctx, int $client, int $asset, string $what, array $meta): void
+    {
+        if (!$plan['self_approved']) {
+            return;
+        }
+        $this->execAudit()->event('self_approved', 'Execution Self-Approved', "{$who->userName} ran $what in the " . ExecutionContext::label($ctx) . ' context on their own final approval (allow_admin_self_approval is on)',
+            $who->userId, $client, $asset, 'rmm_job', $meta['job_id'] ?? null, $meta + ['execution_context' => $ctx, 'requested_by' => $who->userId, 'approved_by' => $who->userId]);
+    }
+
+    /**
+     * The context a run asks for and its session selector, or the refusal.
+     *
+     * @param array<string,mixed> $in
+     * @return array{0:?string,1:?string,2:?ActionResult}
+     */
+    public function contextFor(array $in, string $default): array
+    {
+        [$ctx, $err] = ExecutionContext::fromInput($in['execution_context'] ?? null, $default);
+        if ($ctx === null) {
+            return [null, null, ActionResult::fail(422, 'invalid', (string) $err)];
+        }
+        [$session, $serr] = ExecutionContext::sessionFromInput($in['user_session'] ?? null, $ctx);
+        if ($serr !== null) {
+            return [null, null, ActionResult::fail(422, 'invalid', $serr)];
+        }
+
+        return [$ctx, $session, null];
+    }
+
+    /**
+     * The context's ability for the client (0 = role level), audited when it is missing.
+     *
+     * @param array<string,mixed> $meta
+     */
+    public function contextDenied(RmmPrincipal $who, string $ctx, int $client, int $asset, string $what, array $meta = []): ?ActionResult
+    {
+        $why = $this->execPolicy()->runDenial($who->userId, $ctx, $client);
+        if ($why === null) {
+            return null;
+        }
+        $this->execAudit()->event('denied', 'Job Denied', "User {$who->userId} denied $what in the " . ExecutionContext::label($ctx) . " context: $why", $who->userId, $client, $asset, 'rmm_job', null,
+            $meta + ['reason' => 'context_permission', 'ability' => ExecutionContext::ability($ctx), 'execution_context' => $ctx, 'requested_by' => $who->userId]);
+
+        return ActionResult::fail(403, 'forbidden', $why);
+    }
+
+    public static function unsupported(string $ctx): ActionResult
+    {
+        return ActionResult::fail(422, 'context_unsupported', 'This device\'s agent cannot run a script in the ' . ExecutionContext::label($ctx) . ' context (it did not announce ' . ExecutionContext::capability($ctx) . '). Update the agent, or choose another context.');
+    }
+
+    private static function ctxNote(string $ctx): string
+    {
+        return $ctx === ExecutionContext::SYSTEM ? '' : ' in the ' . ExecutionContext::label($ctx) . ' context';
     }
 
     // ------------------------------------------------------------------ approvals
@@ -306,6 +526,9 @@ final class ScriptActions
     public function decide(RmmPrincipal $who, int $approvalId, bool $approve, string $note = ''): ActionResult
     {
         if (($e = $this->role($who->userId, RmmAbility::JOB_APPROVE)) !== null) {
+            $this->execAudit()->event('denied', 'Approval Denied', "User {$who->userId} may not decide request #$approvalId: {$e->message}", $who->userId, 0, 0, 'rmm_approval', $approvalId,
+                ['approval_id' => $approvalId, 'reason' => 'approve_permission', 'approver' => $who->userId]);
+
             return $e;
         }
         $a = $this->approvals->get($approvalId);
@@ -325,9 +548,15 @@ final class ScriptActions
         }
         $req = $this->approvals->requestOf($approvalId);
         if ($req === null) {
+            $this->execAudit()->event('approval_tampered', 'Approval Refused', "Request #$approvalId was not decided: it no longer matches its recorded hash", $who->userId, 0, 0, 'rmm_approval', $approvalId,
+                ['approval_id' => $approvalId, 'reason' => 'hash_mismatch']);
+
             return ActionResult::fail(409, 'conflict', 'That request no longer matches its recorded hash and cannot be decided.');
         }
         if ((int) $a['requested_by'] === $who->userId) {
+            $this->execAudit()->event('denied', 'Approval Denied', "{$who->userName} may not decide their own request #$approvalId", $who->userId, 0, 0, 'rmm_approval', $approvalId,
+                ['approval_id' => $approvalId, 'reason' => 'own_request', 'approver' => $who->userId]);
+
             return ActionResult::fail(403, 'own_request', 'A request must be approved by someone other than the person who made it.');
         }
         if ($a['kind'] === \RivetCore\Rmm\Patch\PatchApprovalService::KIND) {
@@ -354,50 +583,91 @@ final class ScriptActions
 
             return $res;
         }
+        // 1.0.0: run, schedule and adhoc requests go through their approval chain, one stage per decision.
+        [$ctx, $session] = ApprovedRunExecutor::frozenContext($req);
+        if ($ctx === null || ($a['execution_context'] ?? ExecutionContext::SYSTEM) !== $ctx) {
+            $this->execAudit()->event('approval_tampered', 'Approval Refused', "Request #$approvalId was not decided: its recorded execution context does not match its frozen request", $who->userId, 0, 0, 'rmm_approval', $approvalId,
+                ['approval_id' => $approvalId, 'reason' => 'context_mismatch']);
+
+            return ActionResult::fail(409, 'conflict', 'That request no longer matches its recorded hash and cannot be decided.');
+        }
         $target = is_array($req['target'] ?? null) ? $req['target'] : null;
         $loaded = null;
+        $platforms = [];
+        if ($a['kind'] === 'run' || $a['kind'] === 'schedule') {
+            [$loaded, $res] = $this->pinned($req);
+            if ($loaded === null && $approve) {
+                return $res ?? ActionResult::fail(409, 'conflict', 'The script changed since this was requested. Ask again.');
+            }
+            $platforms = $loaded === null ? [] : \RivetCore\Rmm\Scripts\ScriptLanguage::platforms((string) $loaded['script']['language']);
+        }
+        $clients = $this->clientsOf($req, $platforms);
+        $stages = $this->requiredStages($a, $req, $ctx, $clients);
+        $index = (int) ($a['stage'] ?? 0);
+        $stage = $stages[$index] ?? null;
+        if ($stage === null) {
+            return ActionResult::fail(409, 'conflict', 'That request is not waiting for an approval.');
+        }
+        $stepMeta = ['approval_id' => $approvalId, 'kind' => (string) $a['kind'], 'stage' => $stage, 'stage_index' => $index, 'chain' => $stages, 'execution_context' => $ctx,
+            'requested_by' => (int) $a['requested_by'], 'client_ids' => $clients, 'body_sha256' => $req['body_sha256'] ?? null, 'script_id' => $req['script_id'] ?? null, 'script_version' => $req['script_version'] ?? null];
         if ($approve) {
             // The approver must be allowed to approve for every client the request reaches.
-            if ($a['kind'] === 'run') {
-                [$loaded, $res] = $this->pinned($req);
-                if ($loaded === null) {
-                    return $res ?? ActionResult::fail(409, 'conflict', 'The script changed since this was requested. Ask again.');
-                }
+            if ($a['kind'] === 'run' && $loaded !== null) {
                 $denied = $this->approverScope($who->userId, $target, $loaded);
-                if ($denied !== null) {
-                    return $denied;
-                }
-                if (($why = $this->executor->targetChanged($req, (int) $a['requested_by'], $loaded)) !== null) {
+                if ($denied === null && ($why = $this->executor->targetChanged($req, (int) $a['requested_by'], $loaded)) !== null) {
                     return ActionResult::fail(409, 'conflict', $why);   // CORE-DS-44
                 }
-            } else {
+            } elseif ($a['kind'] === 'schedule') {
                 $sched = $this->schedules->get((int) ($req['schedule_id'] ?? 0));
                 if ($sched === null || (int) $sched['approval_id'] !== $approvalId) {
                     return ActionResult::fail(409, 'conflict', 'The schedule was changed or deleted since this was requested.');
                 }
-                [$loaded, $res] = $this->pinned($req);
-                if ($loaded === null) {
-                    return $res ?? ActionResult::fail(409, 'conflict', 'The script changed since this was requested. Ask again.');
-                }
-                $denied = $this->approverScope($who->userId, $target, $loaded);
-                if ($denied !== null) {
-                    return $denied;
-                }
+                $denied = $loaded === null ? null : $this->approverScope($who->userId, $target, $loaded);
+            } else {
+                $denied = null;   // adhoc: one device, checked with the clients below
+            }
+            $denied ??= $this->approverClients($who->userId, $clients);
+            if ($denied === null && $stage === ApprovalChain::STAGE_FINAL && ($why = $this->execPolicy()->finalDenial($who->userId, $clients)) !== null) {
+                $denied = ActionResult::fail(403, 'forbidden', $why);
+            }
+            if ($denied !== null) {
+                $this->execAudit()->event('denied', 'Approval Denied', "{$who->userName} may not approve the $stage stage of request #$approvalId: {$denied->message}", $who->userId, 0, 0, 'rmm_approval', $approvalId,
+                    $stepMeta + ['reason' => $stage === ApprovalChain::STAGE_FINAL ? 'final_approval_permission' : 'approver_scope', 'approver' => $who->userId]);
+
+                return $denied;
             }
         }
-        $d = $this->approvals->decide($approvalId, $who->userId, $approve, $note);
+        $d = $this->approvals->decideStep($approvalId, $who->userId, $approve, $note, $index, $stage, count($stages));
         if (!$d['ok']) {
-            $http = ['not_found' => 404, 'conflict' => 409, 'expired' => 409, 'own_request' => 403][$d['code'] ?? ''] ?? 409;
+            $http = ['not_found' => 404, 'conflict' => 409, 'expired' => 409, 'own_request' => 403, 'own_stage' => 403][$d['code'] ?? ''] ?? 409;
+            if (in_array($d['code'] ?? '', ['own_request', 'own_stage'], true)) {
+                $this->execAudit()->event('denied', 'Approval Denied', "{$who->userName} may not approve request #$approvalId: " . (string) ($d['error'] ?? ''), $who->userId, 0, 0, 'rmm_approval', $approvalId,
+                    $stepMeta + ['reason' => (string) $d['code'], 'approver' => $who->userId]);
+            }
 
             return ActionResult::fail($http, (string) ($d['code'] ?? 'conflict'), (string) ($d['error'] ?? 'Could not decide.'));
         }
+        if ($approve && empty($d['final'])) {
+            $next = $stages[$index + 1] ?? ApprovalChain::STAGE_FINAL;
+            $this->execAudit()->event('approval_step', 'Approval Step Granted', "{$who->userName} gave the $stage approval of request #$approvalId ({$a['summary']}) made by user {$a['requested_by']}; it now needs the $next approval",
+                $who->userId, 0, 0, 'rmm_approval', $approvalId, $stepMeta + ['approver' => $who->userId, 'next_stage' => $next]);
+
+            return ActionResult::ok($next === ApprovalChain::STAGE_FINAL ? 'Approved. It now needs the final approval of an administrator.' : 'Approved. It now needs another approval.', 200, ApprovalService::PENDING,
+                ['approval_id' => $approvalId, 'state' => ApprovalService::PENDING, 'stage' => $stage, 'next_stage' => $next]);
+        }
         $state = $approve ? ApprovalService::APPROVED : ApprovalService::REJECTED;
-        $this->audit->record($approve ? 'Approval Granted' : 'Approval Rejected', "{$who->userName} " . ($approve ? 'approved' : 'rejected') . " request #$approvalId ({$a['summary']}) made by user {$a['requested_by']}", 0, 0);
+        $this->execAudit()->event($approve ? 'approval_granted' : 'approval_rejected', $approve ? 'Approval Granted' : 'Approval Rejected', "{$who->userName} " . ($approve ? 'approved' : 'rejected') . " request #$approvalId ({$a['summary']}) made by user {$a['requested_by']}"
+            . ($approve ? " ($stage approval, the last of " . count($stages) . ')' : " at its $stage stage"), $who->userId, 0, 0, 'rmm_approval', $approvalId, $stepMeta + ['approver' => $who->userId, 'decision' => $approve ? 'approve' : 'reject',
+                'approvers' => array_map(static fn (array $st): int => (int) $st['by'], (array) ($d['approval']['steps'] ?? []))]);
         $this->events?->emitScoped(RmmEvent::APPROVAL_DECIDED, 0, ['approval_id' => $approvalId, 'kind' => $a['kind'], 'state' => $state, 'decided_by' => $who->userId]);
         $data = ['approval_id' => $approvalId, 'state' => $state];
         if ($approve) {
-            if ($a['kind'] === 'run') {
-                $data['result'] = $this->executor->execute($a, $req, $loaded, fn (int $client): bool => $this->authz->allowed((int) $a['requested_by'], RmmAbility::JOB_RUN_SAVED, $client));
+            $fresh = $this->approvals->get($approvalId) ?? $a;
+            $grant = $this->executor->requesterGrant($req, (int) $a['requested_by']);
+            if ($a['kind'] === 'run' && $loaded !== null) {
+                $data['result'] = $this->executor->execute($fresh, $req, $loaded, $grant);
+            } elseif ($a['kind'] === 'adhoc') {
+                $data['result'] = $this->executor->executeAdhoc($fresh, $req, $grant);
             } else {
                 $this->schedules->approve((int) $req['schedule_id'], $approvalId);
                 $data['result'] = ['schedule_id' => (int) $req['schedule_id']];
@@ -406,6 +676,78 @@ final class ScriptActions
         }
 
         return ActionResult::ok($approve ? 'Approved.' : 'Rejected.', 200, $state, $data);
+    }
+
+    /**
+     * The clients a request reaches: the ones it froze (1.0.0), or, for a request made before, the clients of the devices its target reaches now.
+     *
+     * @param array<string,mixed> $req
+     * @param list<string> $platforms
+     * @return list<int>
+     */
+    private function clientsOf(array $req, array $platforms): array
+    {
+        if (is_array($req['client_ids'] ?? null)) {
+            return array_values(array_unique(array_map('intval', $req['client_ids'])));
+        }
+        $t = is_array($req['target'] ?? null) ? $req['target'] : null;
+        if ($t === null) {
+            return [];
+        }
+        $out = [];
+        $cursor = 0;
+        for ($i = 0; $i < 40; ++$i) {
+            $page = $this->targets->devices((string) ($t['type'] ?? ''), (int) ($t['id'] ?? 0), null, $platforms, $cursor, 500);
+            foreach ($page as $d) {
+                $cursor = (int) $d['device_id'];
+                $out[(int) $d['client_id']] = (int) $d['client_id'];
+            }
+            if (count($page) < 500) {
+                break;
+            }
+        }
+
+        return array_values($out);
+    }
+
+    /**
+     * The approvals a pending request needs now: what it froze, or more when the policy or the requester's own status became stricter since (never fewer). A
+     * request made before 1.0.0 froze no chain: it is read as one approval by someone else, then raised to what its context needs today.
+     *
+     * @param array<string,mixed> $a
+     * @param array<string,mixed> $req
+     * @param list<int> $clients
+     * @return list<string>
+     */
+    private function requiredStages(array $a, array $req, string $ctx, array $clients): array
+    {
+        $frozen = ApprovalChain::validStages($req['approval_chain'] ?? null) ?? ApprovalChain::stagesOf((string) ($a['chain'] ?? ApprovalChain::CHAIN_SINGLE));
+        if ($frozen === []) {
+            $frozen = [ApprovalChain::STAGE_SECOND];   // a request exists, so at least one other person decides it
+        }
+        $now = $this->execPolicy()->plan((int) $a['requested_by'], $ctx, $clients, true)['stages'];
+
+        return ApprovalChain::stricterStages($frozen, $now);
+    }
+
+    /**
+     * The approver needs `rmm.job.approve` for every client the request froze (on top of {@see approverScope()}, which reads the target as it is now).
+     *
+     * @param list<int> $clients
+     */
+    private function approverClients(int $userId, array $clients): ?ActionResult
+    {
+        foreach ($clients as $c) {
+            if (!$this->authz->clientOk($userId, $c)) {
+                return ActionResult::fail(403, 'forbidden', 'This request reaches devices outside the clients you can access.');
+            }
+            $why = $this->authz->check($userId, RmmAbility::JOB_APPROVE, $c);
+            if ($why !== null) {
+                return ActionResult::fail(403, 'forbidden', $why);
+            }
+        }
+
+        return null;
     }
 
     /** The requester (or an administrator) withdraws a pending request. */
@@ -552,28 +894,66 @@ final class ScriptActions
         if (($e = $this->scheduleTargetAllowed($who->userId, $in)) !== null) {
             return $e;
         }
+        // 1.0.0: the schedule runs in an execution context (ScheduleService resolves it: asked for, the schedule's own, the version's default). Its creator needs the
+        // context's ability for every client the target reaches, and the context's approval chain decides whether it waits for approvals.
+        $plan = null;
+        $clients = [];
+        $needsFn = function (array $loaded, array $target, string $ctx, int $count) use ($who, &$plan, &$clients): bool {
+            $clients = $this->clientsOf(['target' => $target], \RivetCore\Rmm\Scripts\ScriptLanguage::platforms((string) $loaded['script']['language']));
+            foreach ([0, ...$clients] as $c) {
+                $why = $this->execPolicy()->runDenial($who->userId, $ctx, $c);
+                if ($why !== null) {
+                    throw new \RivetCore\Rmm\Exec\ExecDenied($why, $ctx);
+                }
+            }
+            $threshold = $this->settings->limits()['approval_bulk_threshold'];
+            $plan = $this->execPolicy()->plan($who->userId, $ctx, $clients, (int) $loaded['script']['requires_approval'] === 1 || ($threshold > 0 && $count > $threshold));
+
+            return $plan['stages'] !== [];
+        };
         try {
-            $r = $this->schedules->save($scheduleId, $in, $who->userId);
+            $r = $this->schedules->save($scheduleId, $in, $who->userId, $needsFn);
         } catch (\InvalidArgumentException $ex) {
             return ActionResult::fail($ex->getMessage() === 'Schedule not found.' ? 404 : 422, $ex->getMessage() === 'Schedule not found.' ? 'not_found' : 'invalid', $ex->getMessage());
+        } catch (\RivetCore\Rmm\Exec\ExecDenied $ex) {
+            $why = $ex->getMessage();
+            $ctx = $ex->context;
+            $this->execAudit()->event('denied', 'Schedule Denied', "User {$who->userId} denied a schedule in the " . ExecutionContext::label($ctx) . " context: $why", $who->userId, 0, 0, 'rmm_schedule', $scheduleId,
+                ['reason' => 'context_permission', 'ability' => ExecutionContext::ability($ctx), 'execution_context' => $ctx, 'requested_by' => $who->userId, 'client_ids' => $clients]);
+
+            return ActionResult::fail(403, 'forbidden', $why);
         }
         $s = $r['schedule'];
+        /** @var array{stages:list<string>,self_approved:bool}|null $plan */
+        $plan ??= ['stages' => [ApprovalChain::STAGE_SECOND], 'self_approved' => false];
+        $sctx = (string) ($s['execution_context'] ?? ExecutionContext::SYSTEM);
+        $ssession = is_string($s['user_session'] ?? null) ? $s['user_session'] : null;
         $this->audit->record($scheduleId === null ? 'Schedule Created' : 'Schedule Updated', "{$who->userName} " . ($scheduleId === null ? 'created' : 'changed') . " schedule \"{$s['name']}\" (#{$s['schedule_id']}): script #{$s['script_id']} v{$s['script_version']} sha256 "
             . substr((string) $s['body_sha256'], 0, 16) . " on {$s['target']['type']} {$s['target']['id']} ({$r['device_count']} device(s))", 0, (int) $s['script_id']);
         $data = ['schedule' => $s, 'device_count' => $r['device_count']];
         if ($r['needs_approval']) {
+            if ($plan['stages'] === []) {
+                $plan['stages'] = [ApprovalChain::STAGE_SECOND];   // the service asked for an approval: at least one other person
+            }
             $req = ['type' => 'schedule', 'schedule_id' => (int) $s['schedule_id'], 'script_id' => (int) $s['script_id'], 'script_version' => (int) $s['script_version'], 'body_sha256' => (string) $s['body_sha256'],
-                'params' => $s['params'], 'target' => $s['target'], 'kind' => $s['kind'], 'interval_s' => $s['interval_s'], 'cron' => $s['cron']];
-            $summary = "Schedule \"{$s['name']}\" runs script #{$s['script_id']} v{$s['script_version']} on {$s['target']['type']} {$s['target']['id']} ({$r['device_count']} devices)";
-            $a = $this->approvals->request('schedule', $req, $summary, $r['device_count'], (int) $s['script_id'], (int) $s['script_version'], $who->userId);
+                'params' => $s['params'], 'target' => $s['target'], 'kind' => $s['kind'], 'interval_s' => $s['interval_s'], 'cron' => $s['cron']] + self::frozenExec($sctx, $ssession, $plan, $clients);
+            $summary = "Schedule \"{$s['name']}\" runs script #{$s['script_id']} v{$s['script_version']} as " . ExecutionContext::label($sctx) . " on {$s['target']['type']} {$s['target']['id']} ({$r['device_count']} devices)";
+            $a = $this->approvals->request('schedule', $req, $summary, $r['device_count'], (int) $s['script_id'], (int) $s['script_version'], $who->userId, ['execution_context' => $sctx, 'chain' => ApprovalChain::name($plan['stages'])]);
             $this->schedules->attachApproval((int) $s['schedule_id'], (int) $a['approval_id']);
-            $this->audit->record('Approval Requested', "{$who->userName} requested approval #{$a['approval_id']}: $summary", 0, (int) $s['script_id']);
+            $this->requested($who, $a, $summary, $sctx, $plan, 0, (int) $s['script_id'], ['schedule_id' => (int) $s['schedule_id'], 'script_id' => (int) $s['script_id'], 'script_version' => (int) $s['script_version'],
+                'body_sha256' => (string) $s['body_sha256'], 'target' => $s['target'], 'device_count' => $r['device_count'], 'client_ids' => $clients], '');
             $this->events?->emitScoped(RmmEvent::APPROVAL_REQUESTED, 0, ['approval_id' => $a['approval_id'], 'kind' => 'schedule', 'summary' => $summary, 'device_count' => $r['device_count'], 'requested_by' => $who->userId]);
             $data['approval_id'] = $a['approval_id'];
             $data['state'] = 'pending_approval';
+            $data['chain'] = $plan['stages'];
             $data['schedule'] = $this->schedules->get((int) $s['schedule_id']);
 
-            return ActionResult::ok('Saved. The schedule starts once a second person approves it.', $scheduleId === null ? 201 : 200, 'pending_approval', $data);
+            return ActionResult::ok('Saved. The schedule starts once it is approved (' . implode(', then ', $plan['stages']) . ').', $scheduleId === null ? 201 : 200, 'pending_approval', $data);
+        }
+        if ($plan['self_approved'] && ($scheduleId === null || $r['material_change'])) {
+            $this->execAudit()->event('self_approved', 'Execution Self-Approved', "{$who->userName} started schedule #{$s['schedule_id']} in the " . ExecutionContext::label($sctx) . ' context on their own final approval (allow_admin_self_approval is on)',
+                $who->userId, 0, (int) $s['script_id'], 'rmm_schedule', (int) $s['schedule_id'], ['schedule_id' => (int) $s['schedule_id'], 'execution_context' => $sctx, 'requested_by' => $who->userId, 'approved_by' => $who->userId,
+                    'script_id' => (int) $s['script_id'], 'script_version' => (int) $s['script_version'], 'body_sha256' => (string) $s['body_sha256']]);
         }
 
         return ActionResult::ok('Saved.', $scheduleId === null ? 201 : 200, 'ok', $data);

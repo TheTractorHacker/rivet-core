@@ -3244,11 +3244,12 @@
                 "all": "all(array $f = []): array",
                 "cancel": "cancel(int $approvalId, int $userId): bool",
                 "decide": "decide(int $approvalId, int $deciderId, bool $approve, string $note = ''): array",
+                "decideStep": "decideStep(int $approvalId, int $deciderId, bool $approve, string $note, int $expectedStage, string $stageName, int $requiredStages): array",
                 "expireDue": "expireDue(): array",
                 "get": "get(int $approvalId): ?array",
                 "prune": "prune(int $days): int",
                 "recordResult": "recordResult(int $approvalId, array $result): void",
-                "request": "request(string $kind, array $request, string $summary, int $deviceCount, ?int $scriptId, ?int $scriptVersion, int $userId): array",
+                "request": "request(string $kind, array $request, string $summary, int $deviceCount, ?int $scriptId, ?int $scriptVersion, int $userId, array $exec = []): array",
                 "requestOf": "requestOf(int $approvalId): ?array"
             }
         },
@@ -3342,6 +3343,10 @@
                 "PATCH_VIEW": "rmm.patch.view",
                 "REMOTE_LAUNCH": "rmm.remote.launch",
                 "REMOTE_MANAGE": "rmm.remote.manage",
+                "SCRIPT_APPROVE_FINAL": "rmm.script.approve_final",
+                "SCRIPT_RUN_CURRENT_USER": "rmm.script.run_current_user",
+                "SCRIPT_RUN_RESTRICTED": "rmm.script.run_restricted",
+                "SCRIPT_RUN_SYSTEM": "rmm.script.run_system",
                 "SOFTWARE_DEPLOY": "rmm.software.deploy",
                 "SOFTWARE_MANAGE": "rmm.software.manage",
                 "SOFTWARE_VIEW": "rmm.software.view",
@@ -4576,6 +4581,119 @@
                 "replacedDeviceFor": "replacedDeviceFor(array $new, int $assetId): ?array"
             }
         },
+        "RivetCore\\Rmm\\Exec\\ApprovalChain": {
+            "kind": "final class",
+            "constants": {
+                "CHAIN_SINGLE": "single",
+                "MODES": [
+                    "none",
+                    "second",
+                    "chain"
+                ],
+                "MODE_CHAIN": "chain",
+                "MODE_NONE": "none",
+                "MODE_SECOND": "second",
+                "STAGE_FINAL": "final",
+                "STAGE_SECOND": "second"
+            },
+            "methods": {
+                "name": "static name(array $stages): string",
+                "plan": "static plan(string $mode, bool $flagged, bool $requesterFinal, bool $requesterAdmin, bool $allowAdminSelfApproval): array",
+                "stagesOf": "static stagesOf(string $name): array",
+                "stricter": "static stricter(string $a, string $b): string",
+                "stricterStages": "static stricterStages(array $a, array $b): array",
+                "validStages": "static validStages(mixed $stages): ?array"
+            }
+        },
+        "RivetCore\\Rmm\\Exec\\ExecAudit": {
+            "kind": "final class",
+            "methods": {
+                "__construct": "__construct(RivetCore\\Rmm\\Contracts\\RmmAuditInterface $audit, ?RivetCore\\Audit\\AuditService $structured = NULL)",
+                "event": "event(string $event, ?string $action, string $description, int $actorUserId, int $clientId, int $entityId, string $entityType, mixed $entityRef, array $meta = []): void"
+            }
+        },
+        "RivetCore\\Rmm\\Exec\\ExecDenied": {
+            "kind": "final class",
+            "extends": "RuntimeException",
+            "implements": [
+                "Stringable",
+                "Throwable"
+            ],
+            "methods": {
+                "__construct": "__construct(string $reason, string $context)"
+            },
+            "properties": {
+                "context": "readonly string"
+            }
+        },
+        "RivetCore\\Rmm\\Exec\\ExecPolicy": {
+            "kind": "final class",
+            "methods": {
+                "__construct": "__construct(RivetCore\\Rmm\\Authz\\RmmAuthorizer $authz, ?RivetCore\\Rmm\\Exec\\ExecPolicyStore $store = NULL, ?RivetCore\\Rmm\\Device\\DeviceState $deviceState = NULL)",
+                "allowAdminSelfApproval": "allowAdminSelfApproval(): bool",
+                "deviceSupports": "deviceSupports(int $deviceId, string $context): bool",
+                "finalDenial": "finalDenial(int $userId, array $clientIds): ?string",
+                "isAdmin": "isAdmin(int $userId, array $clientIds): bool",
+                "mode": "mode(string $context, array $clientIds): string",
+                "plan": "plan(int $userId, string $context, array $clientIds, bool $flagged): array",
+                "runDenial": "runDenial(int $userId, string $context, int $clientId): ?string"
+            }
+        },
+        "RivetCore\\Rmm\\Exec\\ExecPolicySettingsService": {
+            "kind": "final class",
+            "methods": {
+                "__construct": "__construct(RivetCore\\Rmm\\Authz\\RmmAuthorizer $authz, RivetCore\\Rmm\\Exec\\ExecPolicyStore $store, RivetCore\\Rmm\\Exec\\ExecAudit $audit)",
+                "get": "get(RivetCore\\Rmm\\Authz\\RmmPrincipal $who): RivetCore\\Rmm\\Technician\\ActionResult",
+                "set": "set(RivetCore\\Rmm\\Authz\\RmmPrincipal $who, int $clientId, ?string $restricted, ?string $currentUser, ?bool $allowAdminSelfApproval = NULL): RivetCore\\Rmm\\Technician\\ActionResult"
+            }
+        },
+        "RivetCore\\Rmm\\Exec\\ExecPolicyStore": {
+            "kind": "final class",
+            "methods": {
+                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql)",
+                "clients": "clients(): array",
+                "row": "row(int $clientId): ?array",
+                "set": "set(int $clientId, ?string $restricted, ?string $currentUser, ?bool $allowAdminSelfApproval, int $userId): bool"
+            }
+        },
+        "RivetCore\\Rmm\\Exec\\ExecutionContext": {
+            "kind": "final class",
+            "constants": {
+                "ABILITIES": {
+                    "system": "rmm.script.run_system",
+                    "restricted": "rmm.script.run_restricted",
+                    "current_user": "rmm.script.run_current_user"
+                },
+                "ALL": [
+                    "system",
+                    "restricted",
+                    "current_user"
+                ],
+                "CAPABILITIES": {
+                    "restricted": "exec:restricted",
+                    "current_user": "exec:current_user"
+                },
+                "CURRENT_USER": "current_user",
+                "RESTRICTED": "restricted",
+                "RUN_AS": {
+                    "system": "SYSTEM",
+                    "restricted": "RESTRICTED",
+                    "current_user": "CURRENT_USER"
+                },
+                "SYSTEM": "system",
+                "USER_SESSION_RE": "/^[\\p{L}\\p{N} ._@\\\\$-]{1,64}$/uD"
+            },
+            "methods": {
+                "ability": "static ability(string $context): ?string",
+                "capability": "static capability(string $context): ?string",
+                "deviceSupports": "static deviceSupports(array $announced, string $context): bool",
+                "fromInput": "static fromInput(mixed $value, string $default = 'system'): array",
+                "label": "static label(string $context): string",
+                "ofRow": "static ofRow(array $row, string $column = 'execution_context'): string",
+                "sessionFromInput": "static sessionFromInput(mixed $value, string $context): array",
+                "valid": "static valid(mixed $context): bool"
+            }
+        },
         "RivetCore\\Rmm\\Fields\\CustomFieldService": {
             "kind": "final class",
             "constants": {
@@ -4876,7 +4994,7 @@
                 "MAX_BODY": 1048576
             },
             "methods": {
-                "__construct": "__construct(RivetCore\\Rmm\\Authz\\RmmAuthorizer $authz, RivetCore\\Rmm\\Technician\\TechnicianActions $actions, RivetCore\\Rmm\\Read\\RmmReadModel $read, ?RivetCore\\Rmm\\Technician\\InventoryActions $inventory = NULL, ?RivetCore\\Rmm\\Technician\\PolicyActions $policies = NULL, ?RivetCore\\Rmm\\Technician\\ScriptActions $scripts = NULL, ?RivetCore\\Rmm\\Technician\\FieldActions $fields = NULL, ?RivetCore\\Rmm\\Http\\AlertingApi $alerting = NULL, ?RivetCore\\Rmm\\Http\\RemoteApi $remoteApi = NULL, ?RivetCore\\Rmm\\Http\\StarterApi $starterApi = NULL, ?RivetCore\\Rmm\\Http\\PatchApi $patchApi = NULL, ?RivetCore\\Rmm\\Http\\DeployApi $deployApi = NULL, ?RivetCore\\Rmm\\Http\\ChangeApi $changeApi = NULL, ?RivetCore\\Rmm\\Http\\AutoInstallApi $autoInstallApi = NULL, ?RivetCore\\Rmm\\Http\\HypervisorApi $hypervisorApi = NULL)",
+                "__construct": "__construct(RivetCore\\Rmm\\Authz\\RmmAuthorizer $authz, RivetCore\\Rmm\\Technician\\TechnicianActions $actions, RivetCore\\Rmm\\Read\\RmmReadModel $read, ?RivetCore\\Rmm\\Technician\\InventoryActions $inventory = NULL, ?RivetCore\\Rmm\\Technician\\PolicyActions $policies = NULL, ?RivetCore\\Rmm\\Technician\\ScriptActions $scripts = NULL, ?RivetCore\\Rmm\\Technician\\FieldActions $fields = NULL, ?RivetCore\\Rmm\\Http\\AlertingApi $alerting = NULL, ?RivetCore\\Rmm\\Http\\RemoteApi $remoteApi = NULL, ?RivetCore\\Rmm\\Http\\StarterApi $starterApi = NULL, ?RivetCore\\Rmm\\Http\\PatchApi $patchApi = NULL, ?RivetCore\\Rmm\\Http\\DeployApi $deployApi = NULL, ?RivetCore\\Rmm\\Http\\ChangeApi $changeApi = NULL, ?RivetCore\\Rmm\\Http\\AutoInstallApi $autoInstallApi = NULL, ?RivetCore\\Rmm\\Http\\HypervisorApi $hypervisorApi = NULL, ?RivetCore\\Rmm\\Exec\\ExecPolicySettingsService $execPolicy = NULL)",
                 "handle": "handle(RivetCore\\Rmm\\Http\\RmmRequest $req, ?RivetCore\\Rmm\\Authz\\RmmPrincipal $who): RivetCore\\Rmm\\Http\\RmmResponse"
             }
         },
@@ -5135,6 +5253,7 @@
                 "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Rmm\\Settings\\RmmSettings $settings, RivetCore\\Rmm\\Job\\JobTypeRegistry $registry, ?RivetCore\\Rmm\\Support\\RmmEventPublisher $events = NULL, ?RivetCore\\Rmm\\Job\\JobExtras $extras = NULL, ?RivetCore\\Rmm\\Device\\DeviceState $deviceState = NULL)",
                 "cancel": "cancel(string $jobId, int $deviceId, int $userId): bool",
                 "cancelAllQueued": "cancelAllQueued(int $deviceId, string $reason): void",
+                "check": "check(array $dev, string $type, ?string $script, array $params, ?int $timeout, bool $destructive, array $opts = []): ?array",
                 "create": "create(array $dev, string $type, ?string $script, array $params, ?int $timeout, bool $destructive, int $userId, array $opts = []): array",
                 "deviceCanRun": "static deviceCanRun(array $caps, string $type): bool",
                 "jobObject": "static jobObject(array $j, int $attempt, string $secretKey): array",
@@ -5152,11 +5271,12 @@
         "RivetCore\\Rmm\\Job\\JobType": {
             "kind": "final class",
             "methods": {
-                "__construct": "__construct(string $type, string $ability, bool $destructive = false, array $platforms = array, bool $requiresScript = false, ?Closure $paramValidator = NULL, ?int $defaultTimeoutS = NULL, bool $keepOutput = true, ?string $capability = NULL)"
+                "__construct": "__construct(string $type, string $ability, bool $destructive = false, array $platforms = array, bool $requiresScript = false, ?Closure $paramValidator = NULL, ?int $defaultTimeoutS = NULL, bool $keepOutput = true, ?string $capability = NULL, array $contexts = array)"
             },
             "properties": {
                 "ability": "readonly string",
                 "capability": "readonly ?string",
+                "contexts": "readonly array",
                 "defaultTimeoutS": "readonly ?int",
                 "destructive": "readonly bool",
                 "keepOutput": "readonly bool",
@@ -6901,6 +7021,10 @@
                 "enrollment": "enrollment(): RivetCore\\Rmm\\Enrollment\\EnrollmentService",
                 "escalation": "escalation(): RivetCore\\Rmm\\Alerting\\EscalationService",
                 "eventPublisher": "eventPublisher(): RivetCore\\Rmm\\Support\\RmmEventPublisher",
+                "execAudit": "execAudit(): RivetCore\\Rmm\\Exec\\ExecAudit",
+                "execPolicy": "execPolicy(): RivetCore\\Rmm\\Exec\\ExecPolicy",
+                "execPolicySettings": "execPolicySettings(): RivetCore\\Rmm\\Exec\\ExecPolicySettingsService",
+                "execPolicyStore": "execPolicyStore(): RivetCore\\Rmm\\Exec\\ExecPolicyStore",
                 "featureOn": "featureOn(string $feature): bool",
                 "fieldActions": "fieldActions(): RivetCore\\Rmm\\Technician\\FieldActions",
                 "groups": "groups(): RivetCore\\Rmm\\Tags\\GroupService",
@@ -7224,8 +7348,11 @@
                 "RESUME_AFTER_S": 120
             },
             "methods": {
-                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Rmm\\Settings\\RmmSettings $settings, RivetCore\\Rmm\\Approvals\\ApprovalService $approvals, RivetCore\\Rmm\\Scripts\\ScriptService $scripts, RivetCore\\Rmm\\Scripts\\BulkRunner $bulk, ?RivetCore\\Rmm\\Contracts\\RmmTenancyInterface $tenancy, RivetCore\\Rmm\\Contracts\\RmmAuditInterface $audit, ?RivetCore\\Rmm\\Authz\\RmmAuthorizer $authz = NULL, ?RivetCore\\Rmm\\Scripts\\TargetResolver $targets = NULL)",
+                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Rmm\\Settings\\RmmSettings $settings, RivetCore\\Rmm\\Approvals\\ApprovalService $approvals, RivetCore\\Rmm\\Scripts\\ScriptService $scripts, RivetCore\\Rmm\\Scripts\\BulkRunner $bulk, ?RivetCore\\Rmm\\Contracts\\RmmTenancyInterface $tenancy, RivetCore\\Rmm\\Contracts\\RmmAuditInterface $audit, ?RivetCore\\Rmm\\Authz\\RmmAuthorizer $authz = NULL, ?RivetCore\\Rmm\\Scripts\\TargetResolver $targets = NULL, ?RivetCore\\Rmm\\Job\\JobService $jobs = NULL)",
                 "execute": "execute(array $approval, array $request, array $loaded, ?Closure $allowed = NULL): array",
+                "executeAdhoc": "executeAdhoc(array $approval, array $request, ?Closure $allowed = NULL): array",
+                "frozenContext": "static frozenContext(array $request): array",
+                "requesterGrant": "requesterGrant(array $request, int $requesterId): ?Closure",
                 "resume": "resume(): int",
                 "targetChanged": "targetChanged(array $request, int $requesterId, array $loaded): ?string"
             }
@@ -7234,7 +7361,7 @@
             "kind": "final class",
             "methods": {
                 "__construct": "__construct(RivetCore\\Rmm\\Scripts\\TargetResolver $targets, RivetCore\\Rmm\\Scripts\\ScriptRunner $runner, ?RivetCore\\Rmm\\Support\\Sql $sql = NULL)",
-                "run": "run(array $loaded, array $target, array $params, ?int $timeoutS, int $userId, ?array $visible, ?Closure $allowed, string $origin, ?int $approvalId, int $max): array"
+                "run": "run(array $loaded, array $target, array $params, ?int $timeoutS, int $userId, ?array $visible, ?Closure $allowed, string $origin, ?int $approvalId, int $max, string $context = 'system', ?string $userSession = NULL): array"
             }
         },
         "RivetCore\\Rmm\\Scripts\\CronSchedule": {
@@ -7282,7 +7409,8 @@
             "methods": {
                 "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Rmm\\Settings\\RmmSettings $settings, RivetCore\\Rmm\\Scripts\\ScriptService $scripts, RivetCore\\Rmm\\Scripts\\ScriptRunner $runner, RivetCore\\Rmm\\Scripts\\TargetResolver $targets, RivetCore\\Rmm\\Job\\JobExtras $extras, ?RivetCore\\Rmm\\Contracts\\ScheduleGateInterface $gate = NULL, ?RivetCore\\Rmm\\Contracts\\RmmAuditInterface $audit = NULL)",
                 "prune": "prune(int $days): int",
-                "run": "run(): array"
+                "run": "run(): array",
+                "setGrantCheck": "setGrantCheck(?Closure $check): void"
             }
         },
         "RivetCore\\Rmm\\Scripts\\ScheduleService": {
@@ -7305,7 +7433,7 @@
                 "history": "history(int $scheduleId, ?int $deviceId = NULL, int $limit = 100, int $offset = 0, ?array $visibleClientIds = NULL): array",
                 "row": "static row(array $r): array",
                 "runs": "runs(int $scheduleId, int $limit = 50): array",
-                "save": "save(?int $id, array $in, int $userId): array",
+                "save": "save(?int $id, array $in, int $userId, ?Closure $needsApproval = NULL): array",
                 "setEnabled": "setEnabled(int $scheduleId, bool $enabled): bool"
             }
         },
@@ -7354,7 +7482,7 @@
                 "resign": "resign(int $scriptId, ?int $version = NULL): int",
                 "schemaHash": "static schemaHash(array $schema): string",
                 "setRetired": "setRetired(int $scriptId, bool $retired): bool",
-                "signedMessage": "static signedMessage(int $scriptId, int $version, string $language, string $platform, string $bodySha256, string $schemaSha256): string",
+                "signedMessage": "static signedMessage(int $scriptId, int $version, string $language, string $platform, string $bodySha256, string $schemaSha256, string $context = 'system'): string",
                 "stage": "stage(int $scriptId, array $in, int $userId): int",
                 "update": "update(int $scriptId, array $in, int $userId): array",
                 "version": "version(int $scriptId, int $version): ?array",
@@ -8996,13 +9124,18 @@
         "RivetCore\\Rmm\\Technician\\ScriptActions": {
             "kind": "final class",
             "methods": {
-                "__construct": "__construct(RivetCore\\Rmm\\Device\\DeviceRepository $devices, RivetCore\\Rmm\\Authz\\RmmAuthorizer $authz, RivetCore\\Rmm\\Settings\\RmmSettings $settings, RivetCore\\Rmm\\Scripts\\ScriptService $scripts, RivetCore\\Rmm\\Scripts\\ScriptRunner $runner, RivetCore\\Rmm\\Scripts\\BulkRunner $bulk, RivetCore\\Rmm\\Scripts\\TargetResolver $targets, RivetCore\\Rmm\\Approvals\\ApprovalService $approvals, RivetCore\\Rmm\\Scripts\\ScheduleService $schedules, RivetCore\\Rmm\\Scripts\\ApprovedRunExecutor $executor, RivetCore\\Rmm\\Contracts\\RmmAuditInterface $audit, ?RivetCore\\Rmm\\Support\\RmmEventPublisher $events = NULL)",
+                "__construct": "__construct(RivetCore\\Rmm\\Device\\DeviceRepository $devices, RivetCore\\Rmm\\Authz\\RmmAuthorizer $authz, RivetCore\\Rmm\\Settings\\RmmSettings $settings, RivetCore\\Rmm\\Scripts\\ScriptService $scripts, RivetCore\\Rmm\\Scripts\\ScriptRunner $runner, RivetCore\\Rmm\\Scripts\\BulkRunner $bulk, RivetCore\\Rmm\\Scripts\\TargetResolver $targets, RivetCore\\Rmm\\Approvals\\ApprovalService $approvals, RivetCore\\Rmm\\Scripts\\ScheduleService $schedules, RivetCore\\Rmm\\Scripts\\ApprovedRunExecutor $executor, RivetCore\\Rmm\\Contracts\\RmmAuditInterface $audit, ?RivetCore\\Rmm\\Support\\RmmEventPublisher $events = NULL, ?RivetCore\\Rmm\\Exec\\ExecPolicy $exec = NULL, ?RivetCore\\Rmm\\Exec\\ExecAudit $execAudit = NULL)",
                 "approvalVisible": "approvalVisible(int $userId, array $approval): bool",
                 "cancel": "cancel(RivetCore\\Rmm\\Authz\\RmmPrincipal $who, int $approvalId): RivetCore\\Rmm\\Technician\\ActionResult",
+                "contextDenied": "contextDenied(RivetCore\\Rmm\\Authz\\RmmPrincipal $who, string $ctx, int $client, int $asset, string $what, array $meta = []): ?RivetCore\\Rmm\\Technician\\ActionResult",
+                "contextFor": "contextFor(array $in, string $default): array",
                 "createScript": "createScript(RivetCore\\Rmm\\Authz\\RmmPrincipal $who, array $in): RivetCore\\Rmm\\Technician\\ActionResult",
                 "decide": "decide(RivetCore\\Rmm\\Authz\\RmmPrincipal $who, int $approvalId, bool $approve, string $note = ''): RivetCore\\Rmm\\Technician\\ActionResult",
                 "deleteSchedule": "deleteSchedule(RivetCore\\Rmm\\Authz\\RmmPrincipal $who, int $scheduleId): RivetCore\\Rmm\\Technician\\ActionResult",
+                "execAudit": "execAudit(): RivetCore\\Rmm\\Exec\\ExecAudit",
+                "execPolicy": "execPolicy(): RivetCore\\Rmm\\Exec\\ExecPolicy",
                 "pinned": "pinned(array $req): array",
+                "requestAdhoc": "requestAdhoc(RivetCore\\Rmm\\Authz\\RmmPrincipal $who, array $dev, string $jobType, string $script, string $source, int $savedId, array $params, ?int $timeout, bool $destructive, string $ctx, ?string $session, array $plan): RivetCore\\Rmm\\Technician\\ActionResult",
                 "resignScript": "resignScript(RivetCore\\Rmm\\Authz\\RmmPrincipal $who, int $scriptId): RivetCore\\Rmm\\Technician\\ActionResult",
                 "retireScript": "retireScript(RivetCore\\Rmm\\Authz\\RmmPrincipal $who, int $scriptId, bool $retire = true): RivetCore\\Rmm\\Technician\\ActionResult",
                 "runOnDevice": "runOnDevice(RivetCore\\Rmm\\Authz\\RmmPrincipal $who, int $deviceId, array $in): RivetCore\\Rmm\\Technician\\ActionResult",
@@ -9011,6 +9144,7 @@
                 "scheduleVisible": "scheduleVisible(int $userId, array $schedule): bool",
                 "setDeployActions": "setDeployActions(?RivetCore\\Rmm\\Deploy\\DeployActions $deploy): void",
                 "setPatchActions": "setPatchActions(?RivetCore\\Rmm\\Patch\\PatchActions $patches): void",
+                "unsupported": "static unsupported(string $ctx): RivetCore\\Rmm\\Technician\\ActionResult",
                 "updateScript": "updateScript(RivetCore\\Rmm\\Authz\\RmmPrincipal $who, int $scriptId, array $in): RivetCore\\Rmm\\Technician\\ActionResult"
             }
         },
@@ -9030,7 +9164,7 @@
                 "MESH_APPROVE_MAX": 200
             },
             "methods": {
-                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Rmm\\Device\\DeviceRepository $devices, RivetCore\\Rmm\\Device\\DeviceService $deviceService, RivetCore\\Rmm\\Enrollment\\EnrollmentService $enrollment, RivetCore\\Rmm\\Job\\JobService $jobs, RivetCore\\Rmm\\Update\\UpdateService $updates, RivetCore\\Rmm\\Mesh\\MeshService $mesh, RivetCore\\Rmm\\Authz\\RmmAuthorizer $authz, RivetCore\\Rmm\\Contracts\\RmmBridgeInterface $bridge, RivetCore\\Rmm\\Contracts\\RmmAuditInterface $audit, string $clientLabel = 'client', ?RivetCore\\Rmm\\Technician\\ScriptActions $library = NULL, ?RivetCore\\Rmm\\Settings\\RmmSettings $settings = NULL, ?RivetCore\\Rmm\\Remote\\ConsoleSessionService $consoleSessions = NULL, ?RivetCore\\Rmm\\Mesh\\MeshMapping $meshMapping = NULL, ?RivetCore\\Rmm\\Mesh\\MeshAgentService $meshAgents = NULL)",
+                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Rmm\\Device\\DeviceRepository $devices, RivetCore\\Rmm\\Device\\DeviceService $deviceService, RivetCore\\Rmm\\Enrollment\\EnrollmentService $enrollment, RivetCore\\Rmm\\Job\\JobService $jobs, RivetCore\\Rmm\\Update\\UpdateService $updates, RivetCore\\Rmm\\Mesh\\MeshService $mesh, RivetCore\\Rmm\\Authz\\RmmAuthorizer $authz, RivetCore\\Rmm\\Contracts\\RmmBridgeInterface $bridge, RivetCore\\Rmm\\Contracts\\RmmAuditInterface $audit, string $clientLabel = 'client', ?RivetCore\\Rmm\\Technician\\ScriptActions $library = NULL, ?RivetCore\\Rmm\\Settings\\RmmSettings $settings = NULL, ?RivetCore\\Rmm\\Remote\\ConsoleSessionService $consoleSessions = NULL, ?RivetCore\\Rmm\\Mesh\\MeshMapping $meshMapping = NULL, ?RivetCore\\Rmm\\Mesh\\MeshAgentService $meshAgents = NULL, ?RivetCore\\Rmm\\Exec\\ExecPolicy $exec = NULL)",
                 "allowReenroll": "allowReenroll(RivetCore\\Rmm\\Authz\\RmmPrincipal $who, int $deviceId): RivetCore\\Rmm\\Technician\\ActionResult",
                 "approveMeshNodes": "approveMeshNodes(RivetCore\\Rmm\\Authz\\RmmPrincipal $who, array $deviceIds): RivetCore\\Rmm\\Technician\\ActionResult",
                 "cancelJob": "cancelJob(RivetCore\\Rmm\\Authz\\RmmPrincipal $who, int $deviceId, string $jobId): RivetCore\\Rmm\\Technician\\ActionResult",
@@ -10278,6 +10412,7 @@
         "RivetCore\\Rmm\\Migration\\ChangeSchema",
         "RivetCore\\Rmm\\Migration\\ConsoleSchema",
         "RivetCore\\Rmm\\Migration\\DeploySchema",
+        "RivetCore\\Rmm\\Migration\\ExecContextSchema",
         "RivetCore\\Rmm\\Migration\\HypervisorSchema",
         "RivetCore\\Rmm\\Migration\\MeshAfterApprovalSchema",
         "RivetCore\\Rmm\\Migration\\MeshAgentSchema",
@@ -10317,6 +10452,7 @@
         "RivetCore\\Rmm\\Migration\\Migration0053MeshTokenExact",
         "RivetCore\\Rmm\\Migration\\Migration0054SignedContracts",
         "RivetCore\\Rmm\\Migration\\Migration0055HardeningRepair",
+        "RivetCore\\Rmm\\Migration\\Migration0056ExecutionContext",
         "RivetCore\\Rmm\\Migration\\MsiTemplateSchema",
         "RivetCore\\Rmm\\Migration\\PatchSchema",
         "RivetCore\\Rmm\\Migration\\RemotePolicySchema",
@@ -10461,7 +10597,8 @@
         "0052_rmm_mesh_verify",
         "0053_rmm_mesh_token_exact",
         "0054_rmm_signed_contracts",
-        "0055_rmm_hardening_repair"
+        "0055_rmm_hardening_repair",
+        "0056_rmm_execution_context"
     ],
     "tables": {
         "audit_chain_checkpoint": {

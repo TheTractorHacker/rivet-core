@@ -23,6 +23,10 @@ use RivetCore\Rmm\Support\Sql;
  * CAPACITY. A pass creates at most `schedule_batch` jobs per run, divided by 2 at load-shedding level 1 and by 4 at level 2, and nothing at level 3
  * (the runs wait; the window decides whether they still matter when the load drops). Devices are spread over `jitter_s` by a stable hash of the device.
  *
+ * GRANTS (1.0.0). With a grant check ({@see setGrantCheck()}, wired by the module whenever it has an access policy) every device's job is queued only while the
+ * schedule's CREATOR may still run scripts in the schedule's execution context on that device's client: a demoted or switched-off account's schedules stop
+ * queueing (each skipped device counts as `skipped_other`, and the run writes one audit line). The context goes to every job unchanged.
+ *
  * @api
  */
 final class ScheduleRunner
@@ -40,6 +44,20 @@ final class ScheduleRunner
         private readonly ?ScheduleGateInterface $gate = null,
         private readonly ?RmmAuditInterface $audit = null,
     ) {
+    }
+
+    /** @var (\Closure(int,int,string):bool)|null */
+    private ?\Closure $grantCheck = null;
+
+    /**
+     * 1.0.0: re-check the schedule creator's grants at run time: `fn (int $userId, int $clientId, string $context): bool`, true when the user may still run a
+     * library script in that context on that client. Null (the default) queues as before.
+     *
+     * @param (\Closure(int,int,string):bool)|null $check
+     */
+    public function setGrantCheck(?\Closure $check): void
+    {
+        $this->grantCheck = $check;
     }
 
     /**
@@ -169,8 +187,8 @@ final class ScheduleRunner
         $pageCursor = $useCursor ? (int) $run['cursor_device_id'] : 0;
 
         $params = json_decode((string) ($s['params_json'] ?? '{}'), true);
-        /** @var array{cursor:int,remaining:int,deferred:bool,targeted:int,created:int,overlap:int,gate:int,other:int} $st */
-        $st = ['cursor' => $pageCursor, 'remaining' => $batch, 'deferred' => false, 'targeted' => 0, 'created' => 0, 'overlap' => 0, 'gate' => 0, 'other' => 0];
+        /** @var array{cursor:int,remaining:int,deferred:bool,targeted:int,created:int,overlap:int,gate:int,other:int,denied:int} $st */
+        $st = ['cursor' => $pageCursor, 'remaining' => $batch, 'deferred' => false, 'targeted' => 0, 'created' => 0, 'overlap' => 0, 'gate' => 0, 'other' => 0, 'denied' => 0];
         $exhausted = false;
         while ($st['remaining'] > 0) {
             $pageSize = min(500, max(50, $st['remaining']));
@@ -186,6 +204,10 @@ final class ScheduleRunner
                 $exhausted = true;
                 break;
             }
+        }
+        if ($st['denied'] > 0) {
+            $this->audit?->record('Schedule Skipped', 'Schedule #' . $s['schedule_id'] . ' did not queue ' . $st['denied'] . ' device(s): its creator (user ' . (int) $s['created_by'] . ') may no longer run scripts in the '
+                . \RivetCore\Rmm\Exec\ExecutionContext::label(\RivetCore\Rmm\Exec\ExecutionContext::ofRow($s)) . ' context on their client.', 0, 0);
         }
         $pageCursor = $st['cursor'];
         $created = $st['created'];
@@ -212,10 +234,14 @@ final class ScheduleRunner
      * @param array{script:array<string,mixed>,version:array<string,mixed>,schema:list<array<string,mixed>>} $loaded
      * @param array<array-key,mixed> $params
      * @param array<string,mixed> $schedule the schedule as the API shows it
-     * @param array{cursor:int,remaining:int,deferred:bool,targeted:int,created:int,overlap:int,gate:int,other:int} $st
+     * @param array{cursor:int,remaining:int,deferred:bool,targeted:int,created:int,overlap:int,gate:int,other:int,denied:int} $st
      */
     private function processPage(array $devices, array $s, array $loaded, array $params, string $slot, int $slotTs, int $runId, array $schedule, array &$st): void
     {
+        $context = \RivetCore\Rmm\Exec\ExecutionContext::ofRow($s);
+        $session = isset($s['user_session']) && is_string($s['user_session']) && $s['user_session'] !== '' ? $s['user_session'] : null;
+        /** @var array<int,bool> $grant */
+        $grant = [];
         foreach ($devices as $d) {
             $id = (int) $d['device_id'];
             $st['cursor'] = $id;
@@ -233,10 +259,14 @@ final class ScheduleRunner
             } elseif ($s['overlap'] === 'skip' && $this->unfinished((int) $s['schedule_id'], $id)) {
                 $this->extras->markHandled($key, $id, (int) $s['schedule_id'], $runId);
                 ++$st['overlap'];
+            } elseif ($this->grantCheck !== null && !($grant[(int) $d['client_id']] ??= (bool) ($this->grantCheck)((int) $s['created_by'], (int) $d['client_id'], $context))) {
+                $this->extras->markHandled($key, $id, (int) $s['schedule_id'], $runId);
+                ++$st['other'];
+                ++$st['denied'];
             } else {
                 $prep = $this->runner->prepare($loaded, $d, $params, (int) $s['timeout_s']);
                 $r = $prep['ok'] ? $this->runner->dispatch($loaded, $d, $prep, (int) $s['created_by'], 'schedule',
-                    ['schedule_id' => (int) $s['schedule_id'], 'run_id' => $runId, 'idem_key' => $key, 'expires_in_s' => (int) $s['expires_s']]) : ['ok' => false];
+                    ['schedule_id' => (int) $s['schedule_id'], 'run_id' => $runId, 'idem_key' => $key, 'expires_in_s' => (int) $s['expires_s'], 'execution_context' => $context, 'user_session' => $session]) : ['ok' => false];
                 if (!$r['ok']) {
                     $this->extras->markHandled($key, $id, (int) $s['schedule_id'], $runId);
                     ++$st['other'];
