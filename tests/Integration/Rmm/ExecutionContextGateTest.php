@@ -161,7 +161,10 @@ final class ExecutionContextGateTest extends RmmTestCase
         $this->create('powershell', ['execution_context' => 'restricted']);
         $this->create('powershell', []);
         $rows = $this->h->module->readModel()->jobs($this->dev, 10, false);
-        $this->assertEqualsCanonicalizing(['restricted', 'system'], array_column($rows, 'execution_context'));
+        $this->assertSame(['restricted'], array_column($rows, 'execution_context'), 'a System job keeps the shape it always had (the golden transcripts pin it)');
         $this->assertEqualsCanonicalizing(['RESTRICTED', 'SYSTEM'], array_column($rows, 'run_as'));
+        $this->h->q("UPDATE endpoint_agent_jobs SET context_reason = 'capability_missing' WHERE execution_context_requested = 'system'");
+        $rows = $this->h->module->readModel()->jobs($this->dev, 10, false);
+        $this->assertEqualsCanonicalizing(['restricted', 'system'], array_column($rows, 'execution_context'), 'a reason makes it show its context');
     }
 }

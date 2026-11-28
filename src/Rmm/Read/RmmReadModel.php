@@ -433,10 +433,13 @@ final class RmmReadModel
         $o = ['job_id' => $j['job_id'], 'type' => $j['type'], 'state' => $j['state'], 'reason' => $j['reason'], 'attempt' => (int) $j['attempt'],
             'destructive' => (bool) $j['destructive'], 'run_as' => $j['run_as'], 'timeout_s' => (int) $j['timeout_s'], 'exit_code' => $j['exit_code'] === null ? null : (int) $j['exit_code'],
             'created_by' => (int) $j['created_by'], 'created_at' => Sql::iso((string) $j['created_at']), 'started_at' => Sql::iso($j['started_at'] === null ? null : (string) $j['started_at']),
-            'finished_at' => Sql::iso($j['finished_at'] === null ? null : (string) $j['finished_at']), 'expires_at' => Sql::iso((string) $j['expires_at']),
-            // 1.0.0 execution contexts: what was asked for, what the agent reported it ran as (null until it did) and why a context was refused
-            'execution_context' => \RivetCore\Rmm\Exec\ExecutionContext::ofRow($j, 'execution_context_requested'), 'execution_context_actual' => $j['execution_context_actual'] ?? null,
-            'context_reason' => $j['context_reason'] ?? null, 'user_session' => $j['user_session'] ?? null];
+            'finished_at' => Sql::iso($j['finished_at'] === null ? null : (string) $j['finished_at']), 'expires_at' => Sql::iso((string) $j['expires_at'])];
+        // 1.0.0 execution contexts: what was asked for, what the agent reported it ran as and why a context was refused or changed. Only on a job that has any of
+        // it: a System job the agent reported nothing about keeps the shape it always had (`run_as` SYSTEM), like the `library` member of a job from no library.
+        $ctx = \RivetCore\Rmm\Exec\ExecutionContext::ofRow($j, 'execution_context_requested');
+        if ($ctx !== \RivetCore\Rmm\Exec\ExecutionContext::SYSTEM || ($j['execution_context_actual'] ?? null) !== null || ($j['context_reason'] ?? null) !== null) {
+            $o += ['execution_context' => $ctx, 'execution_context_actual' => $j['execution_context_actual'] ?? null, 'context_reason' => $j['context_reason'] ?? null, 'user_session' => $j['user_session'] ?? null];
+        }
         // The output of a remote-tool job (service and process lists, file paths and checksums) is read through the remote endpoints, which need `rmm.remote.manage`;
         // a job list that only needs the saved-script grant never carries it.
         if ($withOutput && !\RivetCore\Rmm\Remote\RemoteProtocol::isToolJob($j['type'])) {
