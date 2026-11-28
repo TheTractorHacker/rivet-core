@@ -57,4 +57,28 @@ final class RestrictedSecretScrubTest extends AutomationTestCase
         }
         $this->assertSame($outputs['system'], $outputs['restricted'], 'the same scrub, whatever the context');
     }
+
+    /**
+     * EXEC-B1-6: a 1.0.0 agent reports the context a job actually ran in as `execution_context_actual` on its running and final reports. This server
+     * accepts the member (storing it in endpoint_agent_jobs.execution_context_actual is lane B3's); a report without it is unchanged.
+     */
+    public function testAReportCarryingTheActualContextIsAccepted(): void
+    {
+        [$lin, $linT] = $this->device('LIN-AC', null, 'linux');
+        $this->checkin($linT, ['job:shell', 'exec:restricted'], ['platform' => 'linux']);
+        $r = $this->h->module->scriptActions()->createScript($this->admin, ['name' => 'Who', 'language' => 'bash', 'body' => "id -u\n", 'params' => []]);
+        $this->assertTrue($r->ok, $r->message);
+        $run = $this->h->module->scriptActions()->runOnDevice($this->admin, $lin, ['library_script_id' => (int) $r->data['script']['script_id'], 'execution_context' => 'restricted']);
+        $this->assertSame(201, $run->http, $run->message);
+        $jobId = (string) $run->data['job_id'];
+        [$c, , $j] = $this->h->call('GET', 'agent_jobs', null, $linT);
+        $this->assertSame([200, 'restricted'], [$c, $j['jobs'][0]['execution_context'] ?? null]);
+        [$c] = $this->h->call('POST', 'agent_jobs', ['job_id' => $jobId, 'attempt' => 1, 'state' => 'running', 'execution_context_actual' => 'restricted'], $linT);
+        $this->assertSame(200, $c);
+        [$c] = $this->h->call('POST', 'agent_jobs', ['job_id' => $jobId, 'attempt' => 1, 'state' => 'succeeded', 'exit_code' => 0, 'output' => "999\n",
+            'execution_context_actual' => 'restricted'], $linT);
+        $this->assertSame(200, $c);
+        $row = $this->h->rows("SELECT state, exit_code, execution_context_requested FROM endpoint_agent_jobs WHERE job_id = '$jobId'")[0];
+        $this->assertSame(['succeeded', 0, 'restricted'], [$row['state'], (int) $row['exit_code'], $row['execution_context_requested']]);
+    }
 }

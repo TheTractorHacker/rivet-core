@@ -545,6 +545,8 @@ another entry, has another primary group, or is named (by name, `%group`, `#uid`
   size 4 GiB) and the umask (077), then executes the interpreter. When it gives up it says why on a pipe the job never inherits; the job is
   then refused (`context_unavailable`, `restricted_helper_failed`). The helper must be executable by the account and changeable only by root
   (the installed `/opt/rivetit-agent/rivetit-agent`, 0755 root, is).
+* The report says which context ran: a job that ran as the restricted account carries `"execution_context_actual": "restricted"` on its running
+  and final reports (EXEC-B1-6); a System job's report and a refusal carry nothing new.
 * Output and logs: a restricted job's output goes through exactly the redaction of a System job (`RunBounded`: the device and enrollment
   token literals and the credential-shaped patterns, see **Redaction**), and its parameters and output are never logged, whether it ran or was
   refused (EXEC-B1-5); the server's exact scrub of secret library parameters applies to every report whatever the context.

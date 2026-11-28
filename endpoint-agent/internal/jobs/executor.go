@@ -228,6 +228,9 @@ func (e *Executor) process(j api.Job) {
 	}
 	started := e.now()
 	rec := Record{JobID: j.JobID, Attempt: j.Attempt, Type: j.Type, State: StateRunning, StartedAt: ts(started)}
+	if launch != nil {
+		rec.Context = launch.Context // reported as execution_context_actual (EXEC-B1-6)
+	}
 	if j.ExpiresAt.OK {
 		rec.ExpiresAt = j.ExpiresAt.T.UTC().Format(time.RFC3339)
 	}
@@ -434,6 +437,8 @@ func (e *Executor) toReport(r Record, attempt int) api.JobReport {
 	rep := api.JobReport{JobID: r.JobID, Attempt: attempt, State: r.State, ExitCode: r.ExitCode, Output: r.Output}
 	if r.State == StateRefused {
 		rep.Reason, rep.ExitCode = r.Reason, nil // the reason travels only with a refusal; other reports are unchanged on the wire
+	} else if !isSystemContext(r.Context) {
+		rep.ExecutionContextActual = r.Context // only a job that ran in a non-system context says so; a System job's report is unchanged
 	}
 	if r.StartedAt != "" {
 		s := r.StartedAt

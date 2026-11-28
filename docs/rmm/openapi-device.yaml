@@ -4577,6 +4577,7 @@ components:
         output: {type: string}
         started_at: {type: [string, 'null'], format: date-time}
         finished_at: {type: [string, 'null'], format: date-time}
+        execution_context_actual: {type: string, enum: [restricted, current_user], description: 'The execution context the job actually ran in (EXEC-B1-6). Sent only by a 1.0.0 agent, only for a job signed with a non-system `execution_context`, on its `running` and final reports (never with `refused`: nothing ran). Absent means system. Stored as `endpoint_agent_jobs.execution_context_actual`.'}
     InstallerRequest:
       type: object
       required: [arch]

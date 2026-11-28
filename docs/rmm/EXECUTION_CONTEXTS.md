@@ -159,7 +159,9 @@ waiting for its approval is never approved by an edit that is not material (it u
 
 ## 8. Storage (migration 0056, additive and idempotent)
 
-`endpoint_agent_jobs`: `execution_context_requested` (default `system`), `execution_context_actual` (filled from the agent's report by the agent lane),
+`endpoint_agent_jobs`: `execution_context_requested` (default `system`), `execution_context_actual` (from the agent's report member of the same name,
+`execution_context_actual`: `restricted` or `current_user`, sent by a 1.0.0 agent only for a job it ran in that non-system context, on the running and the
+final report, never with `refused`; absent = system; PROTOCOL.md 3.3, EXEC-B1-6),
 `context_reason`, `user_session`; `run_as` now shows `SYSTEM`, `RESTRICTED` or `CURRENT_USER`. `rmm_script_versions.execution_context`;
 `rmm_schedules.execution_context`, `user_session`; `rmm_approvals.execution_context`, `chain` (default `single`), `stage`, `steps_json`. New table
 `rmm_exec_policy` (its last column `exec_approval_enforcement`, `tinyint(1) NOT NULL DEFAULT 0`, is also added when missing, for a table a pre-release 0056

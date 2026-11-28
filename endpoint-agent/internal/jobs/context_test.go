@@ -4,6 +4,7 @@ package jobs
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -232,5 +233,59 @@ func TestASystemJobNeverUsesAContextRunner(t *testing.T) {
 	reportOf(t, rep, "s2", StateSucceeded)
 	if b, _, _, _ := fc.counts(); b != 0 {
 		t.Fatalf("a system job asked the context runner %d times", b)
+	}
+}
+
+// EXEC-B1-6: the report says which context the job actually ran in (execution_context_actual), on the running and the final report and on a
+// re-sent one, so the server can store it next to the requested one. A System job's report has no such member (byte-identical to before), and
+// neither has a refusal (nothing ran).
+func TestTheReportCarriesTheActualContext(t *testing.T) {
+	k, dir := newKeys(t), t.TempDir()
+	work := filepath.Join(dir, "work")
+	if err := os.Mkdir(work, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	rep := &fakeReporter{}
+	st := OpenStore(filepath.Join(dir, "jobs.json"))
+	e := newExec(t, k, st, rep)
+	e.Verifier.Contexts = []string{ContextRestricted}
+	fc := &fakeContext{dir: work, env: []string{"PATH=/usr/bin:/bin"}}
+	e.Contexts = map[string]ContextRunner{ContextRestricted: fc}
+	start(t, e)
+	e.Submit([]api.Job{k.signJob(t, restrictedJob("a1", "echo hi")), k.signJob(t, baseJob("s1", "echo hi"))})
+	waitIdle(t, e)
+	for _, r := range rep.snapshot() {
+		switch r.JobID {
+		case "a1":
+			if r.ExecutionContextActual != ContextRestricted {
+				t.Errorf("a1 %s: actual %q", r.State, r.ExecutionContextActual)
+			}
+		case "s1":
+			b, _ := json.Marshal(r)
+			if r.ExecutionContextActual != "" || strings.Contains(string(b), "execution_context") {
+				t.Errorf("a system job's report changed: %s", b)
+			}
+		}
+	}
+	if rec, _ := st.Get("a1"); rec.Context != ContextRestricted {
+		t.Fatalf("the actual context is not kept for a re-sent report: %+v", rec)
+	}
+	// a refusal never claims a context ran
+	fc.mu.Lock()
+	fc.err = &ContextError{Reason: RefuseIdentityFailed, Cause: "restricted_account_unsafe"}
+	fc.mu.Unlock()
+	e.Submit([]api.Job{k.signJob(t, restrictedJob("a2", "echo hi"))})
+	waitIdle(t, e)
+	if r := reportOf(t, rep, "a2", StateRefused); r.ExecutionContextActual != "" {
+		t.Fatalf("refused: %+v", r)
+	}
+	// a launch failure after the job was marked running: refused, and the final report does not claim it ran either
+	fc.mu.Lock()
+	fc.err, fc.finish = nil, &ContextError{Reason: RefuseContextUnavailable, Cause: "restricted_helper_failed"}
+	fc.mu.Unlock()
+	e.Submit([]api.Job{k.signJob(t, restrictedJob("a3", "echo hi"))})
+	waitIdle(t, e)
+	if r := reportOf(t, rep, "a3", StateRefused); r.ExecutionContextActual != "" {
+		t.Fatalf("refused after running: %+v", r)
 	}
 }
