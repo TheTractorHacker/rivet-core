@@ -23,7 +23,7 @@ use RivetCore\Rmm\Technician\TechnicianActions;
  *   GET  endpoint_devices                      list devices in the caller's clients (filters: status, limit, offset)
  *   GET  endpoint_devices/{id}                 device detail, checks, recent jobs
  *   GET  endpoint_devices/{id}/jobs            job history (output only with the run-saved grant)
- *   POST endpoint_devices/{id}/jobs            {type: powershell|reboot|collect, script|script_id, params, timeout_s, destructive, confirm}
+ *   POST endpoint_devices/{id}/jobs            {type: powershell|reboot|collect, script|script_id, params, timeout_s, destructive, confirm, execution_context?, user_session?}
  *   POST endpoint_devices/{id}/jobs/{job}/cancel
  *   POST endpoint_devices/{id}/remote          {force?} -> {url, session_id}
  *   POST endpoint_devices/{id}/remote          {console: true, console_kind?, view?, force?} -> {url, session_id, console: {url, fallback_url}} (only with the remote_console switch on and console_public_url set; otherwise the plain result or 409 not_configured)
@@ -61,6 +61,13 @@ use RivetCore\Rmm\Technician\TechnicianActions;
  *
  * Starter pack (administrators; routed to {@see StarterApi}, which lists them): GET endpoint_devices/starter/catalog, POST starter/plan, POST starter/install,
  * POST starter/uninstall.
+ *
+ * 1.0.0 execution contexts (docs/rmm/EXECUTION_CONTEXTS.md): `POST {id}/jobs`, `POST runs` and the schedule bodies take `execution_context` (system,
+ * restricted, current_user) and `user_session`; a script run that needs approvals answers 202 `pending_approval` with its `chain`, a free-form or
+ * edition-saved one as an `adhoc` request whose frozen text `GET approvals/{id}` shows (`request`) to approvers; `POST approvals/{id}/approve` may answer
+ * 200 `pending_approval` with `next_stage` when a later stage is still missing. Administrators:
+ *   GET    endpoint_devices/exec_policy                       the approval policy of the contexts (instance default, self-approval switch, client rows)
+ *   PUT    endpoint_devices/exec_policy                       {client_id?, restricted_approval?, current_user_approval?, allow_admin_self_approval?} (audited)
  *
  * Phase 6 and 8 additions (service and process managers, file transfer, the Mesh terminal and files views, collected logs and log rules) are routed to
  * {@see RemoteApi}, which lists them; `POST endpoint_devices/{id}/remote` also takes `view` (desktop, terminal or files).

@@ -1409,6 +1409,32 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '422': {description: 'Invalid, no device, `too_many` or `confirmation_required`', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+  /endpoint_devices/exec_policy:
+    get:
+      tags: [Technician]
+      operationId: getExecPolicy
+      summary: The approval policy of the execution contexts (1.0.0, administrators)
+      description: 'System always needs its approval chain (`system_approval` is always `chain`). `restricted_approval` and `current_user_approval` are `none` (the permission alone), `second` or `chain`, for the instance and per client (`clients`, the rows the caller may see); `allow_admin_self_approval` (default false) lets an administrator give the final approval of their own System run.'
+      security: [{userToken: []}]
+      responses:
+        '200': {description: The policy, content: {application/json: {schema: {type: object, properties: {policy: {type: object, properties: {system_approval: {type: string, const: chain}, restricted_approval: {type: string, enum: [none, second, chain]}, current_user_approval: {type: string, enum: [none, second, chain]}, allow_admin_self_approval: {type: boolean}, clients: {type: array, items: {type: object, properties: {client_id: {type: integer}, restricted_approval: {type: [string, 'null']}, current_user_approval: {type: [string, 'null']}}}}}}}}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+    put:
+      tags: [Technician]
+      operationId: setExecPolicy
+      summary: Change the instance policy (client_id 0 or absent) or one client's (1.0.0, administrators; audited)
+      description: 'A null mode inherits the instance default (both null removes the client''s row). The instance row and `allow_admin_self_approval` need an administrator whose access is not limited to some clients; a client''s row an administrator who can access that client. Every change is audited with the old and the new values.'
+      security: [{userToken: []}]
+      requestBody:
+        content:
+          application/json:
+            schema: {type: object, properties: {client_id: {type: integer}, restricted_approval: {type: [string, 'null'], enum: [none, second, chain, null]}, current_user_approval: {type: [string, 'null'], enum: [none, second, chain, null]}, allow_admin_self_approval: {type: boolean}}}
+      responses:
+        '200': {description: Saved, content: {application/json: {schema: {type: object, properties: {client_id: {type: integer}, old: {type: object}, new: {type: object}}}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '422': {description: 'Invalid value', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
   /endpoint_devices/approvals:
     get:
       tags: [Technician]
@@ -1416,7 +1442,7 @@ paths:
       summary: Approval requests (Phase 2)
       parameters:
         - {name: state, in: query, schema: {type: string, enum: [pending_approval, approved, rejected, cancelled, expired]}}
-        - {name: kind, in: query, schema: {type: string, enum: [run, schedule]}}
+        - {name: kind, in: query, schema: {type: string, enum: [run, schedule, adhoc, patch, software]}}
         - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 200}}
         - {name: offset, in: query, schema: {type: integer, minimum: 0}}
       security: [{userToken: []}]
@@ -1446,6 +1472,9 @@ paths:
         Needs `rmm.job.approve` for every client the request reaches, and must be somebody other than the requester (403 `own_request`). Approving a run queues its
         jobs at once (as the requester, inside the requester's clients); approving a schedule lets it start. A request is decided once (409) and lapses after the
         `approval_expiry_h` limit (409 `expired`). A script changed since the request, or a request that no longer matches its recorded hash, is 409 `conflict`.
+        1.0.0 approval chain: a request may need a `second` approval and then a `final` one (`next_stage`); approving an earlier stage answers 200 with
+        `state` `pending_approval` and `next_stage`, and nothing runs until the last stage. The final stage needs `rmm.admin` or `rmm.script.approve_final` for every
+        client reached (403); nobody approves two stages of the same request (403 `own_stage`).
       parameters:
         - {name: approval_id, in: path, required: true, schema: {type: integer}}
       security: [{userToken: []}]
@@ -1454,7 +1483,7 @@ paths:
           application/json:
             schema: {type: object, properties: {note: {type: string, maxLength: 300}}}
       responses:
-        '200': {description: Approved, content: {application/json: {schema: {type: object, properties: {approval_id: {type: integer}, state: {type: string, const: approved}, result: {type: object}}}}}}
+        '200': {description: Approved (or one stage of it approved), content: {application/json: {schema: {type: object, properties: {approval_id: {type: integer}, state: {type: string, enum: [approved, pending_approval]}, next_stage: {type: string, enum: [second, final]}, result: {type: object}}}}}}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFoundOrDisabled'}
@@ -4478,7 +4507,7 @@ components:
         attempt: {type: integer}
         destructive: {type: boolean}
         run_as: {type: string, description: 'SYSTEM, RESTRICTED or CURRENT_USER (1.0.0; every job before it is SYSTEM)'}
-        execution_context: {type: string, enum: [system, restricted, current_user], description: '1.0.0. The context the job was queued for'}
+        execution_context: {type: string, enum: [system, restricted, current_user], description: '1.0.0. The context the job was queued for. Present (with the three members below) only for a job that is not System or that the agent reported a context or a reason for: a System row keeps the shape it always had'}
         execution_context_actual: {type: [string, 'null'], description: '1.0.0. The context the agent reported it ran in; null until it did'}
         context_reason: {type: [string, 'null'], description: '1.0.0. Why the context was refused (capability_missing, context_invalid, or the agent''s refusal code)'}
         user_session: {type: [string, 'null'], description: '1.0.0. current_user only: the session the job was asked to run in (null = the active console user)'}
@@ -4504,6 +4533,8 @@ components:
         timeout_s: {type: integer}
         destructive: {type: boolean}
         confirm: {type: boolean, description: 'Required for reboot and every destructive job'}
+        execution_context: {type: string, enum: [system, restricted, current_user], description: '1.0.0. Script jobs only (powershell, shell, python; any other type is system only). Default: the library version''s default context, else system. Needs the context''s ability (rmm.script.run_system / run_restricted / run_current_user) besides the run grant; a non-system context needs a device whose agent announced exec:restricted / exec:current_user (else 422 `context_unsupported`, never downgraded). A System run, and a context a client''s policy raised, answers 202 `pending_approval` with its approval chain; a free-form or edition-saved script is then frozen, text included, in an `adhoc` request. See EXECUTION_CONTEXTS.md'}
+        user_session: {type: string, maxLength: 64, description: '1.0.0. current_user only: the user name or session id to run in (absent = the single active console user)'}
     PendingApproval:
       type: object
       required: [state, approval_id]
@@ -4511,6 +4542,8 @@ components:
         state: {type: string, const: pending_approval}
         approval_id: {type: integer}
         device_count: {type: integer}
+        chain: {type: array, items: {type: string, enum: [second, final]}, description: '1.0.0. The approvals the request needs, in order'}
+        execution_context: {type: string, enum: [system, restricted, current_user], description: '1.0.0'}
     EffectivePolicy:
       type: object
       properties:
@@ -4625,7 +4658,7 @@ components:
       type: object
       properties:
         approval_id: {type: integer}
-        kind: {type: string, enum: [run, schedule]}
+        kind: {type: string, enum: [run, schedule, adhoc, patch, software], description: 'adhoc (1.0.0): a free-form or edition-saved script whose text is frozen in the request'}
         state: {type: string, enum: [pending_approval, approved, rejected, cancelled, expired]}
         summary: {type: string}
         device_count: {type: integer}
@@ -4638,6 +4671,12 @@ components:
         decided_at: {type: [string, 'null'], format: date-time}
         decision_note: {type: string}
         result: {type: [object, 'null']}
+        execution_context: {type: string, enum: [system, restricted, current_user], description: '1.0.0. A copy for lists: the frozen value inside the hashed request is the one that counts'}
+        chain: {type: string, enum: [single, second, final, second_final], description: '1.0.0. single = the one approval of a request made before 1.0.0 (and of patch and software requests)'}
+        stage: {type: integer, description: '1.0.0. Approvals collected'}
+        next_stage: {type: [string, 'null'], enum: [second, final, null], description: '1.0.0. While pending: the approval it waits for'}
+        steps: {type: array, items: {type: object, properties: {stage: {type: string}, by: {type: integer}, at: {type: [string, 'null'], format: date-time}, decision: {type: string, enum: [approve, reject]}}}}
+        request: {type: object, description: '1.0.0, adhoc only, for a caller with rmm.job.approve or rmm.job.run_saved on its client: the frozen script text, its SHA-256, job type, parameters, target and session'}
     ScheduleInput:
       type: object
       properties:
