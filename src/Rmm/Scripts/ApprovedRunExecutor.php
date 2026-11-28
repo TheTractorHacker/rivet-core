@@ -61,7 +61,8 @@ final class ApprovedRunExecutor
 
     /**
      * The per-client grant the requester must still hold when an approved request is queued: the run grant of the request (`rmm.job.run_saved` for a library or
-     * edition-saved script, `rmm.job.run_script` for free-form text) and the ability of its frozen context. Null without an authorizer (nothing to check with).
+     * edition-saved script, `rmm.job.run_script` for free-form text) and the ability of its frozen context, unless the context needs none (System while
+     * `exec_approval_enforcement` is off, {@see setExecPolicy()}: exactly the check of before 1.0.0). Null without an authorizer (nothing to check with).
      *
      * @param array<string,mixed> $request
      * @return (\Closure(int):bool)|null
@@ -72,11 +73,24 @@ final class ApprovedRunExecutor
             return null;
         }
         [$context] = self::frozenContext($request);
+        if ($context === null) {
+            return static fn (int $client): bool => false;   // an unknown frozen context is never run
+        }
         $run = ($request['type'] ?? '') === 'adhoc' && ($request['source'] ?? '') === 'free_form' ? RmmAbility::JOB_RUN_SCRIPT : RmmAbility::JOB_RUN_SAVED;
-        $ability = $context === null ? null : ExecutionContext::ability($context);
         $authz = $this->authz;
+        // Without a policy (an executor built by hand) the default of a module without a policy store, like ScriptActions' and TechnicianActions' own
+        // fallback: exec_approval_enforcement off, so a System run needs its run grant only.
+        $ability = ($this->execPolicy ?? new \RivetCore\Rmm\Exec\ExecPolicy($authz))->contextAbility($context);
 
-        return static fn (int $client): bool => $ability !== null && $authz->allowed($requesterId, $run, $client) && $authz->allowed($requesterId, $ability, $client);
+        return static fn (int $client): bool => $authz->allowed($requesterId, $run, $client) && ($ability === null || $authz->allowed($requesterId, $ability, $client));
+    }
+
+    private ?\RivetCore\Rmm\Exec\ExecPolicy $execPolicy = null;
+
+    /** The execution policy {@see requesterGrant()} asks which ability a context needs (`exec_approval_enforcement`); RmmModule sets it. */
+    public function setExecPolicy(?\RivetCore\Rmm\Exec\ExecPolicy $policy): void
+    {
+        $this->execPolicy = $policy;
     }
 
     /**

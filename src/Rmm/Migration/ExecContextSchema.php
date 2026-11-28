@@ -44,8 +44,10 @@ final class ExecContextSchema
     {
         return [
             // The approval policy of the Restricted and Current User contexts, per client (client_id 0 = the instance default every client without a row uses), and
-            // the instance switch that lets an administrator approve their own System run. A NULL mode inherits the instance default; no row at all = `none`
-            // (the requester's permission is enough). The System context is not configurable: it always needs its approval chain.
+            // the instance switches (client 0 only): `allow_admin_self_approval` lets an administrator approve their own System run, `exec_approval_enforcement`
+            // turns the System approval chain and the per-context abilities of System runs on. A NULL mode inherits the instance default; no row at all = `none`
+            // (the requester's permission is enough) and enforcement off. With enforcement off (the default of every install) a System run needs exactly what it
+            // needed before 1.0.0: the run grant, and one other person only for a script flagged requires_approval or a run over the bulk threshold.
             'rmm_exec_policy' => <<<'SQL'
 CREATE TABLE IF NOT EXISTS `rmm_exec_policy` (
   `client_id` int(11) NOT NULL,
@@ -54,9 +56,24 @@ CREATE TABLE IF NOT EXISTS `rmm_exec_policy` (
   `allow_admin_self_approval` tinyint(1) NOT NULL DEFAULT 0,
   `updated_by` int(11) NOT NULL DEFAULT 0,
   `updated_at` datetime DEFAULT NULL,
+  `exec_approval_enforcement` tinyint(1) NOT NULL DEFAULT 0,
   PRIMARY KEY (`client_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci
 SQL,
+        ];
+    }
+
+    /**
+     * Columns of the tables of {@see tables()} that a pre-release copy of migration 0056 created without them (added LAST, after the CREATE TABLE IF NOT
+     * EXISTS, only when missing: a fresh table already has them in the same place).
+     *
+     * @return list<array{0:string,1:string,2:string}> [table, column, column definition]
+     */
+    public static function tableColumns(): array
+    {
+        return [
+            // The compatibility switch of the System approval chain (default off for every install, new ones included).
+            ['rmm_exec_policy', 'exec_approval_enforcement', 'tinyint(1) NOT NULL DEFAULT 0'],
         ];
     }
 }

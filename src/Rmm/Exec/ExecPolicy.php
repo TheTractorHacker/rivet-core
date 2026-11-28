@@ -12,8 +12,14 @@ use RivetCore\Rmm\Device\DeviceState;
  * The decisions of the execution contexts that are not the job queue's: may this user run a script in this context on this client, which approvals does the
  * run need ({@see ApprovalChain}), may this user give a final approval, does this device's agent announce the context.
  *
- * Fail closed: a policy table that cannot be read gives the strictest mode (`chain`) and no self-approval; without the device state (a module built without it)
- * no device supports a non-system context.
+ * COMPATIBILITY SWITCH `exec_approval_enforcement` (instance row of `rmm_exec_policy`, default OFF for every install, new ones included; {@see enforced()}).
+ * While it is off a System run is decided exactly as before 1.0.0: it needs no context ability (`rmm.script.run_system` is never asked) and no approval chain;
+ * only the triggers of before (a script flagged `requires_approval`, a run over the bulk threshold) ask one other person with `rmm.job.approve`, and nobody needs
+ * `rmm.script.approve_final`. While it is on, System runs need `rmm.script.run_system` and the chain of {@see ApprovalChain}. Restricted and Current User are
+ * new, so their abilities and their per-client policy apply in both cases (no caller of before can ask for them).
+ *
+ * Fail closed: a policy table that cannot be read gives the strictest mode (`chain`), enforcement ON and no self-approval; without the device state (a module
+ * built without it) no device supports a non-system context. A module built without the policy store (no table to read) keeps the rules of before 1.0.0.
  *
  * @api
  */
@@ -26,27 +32,59 @@ final class ExecPolicy
     ) {
     }
 
-    /** Null when the user may run a script in the context on the client (0 = the role-level question), otherwise the reason (safe to show). */
-    public function runDenial(int $userId, string $context, int $clientId): ?string
+    /**
+     * Is the System approval chain enforced (`exec_approval_enforcement`)? Off when the instance row or the column is missing (nobody turned it on), on when the
+     * table cannot be read at all (fail closed), off without a store.
+     */
+    public function enforced(): bool
     {
-        $ability = ExecutionContext::ability($context);
-        if ($ability === null) {
-            return 'Unknown execution context.';
+        if ($this->store === null) {
+            return false;
         }
-
-        return $this->authz->check($userId, $ability, $clientId);
+        try {
+            return (bool) ($this->store->row(0)['exec_approval_enforcement'] ?? false);
+        } catch (\Throwable) {
+            return true;
+        }
     }
 
     /**
-     * The approval mode of a context across the clients a run reaches: `chain` for System; for the others the strictest of each client's mode (its own row,
-     * else the instance default, else `none`).
+     * The ability a script run in a VALID context needs besides its run grant (`rmm.job.run_saved` / `rmm.job.run_script`), or null when it needs none: the
+     * System context while {@see enforced()} is off (the rules of before 1.0.0). Check {@see ExecutionContext::valid()} first.
+     */
+    public function contextAbility(string $context): ?string
+    {
+        if ($context === ExecutionContext::SYSTEM && !$this->enforced()) {
+            return null;
+        }
+
+        return ExecutionContext::ability($context);
+    }
+
+    /** Null when the user may run a script in the context on the client (0 = the role-level question), otherwise the reason (safe to show). */
+    public function runDenial(int $userId, string $context, int $clientId): ?string
+    {
+        if (!ExecutionContext::valid($context)) {
+            return 'Unknown execution context.';
+        }
+        $ability = $this->contextAbility($context);
+
+        return $ability === null ? null : $this->authz->check($userId, $ability, $clientId);
+    }
+
+    /**
+     * The approval mode of a context across the clients a run reaches: for System `chain` while {@see enforced()}, else `none` (only the run's own triggers ask
+     * for an approval, as before 1.0.0); for the others the strictest of each client's mode (its own row, else the instance default, else `none`).
      *
      * @param list<int> $clientIds
      */
     public function mode(string $context, array $clientIds): string
     {
-        if ($context === ExecutionContext::SYSTEM || !ExecutionContext::valid($context)) {
+        if (!ExecutionContext::valid($context)) {
             return ApprovalChain::MODE_CHAIN;
+        }
+        if ($context === ExecutionContext::SYSTEM) {
+            return $this->enforced() ? ApprovalChain::MODE_CHAIN : ApprovalChain::MODE_NONE;
         }
         $column = $context === ExecutionContext::RESTRICTED ? 'restricted_approval' : 'current_user_approval';
         if ($this->store === null) {
@@ -122,9 +160,13 @@ final class ExecPolicy
     public function plan(int $userId, string $context, array $clientIds, bool $flagged): array
     {
         $mode = $this->mode($context, $clientIds);
+        if ($mode !== ApprovalChain::MODE_CHAIN) {
+            // No final stage to plan: the requester's status is not asked (with enforcement off a System run never asks the policy about the new abilities).
+            return ApprovalChain::plan($mode, $flagged, false, false, false) + ['mode' => $mode, 'requester_final' => false, 'requester_admin' => false];
+        }
         $admin = $this->isAdmin($userId, $clientIds);
         $final = $admin || $this->finalDenial($userId, $clientIds) === null;
-        $p = ApprovalChain::plan($mode, $flagged, $final, $admin, $mode === ApprovalChain::MODE_CHAIN && $admin && $this->allowAdminSelfApproval());
+        $p = ApprovalChain::plan($mode, $flagged, $final, $admin, $admin && $this->allowAdminSelfApproval());
 
         return $p + ['mode' => $mode, 'requester_final' => $final, 'requester_admin' => $admin];
     }

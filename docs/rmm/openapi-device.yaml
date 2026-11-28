@@ -1416,22 +1416,22 @@ paths:
       tags: [Technician]
       operationId: getExecPolicy
       summary: The approval policy of the execution contexts (1.0.0, administrators)
-      description: 'System always needs its approval chain (`system_approval` is always `chain`). `restricted_approval` and `current_user_approval` are `none` (the permission alone), `second` or `chain`, for the instance and per client (`clients`, the rows the caller may see); `allow_admin_self_approval` (default false) lets an administrator give the final approval of their own System run.'
+      description: '`exec_approval_enforcement` (default false for every install) is the compatibility switch of the System context: while false a System run is decided as before 1.0.0 (`system_approval` `legacy`: no `rmm.script.run_system`, no chain; only a script flagged requires_approval or a bulk run waits for one other person); while true it needs `rmm.script.run_system` and its approval chain (`system_approval` `chain`). `restricted_approval` and `current_user_approval` are `none` (the permission alone), `second` or `chain`, for the instance and per client (`clients`, the rows the caller may see); `allow_admin_self_approval` (default false) lets an administrator give the final approval of their own System run.'
       security: [{userToken: []}]
       responses:
-        '200': {description: The policy, content: {application/json: {schema: {type: object, properties: {policy: {type: object, properties: {system_approval: {type: string, const: chain}, restricted_approval: {type: string, enum: [none, second, chain]}, current_user_approval: {type: string, enum: [none, second, chain]}, allow_admin_self_approval: {type: boolean}, clients: {type: array, items: {type: object, properties: {client_id: {type: integer}, restricted_approval: {type: [string, 'null']}, current_user_approval: {type: [string, 'null']}}}}}}}}}}}
+        '200': {description: The policy, content: {application/json: {schema: {type: object, properties: {policy: {type: object, properties: {system_approval: {type: string, enum: [chain, legacy]}, exec_approval_enforcement: {type: boolean}, restricted_approval: {type: string, enum: [none, second, chain]}, current_user_approval: {type: string, enum: [none, second, chain]}, allow_admin_self_approval: {type: boolean}, clients: {type: array, items: {type: object, properties: {client_id: {type: integer}, restricted_approval: {type: [string, 'null']}, current_user_approval: {type: [string, 'null']}}}}}}}}}}}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
     put:
       tags: [Technician]
       operationId: setExecPolicy
       summary: Change the instance policy (client_id 0 or absent) or one client's (1.0.0, administrators; audited)
-      description: 'A null mode inherits the instance default (both null removes the client''s row). The instance row and `allow_admin_self_approval` need an administrator whose access is not limited to some clients; a client''s row an administrator who can access that client. Every change is audited with the old and the new values.'
+      description: 'A null mode inherits the instance default (both null removes the client''s row); an absent switch is left as it is. The instance row, `allow_admin_self_approval` and `exec_approval_enforcement` need an administrator whose access is not limited to some clients (the two switches are instance settings: 422 with a client_id); a client''s row an administrator who can access that client. Every change is audited with the old and the new values before it is made (turning `exec_approval_enforcement` on or off is named in the audit action); a refused change is audited. Turn `exec_approval_enforcement` on only after the edition maps the four `rmm.script.*` abilities.'
       security: [{userToken: []}]
       requestBody:
         content:
           application/json:
-            schema: {type: object, properties: {client_id: {type: integer}, restricted_approval: {type: [string, 'null'], enum: [none, second, chain, null]}, current_user_approval: {type: [string, 'null'], enum: [none, second, chain, null]}, allow_admin_self_approval: {type: boolean}}}
+            schema: {type: object, properties: {client_id: {type: integer}, restricted_approval: {type: [string, 'null'], enum: [none, second, chain, null]}, current_user_approval: {type: [string, 'null'], enum: [none, second, chain, null]}, allow_admin_self_approval: {type: boolean}, exec_approval_enforcement: {type: boolean}}}
       responses:
         '200': {description: Saved, content: {application/json: {schema: {type: object, properties: {client_id: {type: integer}, old: {type: object}, new: {type: object}}}}}}
         '401': {$ref: '#/components/responses/Unauthorized'}

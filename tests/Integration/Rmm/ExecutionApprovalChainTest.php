@@ -68,6 +68,8 @@ final class ExecutionApprovalChainTest extends AutomationTestCase
     protected function setUp(): void
     {
         parent::setUp();
+        // The chain as built: these tests run with exec_approval_enforcement ON (off, the default, is ExecApprovalEnforcementTest's subject).
+        $this->h->enforceExecApprovals();
         $this->admin2 = new RmmPrincipal(2, 'Admin2');
         $this->finalHolder = new RmmPrincipal(20, 'FinalHolder');
         $this->noContext = new RmmPrincipal(21, 'NoContext');

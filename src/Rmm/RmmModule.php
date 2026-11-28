@@ -1323,11 +1323,15 @@ final class RmmModule
             $this->scheduleRunner = new ScheduleRunner($this->sql(), $this->settings(), $this->scripts(), $this->scriptRunner(), $this->targets(), $this->jobExtras(),
                 $this->scheduleGate ?? new MaintenanceScheduleGate($this->maintenance(), $this->settings()), $this->audit);
             if ($this->policy !== null) {
-                // 1.0.0: a schedule queues only while its creator may still run library scripts in its context on each client.
+                // 1.0.0: a schedule queues only while its creator may still run library scripts (rmm.job.run_saved) in its context on each client; the context's own
+                // ability is asked unless it needs none (a System schedule while exec_approval_enforcement is off).
                 $this->scheduleRunner->setGrantCheck(function (int $userId, int $clientId, string $context): bool {
-                    $ability = \RivetCore\Rmm\Exec\ExecutionContext::ability($context);
+                    if (!\RivetCore\Rmm\Exec\ExecutionContext::valid($context)) {
+                        return false;
+                    }
+                    $ability = $this->execPolicy()->contextAbility($context);
 
-                    return $ability !== null && $this->authorizer()->allowed($userId, \RivetCore\Rmm\Authz\RmmAbility::JOB_RUN_SAVED, $clientId) && $this->authorizer()->allowed($userId, $ability, $clientId);
+                    return $this->authorizer()->allowed($userId, \RivetCore\Rmm\Authz\RmmAbility::JOB_RUN_SAVED, $clientId) && ($ability === null || $this->authorizer()->allowed($userId, $ability, $clientId));
                 });
             }
         }
@@ -1337,8 +1341,13 @@ final class RmmModule
 
     public function approvedRunExecutor(): ApprovedRunExecutor
     {
-        return $this->approvedRunExecutor ??= new ApprovedRunExecutor($this->sql(), $this->settings(), $this->approvals(), $this->scripts(), $this->bulkRunner(), $this->tenancy, $this->audit,
-            $this->authorizer(), $this->targets(), $this->jobs());
+        if ($this->approvedRunExecutor === null) {
+            $this->approvedRunExecutor = new ApprovedRunExecutor($this->sql(), $this->settings(), $this->approvals(), $this->scripts(), $this->bulkRunner(), $this->tenancy, $this->audit,
+                $this->authorizer(), $this->targets(), $this->jobs());
+            $this->approvedRunExecutor->setExecPolicy($this->execPolicy());   // exec_approval_enforcement decides whether a System run needs rmm.script.run_system
+        }
+
+        return $this->approvedRunExecutor;
     }
 
     private ?\RivetCore\Rmm\Exec\ExecPolicyStore $execPolicyStore = null;

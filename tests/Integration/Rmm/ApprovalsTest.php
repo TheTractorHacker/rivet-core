@@ -18,23 +18,18 @@ final class ApprovalsTest extends AutomationTestCase
     protected function setUp(): void
     {
         parent::setUp();
-        // 1.0.0 execution contexts: these tests are about the two-person rule of a script flagged requires_approval (and of the bulk threshold). In the System
-        // context a technician's run now needs the whole approval chain (ExecutionApprovalChainTest); in the Restricted context the permission is enough by
-        // default, so the flag alone asks for exactly the one second person these tests are about. The devices announce the context.
         foreach (['A-1', 'A-2', 'A-3'] as $n) {
             [$id, $tok] = $this->device($n, null, 'linux');
             $this->a[] = $id;
             $this->tokens[$id] = $tok;
-            $this->checkin($tok, ['exec:restricted']);
         }
-        [$this->b, $tokB] = $this->device('B-1', $this->h->clientB, 'linux');
-        $this->checkin($tokB, ['exec:restricted']);
+        $this->b = $this->device('B-1', $this->h->clientB, 'linux')[0];
     }
 
     /** @param array<string,mixed> $over @return array<string,mixed> */
     private function script(array $over = []): array
     {
-        $r = $this->h->module->scriptActions()->createScript($this->tech, $over + ['name' => 'Patch box', 'language' => 'bash', 'body' => "echo patch\n", 'requires_approval' => true, 'execution_context' => 'restricted']);
+        $r = $this->h->module->scriptActions()->createScript($this->tech, $over + ['name' => 'Patch box', 'language' => 'bash', 'body' => "echo patch\n", 'requires_approval' => true]);
         $this->assertTrue($r->ok, $r->message);
 
         return $r->data['script'];

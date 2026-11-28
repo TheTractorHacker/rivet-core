@@ -85,11 +85,11 @@ switch ($cmd) {
             $q('DELETE FROM rmm_hardening_settings');
         } catch (\Throwable) {
         }
-        // 1.0.0 execution contexts: the recorded scenario has the administrator (#2) queue a PowerShell job alone through the technician API. A System run by an
-        // administrator now needs another final approval unless allow_admin_self_approval is on, so this edition switches it on: the job (and every byte the
-        // device sees) is then exactly the recorded one. The approval chain is covered by ExecutionApprovalChainTest.
-        $q("INSERT INTO rmm_exec_policy (client_id, restricted_approval, current_user_approval, allow_admin_self_approval, updated_by) VALUES (0, 'none', 'none', 1, 0)
-            ON DUPLICATE KEY UPDATE restricted_approval = 'none', current_user_approval = 'none', allow_admin_self_approval = 1");
+        // 1.0.0 execution contexts: the recorded scenario has the administrator (#2) queue a PowerShell job alone through the technician API. The instance policy is
+        // the shipped default (exec_approval_enforcement off, no self-approval): a System run is decided exactly as before 1.0.0, so the job (and every byte the
+        // device sees) is the recorded one. The approval chain (enforcement on) is covered by ExecutionApprovalChainTest and ExecApprovalEnforcementTest.
+        $q("INSERT INTO rmm_exec_policy (client_id, restricted_approval, current_user_approval, allow_admin_self_approval, updated_by, exec_approval_enforcement) VALUES (0, 'none', 'none', 0, 0, 0)
+            ON DUPLICATE KEY UPDATE restricted_approval = 'none', current_user_approval = 'none', allow_admin_self_approval = 0, exec_approval_enforcement = 0");
         @unlink("$state/edition.ser");
         foreach (glob("$state/bin/*") ?: [] as $f) {
             @unlink($f);

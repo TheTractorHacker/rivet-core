@@ -4632,7 +4632,9 @@
             "methods": {
                 "__construct": "__construct(RivetCore\\Rmm\\Authz\\RmmAuthorizer $authz, ?RivetCore\\Rmm\\Exec\\ExecPolicyStore $store = NULL, ?RivetCore\\Rmm\\Device\\DeviceState $deviceState = NULL)",
                 "allowAdminSelfApproval": "allowAdminSelfApproval(): bool",
+                "contextAbility": "contextAbility(string $context): ?string",
                 "deviceSupports": "deviceSupports(int $deviceId, string $context): bool",
+                "enforced": "enforced(): bool",
                 "finalDenial": "finalDenial(int $userId, array $clientIds): ?string",
                 "isAdmin": "isAdmin(int $userId, array $clientIds): bool",
                 "mode": "mode(string $context, array $clientIds): string",
@@ -4642,10 +4644,13 @@
         },
         "RivetCore\\Rmm\\Exec\\ExecPolicySettingsService": {
             "kind": "final class",
+            "constants": {
+                "SYSTEM_LEGACY": "legacy"
+            },
             "methods": {
                 "__construct": "__construct(RivetCore\\Rmm\\Authz\\RmmAuthorizer $authz, RivetCore\\Rmm\\Exec\\ExecPolicyStore $store, RivetCore\\Rmm\\Exec\\ExecAudit $audit)",
                 "get": "get(RivetCore\\Rmm\\Authz\\RmmPrincipal $who): RivetCore\\Rmm\\Technician\\ActionResult",
-                "set": "set(RivetCore\\Rmm\\Authz\\RmmPrincipal $who, int $clientId, ?string $restricted, ?string $currentUser, ?bool $allowAdminSelfApproval = NULL): RivetCore\\Rmm\\Technician\\ActionResult"
+                "set": "set(RivetCore\\Rmm\\Authz\\RmmPrincipal $who, int $clientId, ?string $restricted, ?string $currentUser, ?bool $allowAdminSelfApproval = NULL, ?bool $execApprovalEnforcement = NULL): RivetCore\\Rmm\\Technician\\ActionResult"
             }
         },
         "RivetCore\\Rmm\\Exec\\ExecPolicyStore": {
@@ -4654,7 +4659,7 @@
                 "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql)",
                 "clients": "clients(): array",
                 "row": "row(int $clientId): ?array",
-                "set": "set(int $clientId, ?string $restricted, ?string $currentUser, ?bool $allowAdminSelfApproval, int $userId): bool"
+                "set": "set(int $clientId, ?string $restricted, ?string $currentUser, ?bool $allowAdminSelfApproval, int $userId, ?bool $execApprovalEnforcement = NULL): bool"
             }
         },
         "RivetCore\\Rmm\\Exec\\ExecutionContext": {
@@ -7375,6 +7380,7 @@
                 "frozenContext": "static frozenContext(array $request): array",
                 "requesterGrant": "requesterGrant(array $request, int $requesterId): ?Closure",
                 "resume": "resume(): int",
+                "setExecPolicy": "setExecPolicy(?RivetCore\\Rmm\\Exec\\ExecPolicy $policy): void",
                 "targetChanged": "targetChanged(array $request, int $requesterId, array $loaded): ?string"
             }
         },

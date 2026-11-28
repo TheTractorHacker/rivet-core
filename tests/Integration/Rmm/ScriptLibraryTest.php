@@ -20,9 +20,6 @@ final class ScriptLibraryTest extends AutomationTestCase
     protected function setUp(): void
     {
         parent::setUp();
-        // 1.0.0 execution contexts: a technician's System run now waits for the approval chain (ExecutionApprovalChainTest). These tests are about the library's
-        // mechanics, so the runs below are an administrator's, one person, with allow_admin_self_approval on: the same direct path the technician used to take.
-        $this->h->allowAdminSelfApproval();
         [$this->win, $this->winT] = $this->device('WIN-1');
         [$this->lin, $this->linT] = $this->device('LIN-1', null, 'linux');
     }
@@ -143,12 +140,12 @@ final class ScriptLibraryTest extends AutomationTestCase
         $a = $this->h->module->scriptActions();
         $this->assertTrue($a->retireScript($this->tech, $id)->ok);
         $this->assertSame(409, $a->retireScript($this->tech, $id)->http, 'already retired');
-        $this->assertSame(422, $a->runOnDevice($this->admin, $this->lin, ['library_script_id' => $id])->http);
+        $this->assertSame(422, $a->runOnDevice($this->tech, $this->lin, ['library_script_id' => $id])->http);
         $this->assertSame(422, $a->updateScript($this->tech, $id, ['body' => 'x'])->http);
         $this->assertSame([], $this->h->module->scripts()->all()['items']);
         $this->assertCount(1, $this->h->module->scripts()->all(['include_retired' => true])['items']);
         $this->assertTrue($a->retireScript($this->tech, $id, false)->ok);
-        $this->assertTrue($a->runOnDevice($this->admin, $this->lin, ['library_script_id' => $id])->ok);
+        $this->assertTrue($a->runOnDevice($this->tech, $this->lin, ['library_script_id' => $id])->ok);
     }
 
     public function testListFilters(): void
@@ -172,26 +169,26 @@ final class ScriptLibraryTest extends AutomationTestCase
         $ps = $this->script('PS one', ['language' => 'powershell', 'body' => 'Get-Date']);
         $a = $this->h->module->scriptActions();
 
-        $r = $a->runOnDevice($this->admin, $this->lin, ['library_script_id' => $bash['script_id']]);
+        $r = $a->runOnDevice($this->tech, $this->lin, ['library_script_id' => $bash['script_id']]);
         $this->assertSame([true, 201, 'queued'], [$r->ok, $r->http, $r->code]);
         $row = $this->jobRow((string) $r->data['job_id']);
-        $this->assertSame(['shell', "echo cleaning\n", 1, 0, 'SYSTEM'], [$row['type'], $row['script'], (int) $row['created_by'], (int) $row['destructive'], $row['run_as']]);
+        $this->assertSame(['shell', "echo cleaning\n", 10, 0, 'SYSTEM'], [$row['type'], $row['script'], (int) $row['created_by'], (int) $row['destructive'], $row['run_as']]);
         $x = $this->h->rows("SELECT * FROM rmm_job_extra WHERE job_id = '{$row['job_id']}'")[0];
         $this->assertSame([(int) $bash['script_id'], 1, null], [(int) $x['script_id'], (int) $x['script_version'], $x['schedule_id']]);
 
-        $r = $a->runOnDevice($this->admin, $this->win, ['library_script_id' => $ps['script_id']]);
+        $r = $a->runOnDevice($this->tech, $this->win, ['library_script_id' => $ps['script_id']]);
         $this->assertSame('powershell', $this->jobRow((string) $r->data['job_id'])['type']);
 
-        $r = $a->runOnDevice($this->admin, $this->win, ['library_script_id' => $bash['script_id']]);
+        $r = $a->runOnDevice($this->tech, $this->win, ['library_script_id' => $bash['script_id']]);
         $this->assertSame([422, 'invalid'], [$r->http, $r->code]);
         $this->assertStringContainsString('bash script cannot run on a windows device', $r->message);
-        $r = $a->runOnDevice($this->admin, $this->lin, ['library_script_id' => $ps['script_id']]);
+        $r = $a->runOnDevice($this->tech, $this->lin, ['library_script_id' => $ps['script_id']]);
         $this->assertStringContainsString('powershell script cannot run on a linux device', $r->message);
-        $this->assertSame(404, $a->runOnDevice($this->admin, $this->lin, ['library_script_id' => 99999])->http);
-        $this->assertSame(422, $a->runOnDevice($this->admin, $this->lin, [])->http);
+        $this->assertSame(404, $a->runOnDevice($this->tech, $this->lin, ['library_script_id' => 99999])->http);
+        $this->assertSame(422, $a->runOnDevice($this->tech, $this->lin, [])->http);
 
         // submitJob (what an edition's web handler calls) takes the same input
-        $r = $this->h->module->technician()->submitJob($this->admin, $this->lin, ['library_script_id' => $bash['script_id']]);
+        $r = $this->h->module->technician()->submitJob($this->tech, $this->lin, ['library_script_id' => $bash['script_id']]);
         $this->assertSame([true, 'queued'], [$r->ok, $r->code]);
     }
 
@@ -211,9 +208,9 @@ final class ScriptLibraryTest extends AutomationTestCase
     {
         $s = $this->script('Wipe', ['destructive' => true]);
         $a = $this->h->module->scriptActions();
-        $r = $a->runOnDevice($this->admin, $this->lin, ['library_script_id' => $s['script_id']]);
+        $r = $a->runOnDevice($this->tech, $this->lin, ['library_script_id' => $s['script_id']]);
         $this->assertSame([422, 'confirmation_required'], [$r->http, $r->code]);
-        $r = $a->runOnDevice($this->admin, $this->lin, ['library_script_id' => $s['script_id'], 'confirm' => true]);
+        $r = $a->runOnDevice($this->tech, $this->lin, ['library_script_id' => $s['script_id'], 'confirm' => true]);
         $this->assertTrue($r->ok);
         $this->assertSame(1, (int) $this->jobRow((string) $r->data['job_id'])['destructive'], 'a destructive job is offered at most once');
     }
@@ -222,7 +219,7 @@ final class ScriptLibraryTest extends AutomationTestCase
     {
         $s = $this->script('Secretive', ['body' => "echo TOP-SECRET-BODY-TEXT\n"]);
         $a = $this->h->module->scriptActions();
-        $a->runOnDevice($this->admin, $this->lin, ['library_script_id' => $s['script_id']]);
+        $a->runOnDevice($this->tech, $this->lin, ['library_script_id' => $s['script_id']]);
         $all = json_encode($this->h->audit->records()) ?: '';
         $this->assertStringNotContainsString('TOP-SECRET-BODY-TEXT', $all);
         $this->assertStringContainsString(substr(hash('sha256', "echo TOP-SECRET-BODY-TEXT\n"), 0, 16), $all);
@@ -241,12 +238,12 @@ final class ScriptLibraryTest extends AutomationTestCase
             ['name' => 'force', 'type' => 'bool', 'default' => false],
         ]]);
         $a = $this->h->module->scriptActions();
-        $r = $a->runOnDevice($this->admin, $this->lin, ['library_script_id' => $s['script_id'], 'params' => ['dir' => '/var/tmp']]);
+        $r = $a->runOnDevice($this->tech, $this->lin, ['library_script_id' => $s['script_id'], 'params' => ['dir' => '/var/tmp']]);
         $this->assertTrue($r->ok, $r->message);
         $this->assertSame(['dir' => '/var/tmp', 'days' => 7, 'force' => false], json_decode((string) $this->jobRow((string) $r->data['job_id'])['params_json'], true));
         foreach ([[[], 'dir is required'], [['dir' => 'x', 'days' => 100], 'outside'], [['dir' => 'x', 'nope' => 1], 'Unknown parameter nope'], [['dir' => str_repeat('x', 31)], 'longer than 30'],
             [['dir' => ['a']], 'text, a whole number'], [['dir' => 1.5], 'text, a whole number']] as [$params, $needle]) {
-            $r = $a->runOnDevice($this->admin, $this->lin, ['library_script_id' => $s['script_id'], 'params' => $params]);
+            $r = $a->runOnDevice($this->tech, $this->lin, ['library_script_id' => $s['script_id'], 'params' => $params]);
             $this->assertSame(422, $r->http, $needle);
             $this->assertStringContainsString($needle, $r->message);
         }
@@ -275,7 +272,7 @@ final class ScriptLibraryTest extends AutomationTestCase
         [$otherB] = $this->device('B-2', $this->h->clientB, 'linux');
         $run = $this->h->module->scriptActions();
         $in = ['library_script_id' => $s['script_id'], 'params' => ['server' => '{{field.smtp_host}}', 'comment' => 'rack {{field.rack}} on {{ field.smtp_host }}']];
-        $r = $run->runOnDevice($this->admin, $this->lin, $in);
+        $r = $run->runOnDevice($this->tech, $this->lin, $in);
         $this->assertSame(['server' => 'mail.a.example', 'comment' => 'rack R-12 on mail.a.example'], json_decode((string) $this->jobRow((string) $r->data['job_id'])['params_json'], true));
         $r = $this->h->module->scriptActions()->runOnTarget($this->admin, $in + ['target' => ['type' => 'client', 'id' => $this->h->clientB]]);
         $this->assertTrue($r->ok, $r->message);
@@ -318,7 +315,7 @@ final class ScriptLibraryTest extends AutomationTestCase
         $s = $this->script('Call API', ['params' => [['name' => 'token', 'type' => 'secret'], ['name' => 'mode', 'type' => 'string', 'default' => 'x']]]);
         $a = $this->h->module->scriptActions();
 
-        $r = $a->runOnDevice($this->admin, $this->lin, ['library_script_id' => $s['script_id'], 'params' => ['token' => '{{field.api_key}}']]);
+        $r = $a->runOnDevice($this->tech, $this->lin, ['library_script_id' => $s['script_id'], 'params' => ['token' => '{{field.api_key}}']]);
         $this->assertTrue($r->ok, $r->message);
         $jobId = (string) $r->data['job_id'];
         $row = $this->jobRow($jobId);
@@ -360,7 +357,7 @@ final class ScriptLibraryTest extends AutomationTestCase
     public function testALiteralSecretIsSealedToo(): void
     {
         $s = $this->script('Lit', ['params' => [['name' => 'token', 'type' => 'secret']]]);
-        $r = $this->h->module->scriptActions()->runOnDevice($this->admin, $this->lin, ['library_script_id' => $s['script_id'], 'params' => ['token' => 'literal-secret-value']]);
+        $r = $this->h->module->scriptActions()->runOnDevice($this->tech, $this->lin, ['library_script_id' => $s['script_id'], 'params' => ['token' => 'literal-secret-value']]);
         $this->assertTrue($r->ok);
         $this->assertStringNotContainsString('literal-secret', json_encode($this->h->rows('SELECT * FROM endpoint_agent_jobs')) ?: '');
         $this->assertStringNotContainsString('literal-secret', json_encode($this->h->rows('SELECT * FROM rmm_job_extra')) ?: '');
@@ -371,7 +368,7 @@ final class ScriptLibraryTest extends AutomationTestCase
     public function testAJobWhoseSealedValuesCannotBeReadStaysQueued(): void
     {
         $s = $this->script('Lit', ['params' => [['name' => 'token', 'type' => 'secret']]]);
-        $r = $this->h->module->scriptActions()->runOnDevice($this->admin, $this->lin, ['library_script_id' => $s['script_id'], 'params' => ['token' => 'abcdefgh']]);
+        $r = $this->h->module->scriptActions()->runOnDevice($this->tech, $this->lin, ['library_script_id' => $s['script_id'], 'params' => ['token' => 'abcdefgh']]);
         $this->h->q("UPDATE rmm_job_extra SET secret_params_enc = NULL WHERE job_id = '{$r->data['job_id']}'");
         [, , $j] = $this->h->call('GET', 'agent_jobs', null, $this->linT);
         $this->assertSame([], $j['jobs'], 'it is never sent with the placeholder in place of the value');
@@ -383,7 +380,7 @@ final class ScriptLibraryTest extends AutomationTestCase
         $f = $this->field('late_key', 'client', 'secret');
         $this->h->module->fieldActions()->setValue($this->admin, (int) $f['field_id'], $this->h->clientA, 'sk-late-0123456789');
         $s = $this->script('Late', ['params' => [['name' => 'token', 'type' => 'secret']]]);
-        $r = $this->h->module->scriptActions()->runOnDevice($this->admin, $this->lin, ['library_script_id' => $s['script_id'], 'params' => ['token' => '{{field.late_key}}']]);
+        $r = $this->h->module->scriptActions()->runOnDevice($this->tech, $this->lin, ['library_script_id' => $s['script_id'], 'params' => ['token' => '{{field.late_key}}']]);
         $this->assertTrue($r->ok, $r->message);
         $jobId = (string) $r->data['job_id'];
         $this->h->call('GET', 'agent_jobs', null, $this->linT);
@@ -401,7 +398,7 @@ final class ScriptLibraryTest extends AutomationTestCase
     public function testHousekeepingWipesSecretsOfJobsThatNeverReported(): void
     {
         $s = $this->script('Lit', ['params' => [['name' => 'token', 'type' => 'secret']]]);
-        $r = $this->h->module->scriptActions()->runOnDevice($this->admin, $this->lin, ['library_script_id' => $s['script_id'], 'params' => ['token' => 'abcdefgh']]);
+        $r = $this->h->module->scriptActions()->runOnDevice($this->tech, $this->lin, ['library_script_id' => $s['script_id'], 'params' => ['token' => 'abcdefgh']]);
         $id = (string) $r->data['job_id'];
         $this->h->module->jobs()->cancel($id, $this->lin, 10);
         $out = $this->h->module->housekeeping()->run();
@@ -414,7 +411,7 @@ final class ScriptLibraryTest extends AutomationTestCase
     public function testAJobIsOnlyOfferedToADeviceThatAnnouncedItsType(): void
     {
         $s = $this->script();
-        $this->h->module->scriptActions()->runOnDevice($this->admin, $this->lin, ['library_script_id' => $s['script_id']]);
+        $this->h->module->scriptActions()->runOnDevice($this->tech, $this->lin, ['library_script_id' => $s['script_id']]);
         $r = $this->checkin($this->linT, ['check:disk', 'job:collect', 'job:reboot']);
         $this->assertSame(0, $r['jobs_pending'], 'and not counted as pending either: an agent told jobs are pending would poll at its shortest interval until the job expires');
         [, , $j] = $this->h->call('GET', 'agent_jobs', null, $this->linT);
@@ -428,7 +425,7 @@ final class ScriptLibraryTest extends AutomationTestCase
 
     public function testAnOldAgentIsStillOfferedEveryJob(): void
     {
-        $this->h->module->technician()->submitJob($this->admin, $this->win, ['type' => 'powershell', 'script' => 'Get-Date']);
+        $this->h->module->technician()->submitJob($this->tech, $this->win, ['type' => 'powershell', 'script' => 'Get-Date']);
         $this->checkin($this->winT, null);
         [, , $j] = $this->h->call('GET', 'agent_jobs', null, $this->winT);
         $this->assertCount(1, $j['jobs']);
@@ -452,7 +449,7 @@ final class ScriptLibraryTest extends AutomationTestCase
     public function testLibraryJobsShowWhereTheyCameFromInTheJobList(): void
     {
         $s = $this->script('Origin');
-        $this->h->module->scriptActions()->runOnDevice($this->admin, $this->lin, ['library_script_id' => $s['script_id']]);
+        $this->h->module->scriptActions()->runOnDevice($this->tech, $this->lin, ['library_script_id' => $s['script_id']]);
         $this->h->module->technician()->submitJob($this->tech, $this->lin, ['type' => 'collect']);
         $jobs = $this->h->module->readModel()->jobs($this->lin, 10, false);
         $by = [];
@@ -486,7 +483,7 @@ final class ScriptLibraryTest extends AutomationTestCase
         $this->assertSame(404, $c);
         [$c, $j] = $this->h->tech('PATCH', ['scripts', $id], $this->tech, ['body' => "echo api2\n"]);
         $this->assertSame([200, 2], [$c, $j['script']['current_version']]);
-        [$c, $j] = $this->h->tech('POST', [(string) $this->lin, 'jobs'], $this->admin, ['library_script_id' => (int) $id, 'params' => ['x' => 'hi']]);
+        [$c, $j] = $this->h->tech('POST', [(string) $this->lin, 'jobs'], $this->tech, ['library_script_id' => (int) $id, 'params' => ['x' => 'hi']]);
         $this->assertSame([201, 'queued'], [$c, $j['state']]);
         [$c, $j] = $this->h->tech('GET', ['scripts', $id, 'runs'], $this->tech);
         $this->assertSame([200, 'queued', 2], [$c, $j['data'][0]['state'], $j['data'][0]['script_version']]);

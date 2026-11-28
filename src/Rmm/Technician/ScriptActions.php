@@ -393,9 +393,9 @@ final class ScriptActions
         if ($plan['stages'] !== []) {
             return $this->requestRun($who, $loaded, $target, $params, $timeout, $count, 0, 0, $ids, $ctx, $session, $plan, $clients);
         }
-        $ability = (string) ExecutionContext::ability($ctx);
+        $ability = $this->execPolicy()->contextAbility($ctx);   // null: a System run while exec_approval_enforcement is off needs the run grant only
         $res = $this->bulk->run($loaded, $target, $params, $timeout, $who->userId, $visible, fn (int $client): bool => $this->authz->allowed($who->userId, RmmAbility::JOB_RUN_SAVED, $client)
-            && $this->authz->allowed($who->userId, $ability, $client), 'manual', null, $limits['bulk_run_max'], $ctx, $session);
+            && ($ability === null || $this->authz->allowed($who->userId, $ability, $client)), 'manual', null, $limits['bulk_run_max'], $ctx, $session);
         $this->selfApproved($who, $plan, $ctx, 0, 0, "library script \"{$script['name']}\" v{$loaded['version']['version']} on target {$target['type']} {$target['id']}", ['target' => $target, 'device_count' => $res['device_count'],
             'script_id' => (int) $script['script_id'], 'script_version' => (int) $loaded['version']['version'], 'body_sha256' => (string) $loaded['version']['body_sha256']]);
         $this->audit->record('Script Run', "{$who->userName} ran library script \"{$script['name']}\" version {$loaded['version']['version']} (sha256 " . substr((string) $loaded['version']['body_sha256'], 0, 16)

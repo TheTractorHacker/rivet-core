@@ -20,9 +20,6 @@ final class SchedulesTest extends AutomationTestCase
     protected function setUp(): void
     {
         parent::setUp();
-        // 1.0.0 execution contexts: an administrator's System schedule needs another final approval unless allow_admin_self_approval is on. These tests are about
-        // the scheduler, so it is on: an administrator's schedule starts at once, exactly as before (a flagged script still waits for a second person).
-        $this->h->allowAdminSelfApproval();
         [$this->d1, $this->t1] = $this->device('L-1', null, 'linux');
         [$this->d2] = $this->device('L-2', null, 'linux');
         $this->script = $this->makeScript('Rotate logs');
@@ -113,8 +110,7 @@ final class SchedulesTest extends AutomationTestCase
     {
         $this->schedule();
         $this->hk();   // one scheduled job on each of d1 and d2
-        // a deliberate manual run (1.0.0: an administrator's, on their own final approval; a technician's System run would wait for the approval chain)
-        $manual = $this->h->module->scriptActions()->runOnDevice($this->admin, $this->d1, ['library_script_id' => $this->script['script_id']]);
+        $manual = $this->h->module->scriptActions()->runOnDevice($this->tech, $this->d1, ['library_script_id' => $this->script['script_id']]);
         $this->assertTrue($manual->ok, $manual->message);
         $this->assertCount(2, $this->jobs($this->d1));
         $running = $this->jobs($this->d2)[0]['job_id'];

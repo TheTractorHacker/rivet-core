@@ -32,7 +32,7 @@ Required (all in `RivetCore\Rmm\Contracts`):
 | `rmm.job.reboot` | queue a reboot | the same as run_saved |
 | `rmm.job.run_script` | queue free-form script text; publish scripts to the library (Phase 2) | `module_rmm_scripts >= 3`, not a module-only login |
 | `rmm.job.approve` | Phase 2: approve or reject a run or schedule that needs a second person (a script flagged `requires_approval`, or a run on more devices than the `approval_bulk_threshold` limit); never one's own request | new: give it to fewer people than `run_saved`, e.g. `role_is_admin` or `module_rmm_scripts >= 4` |
-| `rmm.script.run_system` | 1.0.0: run a script (library, free-form, edition-saved, schedule) in the System context, BESIDES its run grant; a System run waits for its approval chain ([EXECUTION_CONTEXTS.md](../rmm/EXECUTION_CONTEXTS.md)) | not mapped yet (denied): recommended like `rmm.job.run_saved` |
+| `rmm.script.run_system` | 1.0.0: run a script (library, free-form, edition-saved, schedule) in the System context, BESIDES its run grant, and a System run waits for its approval chain, both only while the instance switch `exec_approval_enforcement` is on (default off: System runs are decided as before 1.0.0, [EXECUTION_CONTEXTS.md](../rmm/EXECUTION_CONTEXTS.md) 5a) | not mapped yet (denied): recommended like `rmm.job.run_saved` |
 | `rmm.script.run_restricted` | 1.0.0: run a script in the Restricted context (the device's non-administrative account), besides its run grant | not mapped yet (denied): recommended like `rmm.job.run_saved` |
 | `rmm.script.run_current_user` | 1.0.0: run a script in the Current User context (the logged-on user), besides its run grant | not mapped yet (denied): recommended like `rmm.job.run_saved` |
 | `rmm.script.approve_final` | 1.0.0: give the final approval of a run whose chain ends with one (administrators always may); needs `rmm.job.approve` too | not mapped yet: recommended for administrators plus whoever an administrator grants it to |
@@ -197,9 +197,11 @@ Capacity numbers for the scheduler and the check-in policy read are in [CAPACITY
 ## Execution contexts and the approval chain (1.0.0, migration 0056)
 
 A script job runs in the System, Restricted or Current User context; the context is a signed member of the job object only when it is not System (System jobs
-are byte-identical to before), and a non-system job is only queued for and offered to an agent that announced `exec:restricted` / `exec:current_user`. Every
-script run needs the context's ability besides its run grant. A technician's System run needs a second person and then a final approval by an administrator or a
-holder of `rmm.script.approve_final` (three different people); an administrator's needs another final-level approval unless `allow_admin_self_approval` is on.
+are byte-identical to before), and a non-system job is only queued for and offered to an agent that announced `exec:restricted` / `exec:current_user`. The
+System approval chain is behind the instance switch `exec_approval_enforcement`, OFF for every install: while off a System run needs exactly what it needed
+before 1.0.0. While on, every script run needs the context's ability besides its run grant, a technician's System run needs a second person and then a final
+approval by an administrator or a holder of `rmm.script.approve_final` (three different people), and an administrator's needs another final-level approval
+unless `allow_admin_self_approval` is on. Turn it on after the edition maps the four abilities.
 Restricted and Current User follow the clients' policy (`rmm_exec_policy`, default: the permission alone). Free-form and edition-saved scripts go through the same
 gate (an `adhoc` request freezes the text). Classes: `Exec\ExecutionContext`, `Exec\ApprovalChain`, `Exec\ExecPolicy`, `Exec\ExecPolicyStore`,
 `Exec\ExecPolicySettingsService`, `Exec\ExecAudit`. Full contract and edition checklist: [docs/rmm/EXECUTION_CONTEXTS.md](../rmm/EXECUTION_CONTEXTS.md).

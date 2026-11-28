@@ -218,11 +218,12 @@ final class TechnicianApi
                 $client = $in['client_id'] ?? 0;
                 $mode = static fn (mixed $v): ?string => is_string($v) ? $v : null;
                 $self = $in['allow_admin_self_approval'] ?? null;
-                if (!is_int($client) || ($self !== null && !is_bool($self))) {
-                    return self::json(422, ['error' => 'client_id is a number and allow_admin_self_approval true or false.', 'code' => 'invalid']);
+                $enforce = $in['exec_approval_enforcement'] ?? null;
+                if (!is_int($client) || ($self !== null && !is_bool($self)) || ($enforce !== null && !is_bool($enforce))) {
+                    return self::json(422, ['error' => 'client_id is a number, allow_admin_self_approval and exec_approval_enforcement true or false.', 'code' => 'invalid']);
                 }
 
-                return self::action($this->execPolicy->set($who, $client, $mode($in['restricted_approval'] ?? null), $mode($in['current_user_approval'] ?? null), $self),
+                return self::action($this->execPolicy->set($who, $client, $mode($in['restricted_approval'] ?? null), $mode($in['current_user_approval'] ?? null), $self, $enforce),
                     static fn (ActionResult $r): array => ['client_id' => $r->data['client_id'] ?? null, 'old' => $r->data['old'] ?? null, 'new' => $r->data['new'] ?? null]);
             }
             if ($seg !== [] && $this->inventory !== null && in_array($seg[0], ['tags', 'groups', 'software'], true)) {

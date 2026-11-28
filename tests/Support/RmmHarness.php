@@ -194,14 +194,24 @@ final class RmmHarness
     }
 
     /**
-     * 1.0.0 execution contexts: switch the instance's `allow_admin_self_approval` on (or off). The tests written before execution contexts model an administrator's
-     * System run as a one-person action; with the switch on that is still what Core does (audited as self-approved). The approval chain itself is tested with the
-     * switch off (the default), in ExecutionApprovalChainTest.
+     * 1.0.0 execution contexts: switch the instance's `allow_admin_self_approval` on (or off). With `exec_approval_enforcement` on (see enforceExecApprovals()) an
+     * administrator's System run then happens at once, audited as self-approved. The approval chain itself is tested with the switch off (the default), in
+     * ExecutionApprovalChainTest.
      */
     public function allowAdminSelfApproval(bool $on = true): void
     {
         $this->mysqli->query('INSERT INTO rmm_exec_policy (client_id, restricted_approval, current_user_approval, allow_admin_self_approval, updated_by) VALUES (0, \'none\', \'none\', ' . ($on ? 1 : 0) . ', 0)
             ON DUPLICATE KEY UPDATE allow_admin_self_approval = VALUES(allow_admin_self_approval)');
+    }
+
+    /**
+     * 1.0.0 execution contexts: switch the instance's `exec_approval_enforcement` on (or off). Off is the default of every install: a System run is decided as
+     * before 1.0.0. The suites of the approval chain itself switch it on.
+     */
+    public function enforceExecApprovals(bool $on = true): void
+    {
+        $this->mysqli->query('INSERT INTO rmm_exec_policy (client_id, restricted_approval, current_user_approval, allow_admin_self_approval, updated_by, exec_approval_enforcement) VALUES (0, \'none\', \'none\', 0, 0, ' . ($on ? 1 : 0) . ')
+            ON DUPLICATE KEY UPDATE exec_approval_enforcement = VALUES(exec_approval_enforcement)');
     }
 
     // ------------------------------------------------------------------ requests
