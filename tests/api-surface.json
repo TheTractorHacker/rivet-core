@@ -4742,7 +4742,7 @@
                 "facts": "facts(array $job): array",
                 "has": "has(string $jobId, string $state): bool",
                 "reconcile": "reconcile(int $graceS = 120, int $max = 2000): int",
-                "record": "record(array $job, array $reported = [], ?string $action = NULL, ?string $line = NULL): void"
+                "record": "record(array $job, array $reported = [], ?string $action = NULL, ?string $line = NULL, bool $strict = false): void"
             }
         },
         "RivetCore\\Rmm\\Exec\\ExecPolicy": {

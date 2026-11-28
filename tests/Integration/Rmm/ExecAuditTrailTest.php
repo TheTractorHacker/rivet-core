@@ -164,6 +164,26 @@ final class ExecAuditTrailTest extends AutomationTestCase
         $this->assertSame([], $this->outcomes((string) $reboot->data['job_id']), 'only script jobs are part of the execution trail');
     }
 
+    public function testTheReconciliationNeverMovesPastAnOutcomeItCouldNotWrite(): void
+    {
+        $a = $this->freeForm($this->lin);
+        $b = $this->freeForm($this->lin);
+        $this->h->q("UPDATE endpoint_agent_jobs SET expires_at = '2001-01-01 00:00:00'");
+        $this->h->module->jobs()->sweep();
+        $this->h->q('DROP TRIGGER IF EXISTS b3_audit_down');
+        $this->h->q("CREATE TRIGGER b3_audit_down BEFORE INSERT ON audit_events FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'audit store down'");
+        $logged = ini_set('error_log', '/dev/null');
+        try {
+            $this->assertSame(0, $this->h->module->execOutcomes()->reconcile(0), 'nothing could be written');
+        } finally {
+            ini_set('error_log', $logged === false ? '' : $logged);
+            $this->h->q('DROP TRIGGER IF EXISTS b3_audit_down');
+        }
+        $this->assertSame([[], []], [$this->outcomes($a), $this->outcomes($b)]);
+        $this->assertSame(2, $this->h->module->execOutcomes()->reconcile(0), 'the next run writes both: the watermark did not move past them');
+        $this->assertSame([1, 1], [count($this->outcomes($a)), count($this->outcomes($b))]);
+    }
+
     /** Every place the trail can surface: the structured rows (summary, metadata, every column) and the edition's free-text lines. */
     private function everythingAudited(): string
     {

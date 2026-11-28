@@ -74,8 +74,9 @@ final class ExecOutcomes
      * @param array<string,mixed> $job
      * @param array<string,mixed> $reported what the agent's report adds (`actual_user`, `reported_state`, `reported_context`, `late`, `actual_context_reported`)
      * @param string|null $action a free-text line to write too (null: structured only)
+     * @param bool $strict throw when the structured row cannot be written (the reconciliation must not move past an outcome it did not write)
      */
-    public function record(array $job, array $reported = [], ?string $action = null, ?string $line = null): void
+    public function record(array $job, array $reported = [], ?string $action = null, ?string $line = null, bool $strict = false): void
     {
         $state = (string) ($job['state'] ?? '');
         if (!$this->audited((string) ($job['type'] ?? '')) || !in_array($state, RmmProtocol::JOB_FINAL_STATES, true)) {
@@ -91,7 +92,7 @@ final class ExecOutcomes
         }
         $summary = $line ?? sprintf('%s job %s on device %d %s%s%s', (string) $job['type'], (string) $job['job_id'], (int) $job['device_id'], $state, $reason !== null && $reason !== '' ? ' (' . $reason . ')' : '',
             $job['exit_code'] !== null && $job['exit_code'] !== '' ? ', exit code ' . (int) $job['exit_code'] : '');
-        $this->audit->event($event, $action, $summary, 0, (int) ($job['client_id'] ?? 0), (int) ($job['asset_id'] ?? 0), 'rmm_job', (string) $job['job_id'], $facts);
+        $this->audit->event($event, $action, $summary, 0, (int) ($job['client_id'] ?? 0), (int) ($job['asset_id'] ?? 0), 'rmm_job', (string) $job['job_id'], $facts, $strict);
     }
 
     /**
@@ -124,9 +125,15 @@ final class ExecOutcomes
                     break;
                 }
                 foreach ($rows as $j) {
-                    if (!$this->has((string) $j['job_id'], (string) $j['state'])) {
-                        $this->record($j);
-                        ++$written;
+                    try {
+                        if (!$this->has((string) $j['job_id'], (string) $j['state'])) {
+                            $this->record($j, [], null, null, true);
+                            ++$written;
+                        }
+                    } catch (\Throwable $e) {
+                        // never move past an outcome that is not in the trail: keep the watermark at the last one that is, and try again next run
+                        $this->state->put(self::WATERMARK, $from, ['job_id' => $lastId]);
+                        throw $e;
                     }
                     $from = (string) $j['updated_at'];
                     $lastId = (string) $j['job_id'];

@@ -188,7 +188,7 @@ created). Every column is the last of its table, with a default that keeps every
 **One trail, one writer.** Every event about running a script goes through `Exec\ExecAudit` (`RmmModule::execAudit()`): the module's usual free-text line
 (`RmmAuditInterface`, same action names as before) and a structured `audit_events` row of type `rmm.exec.<event>`, written through the `audit_service` option (the
 edition's `AuditService`: request facts and the hash chain) or, without it, through an unchained `AuditService` over the module's own database, so the trail exists
-on every install. A structured write that fails never fails the action (logged), except a resume, which fails closed.
+on every install. A structured write that fails never fails the action (logged), except a resume, which fails closed, and the outcome reconciliation (below).
 
 | Event | Written when | Entity |
 |---|---|---|
@@ -216,7 +216,8 @@ approved run), the approval (`approval_id`, `approval_kind`, `approval_chain`, `
 `reported_context`, `late`), the result (`state`, `reason`, `exit_code`) and the times (`queued_at`, `started_at`, `finished_at` UTC, `duration_s`). It is written
 at once when the agent reports the final state; every other way a job ends (expiry, lost result, timeout without result, cancellation by a technician, a suspension
 or a retired device, failure at delivery) and an outcome whose first write failed is written by housekeeping (`ExecOutcomes::reconcile()`, after the job sweep and
-before any prune; watermark `rmm_storage_state.exec_audit_outcomes`, 120 s grace, at most 2000 per run, idempotent). Non-script jobs (reboot, collect, remote
+before any prune; watermark `rmm_storage_state.exec_audit_outcomes`, 120 s grace, at most 2000 per run, idempotent; a write that fails ends the run without moving
+past that job, which the next run writes). Non-script jobs (reboot, collect, remote
 tools, patch, software) have their own audit and are not in this trail. Schedules write no per-run row; each of their jobs' outcomes carries `schedule_id`, the
 creator and the schedule's approvers.
 
