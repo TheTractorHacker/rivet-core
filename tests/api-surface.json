@@ -4762,6 +4762,16 @@
                     "restricted": "rmm.script.run_restricted",
                     "current_user": "rmm.script.run_current_user"
                 },
+                "ACTUAL_DIFFERS": "actual_context_differs",
+                "ACTUAL_INVALID": "actual_context_invalid",
+                "ACTUAL_MISSING": "actual_context_missing",
+                "ACTUAL_REPORT_STATES": [
+                    "succeeded",
+                    "failed",
+                    "timed_out",
+                    "cancelled"
+                ],
+                "ACTUAL_USER_MAX": 128,
                 "ALL": [
                     "system",
                     "restricted",
@@ -4783,13 +4793,15 @@
             },
             "methods": {
                 "ability": "static ability(string $context): ?string",
+                "actualUser": "static actualUser(mixed $value): ?string",
                 "capability": "static capability(string $context): ?string",
                 "deviceSupports": "static deviceSupports(array $announced, string $context): bool",
                 "fromInput": "static fromInput(mixed $value, string $default = 'system'): array",
                 "label": "static label(string $context): string",
                 "ofRow": "static ofRow(array $row, string $column = 'execution_context'): string",
                 "sessionFromInput": "static sessionFromInput(mixed $value, string $context): array",
-                "valid": "static valid(mixed $context): bool"
+                "valid": "static valid(mixed $context): bool",
+                "verifyActual": "static verifyActual(string $requested, mixed $reported): array"
             }
         },
         "RivetCore\\Rmm\\Fields\\CustomFieldService": {

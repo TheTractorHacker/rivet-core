@@ -515,6 +515,15 @@ final class JobService
         }
         $started = $this->optTime($b['started_at'] ?? null, 'started_at');
         $finished = $this->optTime($b['finished_at'] ?? null, 'finished_at');
+        // 1.0.0: what the agent says it actually ran (PROTOCOL.md 3.3). Checked against the requested context below; a wrong TYPE is refused like any other field.
+        $actualIn = $b['actual_context'] ?? null;
+        if ($actualIn !== null && !is_string($actualIn)) {
+            throw new ApiError(422, 'invalid', 'actual_context must be a string');
+        }
+        if (isset($b['actual_user']) && !is_string($b['actual_user'])) {
+            throw new ApiError(422, 'invalid', 'actual_user must be a string');
+        }
+        $actualUser = ExecutionContext::actualUser($b['actual_user'] ?? null);
         $refusal = null;
         if ($state === 'refused') {
             // nothing ran: no exit code and no start time; the reason is a closed code, never free text
@@ -527,9 +536,11 @@ final class JobService
         // answer 409 (a queued job found past its expiry) is committed first and thrown afterwards.
         $emit = null;
         $finalType = null;
+        $finalState = $state;
         $refusedRow = null;
         $wasLate = false;
-        $expired = $this->sql->transaction(function () use ($dev, $jobId, $attempt, $state, $exit, $output, $started, $finished, $cfg, $refusal, &$emit, &$finalType, &$refusedRow, &$wasLate): bool {
+        $mismatch = null;
+        $expired = $this->sql->transaction(function () use ($dev, $jobId, $attempt, $state, $exit, $output, $started, $finished, $cfg, $refusal, $actualIn, &$emit, &$finalType, &$finalState, &$refusedRow, &$wasLate, &$mismatch): bool {
             $j = $this->sql->one('SELECT * FROM endpoint_agent_jobs WHERE job_id = ? AND device_id = ? FOR UPDATE', [$jobId, $dev['device_id']]);
             if ($j === null) {
                 throw new ApiError(404, 'not_found', 'Unknown job.');
@@ -544,8 +555,8 @@ final class JobService
 
             if (in_array($cur, RmmProtocol::JOB_FINAL_STATES, true)) {
                 $late = ($cur === 'failed' && $j['reason'] === 'result_lost') || ($cur === 'timed_out' && $j['reason'] === 'no_result_by_deadline');
-                if ($isFinal && $cur === $state) {
-                    return false;   // an idempotent replay of the result we already hold
+                if ($isFinal && ($cur === $state || ($cur === 'failed' && $j['reason'] === 'context_mismatch'))) {
+                    return false;   // an idempotent replay of the result we already hold (a context mismatch is held as failed, whatever the agent reported)
                 }
                 if (!($isFinal && $late)) {
                     throw new ApiError(409, 'conflict', "Job is already $cur.");
@@ -572,16 +583,35 @@ final class JobService
                     $text = '';
                 }
                 if ($refusal !== null) {
-                    $this->sql->run('UPDATE endpoint_agent_jobs SET state = ?, reason = ?, exit_code = NULL, output = ?, output_truncated = ?, finished_at = ? WHERE job_id = ?',
-                        [$state, $refusal, $text, $truncated ? 1 : 0, $finished ?? $now, $jobId]);
+                    // 1.0.0: the refusal code is also the job's context_reason (the agent could not establish, or does not support, its context)
+                    $this->runWithContext('state = ?, reason = ?, exit_code = NULL, output = ?, output_truncated = ?, finished_at = ?', [$state, $refusal, $text, $truncated ? 1 : 0, $finished ?? $now],
+                        ['context_reason' => $refusal], $jobId);
                     $refusedRow = $j;
                 } else {
-                    $this->sql->run('UPDATE endpoint_agent_jobs SET state = ?, reason = ?, exit_code = ?, output = ?, output_truncated = ?, started_at = COALESCE(started_at, ?), finished_at = ? WHERE job_id = ?',
-                        [$state, $late ? 'late_result' : null, $exit, $text, $truncated ? 1 : 0, $started ?? $now, $finished ?? $now, $jobId]);
+                    // 1.0.0: a job the agent reports to have started must have run in the context it was queued for. A report that says another context, says none
+                    // for a non-system job, or says something that is not a context is NEVER accepted as reported: the job is failed with reason
+                    // context_mismatch (output and exit code kept as evidence) and audited. A system job's report without the member (an agent before 1.0.0) is
+                    // accepted as before, its actual context unknown.
+                    // (Here the state is one of ExecutionContext::ACTUAL_REPORT_STATES: not running, not refused.)
+                    $ctx = [];
+                    $storeReason = $late ? 'late_result' : null;
+                    $requested = ExecutionContext::ofRow($j, 'execution_context_requested');
+                    $v = ExecutionContext::verifyActual($requested, $actualIn);
+                    if ($v['actual'] !== null) {
+                        $ctx['execution_context_actual'] = $v['actual'];
+                    }
+                    if (!$v['ok']) {
+                        $finalState = 'failed';
+                        $storeReason = 'context_mismatch';
+                        $ctx['context_reason'] = $v['why'];
+                        $mismatch = ['requested' => $requested, 'actual' => $v['actual'], 'why' => $v['why']];
+                    }
+                    $this->runWithContext('state = ?, reason = ?, exit_code = ?, output = ?, output_truncated = ?, started_at = COALESCE(started_at, ?), finished_at = ?',
+                        [$finalState, $storeReason, $exit, $text, $truncated ? 1 : 0, $started ?? $now, $finished ?? $now], $ctx, $jobId);
                 }
                 $finalType = (string) $j['type'];
-                if ($state === 'succeeded' || $state === 'failed' || $state === 'timed_out') {
-                    $emit = [$state === 'succeeded' ? \RivetCore\Rmm\RmmEvent::JOB_COMPLETED : \RivetCore\Rmm\RmmEvent::JOB_FAILED, ['job_id' => $jobId, 'job_type' => (string) $j['type'], 'state' => $state, 'exit_code' => $exit]];
+                if ($finalState === 'succeeded' || $finalState === 'failed' || $finalState === 'timed_out') {
+                    $emit = [$finalState === 'succeeded' ? \RivetCore\Rmm\RmmEvent::JOB_COMPLETED : \RivetCore\Rmm\RmmEvent::JOB_FAILED, ['job_id' => $jobId, 'job_type' => (string) $j['type'], 'state' => $finalState, 'exit_code' => $exit]];
                 }
             }
 
@@ -601,15 +631,28 @@ final class JobService
             try {
                 $row = $this->sql->one('SELECT * FROM endpoint_agent_jobs WHERE job_id = ?', [$jobId]);
                 if ($row !== null) {
-                    $this->outcomes->record($row, $wasLate ? ['late' => true] : []);
+                    $reported = ($wasLate ? ['late' => true] : []) + ($actualUser !== null && $refusal === null ? ['actual_user' => $actualUser] : []);
+                    if ($mismatch !== null) {
+                        // the agent's own words are kept (bounded, never free text) next to the state the server recorded
+                        $said = is_string($actualIn) && preg_match('/^[A-Za-z_]{1,32}$/D', $actualIn) === 1 ? $actualIn : ($actualIn === null || $actualIn === '' ? null : '[invalid]');
+                        $this->outcomes->record($row, $reported + ['reported_state' => $state, 'reported_context' => $said], 'Job Context Mismatch',
+                            sprintf('Device %d reported %s job %s (attempt %d) as %s in the %s context although it was queued for %s (%s); recorded as failed, reason context_mismatch',
+                                (int) $dev['device_id'], $finalType, $jobId, $attempt, $state, $said ?? 'unstated', $mismatch['requested'], (string) $mismatch['why']));
+                    } else {
+                        $this->outcomes->record($row, $reported);
+                    }
                 }
             } catch (\Throwable $e) {
                 error_log('rmm job outcome audit: ' . get_class($e));
             }
+        } elseif ($mismatch !== null && $this->audit !== null) {
+            // no execution trail wired (a JobService built by hand): the mismatch is still never silent
+            $this->audit->record('Job Context Mismatch', sprintf('Device %d reported %s job %s as %s in another context than %s (%s); recorded as failed',
+                (int) $dev['device_id'], (string) $finalType, $jobId, $state, $mismatch['requested'], (string) $mismatch['why']), (int) ($dev['client_id'] ?? 0), (int) ($dev['asset_id'] ?? 0));
         }
         if ($finalType !== null && $this->finishedListener !== null) {
             try {
-                ($this->finishedListener)($dev, $jobId, $finalType, $state);
+                ($this->finishedListener)($dev, $jobId, $finalType, $finalState);
             } catch (\Throwable $e) {
                 error_log('rmm job finished listener: ' . get_class($e) . ': ' . $e->getMessage());
             }
@@ -621,6 +664,30 @@ final class JobService
             }
             $this->events->emit($emit[0], $dev, $fields);
         }
+    }
+
+    /**
+     * An UPDATE of one job that also sets 1.0.0 context columns (`execution_context_actual`, `context_reason`, fixed names). Before migration 0056 those columns
+     * do not exist: the same UPDATE runs without them, so a report is never lost to a database that was not migrated yet.
+     *
+     * @param list<mixed> $params
+     * @param array<'execution_context_actual'|'context_reason',?string> $ctx
+     */
+    private function runWithContext(string $set, array $params, array $ctx, string $jobId): void
+    {
+        if ($ctx !== []) {
+            try {
+                $this->sql->run('UPDATE endpoint_agent_jobs SET ' . $set . implode('', array_map(static fn (string $c): string => ", $c = ?", array_keys($ctx))) . ' WHERE job_id = ?',
+                    [...$params, ...array_values($ctx), $jobId]);
+
+                return;
+            } catch (\Throwable $e) {
+                if (!str_contains($e->getMessage(), 'Unknown column')) {
+                    throw $e;
+                }
+            }
+        }
+        $this->sql->run('UPDATE endpoint_agent_jobs SET ' . $set . ' WHERE job_id = ?', [...$params, $jobId]);
     }
 
     private function optTime(mixed $v, string $field): ?string

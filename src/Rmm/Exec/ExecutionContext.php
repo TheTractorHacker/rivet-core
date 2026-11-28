@@ -130,4 +130,55 @@ final class ExecutionContext
 
         return $v === null || $v === '' ? self::SYSTEM : (string) $v;
     }
+
+    // ------------------------------------------------------------------ what the agent reports it actually ran (1.0.0, PROTOCOL.md 3.3)
+
+    /**
+     * The final report states that mean the job was started on the device. With one of them the agent's report carries `actual_context` (the context the job
+     * really ran in) and, optionally, `actual_user` (the account name); a non-system job's report MUST carry `actual_context`. `running` and `refused` reports
+     * ignore both (a refusal executed nothing; its `reason` is what counts).
+     */
+    public const ACTUAL_REPORT_STATES = ['succeeded', 'failed', 'timed_out', 'cancelled'];
+
+    /** The longest `actual_user` kept (characters, after control characters are dropped). */
+    public const ACTUAL_USER_MAX = 128;
+
+    /** `context_reason` of a job the agent ran in another context than the one requested (stored with reason `context_mismatch`). */
+    public const ACTUAL_DIFFERS = 'actual_context_differs';
+    /** `context_reason` of a non-system job whose report did not say which context it ran in. */
+    public const ACTUAL_MISSING = 'actual_context_missing';
+    /** `context_reason` of a report whose `actual_context` is not one of {@see ALL}. */
+    public const ACTUAL_INVALID = 'actual_context_invalid';
+
+    /**
+     * Checks the `actual_context` of a final report against the context the job was queued for. A report that does not say is accepted only for a `system`
+     * job (an agent before 1.0.0, which can run nothing else; the actual context then stays unknown, null); anything that differs, is not a context or is missing
+     * for a non-system job is a mismatch (`ok` false, `why` one of {@see ACTUAL_DIFFERS}, {@see ACTUAL_MISSING}, {@see ACTUAL_INVALID}): the server records the job as
+     * failed with reason `context_mismatch`, never as the result the agent reported.
+     *
+     * @return array{ok:bool,actual:?string,why:?string} `actual`: the valid context reported (also when it differs), or null
+     */
+    public static function verifyActual(string $requested, mixed $reported): array
+    {
+        if ($reported === null || $reported === '') {
+            return $requested === self::SYSTEM ? ['ok' => true, 'actual' => null, 'why' => null] : ['ok' => false, 'actual' => null, 'why' => self::ACTUAL_MISSING];
+        }
+        if (!self::valid($reported)) {
+            return ['ok' => false, 'actual' => null, 'why' => self::ACTUAL_INVALID];
+        }
+
+        /** @var string $reported */
+        return $reported === $requested ? ['ok' => true, 'actual' => $reported, 'why' => null] : ['ok' => false, 'actual' => $reported, 'why' => self::ACTUAL_DIFFERS];
+    }
+
+    /** The `actual_user` of a report as it is kept: control characters dropped, trimmed, at most {@see ACTUAL_USER_MAX} characters; null when empty or not text. */
+    public static function actualUser(mixed $value): ?string
+    {
+        if (!is_string($value) || !mb_check_encoding($value, 'UTF-8')) {
+            return null;
+        }
+        $v = trim((string) preg_replace('/[\x00-\x1F\x7F]+/u', '', $value));
+
+        return $v === '' ? null : mb_substr($v, 0, self::ACTUAL_USER_MAX);
+    }
 }

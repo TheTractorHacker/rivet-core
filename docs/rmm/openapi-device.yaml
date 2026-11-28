@@ -4577,6 +4577,8 @@ components:
         output: {type: string}
         started_at: {type: [string, 'null'], format: date-time}
         finished_at: {type: [string, 'null'], format: date-time}
+        actual_context: {type: string, enum: [system, restricted, current_user], description: 'Additive (1.0.0). The execution context the job ACTUALLY ran in, sent with a final state that means the job started (`succeeded`, `failed`, `timed_out`, `cancelled`); ignored with `running` and `refused`. REQUIRED for a job whose `execution_context` is not `system`. A value that differs from the requested context, is not one of the three, or is missing for a non-system job is never accepted as reported: the job is recorded `failed` with reason `context_mismatch` (`context_reason` `actual_context_differs`, `actual_context_invalid` or `actual_context_missing`), audited, and the answer is still 200. Left out by an agent before 1.0.0 (System jobs only): accepted as before, the actual context stays unknown. A non-string value is 422.'}
+        actual_user: {type: string, maxLength: 128, description: 'Additive (1.0.0), optional. The account name the job ran as (`rivet-restricted`, `DOMAIN\alice`, `root`): a name only, never a credential. Kept in the execution audit trail (control characters dropped, at most 128 characters), not on the job row; ignored with `running` and `refused`. A non-string value is 422.'}
     InstallerRequest:
       type: object
       required: [arch]
@@ -4656,7 +4658,7 @@ components:
         run_as: {type: string, description: 'SYSTEM, RESTRICTED or CURRENT_USER (1.0.0; every job before it is SYSTEM)'}
         execution_context: {type: string, enum: [system, restricted, current_user], description: '1.0.0. The context the job was queued for. Present (with the three members below) only for a job that is not System or that the agent reported a context or a reason for: a System row keeps the shape it always had'}
         execution_context_actual: {type: [string, 'null'], description: '1.0.0. The context the agent reported it ran in; null until it did'}
-        context_reason: {type: [string, 'null'], description: '1.0.0. Why the context was refused (capability_missing, context_invalid, or the agent''s refusal code)'}
+        context_reason: {type: [string, 'null'], description: '1.0.0. Why the context was refused or not accepted: capability_missing, context_invalid (at delivery), the agent''s refusal code (with state refused), or actual_context_differs, actual_context_missing, actual_context_invalid (with reason context_mismatch: the agent reported another context, or none for a non-system job)'}
         user_session: {type: [string, 'null'], description: '1.0.0. current_user only: the session the job was asked to run in (null = the active console user)'}
         timeout_s: {type: integer}
         exit_code: {type: [integer, 'null']}
