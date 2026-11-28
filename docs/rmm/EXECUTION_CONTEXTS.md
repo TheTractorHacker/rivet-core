@@ -278,3 +278,25 @@ no exit code, no start time) and nothing runs. It is never run as root / SYSTEM 
   credential shapes); a refusal report carries a fixed text only and the agent's log line no script and no parameter value
   (`TestCurrentUserOutputAndRefusalsAreRedacted`). Secret parameters are refused for this context by the server (section 3): the user can
   read its own process environment, and the signed job does not mark which parameters were secret, so the agent cannot refuse them itself.
+
+### 11.5 How it is tested (EXEC-B2-5)
+
+* **Selection rule** (`internal/session`, pure): `TestSelectTable` (41 cases: zero / one / many sessions, locked, inactive, closing, greeter,
+  cron-like seatless sessions, remote only, root, named by account and by id, id-vs-account collisions, Windows name forms, utmp never
+  selected), the logind state-file reader on real-shaped fixtures (and its root-ownership rule as root), utmp parsing, the `WTSINFOEXW` layout.
+* **Through the executor with a stand-in session provider** (`TestCurrentUserSessionTable`): each case ends either refused (state, reason,
+  fixed cause, no exit code, no start time, never reported `running`, nothing ran) or run in exactly the selected session (its reports
+  name it): zero / one / two sessions, named by account or id, locked, not in the foreground, remote unnamed / named, root on the console /
+  named, a named account or id that is gone, only the login screen, utmp only, the session source gone, discovery failing.
+  `TestCurrentUserSessionVanishesMidRun`: logged off, the id reused by another login, closing (each stops the job and its background child),
+  locked meanwhile (keeps running). Run unprivileged (the test's own account) and as root in a privileged container (real throw-away
+  accounts, cgroup mode).
+* **Real systems.** `TestCurrentUserRefusedWithoutLogind`: in the Go container (no logind; also as root in a privileged one) nothing is
+  available, and a job that arrives anyway is refused `context_unavailable` / `no_session_source` and never runs. `TestRealLogindSession`
+  (`endpoint-agent/e2e/run_current_user_proof.sh`: jrei/systemd-ubuntu:24.04 with dbus and systemd-logind, a throw-away user with a real
+  logind session): logind's own state file and `loginctl` LockedHint are read, the unnamed selector refuses the seatless session, a named job
+  runs as that user with no_new_privs and the real `XDG_RUNTIME_DIR` and session bus, and `loginctl terminate-session` stops a running job;
+  the rest of the jobs suite passes there as root.
+* **Not tested on real machines:** Windows (every Windows path above; compiled, vetted and unit-tested where pure, `TestCurrentUserWindows*`
+  compiled only), a graphical desktop session on a physical seat (X11 `DISPLAY` / `XAUTHORITY`, Wayland), SSSD / LDAP accounts (`getent`
+  path), elogind distributions.

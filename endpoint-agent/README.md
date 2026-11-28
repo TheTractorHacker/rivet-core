@@ -710,6 +710,10 @@ calls (with a recording `systemctl`), the whole install/uninstall path against t
 
 End-to-end: `e2e/run_linux_container_e2e.sh` (Linux as root in a container, see above) and `e2e/run_e2e.sh` (self-contained against `e2e/fakeserver`, or against a real scratch server with `RIVETIT_E2E_SERVER_URL`/`RIVETIT_E2E_TOKEN`/`RIVETIT_E2E_CA`).
 
+Current User context (EXEC-B2): the session rule and the executor tables run anywhere; the tests that switch to a real account need root (`docker run -u 0`,
+plus `--privileged --cgroupns=private` for cgroup mode); `e2e/run_current_user_proof.sh` runs the jobs suite as root in a real systemd + logind container
+with a real user session (`TestRealLogindSession`). See `docs/rmm/EXECUTION_CONTEXTS.md` 11.5.
+
 ## Change monitoring (RivetCore 1.0.0-rc.22)
 
 Announced as `change:monitor` (and `logs:presets`); code in `internal/change`. Only runs while a check-in response offers the feature with a `config.change` whose Ed25519 signature (domain line `rivetit-change-config-v1`) verifies against the key pinned at enrolment; a configuration that does not verify is refused and the last good one stays. The agent then applies its own copy of the watch policy (never the SAM/SECURITY hives or the LSA boot-key parts, never shadow files, private keys or other credential stores; `internal/change/policy.go`, kept in step with the server by `testdata/vectors/agent_change_monitor_vectors.json`) and clamps every number. It keeps one redacted snapshot per watch in `change_state.json` (0600), the first reading is a silent baseline, and it reports only the difference to `agent_changes`: registry values (Windows), the local Administrators group (`net localgroup`), the scheduled task definitions (Windows), and files and folders (hash, lines added and removed, permission changes; symlinks are never followed). Values whose name looks like a secret are never read. Bounds: 5,000 items per watch, 500 changes per poll per watch, 2,000 records waiting, 1 MiB hashed per file, polling no faster than every 60 seconds. `disable_change` in `config.json` withdraws the capability and wipes the state.

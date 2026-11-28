@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -181,6 +182,10 @@ func TestCurrentUserJobCannotEscalate(t *testing.T) {
 	}
 	ctl, err := exec.Command("/usr/bin/setpriv", "--reuid="+strconv.Itoa(uid), "--regid="+strconv.Itoa(gid), "--init-groups", suid, "-u").CombinedOutput()
 	if err != nil {
+		var ee *exec.ExitError
+		if errors.As(err, &ee) && ee.ExitCode() == 126 {
+			t.Skipf("the temporary folder does not allow executing programs (noexec): %s", strings.TrimSpace(string(ctl)))
+		}
 		t.Fatalf("control: %v %s", err, ctl)
 	}
 	if strings.TrimSpace(string(ctl)) != "0" {
