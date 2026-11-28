@@ -329,6 +329,11 @@ type CheckinResponse struct {
 
 // Job as delivered by GET agent_jobs. Raw keeps the exact object so the
 // signature is verified over what the server sent, not a re-marshal.
+//
+// The member set is closed: every member of a delivered job is covered by its signature, and the agent decodes exactly these names (case-sensitive,
+// each at most once). A member that is not listed here, or one spelled in another case, makes the job undecodable (DecodeErr) and it is refused,
+// never run with the member ignored: a newer server may add a member that changes what the job means (execution_context), and an agent that does
+// not know it must not run the job as if it were absent.
 type Job struct {
 	JobID          string          `json:"job_id"`
 	Attempt        int             `json:"attempt"`
@@ -340,32 +345,55 @@ type Job struct {
 	IssuedAt       ServerTime      `json:"issued_at"`
 	ExpiresAt      ServerTime      `json:"expires_at"`
 	DeviceID       ID              `json:"device_id,omitempty"`
-	Signature      string          `json:"signature"`
-	Raw            json.RawMessage `json:"-"`
+	// ExecutionContext is the signed execution context ("system", "restricted", "current_user"). The server sends it only when it is not
+	// "system", so absent means system and legacy jobs stay byte-identical. UserSession is the optional signed session selector of a
+	// current_user job (absent or "" = the single active console user); nil when the member is absent.
+	ExecutionContext string  `json:"execution_context,omitempty"`
+	UserSession      *string `json:"user_session,omitempty"`
+	Signature        string  `json:"signature"`
+	// Raw is the job object exactly as delivered. DecodeErr is set when it is not a job object this agent can decode strictly (an unknown or
+	// case-variant member, a duplicate, a wrong type); JobID and Attempt are then filled from the exact-case members when they are readable, so
+	// the refusal can be reported, and nothing else is trusted.
+	Raw       json.RawMessage `json:"-"`
+	DecodeErr error           `json:"-"`
 }
 
 type JobsResponse struct {
 	Jobs []Job `json:"jobs"`
 }
 
-// UnmarshalJobs decodes a jobs response, retaining each raw job object.
+// UnmarshalJobs decodes a jobs response, retaining each raw job object. A job that cannot be decoded strictly does not fail the whole response:
+// it is returned with DecodeErr set (and Raw kept) so the executor refuses and reports that one job and still runs the others.
 func UnmarshalJobs(b []byte) ([]Job, error) {
 	var env struct {
 		Jobs []json.RawMessage `json:"jobs"`
 	}
-	if err := json.Unmarshal(b, &env); err != nil {
+	if err := strictjson.Unmarshal(b, &env); err != nil {
 		return nil, err
 	}
 	out := make([]Job, 0, len(env.Jobs))
 	for _, raw := range env.Jobs {
-		var j Job
-		if err := json.Unmarshal(raw, &j); err != nil {
-			return nil, fmt.Errorf("job: %w", err)
-		}
-		j.Raw = append(json.RawMessage(nil), raw...)
-		out = append(out, j)
+		out = append(out, decodeJob(raw))
 	}
 	return out, nil
+}
+
+// decodeJob decodes one job object strictly (see Job).
+func decodeJob(raw json.RawMessage) Job {
+	var j Job
+	if err := strictjson.UnmarshalKnown(raw, &j); err != nil {
+		j = Job{DecodeErr: fmt.Errorf("job object: %w", err)}
+		// best effort, exact-case members only: enough to check the signature (so a forged object is told apart from an authentic one the
+		// agent does not understand) and to name the job in a refusal report
+		var m map[string]json.RawMessage
+		if json.Unmarshal(raw, &m) == nil {
+			_ = json.Unmarshal(m["job_id"], &j.JobID)
+			_ = json.Unmarshal(m["attempt"], &j.Attempt)
+			_ = json.Unmarshal(m["signature"], &j.Signature)
+		}
+	}
+	j.Raw = append(json.RawMessage(nil), raw...)
+	return j
 }
 
 type JobReport struct {

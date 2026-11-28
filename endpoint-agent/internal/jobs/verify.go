@@ -18,6 +18,17 @@ var (
 	ErrExpired      = errors.New("job expired")
 	ErrWrongDevice  = errors.New("job is scoped to a different device")
 	ErrInvalidJob   = errors.New("job malformed")
+	// ErrContextUnsupported: an authentic job asks for an execution context this agent does not implement (or one it does not know). It is
+	// refused, never run as root/SYSTEM instead.
+	ErrContextUnsupported = errors.New("execution context not supported by this agent")
+)
+
+// Execution contexts of a signed job (the frozen contract). A job without execution_context is a system job; the server adds the member only
+// for the other two, so legacy jobs and their signatures are unchanged.
+const (
+	ContextSystem      = "system"
+	ContextRestricted  = "restricted"
+	ContextCurrentUser = "current_user"
 )
 
 // Hard limits applied after the signature has been verified.
@@ -40,6 +51,9 @@ type Verifier struct {
 	PublicKey ed25519.PublicKey
 	DeviceID  string
 	Now       func() time.Time // skew-corrected clock
+	// Contexts are the execution contexts other than system that this agent can run (ContextRestricted, ContextCurrentUser). Empty: system
+	// only, and a job asking for anything else is refused with ErrContextUnsupported. Set before the Verifier is shared.
+	Contexts []string
 
 	mu sync.RWMutex
 }
@@ -144,6 +158,11 @@ func (v *Verifier) Verify(j api.Job) error {
 		return ErrBadSignature
 	}
 	// ---- signature OK; everything below is policy on authentic data ----
+	if j.DecodeErr != nil {
+		// authentic, but not a job object this agent understands exactly (an unknown member, another spelling, a wrong type): refused, never
+		// run with part of what was signed ignored
+		return fmt.Errorf("%w: %v", ErrInvalidJob, j.DecodeErr)
+	}
 	if j.JobID == "" || j.Attempt < 0 {
 		return fmt.Errorf("%w: job_id/attempt", ErrInvalidJob)
 	}
@@ -183,7 +202,31 @@ func (v *Verifier) Verify(j api.Job) error {
 	if j.DeviceID == "" || dev == "" || string(j.DeviceID) != dev {
 		return ErrWrongDevice
 	}
-	return nil
+	// The execution context comes after the device check: only a job that is otherwise runnable on this device is refused for its context.
+	return v.checkContext(j)
+}
+
+// checkContext refuses a job whose execution context this agent cannot run. A job is never downgraded to the system context.
+func (v *Verifier) checkContext(j api.Job) error {
+	c := j.ExecutionContext
+	if c == "" || c == ContextSystem {
+		if j.UserSession != nil {
+			return fmt.Errorf("%w: user_session on a system job", ErrInvalidJob)
+		}
+		return nil
+	}
+	for _, ok := range v.Contexts {
+		if c == ok && ok != ContextSystem {
+			if j.UserSession != nil && c != ContextCurrentUser {
+				return fmt.Errorf("%w: user_session on a %s job", ErrInvalidJob, c)
+			}
+			return nil
+		}
+	}
+	if len(c) > 40 {
+		c = c[:40]
+	}
+	return fmt.Errorf("%w: %q", ErrContextUnsupported, c)
 }
 
 // Limits returns clamped timeout and output cap for a verified job.

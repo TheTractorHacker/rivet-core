@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"rivetit-agent/internal/strictjson"
 )
 
 // Stable detail codes shared by the tools.
@@ -102,14 +104,14 @@ func ParsePID(raw json.RawMessage, goos string) (int, bool) {
 	return int(n), true
 }
 
-// decodeParams reads the flat params object of a job (absent or null = {}).
+// decodeParams reads the flat params object of a job (absent or null = {}). Member names are exact and case-sensitive, each at most once: the
+// server validated "path" as spelled, and encoding/json would let a later "Path" win (strictjson; EXEC-A1-2).
 func decodeParams(raw json.RawMessage, v any) error {
 	raw = bytes.TrimSpace(raw)
 	if len(raw) == 0 || string(raw) == "null" {
 		raw = []byte("{}")
 	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	if err := dec.Decode(v); err != nil {
+	if err := strictjson.Unmarshal(raw, v); err != nil {
 		return fmt.Errorf("params: %w", err)
 	}
 	return nil

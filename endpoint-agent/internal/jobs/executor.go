@@ -12,6 +12,7 @@ import (
 
 	"rivetit-agent/internal/api"
 	"rivetit-agent/internal/remote"
+	"rivetit-agent/internal/strictjson"
 )
 
 // Reporter sends job state transitions to the server.
@@ -349,7 +350,7 @@ type RebootParams struct {
 func (e *Executor) processReboot(ctx context.Context, j api.Job, rec Record) {
 	var p RebootParams
 	if len(j.Params) > 0 {
-		_ = json.Unmarshal(j.Params, &p)
+		_ = strictjson.Unmarshal(j.Params, &p) // exact "delay_s" only (EXEC-A1-2); anything else keeps the default delay
 	}
 	if p.DelayS == 0 {
 		p.DelayS = 30

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"rivetit-agent/internal/remote"
+	"rivetit-agent/internal/strictjson"
 )
 
 // Job type wire names (<= 20 characters) of the pushed Mesh agent install.
@@ -45,9 +46,11 @@ type installParams struct {
 // installer payload gets). Unknown members, wrong types and unusable values are an error.
 func SpecFromParams(raw json.RawMessage) (*Spec, bool, error) {
 	var p installParams
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&p); err != nil {
+	if t := bytes.TrimSpace(raw); len(t) == 0 || string(t) == "null" {
+		return nil, false, errors.New("the job parameters are not the expected object")
+	}
+	// exact, case-sensitive member names, each at most once, nothing unknown (DisallowUnknownFields alone still bound "URL" to url; EXEC-A1-2)
+	if err := strictjson.UnmarshalKnown(raw, &p); err != nil {
 		return nil, false, errors.New("the job parameters are not the expected object")
 	}
 	m := map[string]any{"url": p.URL, "meshid": p.MeshID}
