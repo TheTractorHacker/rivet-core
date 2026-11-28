@@ -4,6 +4,10 @@ All notable changes to RivetCore. Semantic versioning.
 
 ## [Unreleased]
 
+RMM execution security hardening, lane A1 (P0 agent preflight).
+
+- **Fix: EXEC-A1-3 `patch_configure` jobs were always refused by the agent.** `jobs.Verify` kept its own hand-written list of handler job types and it missed `patch_configure`, so every signed Windows Update control job (announced by Windows agents as `job:patch_configure` / `patch:configure`) was dropped as "unknown type" and the server only ever saw `never_started`. `Verify` and the executor's dispatch now both use `jobs.IsHandlerType` (remote, patch and software type tables), so the two cannot drift apart again. Regression test: `TestVerifyAcceptsEveryHandlerType` (every handler type verifies; each one carrying a script is still refused).
+
 ## 1.0.0-rc.79
 
 Red-team fixes of 2026-11-21 (pentest_reports/redteam/2026-11-21/rivetcore-REPORT.md).

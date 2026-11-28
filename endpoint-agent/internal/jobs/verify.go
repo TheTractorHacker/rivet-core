@@ -160,14 +160,15 @@ func (v *Verifier) Verify(j api.Job) error {
 	if j.IssuedAt.OK && j.IssuedAt.T.After(now.Add(futureSkew)) {
 		return fmt.Errorf("%w: issued_at in the future", ErrInvalidJob)
 	}
-	switch j.Type {
-	case TypePowerShell, TypeShell, TypePython:
+	switch {
+	case j.Type == TypePowerShell || j.Type == TypeShell || j.Type == TypePython:
 		if j.Script == "" || len(j.Script) > MaxScriptBytes {
 			return fmt.Errorf("%w: script size", ErrInvalidJob)
 		}
-	case "reboot", "collect":
-	case TypeSvcList, TypeSvcControl, TypeProcList, TypeProcKill, TypeFileGet, TypeFilePut, TypeMeshInstall, TypeMeshUninstall, TypePatchScan, TypePatchInstall, TypeSoftwareDetect, TypeSoftwareInstall:
-		// remote tools and patch jobs carry no script; their params are validated by the handler (and signed with the job)
+	case j.Type == TypeReboot || j.Type == TypeCollect:
+	case IsHandlerType(j.Type):
+		// remote tools, patch and software jobs carry no script; their params are validated by the handler (and signed with the job). The list
+		// comes from the type tables, the same ones process() dispatches on: a hand-kept list here once missed patch_configure.
 		if j.Script != "" {
 			return fmt.Errorf("%w: a remote tool job carries no script", ErrInvalidJob)
 		}

@@ -231,12 +231,12 @@ func (e *Executor) process(j api.Job) {
 		e.finish(ctx, j, rec, state, reason, output, exit)
 		return
 	}
-	switch j.Type {
-	case TypePowerShell, TypeShell, TypePython:
+	switch {
+	case j.Type == TypePowerShell || j.Type == TypeShell || j.Type == TypePython:
 		state, reason, output, exit = e.runScript(ctx, j, timeout, maxOut)
-	case TypeSvcList, TypeSvcControl, TypeProcList, TypeProcKill, TypeFileGet, TypeFilePut, TypeMeshInstall, TypeMeshUninstall, TypePatchScan, TypePatchInstall, TypePatchConfigure, TypeSoftwareDetect, TypeSoftwareInstall:
+	case IsHandlerType(j.Type):
 		state, reason, output, exit = e.runRemote(ctx, j, timeout, maxOut)
-	case "collect":
+	case j.Type == TypeCollect:
 		state, reason, output = StateSucceeded, "", ""
 		if e.Collect == nil {
 			state, reason, output = StateFailed, "unsupported", "collect not available"
@@ -245,7 +245,7 @@ func (e *Executor) process(j api.Job) {
 		} else {
 			output = capText(Redact(out, e.secrets()...), maxOut)
 		}
-	case "reboot":
+	case j.Type == TypeReboot:
 		e.processReboot(ctx, j, rec)
 		return
 	}
