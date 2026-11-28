@@ -525,6 +525,11 @@ password, its own primary group and no other, no sudo rule. Before every restric
 membership of other groups (`usermod --groups ""`), and it **never uses and never edits** an account that has uid or gid 0, shares its uid with
 another entry, has another primary group, or is named (by name, `%group`, `#uid` or `%#gid`) in a sudoers file. How the job starts:
 
+* Only a script job (`shell`, `python`; `powershell` on Windows) can run in a non-system context. Every other type (reboot, collect, the remote
+  tools including `file_put`, MeshCentral install/uninstall, patching including `patch_configure`, software deployment) is carried out by the
+  agent itself, as root/SYSTEM, so such a job with `execution_context` `restricted` (or `current_user`) is refused after its signature is
+  checked (`policy`, cause `execution_context_job_type`; EXEC-B1-4) and nothing is established or run: a restricted job can never change the
+  agent's configuration, updates or trust through an in-agent job type.
 * The context is established BEFORE the job is marked running. If it cannot be (the agent is not root; the account cannot be created or is
   unsafe; the launch helper or the work directory is unusable) the job is **refused** with `identity_failed` or `context_unavailable` (fixed
   cause words such as `restricted_account_unsafe`, `restricted_helper_unusable`; details only in the agent log) and nothing runs. It is never

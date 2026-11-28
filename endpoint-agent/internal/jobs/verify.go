@@ -21,6 +21,10 @@ var (
 	// ErrContextUnsupported: an authentic job asks for an execution context this agent does not implement (or one it does not know). It is
 	// refused, never run as root/SYSTEM instead.
 	ErrContextUnsupported = errors.New("execution context not supported by this agent")
+	// ErrContextJobType: an authentic job asks for a non-system execution context for a job type that is not a script. Only a script runs as
+	// another identity; every other type (reboot, collect, the remote tools including file_put, MeshCentral, patching, software) is carried out
+	// by the agent itself, as root/SYSTEM, so it is refused instead (EXEC-B1-4).
+	ErrContextJobType = errors.New("only a script job can run in a non-system execution context")
 	// errUnauthenticated marks an ErrInvalidJob found before the signature could be checked (the object cannot even be canonicalised): the
 	// job is not known to come from the server, so its refusal is reported but never recorded as the job's outcome.
 	errUnauthenticated = errors.New("signature not checked")
@@ -222,6 +226,9 @@ func (v *Verifier) checkContext(j api.Job) error {
 		if c == ok && ok != ContextSystem {
 			if j.UserSession != nil && c != ContextCurrentUser {
 				return fmt.Errorf("%w: user_session on a %s job", ErrInvalidJob, c)
+			}
+			if !IsScriptType(j.Type) {
+				return fmt.Errorf("%w: %s job in the %s context", ErrContextJobType, j.Type, c)
 			}
 			return nil
 		}

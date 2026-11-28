@@ -25,6 +25,8 @@ func refusalOf(err error) (reason, cause string) {
 	switch {
 	case errors.Is(err, ErrContextUnsupported):
 		return RefuseContextUnsupported, "execution_context_unsupported"
+	case errors.Is(err, ErrContextJobType):
+		return RefusePolicy, "execution_context_job_type"
 	case errors.Is(err, ErrDisabledLocally):
 		return RefusePolicy, "disabled_locally"
 	case errors.Is(err, ErrBadSignature):

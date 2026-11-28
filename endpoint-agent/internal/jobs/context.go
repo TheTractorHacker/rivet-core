@@ -3,6 +3,7 @@ package jobs
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os/exec"
 	"time"
 
@@ -58,6 +59,11 @@ type ContextLaunch struct {
 	End func()
 }
 
+// IsScriptType reports whether typ is a script job type: the only types that run as another identity than the agent's (EXEC-B1-4).
+func IsScriptType(typ string) bool {
+	return typ == TypePowerShell || typ == TypeShell || typ == TypePython
+}
+
 // isSystemContext reports whether c is the system context (absent, "" or "system": the agent's own identity).
 func isSystemContext(c string) bool { return c == "" || c == ContextSystem }
 
@@ -76,6 +82,10 @@ func contextRefusal(err error) (reason, cause string) {
 
 // beginContext establishes j's non-system context. It never returns a launch together with an error.
 func (e *Executor) beginContext(ctx context.Context, j api.Job) (*ContextLaunch, error) {
+	if !IsScriptType(j.Type) {
+		// Verify refuses this already; kept here so no other path can run an in-agent (root) job type under a non-system context
+		return nil, &ContextError{Reason: RefusePolicy, Cause: "execution_context_job_type", Err: fmt.Errorf("%s job in the %s context", j.Type, j.ExecutionContext)}
+	}
 	r := e.Contexts[j.ExecutionContext]
 	if r == nil {
 		// the Verifier accepted a context no runner was registered for (a wiring error): refuse, never run it as system
