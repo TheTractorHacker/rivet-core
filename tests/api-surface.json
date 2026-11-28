@@ -4871,13 +4871,26 @@
                 "fleet": "fleet(RivetCore\\Rmm\\Http\\RmmRequest $req, RivetCore\\Rmm\\Authz\\RmmPrincipal $who, array $seg): RivetCore\\Rmm\\Http\\RmmResponse"
             }
         },
+        "RivetCore\\Rmm\\Http\\SuspensionApi": {
+            "kind": "final class",
+            "constants": {
+                "FLEET": [
+                    "suspensions"
+                ]
+            },
+            "methods": {
+                "__construct": "__construct(RivetCore\\Rmm\\Suspension\\SuspensionActions $actions)",
+                "device": "device(RivetCore\\Rmm\\Http\\RmmRequest $req, RivetCore\\Rmm\\Authz\\RmmPrincipal $who, int $id, array $seg): ?RivetCore\\Rmm\\Http\\RmmResponse",
+                "fleet": "fleet(RivetCore\\Rmm\\Http\\RmmRequest $req, RivetCore\\Rmm\\Authz\\RmmPrincipal $who, array $seg): RivetCore\\Rmm\\Http\\RmmResponse"
+            }
+        },
         "RivetCore\\Rmm\\Http\\TechnicianApi": {
             "kind": "final class",
             "constants": {
                 "MAX_BODY": 1048576
             },
             "methods": {
-                "__construct": "__construct(RivetCore\\Rmm\\Authz\\RmmAuthorizer $authz, RivetCore\\Rmm\\Technician\\TechnicianActions $actions, RivetCore\\Rmm\\Read\\RmmReadModel $read, ?RivetCore\\Rmm\\Technician\\InventoryActions $inventory = NULL, ?RivetCore\\Rmm\\Technician\\PolicyActions $policies = NULL, ?RivetCore\\Rmm\\Technician\\ScriptActions $scripts = NULL, ?RivetCore\\Rmm\\Technician\\FieldActions $fields = NULL, ?RivetCore\\Rmm\\Http\\AlertingApi $alerting = NULL, ?RivetCore\\Rmm\\Http\\RemoteApi $remoteApi = NULL, ?RivetCore\\Rmm\\Http\\StarterApi $starterApi = NULL, ?RivetCore\\Rmm\\Http\\PatchApi $patchApi = NULL, ?RivetCore\\Rmm\\Http\\DeployApi $deployApi = NULL, ?RivetCore\\Rmm\\Http\\ChangeApi $changeApi = NULL, ?RivetCore\\Rmm\\Http\\AutoInstallApi $autoInstallApi = NULL, ?RivetCore\\Rmm\\Http\\HypervisorApi $hypervisorApi = NULL)",
+                "__construct": "__construct(RivetCore\\Rmm\\Authz\\RmmAuthorizer $authz, RivetCore\\Rmm\\Technician\\TechnicianActions $actions, RivetCore\\Rmm\\Read\\RmmReadModel $read, ?RivetCore\\Rmm\\Technician\\InventoryActions $inventory = NULL, ?RivetCore\\Rmm\\Technician\\PolicyActions $policies = NULL, ?RivetCore\\Rmm\\Technician\\ScriptActions $scripts = NULL, ?RivetCore\\Rmm\\Technician\\FieldActions $fields = NULL, ?RivetCore\\Rmm\\Http\\AlertingApi $alerting = NULL, ?RivetCore\\Rmm\\Http\\RemoteApi $remoteApi = NULL, ?RivetCore\\Rmm\\Http\\StarterApi $starterApi = NULL, ?RivetCore\\Rmm\\Http\\PatchApi $patchApi = NULL, ?RivetCore\\Rmm\\Http\\DeployApi $deployApi = NULL, ?RivetCore\\Rmm\\Http\\ChangeApi $changeApi = NULL, ?RivetCore\\Rmm\\Http\\AutoInstallApi $autoInstallApi = NULL, ?RivetCore\\Rmm\\Http\\HypervisorApi $hypervisorApi = NULL, ?RivetCore\\Rmm\\Http\\SuspensionApi $suspensionApi = NULL)",
                 "handle": "handle(RivetCore\\Rmm\\Http\\RmmRequest $req, ?RivetCore\\Rmm\\Authz\\RmmPrincipal $who): RivetCore\\Rmm\\Http\\RmmResponse"
             }
         },
@@ -6984,6 +6997,7 @@
                 "storeMigrator": "storeMigrator(): RivetCore\\Rmm\\Store\\Migration\\RmmStoreMigrator",
                 "storm": "storm(): RivetCore\\Rmm\\Alerting\\StormControl",
                 "suspensionActions": "suspensionActions(): RivetCore\\Rmm\\Suspension\\SuspensionActions",
+                "suspensionApi": "suspensionApi(): RivetCore\\Rmm\\Http\\SuspensionApi",
                 "suspensions": "suspensions(): RivetCore\\Rmm\\Suspension\\SuspensionStore",
                 "syncState": "syncState(): bool",
                 "tags": "tags(): RivetCore\\Rmm\\Tags\\TagService",

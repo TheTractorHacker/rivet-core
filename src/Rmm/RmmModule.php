@@ -1381,6 +1381,12 @@ final class RmmModule
             $this->devices(), $this->groups(), $this->audit, $this->structuredAudit());
     }
 
+    /** The suspension routes of the technician REST API (mounted by {@see technicianApi()}). */
+    public function suspensionApi(): \RivetCore\Rmm\Http\SuspensionApi
+    {
+        return new \RivetCore\Rmm\Http\SuspensionApi($this->suspensionActions());
+    }
+
     private function structuredAudit(): \RivetCore\Audit\AuditService
     {
         return $this->structuredAudit ??= $this->options['audit_service'] ?? new \RivetCore\Audit\AuditService($this->database, new \RivetCore\Support\NullRequestContext());
@@ -1583,7 +1589,7 @@ final class RmmModule
     /** The technician REST API handler (`endpoint_devices`): the edition authenticates and passes the principal. */
     public function technicianApi(): TechnicianApi
     {
-        return new TechnicianApi($this->authorizer(), $this->technician(), $this->readModel(), $this->inventory(), $this->policyActions(), $this->scriptActions(), $this->fieldActions(), $this->alertingApi(), $this->remoteApi(), $this->starterApi(), $this->patchApi(), $this->deployApi(), $this->changeApi(), $this->autoInstallApi(), $this->hypervisorApi());
+        return new TechnicianApi($this->authorizer(), $this->technician(), $this->readModel(), $this->inventory(), $this->policyActions(), $this->scriptActions(), $this->fieldActions(), $this->alertingApi(), $this->remoteApi(), $this->starterApi(), $this->patchApi(), $this->deployApi(), $this->changeApi(), $this->autoInstallApi(), $this->hypervisorApi(), $this->suspensionApi());
     }
 
     /** The alerts, maintenance windows, escalation policies and thresholds routes (mounted by {@see technicianApi()}). */
