@@ -85,7 +85,7 @@ final class ApprovedRunExecutor
         $timeout = isset($request['timeout_s']) && is_int($request['timeout_s']) ? $request['timeout_s'] : null;
         $visible = $this->tenancy === null ? null : $this->tenancy->visibleClientIds($requester);
         if (($why = $this->targetChanged($request, $requester, $loaded)) !== null) {
-            $res = ['created' => 0, 'device_count' => 0, 'skipped_denied' => 0, 'skipped_error' => 0, 'errors' => [$why], 'target_changed' => true];
+            $res = ['created' => 0, 'device_count' => 0, 'skipped_denied' => 0, 'skipped_error' => 0, 'skipped_suspended' => 0, 'errors' => [$why], 'target_changed' => true];
             $this->approvals->recordResult($id, $res);
             $this->audit->record('Approved Run Refused', "Approved request #$id was not run: $why", 0, (int) $loaded['script']['script_id']);
 
@@ -93,7 +93,8 @@ final class ApprovedRunExecutor
         }
         $res = $this->bulk->run($loaded, $target, $params, $timeout, $requester, $visible, $allowed, 'approval', $id, $this->settings->limits()['bulk_run_max']);
         $this->approvals->recordResult($id, $res);
-        $this->audit->record('Approved Run Queued', "Approved request #$id queued {$res['created']} job(s) of {$res['device_count']} device(s) for script \"{$loaded['script']['name']}\" version {$loaded['version']['version']}", 0, (int) $loaded['script']['script_id']);
+        $this->audit->record('Approved Run Queued', "Approved request #$id queued {$res['created']} job(s) of {$res['device_count']} device(s) for script \"{$loaded['script']['name']}\" version {$loaded['version']['version']}"
+            . ($res['skipped_suspended'] > 0 ? "; {$res['skipped_suspended']} device(s) skipped: script execution is suspended there" : ''), 0, (int) $loaded['script']['script_id']);
 
         return $res;
     }

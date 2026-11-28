@@ -73,6 +73,18 @@ final class JobService
         $this->finishedListener = $listener;
     }
 
+    private ?\RivetCore\Rmm\Suspension\ExecutionGate $executionGate = null;
+
+    /**
+     * The emergency suspension of remote script execution ({@see \RivetCore\Rmm\Suspension\ExecutionGate}): with a gate, {@see create()} refuses a script job
+     * (code `suspended`) for a suspended device and {@see offer()} cancels a queued one instead of sending it. {@see \RivetCore\Rmm\RmmModule::jobs()} sets it; without
+     * one (a JobService built by hand) nothing is suspended.
+     */
+    public function setExecutionGate(?\RivetCore\Rmm\Suspension\ExecutionGate $gate): void
+    {
+        $this->executionGate = $gate;
+    }
+
     // ------------------------------------------------------------------ creation (a technician, after the caller's authorization)
 
     /** The refusal of {@see create()} while the `jobs` sub-switch is off. */
@@ -86,13 +98,16 @@ final class JobService
      * `extra.script_id`: manual, bulk, approved and scheduled runs of the script library). Free-form script text and the edition's saved scripts are governed by
      * `jobs` alone, as before the library existed.
      *
+     * SUSPENSION: a script job (powershell, shell, python) for a device an active execution suspension reaches is refused with code `suspended` and its
+     * `suspension_id` ({@see setExecutionGate()}); every other job type is created as usual.
+     *
      * @param array<string,mixed> $dev the device row
      * @param array<array-key,mixed> $params
      * @param array{job_id?:string,expires_in_s?:int,extra?:array{script_id?:?int,script_version?:?int,schedule_id?:?int,run_id?:?int,approval_id?:?int,idem_key?:?string,secret?:array<string,string>}} $opts
      *        Phase 2: `job_id` (chosen by the caller), `expires_in_s` (how long the job may wait for the device, default job_expiry_s) and `extra`, the
      *        sidecar rows ({@see JobExtras}); with an `idem_key` already present nothing is created and `duplicate` is true. Secret parameters are listed in
      *        `extra.secret` and carry {@see JobExtras::SECRET_MARK} in `$params`
-     * @return array{ok:bool,error?:string,code?:string,job_id?:string,duplicate?:bool}
+     * @return array{ok:bool,error?:string,code?:string,job_id?:string,duplicate?:bool,suspension_id?:int}
      */
     public function create(array $dev, string $type, ?string $script, array $params, ?int $timeout, bool $destructive, int $userId, array $opts = []): array
     {
@@ -109,6 +124,9 @@ final class JobService
         $def = $this->registry->get($type);
         if ($def === null) {
             return ['ok' => false, 'error' => 'Unknown job type.'];
+        }
+        if ($this->executionGate !== null && $this->executionGate->isExecutionType($type) && ($s = $this->executionGate->check($dev)) !== null) {
+            return ['ok' => false, 'error' => \RivetCore\Rmm\Suspension\ExecutionGate::message($s), 'code' => 'suspended', 'suspension_id' => (int) $s['suspension_id']];
         }
         $os = (string) ($dev['os'] ?? '');
         if ($def->platforms !== [] && $os !== '' && !in_array($os, $def->platforms, true)) {
@@ -228,18 +246,38 @@ final class JobService
         $cfg = $this->settings->get();
         $this->sweep((int) $dev['device_id']);
         [$sec] = $this->settings->signingKey();
+        $suspension = null;
+        $cancelled = [];
 
-        return $this->sql->transaction(function () use ($dev, $cfg, $sec): array {
+        $offered = $this->sql->transaction(function () use ($dev, $cfg, $sec, &$suspension, &$cancelled): array {
             $out = [];
             $ackBefore = gmdate('Y-m-d H:i:s', $this->sql->time() - (int) $cfg['job_ack_timeout_s']);
             $rows = $this->sql->all("SELECT * FROM endpoint_agent_jobs WHERE device_id = ? AND state = 'queued' AND expires_at > ? ORDER BY created_at, job_id LIMIT " . RmmProtocol::JOBS_OFFER_LIMIT . ' FOR UPDATE',
                 [$dev['device_id'], $this->sql->utcNow()]);
             $caps = null;
+            $checked = false;
             foreach ($rows as $j) {
                 if ($this->deviceState !== null) {
                     $caps ??= DeviceState::capabilitiesOf($this->deviceState->get((int) $dev['device_id']));
                     if (!self::deviceCanRun($caps, (string) $j['type'])) {
                         continue;   // the device announced what it can run and this is not in it: leave the job queued (it expires), never send it
+                    }
+                }
+                if ($this->executionGate !== null && $this->executionGate->isExecutionType((string) $j['type'])) {
+                    if (!$checked) {
+                        $suspension = $this->executionGate->check($dev);   // asked once per poll, and only when a script job is waiting
+                        $checked = true;
+                    }
+                    if ($suspension !== null) {
+                        // A script job that slipped in while the suspension was being written is cancelled, never sent. When the state cannot be read it is
+                        // held instead (fail closed, nothing lost).
+                        if (empty($suspension['unreadable'])) {
+                            $this->sql->run("UPDATE endpoint_agent_jobs SET state = 'cancelled', reason = ?, finished_at = ? WHERE job_id = ? AND state = 'queued'",
+                                [\RivetCore\Rmm\Suspension\SuspensionStore::JOB_REASON, $this->sql->utcNow(), $j['job_id']]);
+                            $this->extras?->wipe((string) $j['job_id']);
+                            $cancelled[] = (string) $j['job_id'];
+                        }
+                        continue;
                     }
                 }
                 $attempt = (int) $j['attempt'];
@@ -262,6 +300,11 @@ final class JobService
 
             return $out;
         });
+        if ($cancelled !== [] && $suspension !== null && $this->executionGate !== null) {
+            $this->executionGate->recordCancelledAtDelivery($dev, $cancelled, $suspension);
+        }
+
+        return $offered;
     }
 
     /**

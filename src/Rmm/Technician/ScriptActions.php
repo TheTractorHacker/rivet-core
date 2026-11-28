@@ -62,6 +62,23 @@ final class ScriptActions
         $this->patchActions = $patches;
     }
 
+    private ?\RivetCore\Rmm\Suspension\ExecutionGate $executionGate = null;
+
+    /**
+     * The emergency suspension of script execution: with a gate a run on a suspended device, and every run or approval while the whole instance is suspended, is
+     * refused with 409 `suspended` BEFORE an approval is asked for or used up (job creation refuses it anyway; this answers early and clearly).
+     */
+    public function setExecutionGate(?\RivetCore\Rmm\Suspension\ExecutionGate $gate): void
+    {
+        $this->executionGate = $gate;
+    }
+
+    /** @param array<string,mixed> $s a suspension of {@see \RivetCore\Rmm\Suspension\ExecutionGate} */
+    private static function suspended(array $s): ActionResult
+    {
+        return ActionResult::fail(409, 'suspended', \RivetCore\Rmm\Suspension\ExecutionGate::message($s), ['suspension_id' => (int) $s['suspension_id']]);
+    }
+
     private ?\RivetCore\Rmm\Deploy\DeployActions $deployActions = null;
 
     /** Phase 5: the second person's decision on a software approval is made here, with the same approvals endpoint as every other request. */
@@ -211,6 +228,11 @@ final class ScriptActions
         if ($dev['link_state'] !== 'linked') {
             return ActionResult::fail(409, 'conflict', 'Only a device linked to an asset can receive jobs. Approve it first.');
         }
+        if ($this->executionGate !== null && ($s = $this->executionGate->check($dev)) !== null) {
+            $this->audit->record('Job Refused (Execution Suspended)', "User {$who->userId} was refused a library script run on device $deviceId: script execution is suspended (suspension #" . (int) $s['suspension_id'] . ')', $client, $asset);
+
+            return self::suspended($s);
+        }
         [$loaded, $res] = $this->loadFor($in);
         if ($loaded === null) {
             return $res ?? ActionResult::fail(422, 'invalid', 'Script not found.');
@@ -254,6 +276,11 @@ final class ScriptActions
         if (($off = $this->switchesOff()) !== null) {
             return $off;
         }
+        if ($this->executionGate !== null && ($s = $this->executionGate->instanceWide()) !== null) {
+            $this->audit->record('Job Refused (Execution Suspended)', "User {$who->userId} was refused a library script run on a target: script execution is suspended (suspension #" . (int) $s['suspension_id'] . ')', 0, 0);
+
+            return self::suspended($s);   // a narrower suspension only skips its own devices (counted in skipped_suspended)
+        }
         [$loaded, $res] = $this->loadFor($in);
         if ($loaded === null) {
             return $res ?? ActionResult::fail(422, 'invalid', 'Script not found.');
@@ -290,7 +317,7 @@ final class ScriptActions
         }
         $res = $this->bulk->run($loaded, $target, $params, $timeout, $who->userId, $visible, fn (int $client): bool => $this->authz->allowed($who->userId, RmmAbility::JOB_RUN_SAVED, $client), 'manual', null, $limits['bulk_run_max']);
         $this->audit->record('Script Run', "{$who->userName} ran library script \"{$script['name']}\" version {$loaded['version']['version']} (sha256 " . substr((string) $loaded['version']['body_sha256'], 0, 16)
-            . ") on target {$target['type']} {$target['id']}: {$res['created']} job(s) of {$res['device_count']} device(s)", 0, (int) $script['script_id']);
+            . ") on target {$target['type']} {$target['id']}: {$res['created']} job(s) of {$res['device_count']} device(s)" . ($res['skipped_suspended'] > 0 ? ", {$res['skipped_suspended']} skipped (execution suspended)" : ''), 0, (int) $script['script_id']);
 
         return ActionResult::ok("{$res['created']} job(s) queued.", 201, 'queued', $res);
     }
@@ -381,6 +408,9 @@ final class ScriptActions
             if ($a['kind'] === 'run') {
                 if (($off = $this->switchesOff()) !== null) {
                     return $off;   // approving now would queue nothing: the request stays pending until the switches are back on
+                }
+                if ($this->executionGate !== null && ($s = $this->executionGate->instanceWide()) !== null) {
+                    return self::suspended($s);   // the same: nothing is used up while every device is suspended
                 }
                 [$loaded, $res] = $this->pinned($req);
                 if ($loaded === null) {

@@ -266,6 +266,10 @@ final class RmmModule
     private ?\RivetCore\Rmm\Change\ChangeService $changeService = null;
     private ?\RivetCore\Rmm\Change\ChangeActions $changeActions = null;
     private ?\RivetCore\Rmm\Http\ChangeApi $changeApi = null;
+    private ?\RivetCore\Rmm\Suspension\SuspensionStore $suspensionStore = null;
+    private ?\RivetCore\Rmm\Suspension\ExecutionGate $executionGate = null;
+    private ?\RivetCore\Rmm\Suspension\SuspensionActions $suspensionActions = null;
+    private ?\RivetCore\Audit\AuditService $structuredAudit = null;
     private ?\RivetCore\Rmm\Hypervisor\HypervisorSettings $hypervisorSettings = null;
     private ?\RivetCore\Rmm\Hypervisor\HypervisorAlerts $hypervisorAlerts = null;
     private ?\RivetCore\Rmm\Hypervisor\HypervisorService $hypervisorService = null;
@@ -283,7 +287,7 @@ final class RmmModule
     private readonly RmmEventsInterface $events;
 
     /**
-     * @param array{binary_dir?:?string,transfer_dir?:?string,allow_insecure_http?:bool,allow_linux?:bool,host_fallback?:?string,integration_name?:string,installer_prefix?:string,max_upload_bytes?:?int,hosted_max_bytes?:?int,client_label?:string,denial_reasons?:array<string,string>,remote_session_policy?:\RivetCore\Rmm\Contracts\RemoteSessionPolicyStoreInterface,escalation?:RmmEscalationInterface,threshold_resolver?:ThresholdResolverInterface,cache?:\Psr\SimpleCache\CacheInterface,redis?:\RivetCore\Redis\RedisClientProviderInterface,metric_reader?:RmmMetricReaderInterface,starter_packs?:list<string>,retention_floors?:\RivetCore\Rmm\Settings\RetentionFloorsInterface,postgres?:PostgresConnectionInterface|PostgresConfig|\Closure():(PostgresConnectionInterface|PostgresConfig|null)|null} $options
+     * @param array{binary_dir?:?string,transfer_dir?:?string,allow_insecure_http?:bool,allow_linux?:bool,host_fallback?:?string,integration_name?:string,installer_prefix?:string,max_upload_bytes?:?int,hosted_max_bytes?:?int,client_label?:string,denial_reasons?:array<string,string>,remote_session_policy?:\RivetCore\Rmm\Contracts\RemoteSessionPolicyStoreInterface,escalation?:RmmEscalationInterface,threshold_resolver?:ThresholdResolverInterface,cache?:\Psr\SimpleCache\CacheInterface,redis?:\RivetCore\Redis\RedisClientProviderInterface,metric_reader?:RmmMetricReaderInterface,starter_packs?:list<string>,retention_floors?:\RivetCore\Rmm\Settings\RetentionFloorsInterface,audit_service?:\RivetCore\Audit\AuditService,postgres?:PostgresConnectionInterface|PostgresConfig|\Closure():(PostgresConnectionInterface|PostgresConfig|null)|null} $options
      */
     public function __construct(
         private readonly DatabaseInterface $database,
@@ -367,6 +371,8 @@ final class RmmModule
     {
         if ($this->jobs === null) {
             $this->jobs = new JobService($this->sql(), $this->settings(), $this->registry ?? JobTypeRegistry::withDefaults(), $this->eventPublisher(), $this->jobExtras(), $this->deviceState());
+            // Execution hardening P2: the emergency suspension of script execution is enforced when a job is created and when it is offered.
+            $this->jobs->setExecutionGate($this->executionGate());
             // Phase 4: a finished patch job is applied as soon as its report arrives (the patch services are only built when one does).
             $this->jobs->onJobFinished(function (array $dev, string $jobId, string $type, string $state): void {
                 if (PatchProtocol::isPatchJob($type) && $this->settings()->featureOn(PatchProtocol::FEATURE)) {
@@ -1336,8 +1342,48 @@ final class RmmModule
     /** The script library, library runs, approvals and schedules for technicians (needs the edition's AccessPolicy). */
     public function scriptActions(): ScriptActions
     {
-        return $this->scriptActions ??= new ScriptActions($this->devices(), $this->authorizer(), $this->settings(), $this->scripts(), $this->scriptRunner(), $this->bulkRunner(), $this->targets(),
-            $this->approvals(), $this->schedules(), $this->approvedRunExecutor(), $this->audit, $this->eventPublisher());
+        if ($this->scriptActions === null) {
+            $this->scriptActions = new ScriptActions($this->devices(), $this->authorizer(), $this->settings(), $this->scripts(), $this->scriptRunner(), $this->bulkRunner(), $this->targets(),
+                $this->approvals(), $this->schedules(), $this->approvedRunExecutor(), $this->audit, $this->eventPublisher());
+            $this->scriptActions->setExecutionGate($this->executionGate());
+        }
+
+        return $this->scriptActions;
+    }
+
+    // ------------------------------------------------------------------ execution hardening P2: emergency suspension of script execution
+
+    /** The suspension records (migration 0057). Raw storage: suspend and resume through {@see suspensionActions()}. */
+    public function suspensions(): \RivetCore\Rmm\Suspension\SuspensionStore
+    {
+        return $this->suspensionStore ??= new \RivetCore\Rmm\Suspension\SuspensionStore($this->sql());
+    }
+
+    /** Is a device suspended, and does a job type stop for it: what {@see jobs()} and {@see scriptActions()} enforce. */
+    public function executionGate(): \RivetCore\Rmm\Suspension\ExecutionGate
+    {
+        if ($this->executionGate === null) {
+            $registry = $this->jobs()->registry();   // building the job service asks for the gate itself: build it once, with the same registry
+            $this->executionGate ??= new \RivetCore\Rmm\Suspension\ExecutionGate($this->suspensions(), $registry, $this->audit);
+        }
+
+        return $this->executionGate;
+    }
+
+    /**
+     * Suspend and resume remote script execution (instance, client, site, group, device), with the `rmm.exec.suspend` permission, tenant isolation and structured
+     * audit events (needs the edition's AccessPolicy). The structured events go through the option `audit_service` (an {@see \RivetCore\Audit\AuditService} with the
+     * edition's request context and, when it uses one, the hash chain); without it Core writes them to `audit_events` itself, unchained and without request facts.
+     */
+    public function suspensionActions(): \RivetCore\Rmm\Suspension\SuspensionActions
+    {
+        return $this->suspensionActions ??= new \RivetCore\Rmm\Suspension\SuspensionActions($this->suspensions(), $this->executionGate(), $this->authorizer(), $this->tenancy,
+            $this->devices(), $this->groups(), $this->audit, $this->structuredAudit());
+    }
+
+    private function structuredAudit(): \RivetCore\Audit\AuditService
+    {
+        return $this->structuredAudit ??= $this->options['audit_service'] ?? new \RivetCore\Audit\AuditService($this->database, new \RivetCore\Support\NullRequestContext());
     }
 
     /** Custom field definitions and values (needs the edition's AccessPolicy). */

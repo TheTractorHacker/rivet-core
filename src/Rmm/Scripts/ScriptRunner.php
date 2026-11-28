@@ -174,7 +174,7 @@ final class ScriptRunner
      * @param array<string,mixed> $dev
      * @param array{ok:true,type:string,script:string,params:array<string,string|int|bool>,secret:array<string,string>,destructive:bool,timeout_s:int} $prepared
      * @param array{schedule_id?:int,run_id?:int,approval_id?:int,idem_key?:string,expires_in_s?:int} $opts
-     * @return array{ok:bool,error?:string,code?:string,job_id?:string,duplicate?:bool}
+     * @return array{ok:bool,error?:string,code?:string,job_id?:string,duplicate?:bool,suspension_id?:int}
      */
     public function dispatch(array $loaded, array $dev, array $prepared, int $userId, string $origin, array $opts = []): array
     {
