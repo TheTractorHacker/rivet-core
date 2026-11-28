@@ -52,7 +52,15 @@ final class TechnicianActions
         private readonly ?ConsoleSessionService $consoleSessions = null,
         private readonly ?\RivetCore\Rmm\Mesh\MeshMapping $meshMapping = null,
         private readonly ?\RivetCore\Rmm\Mesh\MeshAgentService $meshAgents = null,
+        private readonly ?\RivetCore\Rmm\Exec\ExecPolicy $exec = null,
     ) {
+    }
+
+    private ?\RivetCore\Rmm\Exec\ExecPolicy $execFallback = null;
+
+    private function execPolicy(): \RivetCore\Rmm\Exec\ExecPolicy
+    {
+        return $this->exec ?? $this->library?->execPolicy() ?? ($this->execFallback ??= new \RivetCore\Rmm\Exec\ExecPolicy($this->authz));
     }
 
     /**
@@ -99,6 +107,10 @@ final class TechnicianActions
      * script) or `library_script_id` (a script of Core's library, with `script_version` and `params`: see {@see ScriptActions::runOnDevice()}); `params`;
      * `timeout_s`; `destructive`; `confirm` (required for reboot and any destructive job).
      *
+     * 1.0.0: a script job (free-form text or an edition-saved script) takes `execution_context` (default `system`) and `user_session`, needs the context's
+     * ability besides its run grant, and goes through the same approval chain as a library run ({@see \RivetCore\Rmm\Exec\ExecPolicy::plan()}): when it needs
+     * approvals the TEXT is frozen in an `adhoc` request (202 `pending_approval`) and runs only after the last approval. Any other job type is System only.
+     *
      * @param array<string,mixed> $in
      */
     public function submitJob(RmmPrincipal $who, int $deviceId, array $in): ActionResult
@@ -139,6 +151,27 @@ final class TechnicianActions
 
             return ActionResult::fail(403, 'forbidden', $denied);
         }
+        // 1.0.0: the execution context. Only the script runners take another one than System, and every script run needs the context's ability too.
+        [$ctx, $cerr] = \RivetCore\Rmm\Exec\ExecutionContext::fromInput($in['execution_context'] ?? null);
+        if ($ctx === null) {
+            return ActionResult::fail(422, 'invalid', (string) $cerr);
+        }
+        if (!in_array($ctx, $def->contexts, true)) {
+            return ActionResult::fail(422, 'invalid', 'That job type runs only in the System context.');
+        }
+        [$session, $serr] = \RivetCore\Rmm\Exec\ExecutionContext::sessionFromInput($in['user_session'] ?? null, $ctx);
+        if ($serr !== null) {
+            return ActionResult::fail(422, 'invalid', $serr);
+        }
+        if ($def->requiresScript && $this->library !== null
+            && ($e = $this->library->contextDenied($who, $ctx, $client, $asset, ($savedId > 0 ? "saved script #$savedId" : "free-form $type script") . " on device $deviceId", ['device_id' => $deviceId, 'source' => $savedId > 0 ? 'saved' : 'free_form'])) !== null) {
+            return $e;
+        }
+        if ($def->requiresScript && $this->library === null && ($why = $this->execPolicy()->runDenial($who->userId, $ctx, $client)) !== null) {
+            $this->audit->record('Job Denied', "User {$who->userId} denied $type job on device $deviceId in the " . \RivetCore\Rmm\Exec\ExecutionContext::label($ctx) . " context: $why", $client, $asset);
+
+            return ActionResult::fail(403, 'forbidden', $why);
+        }
         if ($dev['link_state'] !== 'linked') {
             return ActionResult::fail(409, 'conflict', 'Only a device linked to an asset can receive jobs. Approve it first.');
         }
@@ -155,13 +188,37 @@ final class TechnicianActions
         }
         $params = isset($in['params']) && is_array($in['params']) ? $in['params'] : [];
         $timeout = isset($in['timeout_s']) && is_numeric($in['timeout_s']) ? (int) $in['timeout_s'] : null;
-        $r = $this->jobs->create($dev, $type, $script, $params, $timeout, $destructive, $who->userId);
+        $plan = null;
+        if ($def->requiresScript) {
+            if (!$this->execPolicy()->deviceSupports($deviceId, $ctx)) {
+                return ScriptActions::unsupported($ctx);
+            }
+            // The same approval chain as a library run: a System run always needs it, the other contexts what the client's policy says. A job that could not be
+            // queued is refused now, not after the approvers said yes.
+            $plan = $this->execPolicy()->plan($who->userId, $ctx, [$client], false);
+            if ($plan['stages'] !== [] && ($bad = $this->jobs->check($dev, $type, $script, $params, $timeout, $destructive, ['execution_context' => $ctx, 'user_session' => $session])) !== null) {
+                return ActionResult::fail(422, $bad['code'] === 'context_unsupported' ? 'context_unsupported' : 'invalid', $bad['error']);
+            }
+            if ($plan['stages'] !== []) {
+                if ($this->library === null || !is_string($script)) {
+                    return ActionResult::fail(409, 'conflict', 'This run needs an approval, and approvals are not available on this module.');
+                }
+
+                return $this->library->requestAdhoc($who, $dev, $type, $script, $savedId > 0 ? 'saved' : 'free_form', $savedId, $params, $timeout, $isDestructive, $ctx, $session, $plan);
+            }
+        }
+        $r = $this->jobs->create($dev, $type, $script, $params, $timeout, $destructive, $who->userId, ['execution_context' => $ctx, 'user_session' => $session]);
         if (!$r['ok']) {
-            return ActionResult::fail(422, 'invalid', (string) ($r['error'] ?? 'The job could not be created.'));
+            return ActionResult::fail(422, ($r['code'] ?? '') === 'context_unsupported' ? 'context_unsupported' : 'invalid', (string) ($r['error'] ?? 'The job could not be created.'));
         }
         $jobId = (string) ($r['job_id'] ?? '');
         $this->audit->record('Job Submitted', "{$who->userName} submitted $type job $jobId on device $deviceId" . ($isDestructive ? ' (destructive)' : '')
-            . ($def->requiresScript ? ', script sha256 ' . substr(hash('sha256', (string) $script), 0, 16) : ''), $client, $asset);
+            . ($def->requiresScript ? ', script sha256 ' . substr(hash('sha256', (string) $script), 0, 16) : '') . ($ctx === 'system' ? '' : ' in the ' . \RivetCore\Rmm\Exec\ExecutionContext::label($ctx) . ' context'), $client, $asset);
+        if ($plan !== null && $plan['self_approved']) {
+            $this->library?->execAudit()->event('self_approved', 'Execution Self-Approved', "{$who->userName} ran a " . ($savedId > 0 ? 'saved' : 'free-form') . " $type script on device $deviceId in the "
+                . \RivetCore\Rmm\Exec\ExecutionContext::label($ctx) . ' context on their own final approval (allow_admin_self_approval is on)', $who->userId, $client, $asset, 'rmm_job', $jobId,
+                ['job_id' => $jobId, 'device_id' => $deviceId, 'execution_context' => $ctx, 'requested_by' => $who->userId, 'approved_by' => $who->userId, 'body_sha256' => hash('sha256', (string) $script)]);
+        }
 
         return ActionResult::ok('Job queued.', 201, 'queued', ['job_id' => $jobId]);
     }

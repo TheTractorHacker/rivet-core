@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace RivetCore\Rmm\Scripts;
 
 use RivetCore\Rmm\Approvals\ApprovalService;
+use RivetCore\Rmm\Authz\RmmAbility;
 use RivetCore\Rmm\Contracts\RmmAuditInterface;
+use RivetCore\Rmm\Exec\ExecutionContext;
 use RivetCore\Rmm\Contracts\RmmTenancyInterface;
 use RivetCore\Rmm\Settings\RmmSettings;
 use RivetCore\Rmm\Support\Sql;
@@ -14,6 +16,9 @@ use RivetCore\Rmm\Support\Sql;
  * Queues the jobs of an APPROVED run request, as the user who asked, inside the clients that user can see. Called right after the approval is granted
  * and again by housekeeping for an approval whose execution did not finish (a crash between "approved" and "queued"): the per-device idempotency key
  * (approval and device) makes the second execution queue only the devices that are missing.
+ *
+ * 1.0.0: the jobs run in the execution context the request FROZE (inside its hash; the row's copy is never used), and the requester must still hold the run
+ * grant AND the context's ability for each client. An `adhoc` request (free-form or edition-saved script text, frozen in the request) queues its one job here too.
  *
  * @api
  */
@@ -32,7 +37,46 @@ final class ApprovedRunExecutor
         private readonly RmmAuditInterface $audit,
         private readonly ?\RivetCore\Rmm\Authz\RmmAuthorizer $authz = null,
         private readonly ?TargetResolver $targets = null,
+        private readonly ?\RivetCore\Rmm\Job\JobService $jobs = null,
     ) {
+    }
+
+    /**
+     * The execution context a request froze (a request made before 1.0.0 has none: `system`), or null when it froze something that is not a context.
+     *
+     * @param array<string,mixed> $request
+     * @return array{0:?string,1:?string} [context, user_session]
+     */
+    public static function frozenContext(array $request): array
+    {
+        $c = $request['execution_context'] ?? ExecutionContext::SYSTEM;
+        if (!ExecutionContext::valid($c)) {
+            return [null, null];
+        }
+        $s = $request['user_session'] ?? null;
+
+        /** @var string $c */
+        return [$c, $c === ExecutionContext::CURRENT_USER && is_string($s) && $s !== '' ? $s : null];
+    }
+
+    /**
+     * The per-client grant the requester must still hold when an approved request is queued: the run grant of the request (`rmm.job.run_saved` for a library or
+     * edition-saved script, `rmm.job.run_script` for free-form text) and the ability of its frozen context. Null without an authorizer (nothing to check with).
+     *
+     * @param array<string,mixed> $request
+     * @return (\Closure(int):bool)|null
+     */
+    public function requesterGrant(array $request, int $requesterId): ?\Closure
+    {
+        if ($this->authz === null) {
+            return null;
+        }
+        [$context] = self::frozenContext($request);
+        $run = ($request['type'] ?? '') === 'adhoc' && ($request['source'] ?? '') === 'free_form' ? RmmAbility::JOB_RUN_SCRIPT : RmmAbility::JOB_RUN_SAVED;
+        $ability = $context === null ? null : ExecutionContext::ability($context);
+        $authz = $this->authz;
+
+        return static fn (int $client): bool => $ability !== null && $authz->allowed($requesterId, $run, $client) && $authz->allowed($requesterId, $ability, $client);
     }
 
     /**
@@ -91,9 +135,70 @@ final class ApprovedRunExecutor
 
             return $res;
         }
-        $res = $this->bulk->run($loaded, $target, $params, $timeout, $requester, $visible, $allowed, 'approval', $id, $this->settings->limits()['bulk_run_max']);
+        [$context, $session] = self::frozenContext($request);
+        if ($context === null) {
+            $res = ['created' => 0, 'device_count' => 0, 'skipped_denied' => 0, 'skipped_error' => 0, 'errors' => ['The request froze an unknown execution context.']];
+            $this->approvals->recordResult($id, $res);
+
+            return $res;
+        }
+        $res = $this->bulk->run($loaded, $target, $params, $timeout, $requester, $visible, $allowed, 'approval', $id, $this->settings->limits()['bulk_run_max'], $context, $session);
         $this->approvals->recordResult($id, $res);
         $this->audit->record('Approved Run Queued', "Approved request #$id queued {$res['created']} job(s) of {$res['device_count']} device(s) for script \"{$loaded['script']['name']}\" version {$loaded['version']['version']}", 0, (int) $loaded['script']['script_id']);
+
+        return $res;
+    }
+
+    /**
+     * Queue the one job of an approved `adhoc` request: the free-form (or edition-saved) script text it froze, on the device it froze, in the context it froze,
+     * as the requester. Idempotent (key `approval:<id>:device:<device>`).
+     *
+     * @param array<string,mixed> $approval
+     * @param array<string,mixed> $request its frozen request
+     * @param (\Closure(int):bool)|null $allowed whether the requester may still run it on the device's client
+     * @return array<string,mixed>
+     */
+    public function executeAdhoc(array $approval, array $request, ?\Closure $allowed = null): array
+    {
+        $id = (int) $approval['approval_id'];
+        $requester = (int) $approval['requested_by'];
+        $res = ['created' => 0, 'device_count' => 1, 'skipped_denied' => 0, 'skipped_error' => 0, 'errors' => []];
+        $deviceId = (int) ($request['target']['id'] ?? 0);
+        $script = $request['script'] ?? null;
+        [$context, $session] = self::frozenContext($request);
+        $dev = $deviceId > 0 ? $this->sql->one('SELECT * FROM endpoint_agent_devices WHERE device_id = ?', [$deviceId]) : null;
+        $visible = $this->tenancy === null ? null : $this->tenancy->visibleClientIds($requester);
+        $why = match (true) {
+            $this->jobs === null => 'Free-form runs are not available on this module.',
+            !is_string($script) || !hash_equals((string) ($request['body_sha256'] ?? ''), hash('sha256', $script)) => 'The frozen script text does not match its hash.',
+            $context === null => 'The request froze an unknown execution context.',
+            $dev === null || ($visible !== null && !in_array((int) $dev['client_id'], $visible, true)) => 'The device no longer exists or is outside the requester\'s clients.',
+            $dev['link_state'] !== 'linked' => 'The device is not linked to an asset.',
+            default => null,
+        };
+        if ($why === null && $allowed !== null && !$allowed((int) $dev['client_id'])) {
+            $res['skipped_denied'] = 1;
+            $why = 'The requester may no longer run this script there.';
+        }
+        if ($why === null) {
+            $params = is_array($request['params'] ?? null) ? $request['params'] : [];
+            $r = $this->jobs->create($dev, (string) ($request['job_type'] ?? ''), $script, $params, is_int($request['timeout_s'] ?? null) ? $request['timeout_s'] : null, (bool) ($request['destructive'] ?? false), $requester,
+                ['execution_context' => $context, 'user_session' => $session, 'extra' => ['approval_id' => $id, 'idem_key' => hash('sha256', "approval:$id:device:$deviceId")]]);
+            if ($r['ok']) {
+                $res['created'] = empty($r['duplicate']) ? 1 : 0;
+                $res['job_id'] = $r['job_id'] ?? null;
+            } else {
+                $why = (string) ($r['error'] ?? 'The job could not be created.');
+            }
+        }
+        if ($why !== null) {
+            $res['skipped_error'] = $res['skipped_denied'] === 0 ? 1 : 0;
+            $res['errors'][] = $why;
+            $this->audit->record('Approved Run Refused', "Approved request #$id was not run: $why", (int) ($dev['client_id'] ?? 0), (int) ($dev['asset_id'] ?? 0));
+        } else {
+            $this->audit->record('Approved Run Queued', "Approved request #$id queued its " . ExecutionContext::label((string) $context) . ' job on device ' . $deviceId . ' (script sha256 ' . (string) ($request['body_sha256'] ?? '') . ')', (int) $dev['client_id'], (int) ($dev['asset_id'] ?? 0));
+        }
+        $this->approvals->recordResult($id, $res);
 
         return $res;
     }
@@ -106,7 +211,7 @@ final class ApprovedRunExecutor
     public function resume(): int
     {
         $n = 0;
-        $rows = $this->sql->all("SELECT approval_id FROM rmm_approvals WHERE kind = 'run' AND state = ? AND result_json IS NULL AND decided_at <= ? ORDER BY approval_id LIMIT 10",
+        $rows = $this->sql->all("SELECT approval_id FROM rmm_approvals WHERE kind IN ('run', 'adhoc') AND state = ? AND result_json IS NULL AND decided_at <= ? ORDER BY approval_id LIMIT 10",
             [ApprovalService::APPROVED, $this->sql->utcAt(-self::RESUME_AFTER_S)]);
         foreach ($rows as $r) {
             $a = $this->approvals->get((int) $r['approval_id']);
@@ -114,15 +219,19 @@ final class ApprovedRunExecutor
             if ($a === null || $req === null) {
                 continue;
             }
+            if ($a['kind'] === 'adhoc') {
+                $this->executeAdhoc($a, $req, $this->requesterGrant($req, (int) $a['requested_by']));
+                ++$n;
+                continue;
+            }
             [$loaded] = $this->scripts->load((int) ($req['script_id'] ?? 0), (int) ($req['script_version'] ?? 0));
             if ($loaded === null || !hash_equals((string) ($req['body_sha256'] ?? ''), (string) $loaded['version']['body_sha256'])) {
                 $this->approvals->recordResult((int) $r['approval_id'], ['error' => 'The script changed or was retired before the approved run could be queued.']);
                 continue;
             }
-            // CORE-DS-41: the same per-client grant check decide() makes, for the requester as they are now (a grant lost or an account switched off since the approval stops the run).
-            $requester = (int) $a['requested_by'];
-            $allowed = $this->authz === null ? null : fn (int $client): bool => $this->authz->allowed($requester, \RivetCore\Rmm\Authz\RmmAbility::JOB_RUN_SAVED, $client);
-            $this->execute($a, $req, $loaded, $allowed);
+            // CORE-DS-41: the same per-client grant check decide() makes, for the requester as they are now (a grant lost or an account switched off since the approval stops the run);
+            // 1.0.0: that includes the ability of the context the request froze.
+            $this->execute($a, $req, $loaded, $this->requesterGrant($req, (int) $a['requested_by']));
             ++$n;
         }
 

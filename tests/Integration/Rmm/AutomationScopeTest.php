@@ -20,9 +20,12 @@ final class AutomationScopeTest extends AutomationTestCase
         [$this->b] = $this->device('B-1', $this->h->clientB, 'linux');
         $r = $this->h->module->scriptActions()->createScript($this->tech, ['name' => 'S', 'language' => 'bash', 'body' => "echo x\n"]);
         $this->scriptId = (int) $r->data['script']['script_id'];
+        // 1.0.0: the runs that give these reads something to show are an administrator's, on their own final approval (a technician's System run would wait
+        // for the approval chain; that is ExecutionApprovalChainTest's subject, not this one's).
+        $this->h->allowAdminSelfApproval();
         $run = $this->h->module->scriptActions();
-        $run->runOnDevice($this->tech, $this->a, ['library_script_id' => $this->scriptId]);
-        $run->runOnDevice($this->tech, $this->b, ['library_script_id' => $this->scriptId]);
+        $run->runOnDevice($this->admin, $this->a, ['library_script_id' => $this->scriptId]);
+        $run->runOnDevice($this->admin, $this->b, ['library_script_id' => $this->scriptId]);
     }
 
     public function testScriptRunsListsOnlyDevicesInTheCallersClients(): void
@@ -37,9 +40,9 @@ final class AutomationScopeTest extends AutomationTestCase
     public function testTheLimitCountsOnlyWhatTheCallerMaySee(): void
     {
         for ($i = 0; $i < 3; ++$i) {
-            $this->h->module->scriptActions()->runOnDevice($this->tech, $this->a, ['library_script_id' => $this->scriptId]);
+            $this->h->module->scriptActions()->runOnDevice($this->admin, $this->a, ['library_script_id' => $this->scriptId]);
         }
-        $this->h->module->scriptActions()->runOnDevice($this->tech, $this->b, ['library_script_id' => $this->scriptId]);
+        $this->h->module->scriptActions()->runOnDevice($this->admin, $this->b, ['library_script_id' => $this->scriptId]);
         // newest four are on A; the restricted caller still gets both of their rows with limit 2
         [, $j] = $this->h->tech('GET', ['scripts', (string) $this->scriptId, 'runs'], $this->scoped, null, ['limit' => '2']);
         $this->assertSame([$this->b, $this->b], array_column($j['data'], 'device_id'));

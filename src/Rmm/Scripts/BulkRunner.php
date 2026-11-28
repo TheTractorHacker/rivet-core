@@ -22,10 +22,13 @@ final class BulkRunner
      * @param array{type:string,id:int} $target
      * @param array<array-key,mixed> $params
      * @param list<int>|null $visible client ids the run is restricted to (null = all)
-     * @param (\Closure(int):bool)|null $allowed whether the caller may run jobs on a client (null = yes)
+     * @param (\Closure(int):bool)|null $allowed whether the caller may run jobs on a client (null = yes); the caller includes the context's ability in it
+     * @param string $context 1.0.0: the execution context of every job ({@see \RivetCore\Rmm\Exec\ExecutionContext}); a device that cannot run it is skipped
+     *        as an error, never given a System job instead
      * @return array{device_count:int,created:int,skipped_denied:int,skipped_error:int,errors:list<string>}
      */
-    public function run(array $loaded, array $target, array $params, ?int $timeoutS, int $userId, ?array $visible, ?\Closure $allowed, string $origin, ?int $approvalId, int $max): array
+    public function run(array $loaded, array $target, array $params, ?int $timeoutS, int $userId, ?array $visible, ?\Closure $allowed, string $origin, ?int $approvalId, int $max,
+        string $context = \RivetCore\Rmm\Exec\ExecutionContext::SYSTEM, ?string $userSession = null): array
     {
         $platforms = ScriptLanguage::platforms((string) $loaded['script']['language']);
         $out = ['device_count' => 0, 'created' => 0, 'skipped_denied' => 0, 'skipped_error' => 0, 'errors' => []];
@@ -36,7 +39,7 @@ final class BulkRunner
             if ($page === []) {
                 break;
             }
-            $work = function () use ($page, &$out, &$cursor, &$clientOk, $allowed, $loaded, $params, $timeoutS, $userId, $origin, $approvalId): bool {
+            $work = function () use ($page, &$out, &$cursor, &$clientOk, $allowed, $loaded, $params, $timeoutS, $userId, $origin, $approvalId, $context, $userSession): bool {
                 foreach ($page as $d) {
                     $cursor = (int) $d['device_id'];
                     ++$out['device_count'];
@@ -56,7 +59,8 @@ final class BulkRunner
                         }
                         continue;
                     }
-                    $opts = $approvalId === null ? [] : ['approval_id' => $approvalId, 'idem_key' => hash('sha256', "approval:$approvalId:device:" . $d['device_id'])];
+                    $opts = ($approvalId === null ? [] : ['approval_id' => $approvalId, 'idem_key' => hash('sha256', "approval:$approvalId:device:" . $d['device_id'])])
+                        + ['execution_context' => $context, 'user_session' => $userSession];
                     $r = $this->runner->dispatch($loaded, $d, $prep, $userId, $origin, $opts);
                     if (!$r['ok']) {
                         ++$out['skipped_error'];

@@ -25,7 +25,8 @@ abstract class AutomationTestCase extends RmmTestCase
     protected function makeHarness(): RmmHarness
     {
         $this->bus = new InMemoryRmmEvents();
-        $run = [RmmAbility::DEVICE_VIEW, RmmAbility::JOB_RUN_SAVED];
+        // 1.0.0: every runner may run in the System context (the only one before execution contexts) and in the Restricted one.
+        $run = [RmmAbility::DEVICE_VIEW, RmmAbility::JOB_RUN_SAVED, RmmAbility::SCRIPT_RUN_SYSTEM, RmmAbility::SCRIPT_RUN_RESTRICTED];
         $policy = new AllowUsersPolicy([
             1 => true,
             10 => [...$run, RmmAbility::JOB_RUN_SCRIPT],

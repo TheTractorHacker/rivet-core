@@ -193,6 +193,17 @@ final class RmmHarness
         $this->mysqli->query("INSERT IGNORE INTO rmm_patch_rings (name, delay_days, sort_order, description) VALUES ('pilot', 0, 10, ''), ('broad', 7, 20, ''), ('last', 14, 30, '')");
     }
 
+    /**
+     * 1.0.0 execution contexts: switch the instance's `allow_admin_self_approval` on (or off). The tests written before execution contexts model an administrator's
+     * System run as a one-person action; with the switch on that is still what Core does (audited as self-approved). The approval chain itself is tested with the
+     * switch off (the default), in ExecutionApprovalChainTest.
+     */
+    public function allowAdminSelfApproval(bool $on = true): void
+    {
+        $this->mysqli->query('INSERT INTO rmm_exec_policy (client_id, restricted_approval, current_user_approval, allow_admin_self_approval, updated_by) VALUES (0, \'none\', \'none\', ' . ($on ? 1 : 0) . ', 0)
+            ON DUPLICATE KEY UPDATE allow_admin_self_approval = VALUES(allow_admin_self_approval)');
+    }
+
     // ------------------------------------------------------------------ requests
 
     /**

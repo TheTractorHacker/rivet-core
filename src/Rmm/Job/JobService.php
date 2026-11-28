@@ -95,70 +95,11 @@ final class JobService
     public function create(array $dev, string $type, ?string $script, array $params, ?int $timeout, bool $destructive, int $userId, array $opts = []): array
     {
         $cfg = $this->settings->get();
-        if ($dev['revoked_at'] !== null || $dev['retired_at'] !== null || $dev['link_state'] === 'rejected') {
-            return ['ok' => false, 'error' => 'This device is revoked or retired and cannot receive jobs.'];
+        $v = $this->validate($dev, $type, $script, $params, $timeout, $destructive, $opts);
+        if (!$v['ok']) {
+            return ['ok' => false, 'error' => $v['error']] + ($v['code'] !== null ? ['code' => $v['code']] : []);
         }
-        $def = $this->registry->get($type);
-        if ($def === null) {
-            return ['ok' => false, 'error' => 'Unknown job type.'];
-        }
-        $os = (string) ($dev['os'] ?? '');
-        if ($def->platforms !== [] && $os !== '' && !in_array($os, $def->platforms, true)) {
-            return ['ok' => false, 'error' => 'That job type cannot run on a ' . $os . ' device.'];
-        }
-        if ($def->capability !== null && $this->deviceState !== null && !in_array($def->capability, DeviceState::capabilitiesOf($this->deviceState->get((int) $dev['device_id'])), true)) {
-            return ['ok' => false, 'error' => 'This device\'s agent does not support that yet. Update the agent first.', 'code' => 'unsupported'];
-        }
-        [$context, $cerr] = ExecutionContext::fromInput($opts['execution_context'] ?? null);
-        if ($context === null) {
-            return ['ok' => false, 'error' => (string) $cerr, 'code' => 'invalid'];
-        }
-        if (!in_array($context, $def->contexts, true)) {
-            return ['ok' => false, 'error' => 'That job type runs only in the System context.', 'code' => 'invalid'];
-        }
-        [$session, $serr] = ExecutionContext::sessionFromInput($opts['user_session'] ?? null, $context);
-        if ($serr !== null) {
-            return ['ok' => false, 'error' => $serr, 'code' => 'invalid'];
-        }
-        if ($context !== ExecutionContext::SYSTEM) {
-            // Strict: an agent that did not announce the context (every agent before it existed) is never assumed to support it, and the request is never
-            // turned into a System job. Without the device state there is no way to know: refused.
-            $caps = $this->deviceState === null ? [] : DeviceState::capabilitiesOf($this->deviceState->get((int) $dev['device_id']));
-            if (!ExecutionContext::deviceSupports($caps, $context)) {
-                return ['ok' => false, 'error' => 'This device\'s agent cannot run a job in the ' . ExecutionContext::label($context) . ' context (it did not announce ' . ExecutionContext::capability($context) . '). Update the agent, or choose another context.', 'code' => 'context_unsupported'];
-            }
-            if ($context === ExecutionContext::CURRENT_USER && ($opts['extra']['secret'] ?? []) !== []) {
-                return ['ok' => false, 'error' => 'A Current User job cannot carry secret parameters: the logged-on user could read them.', 'code' => 'invalid'];
-            }
-        }
-        if ($def->requiresScript) {
-            if ($script === null || trim($script) === '' || strlen($script) > self::MAX_SCRIPT_BYTES || str_contains($script, "\0") || !mb_check_encoding($script, 'UTF-8')) {
-                return ['ok' => false, 'error' => 'A PowerShell job needs a script of at most ' . self::MAX_SCRIPT_BYTES . ' bytes.'];
-            }
-        } else {
-            $script = null;
-        }
-        if ($def->destructive) {
-            $destructive = true;
-        }
-        if ($def->paramValidator !== null) {
-            [$params, $err] = ($def->paramValidator)($params);
-            if ($err !== null) {
-                return ['ok' => false, 'error' => $err];
-            }
-        }
-        if (count($params) > 20) {
-            return ['ok' => false, 'error' => 'At most 20 parameters.'];
-        }
-        foreach ($params as $k => $v) {
-            if (!is_string($k) || preg_match('/^[A-Za-z_][A-Za-z0-9_]{0,63}$/D', $k) !== 1 || !(is_null($v) || is_bool($v) || is_int($v) || (is_string($v) && strlen($v) <= 1024 && !str_contains($v, "\0")))) {
-                return ['ok' => false, 'error' => 'Parameter names must be identifiers and values short strings, whole numbers or booleans.'];
-            }
-        }
-        $timeout ??= $def->defaultTimeoutS ?? (int) $cfg['job_default_timeout_s'];
-        if ($timeout < 1 || $timeout > (int) $cfg['job_max_timeout_s']) {
-            return ['ok' => false, 'error' => 'Timeout must be 1 to ' . (int) $cfg['job_max_timeout_s'] . ' seconds.'];
-        }
+        ['script' => $script, 'params' => $params, 'timeout' => $timeout, 'destructive' => $destructive, 'context' => $context, 'session' => $session] = $v;
         $id = isset($opts['job_id']) && preg_match(self::UUID_RE, $opts['job_id']) === 1 ? $opts['job_id'] : self::uuid();
         $now = $this->sql->time();
         $expiresIn = max(60, min(7 * 86400, (int) ($opts['expires_in_s'] ?? $cfg['job_expiry_s'])));
@@ -189,6 +130,105 @@ final class JobService
         }
 
         return ['ok' => true, 'job_id' => $id];
+    }
+
+    /**
+     * 1.0.0: check a job exactly as {@see create()} would, without creating it: a free-form run that needs an approval is checked BEFORE the request is made, so an
+     * approver is never asked about a job that could not be queued. Null when it would be accepted (the device's state may still change before it is queued).
+     *
+     * @param array<string,mixed> $dev
+     * @param array<array-key,mixed> $params
+     * @param array{execution_context?:string,user_session?:?string,extra?:array{secret?:array<string,string>}} $opts
+     * @return array{error:string,code:?string}|null
+     */
+    public function check(array $dev, string $type, ?string $script, array $params, ?int $timeout, bool $destructive, array $opts = []): ?array
+    {
+        $v = $this->validate($dev, $type, $script, $params, $timeout, $destructive, $opts);
+
+        return $v['ok'] ? null : ['error' => $v['error'], 'code' => $v['code']];
+    }
+
+    /** @return array{ok:false,error:string,code:?string} */
+    private static function bad(string $error, ?string $code = null): array
+    {
+        return ['ok' => false, 'error' => $error, 'code' => $code];
+    }
+
+    /**
+     * @param array<string,mixed> $dev
+     * @param array<array-key,mixed> $params
+     * @param array<string,mixed> $opts
+     * @return array{ok:false,error:string,code:?string}|array{ok:true,script:?string,params:array<array-key,mixed>,timeout:int,destructive:bool,context:string,session:?string}
+     */
+    private function validate(array $dev, string $type, ?string $script, array $params, ?int $timeout, bool $destructive, array $opts): array
+    {
+        $cfg = $this->settings->get();
+        if ($dev['revoked_at'] !== null || $dev['retired_at'] !== null || $dev['link_state'] === 'rejected') {
+            return self::bad('This device is revoked or retired and cannot receive jobs.');
+        }
+        $def = $this->registry->get($type);
+        if ($def === null) {
+            return self::bad('Unknown job type.');
+        }
+        $os = (string) ($dev['os'] ?? '');
+        if ($def->platforms !== [] && $os !== '' && !in_array($os, $def->platforms, true)) {
+            return self::bad('That job type cannot run on a ' . $os . ' device.');
+        }
+        if ($def->capability !== null && $this->deviceState !== null && !in_array($def->capability, DeviceState::capabilitiesOf($this->deviceState->get((int) $dev['device_id'])), true)) {
+            return self::bad('This device\'s agent does not support that yet. Update the agent first.', 'unsupported');
+        }
+        [$context, $cerr] = ExecutionContext::fromInput($opts['execution_context'] ?? null);
+        if ($context === null) {
+            return self::bad((string) $cerr, 'invalid');
+        }
+        if (!in_array($context, $def->contexts, true)) {
+            return self::bad('That job type runs only in the System context.', 'invalid');
+        }
+        [$session, $serr] = ExecutionContext::sessionFromInput($opts['user_session'] ?? null, $context);
+        if ($serr !== null) {
+            return self::bad($serr, 'invalid');
+        }
+        if ($context !== ExecutionContext::SYSTEM) {
+            // Strict: an agent that did not announce the context (every agent before it existed) is never assumed to support it, and the request is never
+            // turned into a System job. Without the device state there is no way to know: refused.
+            $caps = $this->deviceState === null ? [] : DeviceState::capabilitiesOf($this->deviceState->get((int) $dev['device_id']));
+            if (!ExecutionContext::deviceSupports($caps, $context)) {
+                return self::bad('This device\'s agent cannot run a job in the ' . ExecutionContext::label($context) . ' context (it did not announce ' . ExecutionContext::capability($context) . '). Update the agent, or choose another context.', 'context_unsupported');
+            }
+            if ($context === ExecutionContext::CURRENT_USER && ($opts['extra']['secret'] ?? []) !== []) {
+                return self::bad('A Current User job cannot carry secret parameters: the logged-on user could read them.', 'invalid');
+            }
+        }
+        if ($def->requiresScript) {
+            if ($script === null || trim($script) === '' || strlen($script) > self::MAX_SCRIPT_BYTES || str_contains($script, "\0") || !mb_check_encoding($script, 'UTF-8')) {
+                return self::bad('A PowerShell job needs a script of at most ' . self::MAX_SCRIPT_BYTES . ' bytes.');
+            }
+        } else {
+            $script = null;
+        }
+        if ($def->destructive) {
+            $destructive = true;
+        }
+        if ($def->paramValidator !== null) {
+            [$params, $err] = ($def->paramValidator)($params);
+            if ($err !== null) {
+                return self::bad($err);
+            }
+        }
+        if (count($params) > 20) {
+            return self::bad('At most 20 parameters.');
+        }
+        foreach ($params as $k => $v) {
+            if (!is_string($k) || preg_match('/^[A-Za-z_][A-Za-z0-9_]{0,63}$/D', $k) !== 1 || !(is_null($v) || is_bool($v) || is_int($v) || (is_string($v) && strlen($v) <= 1024 && !str_contains($v, "\0")))) {
+                return self::bad('Parameter names must be identifiers and values short strings, whole numbers or booleans.');
+            }
+        }
+        $timeout ??= $def->defaultTimeoutS ?? (int) $cfg['job_default_timeout_s'];
+        if ($timeout < 1 || $timeout > (int) $cfg['job_max_timeout_s']) {
+            return self::bad('Timeout must be 1 to ' . (int) $cfg['job_max_timeout_s'] . ' seconds.');
+        }
+
+        return ['ok' => true, 'script' => $script, 'params' => $params, 'timeout' => $timeout, 'destructive' => $destructive, 'context' => $context, 'session' => $session];
     }
 
     /** Scoped to the device the caller was authorized for: a job id from another client's device cannot be cancelled through this one. */
@@ -272,8 +312,9 @@ final class JobService
                 $context = ExecutionContext::ofRow($j, 'execution_context_requested');
                 if ($context !== ExecutionContext::SYSTEM) {
                     $def = $this->registry->get((string) $j['type']);
+                    $announced = $this->deviceState === null ? null : $caps;   // read above, whenever there is a device state
                     $why = !ExecutionContext::valid($context) || $def === null || !in_array($context, $def->contexts, true) ? 'context_invalid'
-                        : ($this->deviceState === null || !ExecutionContext::deviceSupports($caps ?? [], $context) ? 'capability_missing' : null);
+                        : ($announced === null || !ExecutionContext::deviceSupports($announced, $context) ? 'capability_missing' : null);
                     if ($why !== null) {
                         // Never sent without its context, and never as a System job: it fails, with the reason on the row.
                         $this->sql->run("UPDATE endpoint_agent_jobs SET state = 'failed', reason = 'context_unsupported', context_reason = ?, finished_at = ? WHERE job_id = ? AND state = 'queued'",

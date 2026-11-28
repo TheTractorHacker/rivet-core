@@ -23,7 +23,8 @@ final class TechnicianTest extends RmmTestCase
 
     protected function makeHarness(): RmmHarness
     {
-        $all = [RmmAbility::DEVICE_VIEW, RmmAbility::JOB_RUN_SAVED, RmmAbility::JOB_RUN_SCRIPT, RmmAbility::JOB_REBOOT, RmmAbility::REMOTE_LAUNCH];
+        // 1.0.0: a technician's one-person script run is a Restricted one (a System run waits for the approval chain, see ExecutionApprovalChainTest).
+        $all = [RmmAbility::DEVICE_VIEW, RmmAbility::JOB_RUN_SAVED, RmmAbility::JOB_RUN_SCRIPT, RmmAbility::JOB_REBOOT, RmmAbility::REMOTE_LAUNCH, RmmAbility::SCRIPT_RUN_RESTRICTED];
 
         return new RmmHarness(policy: new AllowUsersPolicy([1 => true, 10 => $all, 12 => [RmmAbility::DEVICE_VIEW], 16 => [...$all, RmmAbility::DEVICE_MANAGE]]));
     }
@@ -38,6 +39,7 @@ final class TechnicianTest extends RmmTestCase
         $this->h->tenancy->restrictUser(16, [$this->h->clientB]);
         $this->h->enable();
         [$this->dev, $this->devToken] = $this->linked('T1');
+        $this->h->module->deviceState()->note($this->dev, null, ['exec:restricted']);   // an agent of 1.0.0 announced it can run a Restricted job (no check-in recorded)
     }
 
     /** @return array{0:int,1:string} */
@@ -65,7 +67,7 @@ final class TechnicianTest extends RmmTestCase
         $this->assertSame([false, 422, 'invalid', 'Unknown job type.'], [$r->ok, $r->http, $r->code, $r->message]);
         $r = $t->submitJob($this->tech, $this->dev, ['type' => 'reboot']);
         $this->assertSame([422, 'confirmation_required'], [$r->http, $r->code], 'a reboot needs an explicit confirmation');
-        $r = $t->submitJob($this->tech, $this->dev, ['type' => 'powershell', 'script' => 'Get-Date', 'destructive' => true]);
+        $r = $t->submitJob($this->tech, $this->dev, ['type' => 'powershell', 'script' => 'Get-Date', 'destructive' => true, 'execution_context' => 'restricted']);
         $this->assertSame('confirmation_required', $r->code, 'any destructive job does');
         $r = $t->submitJob($this->tech, $this->dev, ['type' => 'reboot', 'confirm' => true, 'params' => ['delay_s' => 10]]);
         $this->assertSame([true, 201, 'queued'], [$r->ok, $r->http, $r->code]);
@@ -74,7 +76,7 @@ final class TechnicianTest extends RmmTestCase
         $this->assertStringContainsString('"delay_s":10', (string) $job['params_json']);
         $r = $t->submitJob($this->tech, $this->dev, ['type' => 'reboot', 'confirm' => true, 'params' => ['delay_s' => 2]]);
         $this->assertSame([422, 'invalid'], [$r->http, $r->code]);
-        $r = $t->submitJob($this->tech, $this->dev, ['type' => 'powershell']);
+        $r = $t->submitJob($this->tech, $this->dev, ['type' => 'powershell', 'execution_context' => 'restricted']);
         $this->assertSame(422, $r->http);
         $this->assertStringContainsString('needs a script', $r->message);
         $r = $t->submitJob($this->tech, $this->dev, ['type' => 'collect', 'timeout_s' => 999999]);
@@ -102,23 +104,23 @@ final class TechnicianTest extends RmmTestCase
         $off = $this->h->bridge->addScript('Get-Date', true, false);
         $blank = $this->h->bridge->addScript("   \n");
         $limited = new RmmPrincipal(11, 'RebootOnly');
-        $this->h->policy instanceof AllowUsersPolicy && $this->h->policy->grant(11, [RmmAbility::DEVICE_VIEW, RmmAbility::JOB_RUN_SAVED]);
-        $r = $this->t()->submitJob($limited, $this->dev, ['type' => 'powershell', 'script_id' => $ok]);
+        $this->h->policy instanceof AllowUsersPolicy && $this->h->policy->grant(11, [RmmAbility::DEVICE_VIEW, RmmAbility::JOB_RUN_SAVED, RmmAbility::SCRIPT_RUN_RESTRICTED]);
+        $r = $this->t()->submitJob($limited, $this->dev, ['type' => 'powershell', 'script_id' => $ok, 'execution_context' => 'restricted']);
         $this->assertTrue($r->ok, $r->message);
         $this->assertSame('Get-Process', $this->h->one("SELECT script FROM endpoint_agent_jobs WHERE job_id='{$r->data['job_id']}'"), 'the stored body comes from the library, never from the request');
-        $this->assertSame(403, $this->t()->submitJob($limited, $this->dev, ['type' => 'powershell', 'script' => 'Get-Process'])->http, 'free-form text needs the higher grant');
+        $this->assertSame(403, $this->t()->submitJob($limited, $this->dev, ['type' => 'powershell', 'script' => 'Get-Process', 'execution_context' => 'restricted'])->http, 'free-form text needs the higher grant');
         foreach ([$bad, $off, $blank, 9999] as $id) {
-            $r = $this->t()->submitJob($this->tech, $this->dev, ['type' => 'powershell', 'script_id' => $id]);
+            $r = $this->t()->submitJob($this->tech, $this->dev, ['type' => 'powershell', 'script_id' => $id, 'execution_context' => 'restricted']);
             $this->assertSame([422, 'invalid'], [$r->http, $r->code], "script $id");
             $this->assertStringContainsString('not a usable PowerShell script', $r->message);
         }
-        $r = $this->t()->submitJob($this->tech, $this->dev, ['type' => 'powershell', 'script_id' => $ok, 'script' => 'Remove-Item C:\\ -Recurse']);
+        $r = $this->t()->submitJob($this->tech, $this->dev, ['type' => 'powershell', 'script_id' => $ok, 'script' => 'Remove-Item C:\\ -Recurse', 'execution_context' => 'restricted']);
         $this->assertSame('Get-Process', $this->h->one("SELECT script FROM endpoint_agent_jobs WHERE job_id='{$r->data['job_id']}'"), 'a library id wins over any posted text');
     }
 
     public function testSubmitIsAuditedWithAScriptHashNeverTheScript(): void
     {
-        $r = $this->t()->submitJob($this->tech, $this->dev, ['type' => 'powershell', 'script' => 'Write-Host "super-secret-body"']);
+        $r = $this->t()->submitJob($this->tech, $this->dev, ['type' => 'powershell', 'script' => 'Write-Host "super-secret-body"', 'execution_context' => 'restricted']);
         $this->assertTrue($r->ok);
         $a = array_values(array_filter($this->h->audit->records(), static fn (array $x): bool => $x['action'] === 'Job Submitted'))[0];
         $this->assertStringContainsString('Tech submitted powershell job ' . $r->data['job_id'], $a['description']);
@@ -134,7 +136,7 @@ final class TechnicianTest extends RmmTestCase
 
     public function testCancel(): void
     {
-        $q = $this->t()->submitJob($this->tech, $this->dev, ['type' => 'powershell', 'script' => 'Start-Sleep 600']);
+        $q = $this->t()->submitJob($this->tech, $this->dev, ['type' => 'powershell', 'script' => 'Start-Sleep 600', 'execution_context' => 'restricted']);
         $id = (string) $q->data['job_id'];
         $this->assertSame(403, $this->t()->cancelJob($this->viewer, $this->dev, $id)->http, 'cancelling needs the run grant');
         $r = $this->t()->cancelJob($this->tech, $this->dev, $id);
@@ -374,7 +376,7 @@ final class TechnicianTest extends RmmTestCase
 
     public function testJobOutputIsOnlyForThoseWhoMayRunJobs(): void
     {
-        $q = $this->t()->submitJob($this->tech, $this->dev, ['type' => 'powershell', 'script' => 'Get-Date']);
+        $q = $this->t()->submitJob($this->tech, $this->dev, ['type' => 'powershell', 'script' => 'Get-Date', 'execution_context' => 'restricted']);
         $this->h->mysqli->query("UPDATE endpoint_agent_jobs SET state='succeeded', output='secret output', finished_at=UTC_TIMESTAMP() WHERE job_id='{$q->data['job_id']}'");
         foreach ([[[(string) $this->dev, 'jobs'], 'data'], [[(string) $this->dev], 'jobs']] as [$seg, $key]) {
             [, $with] = $this->h->tech('GET', $seg, $this->tech);
