@@ -76,11 +76,24 @@ func TestInvalidJobsNeverRun(t *testing.T) {
 	tampered.Raw = []byte(strings.Replace(string(tampered.Raw), "touch", "Touch", 1))
 	e.Submit([]api.Job{bad, k.signJob(t, exp), k.signJob(t, dev), tampered, good})
 	waitIdle(t, e)
+	waitReports(t, rep, 6)
 	if _, err := os.Stat(marker); err == nil {
 		t.Fatal("an unverified job executed")
 	}
-	if len(rep.reports) != 2 || rep.reports[0].JobID != "j4" {
-		t.Fatalf("only j4 should report: %+v", rep.reports)
+	// EXEC-A1-1: the four that were not run are reported as refused (nothing else), only j4 ran
+	want := map[string]string{"j1": "signature_invalid", "j2": "expired", "j3": "wrong_device", "j5": "signature_invalid"}
+	for _, r := range rep.snapshot() {
+		if r.JobID == "j4" {
+			continue
+		}
+		cause, ok := want[r.JobID]
+		if !ok || r.State != StateRefused || r.Reason != RefusePolicy || r.ExitCode != nil || !strings.Contains(r.Output, cause) || strings.Contains(r.Output, "touch") {
+			t.Fatalf("unexpected report for a job that must not run: %+v", r)
+		}
+		delete(want, r.JobID)
+	}
+	if len(want) != 0 || strings.Join(rep.states("j4"), ",") != "running,succeeded" {
+		t.Fatalf("missing refusals %v or j4 states %v", want, rep.states("j4"))
 	}
 }
 

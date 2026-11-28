@@ -43,7 +43,7 @@ type Executor struct {
 	RetryAfterCap time.Duration
 	FlushBudget   time.Duration
 	Log           *slog.Logger
-	Disabled      bool // config.disable_jobs: never execute
+	Disabled      bool // config.disable_jobs: never execute (a job that arrives anyway is refused and reported)
 
 	// Remote holds the handlers of the remote-tool job types (RMM Phase 6) by type; DisableRemote
 	// (config.disable_remote) makes every one of them fail with disabled_locally without running.
@@ -54,14 +54,16 @@ type Executor struct {
 	// DisableSoftware (config.disable_software) does the same for software_detect and software_install.
 	DisableSoftware bool
 
-	mu       sync.Mutex
-	active   map[string]bool
-	rejected map[string]bool
-	queue    chan api.Job
-	wg       sync.WaitGroup
-	runCtx   context.Context
-	halt     context.CancelFunc
-	started  bool
+	mu        sync.Mutex
+	active    map[string]bool
+	rejected  map[string]bool
+	refusing  chan struct{}   // refusal reports in flight (maxRefusalReports)
+	reporting map[string]bool // job_ids whose refusal report is in flight (Flush skips them; they do not make the executor busy)
+	queue     chan api.Job
+	wg        sync.WaitGroup
+	runCtx    context.Context
+	halt      context.CancelFunc
+	started   bool
 }
 
 func (e *Executor) log() *slog.Logger {
@@ -95,6 +97,8 @@ func (e *Executor) Start(ctx context.Context) {
 	}
 	e.active = map[string]bool{}
 	e.rejected = map[string]bool{}
+	e.refusing = make(chan struct{}, maxRefusalReports)
+	e.reporting = map[string]bool{}
 	e.queue = make(chan api.Job, 256)
 	e.runCtx, e.halt = context.WithCancel(ctx)
 	for i := 0; i < n; i++ {
@@ -136,8 +140,8 @@ func (e *Executor) Recover() {
 	}
 }
 
-// Submit verifies each job and queues the authentic, new ones. Unverifiable
-// jobs are logged once and never executed or acknowledged.
+// Submit verifies each job and queues the authentic, new ones. A job that is not run (it fails verification, asks for an execution context
+// this agent cannot run, or jobs are disabled locally) is never executed: it is logged once and reported as refused (see refuse).
 func (e *Executor) Submit(jobs []api.Job) {
 	for _, j := range jobs {
 		e.submitOne(j)
@@ -145,21 +149,16 @@ func (e *Executor) Submit(jobs []api.Job) {
 }
 
 func (e *Executor) submitOne(j api.Job) {
-	if e.Disabled {
-		return
+	err := e.Verifier.Verify(j)
+	if err == nil && e.Disabled {
+		err = ErrDisabledLocally
 	}
-	if err := e.Verifier.Verify(j); err != nil {
-		e.mu.Lock()
-		first := !e.rejected[j.JobID+"|"+err.Error()]
-		e.rejected[j.JobID+"|"+err.Error()] = true
-		e.mu.Unlock()
-		if first {
-			e.log().Warn("rejected job (not executed)", "job", j.JobID, "reason", err.Error())
-		}
+	if err != nil {
+		e.refuse(j, err)
 		return
 	}
 	e.mu.Lock()
-	if e.active[j.JobID] {
+	if e.active[j.JobID] || e.reporting[j.JobID] {
 		e.mu.Unlock()
 		return
 	}
@@ -381,6 +380,9 @@ func (e *Executor) processReboot(ctx context.Context, j api.Job, rec Record) {
 
 func (e *Executor) toReport(r Record, attempt int) api.JobReport {
 	rep := api.JobReport{JobID: r.JobID, Attempt: attempt, State: r.State, ExitCode: r.ExitCode, Output: r.Output}
+	if r.State == StateRefused {
+		rep.Reason, rep.ExitCode = r.Reason, nil // the reason travels only with a refusal; other reports are unchanged on the wire
+	}
 	if r.StartedAt != "" {
 		s := r.StartedAt
 		rep.StartedAt = &s
@@ -519,7 +521,7 @@ func (e *Executor) Flush(ctx context.Context) {
 			return
 		}
 		e.mu.Lock()
-		busy := e.active[r.JobID]
+		busy := e.active[r.JobID] || e.reporting[r.JobID]
 		e.mu.Unlock()
 		if busy {
 			continue

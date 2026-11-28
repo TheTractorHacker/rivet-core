@@ -105,7 +105,7 @@ The check schedule (`checks_json`, one list for the whole fleet) and the check t
 ### 3.3 `agent_jobs` (GET and POST, device token)
 
 * `GET [?wait=0..5]`: the signed jobs this device may run now (at most 5). With `wait` the request long-polls (poll step 0.5 s). `{"jobs": [{job_id, device_id, attempt, type, script, params, timeout_s, max_output_bytes, issued_at, expires_at, signature}]}`. Up to 120 requests per 60 s per device.
-* `POST` (body cap 262144 bytes): the report `{job_id, attempt, state ("running","succeeded","failed","timed_out","cancelled"), exit_code, output, started_at, finished_at}` answers `{"ok": true}`. An unknown job (or one of another device) is 404; an attempt that was never issued, or a second different final state, is 409 `conflict`; the same final state again is an idempotent 200. Output is redacted (credential-shaped text becomes `[REDACTED]`) and capped (`max_output_bytes`, `job_output_max_bytes`) before it is stored.
+* `POST` (body cap 262144 bytes): the report `{job_id, attempt, state ("running","succeeded","failed","timed_out","cancelled","refused"), exit_code, output, started_at, finished_at, reason}` answers `{"ok": true}`. `refused` (additive, EXEC-A1-1) means the agent executed nothing: it is sent instead of silently dropping a job it will not run (signature, expiry, device binding, an undecodable job, an execution context it cannot run, jobs disabled locally), with `reason` one of `context_unavailable`, `context_unsupported`, `session_unavailable`, `identity_failed`, `policy` (anything else is stored as `policy`) and a short fixed `output` text naming the cause; the server stores state `refused` with that reason, no exit code and no start time, writes a "Job Refused" audit row and never offers the job again. A server that predates it answers 422 and the agent gives up on that report (the job then ends as before, `never_started` or expired). An unknown job (or one of another device) is 404; an attempt that was never issued, or a second different final state, is 409 `conflict`; the same final state again is an idempotent 200. Output is redacted (credential-shaped text becomes `[REDACTED]`) and capped (`max_output_bytes`, `job_output_max_bytes`) before it is stored.
 
 **Job types (Phase 2, additive).** `powershell` (Windows), `shell` (Linux; bash, POSIX `sh` when bash is missing), `python` (Linux, Python 3; announced as `job:python` only when `python3` is installed), `reboot` and `collect`. The server only offers a job whose type the device announced (`job:<type>`); an agent that announced no `job:` capability is offered everything and refuses by itself what it cannot run. **Parameters** (`params`, signed with the job) reach a script in three ways and never as code: the whole object as JSON in `RIVETIT_JOB_PARAMS`; one environment variable `RIVETIT_PARAM_<name>` per scalar value, byte for byte; and, for a lower-case name that is not a reserved word, a script variable of the same name defined by a few generated lines at the top of the script. A string is read from the environment at run time, never written into those lines; an integer or a boolean is re-formatted from its parsed value (digits, `true` or `false`). Windows keeps `$Params` (the parsed JSON) as before. A secret parameter of a library script arrives here as its real value inside the signed job, is never stored in the job row, and is removed from the output the device reports.
 
@@ -437,10 +437,11 @@ These are the values of `RivetCore\Rmm\RmmProtocol`; `tests/Unit/Rmm/FrozenConst
 | `JOBS_OFFER_LIMIT` | `5` |
 | `JOB_MAX_SCRIPT_BYTES` | `102400` |
 | `JOB_DEADLINE_GRACE_S` | `60` |
-| `JOB_STATES` | `["queued","running","succeeded","failed","timed_out","cancelled","expired"]` |
-| `JOB_FINAL_STATES` | `["succeeded","failed","timed_out","cancelled","expired"]` |
-| `JOB_REPORTABLE_STATES` | `["running","succeeded","failed","timed_out","cancelled"]` |
+| `JOB_STATES` | `["queued","running","succeeded","failed","timed_out","cancelled","expired","refused"]` |
+| `JOB_FINAL_STATES` | `["succeeded","failed","timed_out","cancelled","expired","refused"]` |
+| `JOB_REPORTABLE_STATES` | `["running","succeeded","failed","timed_out","cancelled","refused"]` |
 | `JOB_REASONS` | `["result_lost","never_started","no_result_by_deadline","device_retired"]` |
+| `JOB_REFUSAL_REASONS` | `["context_unavailable","context_unsupported","session_unavailable","identity_failed","policy"]` |
 
 **Check-in caps**
 

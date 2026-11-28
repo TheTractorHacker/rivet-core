@@ -568,26 +568,29 @@ func TestIntegerDeviceIDEverywhere(t *testing.T) {
 	stopExecutorAfterTest(t, r, cancel)
 	r.a.checkIn(ctx, 0)
 	deadline := time.Now().Add(20 * time.Second)
-	for {
+	states := func() map[string][]string {
 		r.s.mu.Lock()
-		n := len(r.s.reports)
-		r.s.mu.Unlock()
-		if n >= 4 {
+		defer r.s.mu.Unlock()
+		m := map[string][]string{}
+		for _, rep := range r.s.reports {
+			m[rep.JobID] = append(m[rep.JobID], rep.State)
+		}
+		return m
+	}
+	for {
+		m := states()
+		if len(m["j-int"]) >= 2 && len(m["j-str"]) >= 2 && len(m["j-wrong"]) >= 1 {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("jobs never reported")
+			t.Fatalf("jobs never reported: %v", m)
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	r.s.mu.Lock()
-	defer r.s.mu.Unlock()
-	seen := map[string]bool{}
-	for _, rep := range r.s.reports {
-		seen[rep.JobID] = true
-	}
-	if !seen["j-int"] || !seen["j-str"] || seen["j-wrong"] {
-		t.Fatalf("reports %v (wrong-device job must not run)", seen)
+	// both bindings of this device ran; the job for device 8 never ran and is reported only as refused (EXEC-A1-1)
+	m := states()
+	if strings.Join(m["j-int"], ",") != "running,succeeded" || strings.Join(m["j-str"], ",") != "running,succeeded" || strings.Join(m["j-wrong"], ",") != "refused" {
+		t.Fatalf("reports %v (wrong-device job must not run)", m)
 	}
 }
 

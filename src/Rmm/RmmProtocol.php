@@ -58,10 +58,17 @@ final class RmmProtocol
     public const JOBS_OFFER_LIMIT = 5;
     public const JOB_MAX_SCRIPT_BYTES = 102400;
     public const JOB_DEADLINE_GRACE_S = 60;
-    public const JOB_STATES = ['queued', 'running', 'succeeded', 'failed', 'timed_out', 'cancelled', 'expired'];
-    public const JOB_FINAL_STATES = ['succeeded', 'failed', 'timed_out', 'cancelled', 'expired'];
-    public const JOB_REPORTABLE_STATES = ['running', 'succeeded', 'failed', 'timed_out', 'cancelled'];
+    public const JOB_STATES = ['queued', 'running', 'succeeded', 'failed', 'timed_out', 'cancelled', 'expired', 'refused'];
+    public const JOB_FINAL_STATES = ['succeeded', 'failed', 'timed_out', 'cancelled', 'expired', 'refused'];
+    public const JOB_REPORTABLE_STATES = ['running', 'succeeded', 'failed', 'timed_out', 'cancelled', 'refused'];
     public const JOB_REASONS = ['result_lost', 'never_started', 'no_result_by_deadline', 'device_retired'];
+    /**
+     * Why an agent refused a job (state `refused`: nothing was executed). The frozen contract of the execution-context work: `context_unsupported`
+     * (an execution context the agent does not implement), `context_unavailable` / `session_unavailable` / `identity_failed` (a context that could
+     * not be established on the device) and `policy` (every other refusal: signature, expiry, device binding, an undecodable job, jobs disabled
+     * locally). Stored in the job's `reason`; an unknown or missing value is stored as `policy`.
+     */
+    public const JOB_REFUSAL_REASONS = ['context_unavailable', 'context_unsupported', 'session_unavailable', 'identity_failed', 'policy'];
 
     // ---- check-in caps
     public const CHECKIN_MAX_CHECKS = 100;

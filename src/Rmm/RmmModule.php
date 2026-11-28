@@ -367,6 +367,7 @@ final class RmmModule
     {
         if ($this->jobs === null) {
             $this->jobs = new JobService($this->sql(), $this->settings(), $this->registry ?? JobTypeRegistry::withDefaults(), $this->eventPublisher(), $this->jobExtras(), $this->deviceState());
+            $this->jobs->setAudit($this->audit);   // EXEC-A1-1: refusals reported by agents are audited
             // Phase 4: a finished patch job is applied as soon as its report arrives (the patch services are only built when one does).
             $this->jobs->onJobFinished(function (array $dev, string $jobId, string $type, string $state): void {
                 if (PatchProtocol::isPatchJob($type) && $this->settings()->featureOn(PatchProtocol::FEATURE)) {

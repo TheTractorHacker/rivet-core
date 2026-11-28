@@ -15,6 +15,19 @@ const (
 	StateFailed    = "failed"
 	StateTimedOut  = "timed_out"
 	StateCancelled = "cancelled"
+	// StateRefused: the agent did not execute the job at all (it failed verification, asks for an execution context this agent cannot run,
+	// or jobs are disabled locally). Reported with one of the Refuse* reason codes instead of being dropped silently.
+	StateRefused = "refused"
+)
+
+// Refusal reason codes (the frozen execution-context contract). Every refusal that is not about the execution context is RefusePolicy; the
+// report's output names the cause in a fixed word (signature_invalid, expired, wrong_device, malformed, disabled_locally), never job data.
+const (
+	RefuseContextUnavailable = "context_unavailable"
+	RefuseContextUnsupported = "context_unsupported"
+	RefuseSessionUnavailable = "session_unavailable"
+	RefuseIdentityFailed     = "identity_failed"
+	RefusePolicy             = "policy"
 )
 
 func isTerminal(s string) bool { return s != StateRunning && s != "" }

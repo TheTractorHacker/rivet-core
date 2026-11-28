@@ -404,6 +404,9 @@ type JobReport struct {
 	Output     string  `json:"output"`
 	StartedAt  *string `json:"started_at"`
 	FinishedAt *string `json:"finished_at"`
+	// Reason is sent only with state "refused" (the agent executed nothing): one of the refusal codes of the execution-context contract
+	// (context_unavailable, context_unsupported, session_unavailable, identity_failed, policy). A server that predates "refused" answers 422.
+	Reason string `json:"reason,omitempty"`
 }
 
 // ServerTime accepts RFC 3339, "YYYY-MM-DD HH:MM:SS" (UTC) or unix seconds.

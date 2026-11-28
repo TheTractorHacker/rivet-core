@@ -252,7 +252,7 @@ final class RemoteActions
                 $data = null;
                 $error = 'The device answered with something that is not a list.';
             }
-        } elseif (in_array($j['state'], ['failed', 'timed_out', 'cancelled', 'expired'], true)) {
+        } elseif (in_array($j['state'], ['failed', 'timed_out', 'cancelled', 'expired', 'refused'], true)) {
             $error = 'The job ended as ' . $j['state'] . ($j['reason'] ? ' (' . $j['reason'] . ')' : '') . '.';
         }
 

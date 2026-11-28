@@ -452,8 +452,21 @@ Types: `powershell` (Windows) or `shell` (Linux) (`script`, `params`), `reboot` 
 **Verification before anything runs** (`internal/jobs/verify.go`): ed25519 signature over the canonical JSON of the job (keys sorted
 lexicographically at every level, no insignificant whitespace, `signature` excluded, numbers as written, no HTML escaping; duplicate keys
 and trailing data are rejected) using the `signing_public_key` pinned at enrollment; then `expires_at` (against the skew-corrected clock),
-`issued_at` not in the future, `device_id` match when the job carries one, a known `type`, size limits. Timeout is clamped to 1-3600 s,
-output cap to <= 1 MiB.
+`issued_at` not in the future, `device_id` match when the job carries one, a known `type`, size limits, and last the execution context.
+Timeout is clamped to 1-3600 s, output cap to <= 1 MiB.
+
+**Strict decoding** (EXEC-A1-2). A job object has a closed member set (`job_id, device_id, attempt, type, script, params, timeout_s,
+max_output_bytes, issued_at, expires_at, signature`, plus `execution_context` / `user_session`), decoded with exact, case-sensitive names, each
+at most once. Any other member, another spelling (`Script`) or a wrong type makes the job refused after its signature is checked. This agent runs
+only the `system` context: a job with any other `execution_context` is refused (`context_unsupported`), never run as root/SYSTEM.
+
+**Refusals are reported** (EXEC-A1-1). A job that is not run (bad or missing signature, expired, another device, undecodable, an execution
+context this agent cannot run, `disable_jobs`) is logged once and reported as state `refused` with a reason (`policy`, `context_unsupported`;
+the contract also has `context_unavailable`, `session_unavailable`, `identity_failed`) and a fixed text naming the cause (`signature_invalid`,
+`expired`, `wrong_device`, `malformed`, `disabled_locally`, `execution_context_unsupported`); never job data. A refusal of a job whose signature
+verified is recorded in `jobs.json` first (that job_id is then never executed, and an unacknowledged report is re-sent by the flush); a job
+whose signature did not verify is reported once per offer and not recorded, so a forged object cannot block the real job. A server that
+predates `refused` answers 422 and the agent drops that report.
 
 **At most once.** A `running` record is fsynced to `jobs.json` *before* the process is launched. A job found `running` after a restart is
 reported `failed` (`agent_restarted`) and never re-run. A known `job_id` is never executed again whatever its `attempt` number; if its final

@@ -7,6 +7,7 @@ namespace RivetCore\Tests\Integration\Rmm;
 
 use RivetCore\Rmm\Crypto\Redactor;
 use RivetCore\Rmm\Crypto\Signer;
+use RivetCore\Rmm\Job\JobExtras;
 use RivetCore\Rmm\Job\JobService;
 use RivetCore\Rmm\Job\JobType;
 use RivetCore\Rmm\Job\JobTypeRegistry;
@@ -142,6 +143,57 @@ final class JobsTest extends RmmTestCase
         $this->assertSame(409, $this->report($this->TA, ['job_id' => $jobA, 'attempt' => 1, 'state' => 'running']), 'a job cannot go back to running');
         $this->assertSame([], array_column($this->fetch($this->TA)[1]['jobs'], 'job_id'), 'a finished job is never offered again');
         $this->assertSame('SYSTEM', $this->h->one("SELECT run_as FROM endpoint_agent_jobs WHERE job_id='$jobA'"));
+    }
+
+    /**
+     * EXEC-A1-1: an agent that will not run a job reports `refused` with a closed reason code instead of dropping it silently. The row keeps no
+     * exit code and no start time, the refusal is audited once, a replay is idempotent, the job is never offered again and a different final
+     * state afterwards is a conflict.
+     */
+    public function testARefusedJobIsStoredAuditedAndNeverReOffered(): void
+    {
+        $job = $this->queue($this->A, 'whoami');
+        $this->fetch($this->TA);
+        $before = count($this->h->audit->records());
+        $this->assertSame(200, $this->report($this->TA, ['job_id' => $job, 'attempt' => 1, 'state' => 'refused', 'reason' => 'context_unsupported',
+            'exit_code' => 7, 'started_at' => $this->h::ts(-5), 'finished_at' => $this->h::ts(), 'output' => 'refused by the agent (context_unsupported); nothing was executed']));
+        $row = $this->h->rows("SELECT state, reason, exit_code, started_at, finished_at, output FROM endpoint_agent_jobs WHERE job_id='$job'")[0];
+        $this->assertSame(['refused', 'context_unsupported', null, null], [$row['state'], $row['reason'], $row['exit_code'], $row['started_at']]);
+        $this->assertNotNull($row['finished_at']);
+        $this->assertStringContainsString('nothing was executed', (string) $row['output']);
+        $audit = array_slice($this->h->audit->records(), $before);
+        $this->assertCount(1, $audit);
+        $this->assertSame('Job Refused', $audit[0]['action']);
+        $this->assertStringContainsString($job, $audit[0]['description']);
+        $this->assertStringContainsString('context_unsupported', $audit[0]['description']);
+        $this->assertStringNotContainsString('whoami', $audit[0]['description'], 'no script text in the audit row');
+        // a replay is idempotent and not audited twice; another final state is a conflict; the job is not offered again
+        $this->assertSame(200, $this->report($this->TA, ['job_id' => $job, 'attempt' => 1, 'state' => 'refused', 'reason' => 'context_unsupported']));
+        $this->assertSame(409, $this->report($this->TA, ['job_id' => $job, 'attempt' => 1, 'state' => 'succeeded', 'exit_code' => 0]));
+        $this->assertCount(1, array_slice($this->h->audit->records(), $before));
+        $this->ago($job, 'last_offered_at', 3600);
+        [, $r] = $this->fetch($this->TA);
+        $this->assertNotContains($job, array_column($r['jobs'], 'job_id'));
+        // an unknown or missing reason is stored as policy; another device cannot refuse it
+        $j2 = $this->queue($this->A);
+        $this->assertSame(404, $this->report($this->TB, ['job_id' => $j2, 'attempt' => 1, 'state' => 'refused', 'reason' => 'policy']));
+        $this->assertSame(200, $this->report($this->TA, ['job_id' => $j2, 'attempt' => 1, 'state' => 'refused', 'reason' => 'because I said so']));
+        $this->assertSame(['refused', 'policy'], [$this->state($j2), $this->reason($j2)]);
+        $j3 = $this->queue($this->A);
+        $this->assertSame(200, $this->report($this->TA, ['job_id' => $j3, 'attempt' => 1, 'state' => 'refused']));
+        $this->assertSame(['refused', 'policy'], [$this->state($j3), $this->reason($j3)]);
+        // a refused job's sealed secret parameters are wiped and a secret echoed in the refusal text is scrubbed, like any other final job's
+        $row = $this->h->module->devices()->find($this->A);
+        $this->assertNotNull($row);
+        $sj = $this->h->module->jobs()->create($row, 'powershell', 'Get-Date', ['tok' => JobExtras::SECRET_MARK], null, false, 1,
+            ['extra' => ['secret' => ['tok' => 'sk-live-refused-0123456789']]]);
+        $this->assertTrue($sj['ok']);
+        $sid = (string) $sj['job_id'];
+        $this->assertNotSame('', (string) $this->h->one("SELECT secret_params_enc FROM rmm_job_extra WHERE job_id = '$sid'"));
+        $this->assertSame(200, $this->report($this->TA, ['job_id' => $sid, 'attempt' => 1, 'state' => 'refused', 'reason' => 'policy', 'output' => 'refused sk-live-refused-0123456789']));
+        $this->assertNull($this->h->one("SELECT secret_params_enc FROM rmm_job_extra WHERE job_id = '$sid'"));
+        $this->assertStringNotContainsString('sk-live-refused', (string) $this->h->one("SELECT output FROM endpoint_agent_jobs WHERE job_id = '$sid'"));
+        $this->assertStringNotContainsString('sk-live-refused', json_encode($this->h->audit->records()) ?: '');
     }
 
     public function testReportValidationAndErrors(): void

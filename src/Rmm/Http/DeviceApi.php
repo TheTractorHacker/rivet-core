@@ -179,7 +179,7 @@ final class DeviceApi
 
     /**
      * GET (device auth, optional ?wait=1..5 long poll): {"jobs":[ signed job objects ]}.
-     * POST (device auth): the job report {job_id, attempt, state, exit_code, output, started_at, finished_at} -> {"ok":true}.
+     * POST (device auth): the job report {job_id, attempt, state, exit_code, output, started_at, finished_at, reason (state refused only)} -> {"ok":true}.
      * A device only ever sees and reports its OWN jobs: the device id comes from the credential, never from the request.
      */
     public function jobs(RmmRequest $req): RmmResponse

@@ -21,6 +21,9 @@ var (
 	// ErrContextUnsupported: an authentic job asks for an execution context this agent does not implement (or one it does not know). It is
 	// refused, never run as root/SYSTEM instead.
 	ErrContextUnsupported = errors.New("execution context not supported by this agent")
+	// errUnauthenticated marks an ErrInvalidJob found before the signature could be checked (the object cannot even be canonicalised): the
+	// job is not known to come from the server, so its refusal is reported but never recorded as the job's outcome.
+	errUnauthenticated = errors.New("signature not checked")
 )
 
 // Execution contexts of a signed job (the frozen contract). A job without execution_context is a system job; the server adds the member only
@@ -152,7 +155,7 @@ func (v *Verifier) Verify(j api.Job) error {
 	}
 	canon, err := Canonical(j.Raw)
 	if err != nil {
-		return fmt.Errorf("%w: %v", ErrInvalidJob, err)
+		return fmt.Errorf("%w (%w): %v", ErrInvalidJob, errUnauthenticated, err)
 	}
 	if !ed25519.Verify(pub, canon, sig) {
 		return ErrBadSignature
