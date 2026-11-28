@@ -333,7 +333,7 @@ On Linux the default is `/var/lib/rivetit-agent` (override with `--state-dir DIR
 
 | File | Contents |
 |---|---|
-| `config.json` | operator config (also `disable_change`, `change_extra_roots`): `server_url`, `ca_file`, `pin_spki_sha256`, `department`, `mesh_node_id` (override), `max_concurrent_jobs` (default 1), `disable_jobs`, `disable_script_checks`, `disable_update`, `require_signed_config`, `allow_unsigned_checks` (undo the learned signed-checks rule), `checks_block_private` (network checks also refuse loopback and private addresses), `update_hosts`, `buffer_max_samples` (100), `buffer_max_bytes` (1 MiB), `software_store_apps` (Windows: also list Microsoft Store apps in the software inventory; default off) |
+| `config.json` | operator config (also `disable_change`, `change_extra_roots`): `server_url`, `ca_file`, `pin_spki_sha256`, `department`, `mesh_node_id` (override), `max_concurrent_jobs` (default 1), `disable_jobs`, `disable_script_checks`, `disable_update`, `require_signed_config`, `allow_unsigned_checks` (undo the learned signed-checks rule), `checks_block_private` (network checks also refuse loopback and private addresses), `update_hosts`, `buffer_max_samples` (100), `buffer_max_bytes` (1 MiB), `software_store_apps` (Windows: also list Microsoft Store apps in the software inventory; default off), `windows_exec_contexts` (Windows: turn on the execution contexts other than System, which are Windows-unverified; default off; read at start) |
 | `state.json` | `install_id`, `device_id`, status, `seq`, pinned `signing_public_key`, server config (checks/intervals), last check-in/error, update failure |
 | `device.token` | the device credential: `v1:dpapi:<base64>` on Windows (`CryptProtectData`, machine scope + entropy), `v1:plain:<token>` `0600` on Linux |
 | `enroll.token` | one-shot enrollment token, only between an offline install and the first successful enrollment |
@@ -343,6 +343,7 @@ On Linux the default is `/var/lib/rivetit-agent` (override with `--state-dir DIR
 | `update.json` | update probation state |
 | `software.json` | the installed-software list the server last acknowledged (software inventory, PROTOCOL 3.2.1); re-hashed against `state.json` on load, a mismatch means "send a full list" |
 | `agent.log`, `agent.log.1` | service log (5 MiB x 2, rotated); no secrets or job output are logged |
+| `restricted.secret` | Windows only, with `windows_exec_contexts`: the password of the local account `RivetRestricted` the restricted execution context runs jobs as, `v1:dpapi:<base64>` like `device.token`; never logged |
 
 Local kill switches (set in `config.json` by an administrator of the endpoint): `disable_jobs` (never execute server jobs) and
 `disable_script_checks`, plus (RMM Phases 6 and 8) `disable_remote` (the service, process and file tools fail with `disabled_locally`, and the agent stops announcing
@@ -550,6 +551,13 @@ another entry, has another primary group, or is named (by name, `%group`, `#uid`
   signal the agent, read its environment or open its memory (ptrace), list its file descriptors, become root through `su`, `sudo` or a
   setuid-root program, leave its cgroup, write into `/var/lib/rivet-restricted` or `/etc`, read another job's directory. The agent has no IPC
   endpoint (no listening socket, no named pipe) for a job to talk to.
+* Windows (EXEC-B1-2, **Windows-unverified, off unless `windows_exec_contexts` is true**): the local standard user `RivetRestricted` (created with
+  `NetUserAdd`; a random 40-character password kept only DPAPI-protected in `restricted.secret`, never logged; denied interactive, Remote Desktop,
+  network and service logon; an explicit deny on the agent's program and state directories; refused while it is in any local group but Users,
+  disabled, or not a local standard user). Each job: `SeBatchLogonRight` granted only around `LogonUser(LOGON32_LOGON_BATCH)`, the token restricted
+  with `CreateRestrictedToken(DISABLE_MAX_PRIVILEGE)`, the job started with it (`CreateProcessAsUser`) suspended inside a REQUIRED Job Object, in
+  `%ProgramData%\RivetRestricted\job-<random>` (SYSTEM, Administrators and the account only); at the end every process of the account is terminated.
+  Details and the test plan: [RESTRICTED_CONTEXT_WINDOWS_TEST.md](../docs/rmm/RESTRICTED_CONTEXT_WINDOWS_TEST.md).
 * Limits: the account shares the machine like any local user (it can read world-readable files, use the network, consume CPU and memory up to
   the job timeout; no memory or CPU controller is set on the job cgroup). A restricted job runs in the agent's session, so it can send SIGCONT
   (only) to the agent's processes, which does nothing to a running process.
@@ -690,6 +698,9 @@ the installer paths (exe and MSI on a clean machine, Add/Remove Programs, elevat
 - The self-installing installer's elevation, MessageBox, Add/Remove Programs entry and manifest (see "Self-installing per-department installer")
 - The update rename/restart sequence on a real SCM, and the whole system under EDR/AV
 - Authenticode signing (not performed), MSI packaging (not built)
+- `internal/restricted/restricted_windows.go`: the restricted execution context (EXEC-B1-2; account `RivetRestricted` via `NetUserAdd`, LSA user rights,
+  deny ACEs on the agent's directories, `LogonUser` batch logon + `CreateRestrictedToken` + `CreateProcessAsUser`, window station/desktop ACE, process sweep by
+  token user). Off unless `windows_exec_contexts` is true; test plan: [RESTRICTED_CONTEXT_WINDOWS_TEST.md](../docs/rmm/RESTRICTED_CONTEXT_WINDOWS_TEST.md)
 
 Windows 11 detection from the registry (`ProductName` still says "Windows 10") uses build >= 22000 and is likewise untested.
 

@@ -192,6 +192,15 @@
       "status": "current",
       "github": "https://github.com/TheTractorHacker/rivet-core/blob/main/docs/rmm/EXECUTION_CONTEXTS.md",
       "raw": "https://raw.githubusercontent.com/TheTractorHacker/rivet-core/main/docs/rmm/EXECUTION_CONTEXTS.md"
+    },
+    {
+      "id": "restricted-context-windows-test",
+      "title": "Restricted execution context on Windows: test plan",
+      "summary": "What the Windows-unverified restricted context does (RivetRestricted account, user rights, DACLs, batch logon with a restricted token, Job Object) and the steps that must pass on real machines before windows_exec_contexts is turned on",
+      "path": "docs/rmm/RESTRICTED_CONTEXT_WINDOWS_TEST.md",
+      "status": "draft",
+      "github": "https://github.com/TheTractorHacker/rivet-core/blob/main/docs/rmm/RESTRICTED_CONTEXT_WINDOWS_TEST.md",
+      "raw": "https://raw.githubusercontent.com/TheTractorHacker/rivet-core/main/docs/rmm/RESTRICTED_CONTEXT_WINDOWS_TEST.md"
     }
   ]
 }
