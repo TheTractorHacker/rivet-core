@@ -205,6 +205,9 @@ switch ($cmd) {
                 if ($t === 'endpoint_agent_releases' || $t === 'endpoint_agent_binaries') {
                     unset($r['os']);   // rc.30 (migration 0037): not part of the baseline
                 }
+                if ($t === 'endpoint_agent_jobs') {
+                    unset($r['execution_context_requested'], $r['execution_context_actual'], $r['context_reason'], $r['user_session']);   // 1.0.0 execution contexts (migration 0056): not part of the baseline
+                }
                 $rows[] = $r;
             }
             $out[$t] = $rows;

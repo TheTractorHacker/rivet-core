@@ -4,6 +4,10 @@ All notable changes to RivetCore. Semantic versioning.
 
 ## [Unreleased]
 
+RMM execution security hardening, lane A2 (server-side contract, permissions and approvals; docs/rmm/EXECUTION_CONTEXTS.md).
+
+- **Migration 0056 `0056_rmm_execution_context` (additive, idempotent).** `endpoint_agent_jobs` gains `execution_context_requested` (default `system`), `execution_context_actual`, `context_reason` and `user_session`; `rmm_script_versions.execution_context`, `rmm_schedules.execution_context` / `user_session`, and `rmm_approvals.execution_context` / `chain` (default `single`) / `stage` / `steps_json` follow. Every new column is the last of its table with a default that reads every existing row as `system` (and every existing approval as the one-approval `single` chain). New table `rmm_exec_policy` (per-client approval policy of the Restricted and Current User contexts; client 0 = instance default, seeded `none`/`none`, admin self-approval off). Core owns no role table, so there are no permission rows to seed: the abilities are the edition's (see below). Editions: add a DB step that re-runs `CoreMigrations::all()`.
+
 ## 1.0.0-rc.79
 
 Red-team fixes of 2026-11-21 (pentest_reports/redteam/2026-11-21/rivetcore-REPORT.md).
