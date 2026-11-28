@@ -267,7 +267,8 @@ final class ScriptActions
         $asset = (int) ($dev['asset_id'] ?? 0);
         $denied = $this->authz->check($who->userId, RmmAbility::JOB_RUN_SAVED, $client);
         if ($denied !== null) {
-            $this->audit->record('Job Denied', "User {$who->userId} denied library script job on device $deviceId: $denied", $client, $asset);
+            $this->execAudit()->event(ExecAudit::EVENT_DENIED, 'Job Denied', "User {$who->userId} denied library script job on device $deviceId: $denied", $who->userId, $client, $asset, 'rmm_job', null,
+                ['reason' => 'run_permission', 'ability' => RmmAbility::JOB_RUN_SAVED, 'source' => 'library', 'device_id' => $deviceId, 'requested_by' => $who->userId, 'script_id' => self::intOrNull($in['library_script_id'] ?? null)]);
 
             return ActionResult::fail(403, 'forbidden', $denied);
         }
@@ -278,7 +279,9 @@ final class ScriptActions
             return ActionResult::fail(409, 'conflict', 'Only a device linked to an asset can receive jobs. Approve it first.');
         }
         if ($this->executionGate !== null && ($s = $this->executionGate->check($dev)) !== null) {
-            $this->audit->record('Job Refused (Execution Suspended)', "User {$who->userId} was refused a library script run on device $deviceId: script execution is suspended (suspension #" . (int) $s['suspension_id'] . ')', $client, $asset);
+            $this->execAudit()->event(ExecAudit::EVENT_RUN_REFUSED, 'Job Refused (Execution Suspended)', "User {$who->userId} was refused a library script run on device $deviceId: script execution is suspended (suspension #" . (int) $s['suspension_id'] . ')',
+                $who->userId, $client, $asset, 'rmm_job', null, ['reason' => 'suspended', 'suspension_id' => (int) $s['suspension_id'], 'source' => 'library', 'device_id' => $deviceId, 'requested_by' => $who->userId,
+                    'script_id' => self::intOrNull($in['library_script_id'] ?? null)]);
 
             return self::suspended($s);
         }
@@ -341,7 +344,9 @@ final class ScriptActions
             return $off;
         }
         if ($this->executionGate !== null && ($s = $this->executionGate->instanceWide()) !== null) {
-            $this->audit->record('Job Refused (Execution Suspended)', "User {$who->userId} was refused a library script run on a target: script execution is suspended (suspension #" . (int) $s['suspension_id'] . ')', 0, 0);
+            $this->execAudit()->event(ExecAudit::EVENT_RUN_REFUSED, 'Job Refused (Execution Suspended)', "User {$who->userId} was refused a library script run on a target: script execution is suspended (suspension #" . (int) $s['suspension_id'] . ')',
+                $who->userId, 0, 0, 'rmm_job', null, ['reason' => 'suspended', 'suspension_id' => (int) $s['suspension_id'], 'source' => 'library', 'requested_by' => $who->userId,
+                    'script_id' => self::intOrNull($in['library_script_id'] ?? null), 'target' => is_array($in['target'] ?? null) ? self::targetOf($in['target']) : null]);
 
             return self::suspended($s);   // a narrower suspension only skips its own devices (counted in skipped_suspended)
         }
@@ -563,6 +568,22 @@ final class ScriptActions
     private static function ctxNote(string $ctx): string
     {
         return $ctx === ExecutionContext::SYSTEM ? '' : ' in the ' . ExecutionContext::label($ctx) . ' context';
+    }
+
+    private static function intOrNull(mixed $v): ?int
+    {
+        return is_int($v) || (is_string($v) && ctype_digit($v) && strlen($v) < 10) ? (int) $v : null;
+    }
+
+    /**
+     * A target as the audit records it: its type and id only (never anything else the caller sent).
+     *
+     * @param array<array-key,mixed> $t
+     * @return array{type:string,id:int}
+     */
+    private static function targetOf(array $t): array
+    {
+        return ['type' => mb_substr(is_string($t['type'] ?? null) ? $t['type'] : '', 0, 20), 'id' => (int) (self::intOrNull($t['id'] ?? null) ?? 0)];
     }
 
     // ------------------------------------------------------------------ approvals

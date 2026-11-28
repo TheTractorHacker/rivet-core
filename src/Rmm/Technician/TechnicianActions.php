@@ -147,7 +147,15 @@ final class TechnicianActions
         $ability = $def->requiresScript && $savedId > 0 ? RmmAbility::JOB_RUN_SAVED : $def->ability;
         $denied = $this->authz->check($who->userId, $ability, $client);
         if ($denied !== null) {
-            $this->audit->record('Job Denied', "User {$who->userId} denied $type job on device $deviceId: $denied", $client, $asset);
+            $line = "User {$who->userId} denied $type job on device $deviceId: $denied";
+            if ($def->requiresScript && $this->library !== null) {
+                // a script run: part of the execution audit trail (structured row besides the line)
+                $this->library->execAudit()->event(\RivetCore\Rmm\Exec\ExecAudit::EVENT_DENIED, 'Job Denied', $line, $who->userId, $client, $asset, 'rmm_job', null,
+                    ['reason' => 'run_permission', 'ability' => $ability, 'source' => $savedId > 0 ? 'saved' : 'free_form', 'job_type' => $type, 'device_id' => $deviceId, 'requested_by' => $who->userId]
+                    + ($savedId > 0 ? ['saved_script_id' => $savedId] : []));
+            } else {
+                $this->audit->record('Job Denied', $line, $client, $asset);
+            }
 
             return ActionResult::fail(403, 'forbidden', $denied);
         }
@@ -197,7 +205,7 @@ final class TechnicianActions
             // queued is refused now, not after the approvers said yes.
             $plan = $this->execPolicy()->plan($who->userId, $ctx, [$client], false);
             if ($plan['stages'] !== [] && ($bad = $this->jobs->check($dev, $type, $script, $params, $timeout, $destructive, ['execution_context' => $ctx, 'user_session' => $session])) !== null) {
-                return $this->refused($bad, $who, $type, $deviceId, $client, $asset);
+                return $this->refused($bad, $who, $type, $deviceId, $client, $asset, $savedId > 0 ? 'saved' : 'free_form');
             }
             if ($plan['stages'] !== []) {
                 if ($this->library === null || !is_string($script)) {
@@ -209,7 +217,7 @@ final class TechnicianActions
         }
         $r = $this->jobs->create($dev, $type, $script, $params, $timeout, $destructive, $who->userId, ['execution_context' => $ctx, 'user_session' => $session]);
         if (!$r['ok']) {
-            return $this->refused($r, $who, $type, $deviceId, $client, $asset);
+            return $this->refused($r, $who, $type, $deviceId, $client, $asset, $savedId > 0 ? 'saved' : 'free_form');
         }
         $jobId = (string) ($r['job_id'] ?? '');
         $this->audit->record('Job Submitted', "{$who->userName} submitted $type job $jobId on device $deviceId" . ($isDestructive ? ' (destructive)' : '')
@@ -228,10 +236,16 @@ final class TechnicianActions
      *
      * @param array{ok?:bool,error?:string,code?:?string,suspension_id?:int} $r
      */
-    private function refused(array $r, RmmPrincipal $who, string $type, int $deviceId, int $client, int $asset): ActionResult
+    private function refused(array $r, RmmPrincipal $who, string $type, int $deviceId, int $client, int $asset, string $source = 'free_form'): ActionResult
     {
         if (($r['code'] ?? '') === 'suspended') {
-            $this->audit->record('Job Refused (Execution Suspended)', "User {$who->userId} was refused a $type job on device $deviceId: script execution is suspended (suspension #" . (int) ($r['suspension_id'] ?? 0) . ')', $client, $asset);
+            $line = "User {$who->userId} was refused a $type job on device $deviceId: script execution is suspended (suspension #" . (int) ($r['suspension_id'] ?? 0) . ')';
+            if ($this->library !== null) {
+                $this->library->execAudit()->event(\RivetCore\Rmm\Exec\ExecAudit::EVENT_RUN_REFUSED, 'Job Refused (Execution Suspended)', $line, $who->userId, $client, $asset, 'rmm_job', null,
+                    ['reason' => 'suspended', 'suspension_id' => (int) ($r['suspension_id'] ?? 0), 'source' => $source, 'job_type' => $type, 'device_id' => $deviceId, 'requested_by' => $who->userId]);
+            } else {
+                $this->audit->record('Job Refused (Execution Suspended)', $line, $client, $asset);
+            }
         }
 
         return self::refusal($r);

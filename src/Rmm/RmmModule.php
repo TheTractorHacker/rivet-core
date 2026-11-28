@@ -1368,14 +1368,14 @@ final class RmmModule
     }
 
     /**
-     * 1.0.0: the audit events of the execution contexts: the module's free-text line plus, when the edition passed Core's AuditService as the `audit_service`
-     * option, a structured `rmm.exec.*` row.
+     * 1.0.0: THE execution audit trail (docs/rmm/EXECUTION_CONTEXTS.md section 9): the module's free-text line plus a structured `rmm.exec.*` row for every
+     * permission denial, approval step, queued or refused run, script job outcome (with the actual execution context), agent refusal, context failure and
+     * suspension. The structured rows go through the `audit_service` option (the edition's {@see \RivetCore\Audit\AuditService}, with its request facts and hash
+     * chain) or, without it, through an unchained AuditService over the module's own database, so the trail always exists.
      */
     public function execAudit(): \RivetCore\Rmm\Exec\ExecAudit
     {
-        $structured = $this->options['audit_service'] ?? null;
-
-        return $this->execAudit ??= new \RivetCore\Rmm\Exec\ExecAudit($this->audit, $structured instanceof \RivetCore\Audit\AuditService ? $structured : null);
+        return $this->execAudit ??= new \RivetCore\Rmm\Exec\ExecAudit($this->audit, $this->structuredAudit());
     }
 
     /** 1.0.0: reading and changing the execution-context approval policy (administrators; audited, fail closed). */
@@ -1429,13 +1429,14 @@ final class RmmModule
 
     /**
      * Suspend and resume remote script execution (instance, client, site, group, device), with the `rmm.exec.suspend` permission, tenant isolation and structured
-     * audit events (needs the edition's AccessPolicy). The structured events go through the option `audit_service` (an {@see \RivetCore\Audit\AuditService} with the
-     * edition's request context and, when it uses one, the hash chain); without it Core writes them to `audit_events` itself, unchained and without request facts.
+     * audit events (needs the edition's AccessPolicy). The structured events are part of the execution audit trail ({@see execAudit()}): through the option
+     * `audit_service` (an {@see \RivetCore\Audit\AuditService} with the edition's request context and, when it uses one, the hash chain); without it Core writes them to
+     * `audit_events` itself, unchained and without request facts.
      */
     public function suspensionActions(): \RivetCore\Rmm\Suspension\SuspensionActions
     {
         return $this->suspensionActions ??= new \RivetCore\Rmm\Suspension\SuspensionActions($this->suspensions(), $this->executionGate(), $this->authorizer(), $this->tenancy,
-            $this->devices(), $this->groups(), $this->audit, $this->structuredAudit());
+            $this->devices(), $this->groups(), $this->audit, $this->execAudit());
     }
 
     /** The suspension routes of the technician REST API (mounted by {@see technicianApi()}). */
@@ -1444,9 +1445,12 @@ final class RmmModule
         return new \RivetCore\Rmm\Http\SuspensionApi($this->suspensionActions());
     }
 
+    /** The edition's AuditService (option `audit_service`) or an unchained one over the module's database, without request facts. */
     private function structuredAudit(): \RivetCore\Audit\AuditService
     {
-        return $this->structuredAudit ??= $this->options['audit_service'] ?? new \RivetCore\Audit\AuditService($this->database, new \RivetCore\Support\NullRequestContext());
+        $given = $this->options['audit_service'] ?? null;
+
+        return $this->structuredAudit ??= $given instanceof \RivetCore\Audit\AuditService ? $given : new \RivetCore\Audit\AuditService($this->database, new \RivetCore\Support\NullRequestContext());
     }
 
     /** Custom field definitions and values (needs the edition's AccessPolicy). */

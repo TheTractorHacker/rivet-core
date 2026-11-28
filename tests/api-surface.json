@@ -4608,9 +4608,82 @@
         },
         "RivetCore\\Rmm\\Exec\\ExecAudit": {
             "kind": "final class",
+            "constants": {
+                "CONTENT_KEYS": [
+                    "script",
+                    "body",
+                    "text",
+                    "params",
+                    "parameters",
+                    "param",
+                    "output",
+                    "stdout",
+                    "stderr",
+                    "env",
+                    "environment",
+                    "request",
+                    "request_json",
+                    "secret",
+                    "secrets",
+                    "password",
+                    "token",
+                    "command",
+                    "command_line",
+                    "args"
+                ],
+                "EVENTS": [
+                    "denied",
+                    "approval_requested",
+                    "approval_step",
+                    "approval_granted",
+                    "approval_rejected",
+                    "approval_tampered",
+                    "self_approved",
+                    "flag_lowered",
+                    "policy_changed",
+                    "policy_denied",
+                    "run_queued",
+                    "run_refused",
+                    "job_finished",
+                    "job_refused",
+                    "context_failure",
+                    "suspended",
+                    "resumed",
+                    "suspension_denied"
+                ],
+                "EVENT_APPROVAL_GRANTED": "approval_granted",
+                "EVENT_APPROVAL_REJECTED": "approval_rejected",
+                "EVENT_APPROVAL_REQUESTED": "approval_requested",
+                "EVENT_APPROVAL_STEP": "approval_step",
+                "EVENT_APPROVAL_TAMPERED": "approval_tampered",
+                "EVENT_CONTEXT_FAILURE": "context_failure",
+                "EVENT_DENIED": "denied",
+                "EVENT_FLAG_LOWERED": "flag_lowered",
+                "EVENT_JOB_FINISHED": "job_finished",
+                "EVENT_JOB_REFUSED": "job_refused",
+                "EVENT_POLICY_CHANGED": "policy_changed",
+                "EVENT_POLICY_DENIED": "policy_denied",
+                "EVENT_RESUMED": "resumed",
+                "EVENT_RUN_QUEUED": "run_queued",
+                "EVENT_RUN_REFUSED": "run_refused",
+                "EVENT_SELF_APPROVED": "self_approved",
+                "EVENT_SUSPENDED": "suspended",
+                "EVENT_SUSPENSION_DENIED": "suspension_denied",
+                "MAX_IDS": 200,
+                "OUTCOME_EVENTS": [
+                    "job_finished",
+                    "job_refused",
+                    "context_failure"
+                ],
+                "PREFIX": "rmm.exec.",
+                "SCHEMA": 1
+            },
             "methods": {
                 "__construct": "__construct(RivetCore\\Rmm\\Contracts\\RmmAuditInterface $audit, ?RivetCore\\Audit\\AuditService $structured = NULL)",
-                "event": "event(string $event, ?string $action, string $description, int $actorUserId, int $clientId, int $entityId, string $entityType, mixed $entityRef, array $meta = []): void"
+                "event": "event(string $event, ?string $action, string $description, int $actorUserId, int $clientId, int $entityId, string $entityType, mixed $entityRef, array $meta = [], bool $strict = false): void",
+                "log": "log(string $event, int $actorUserId, int $clientId, string $entityType, mixed $entityRef, string $summary, array $meta = [], bool $strict = false, ?string $action = NULL): void",
+                "normalise": "static normalise(string $event, array $meta, int $clientId = 0): array",
+                "structured": "structured(): bool"
             }
         },
         "RivetCore\\Rmm\\Exec\\ExecDenied": {
@@ -9060,7 +9133,7 @@
                 "EVENT_SUSPENDED": "rmm.exec.suspended"
             },
             "methods": {
-                "__construct": "__construct(RivetCore\\Rmm\\Suspension\\SuspensionStore $store, RivetCore\\Rmm\\Suspension\\ExecutionGate $gate, RivetCore\\Rmm\\Authz\\RmmAuthorizer $authz, RivetCore\\Rmm\\Contracts\\RmmTenancyInterface $tenancy, RivetCore\\Rmm\\Device\\DeviceRepository $devices, RivetCore\\Rmm\\Tags\\GroupService $groups, RivetCore\\Rmm\\Contracts\\RmmAuditInterface $audit, ?RivetCore\\Audit\\AuditService $structured = NULL)",
+                "__construct": "__construct(RivetCore\\Rmm\\Suspension\\SuspensionStore $store, RivetCore\\Rmm\\Suspension\\ExecutionGate $gate, RivetCore\\Rmm\\Authz\\RmmAuthorizer $authz, RivetCore\\Rmm\\Contracts\\RmmTenancyInterface $tenancy, RivetCore\\Rmm\\Device\\DeviceRepository $devices, RivetCore\\Rmm\\Tags\\GroupService $groups, RivetCore\\Rmm\\Contracts\\RmmAuditInterface $audit, ?RivetCore\\Rmm\\Exec\\ExecAudit $exec = NULL)",
                 "deviceState": "deviceState(RivetCore\\Rmm\\Authz\\RmmPrincipal $who, int $deviceId): RivetCore\\Rmm\\Technician\\ActionResult",
                 "get": "get(RivetCore\\Rmm\\Authz\\RmmPrincipal $who, int $suspensionId): RivetCore\\Rmm\\Technician\\ActionResult",
                 "list": "list(RivetCore\\Rmm\\Authz\\RmmPrincipal $who, array $filters = [], int $limit = 100, int $offset = 0): RivetCore\\Rmm\\Technician\\ActionResult",
