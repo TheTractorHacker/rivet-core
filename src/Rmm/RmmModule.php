@@ -1383,6 +1383,17 @@ final class RmmModule
         return $this->execAudit ??= new \RivetCore\Rmm\Exec\ExecAudit($this->audit, $this->structuredAudit());
     }
 
+    /**
+     * 1.0.0: the shortest audit retention (days) the execution audit trail needs: the horizon of the RMM job, approval and schedule-run rows whose history then
+     * lives only in the trail (`max(30, job_retention_days)`, what {@see housekeeping()} prunes them at). The edition passes it to Core's
+     * {@see \RivetCore\Retention\RetentionService::withAuditFloor()} so that pruning the audit trail never removes the record of a job or approval that is still kept,
+     * or was kept until a moment ago: `(new RetentionService($db))->withAuditFloor($rmm->execAuditRetentionDays())->prune(...)`.
+     */
+    public function execAuditRetentionDays(): int
+    {
+        return max(30, (int) ($this->settings()->get()['job_retention_days'] ?? 180));
+    }
+
     private ?\RivetCore\Rmm\Exec\ExecAuditReader $execAuditReader = null;
 
     /** 1.0.0: reading the execution audit trail: filters, tenant isolation, paging; `rmm.audit.read` or `rmm.admin` (needs the edition's AccessPolicy). */

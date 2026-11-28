@@ -2864,7 +2864,8 @@
             "methods": {
                 "__construct": "__construct(RivetCore\\Database\\DatabaseInterface $database, ?string $profile = NULL)",
                 "plan": "plan(int $days, ?int $auditDays = NULL, ?int $deliveryDays = NULL, ?int $jobDays = NULL): array",
-                "prune": "prune(int $days, ?int $auditDays = NULL, ?int $deliveryDays = NULL, ?int $jobDays = NULL, int $batchSize = 5000): array"
+                "prune": "prune(int $days, ?int $auditDays = NULL, ?int $deliveryDays = NULL, ?int $jobDays = NULL, int $batchSize = 5000): array",
+                "withAuditFloor": "withAuditFloor(int $days): RivetCore\\Retention\\RetentionService"
             }
         },
         "RivetCore\\Rmm\\Admin\\RmmAdmin": {
@@ -7189,6 +7190,7 @@
                 "execAudit": "execAudit(): RivetCore\\Rmm\\Exec\\ExecAudit",
                 "execAuditApi": "execAuditApi(): RivetCore\\Rmm\\Http\\ExecAuditApi",
                 "execAuditReader": "execAuditReader(): RivetCore\\Rmm\\Exec\\ExecAuditReader",
+                "execAuditRetentionDays": "execAuditRetentionDays(): int",
                 "execOutcomes": "execOutcomes(): RivetCore\\Rmm\\Exec\\ExecOutcomes",
                 "execPolicy": "execPolicy(): RivetCore\\Rmm\\Exec\\ExecPolicy",
                 "execPolicySettings": "execPolicySettings(): RivetCore\\Rmm\\Exec\\ExecPolicySettingsService",

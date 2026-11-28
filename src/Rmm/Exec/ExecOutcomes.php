@@ -207,6 +207,17 @@ final class ExecOutcomes
                     $by[] = (int) $a['decided_by'];   // a request decided before the approval chain existed: its one approver
                 }
                 $out['approved_by'] = array_values(array_unique($by));
+            } else {
+                // The approval row was pruned (max(30, job_retention_days) after it was asked for) while what it approved still runs (a schedule approved long
+                // ago): the trail's own record of the decision answers instead.
+                $g = $this->sql->one("SELECT metadata_json FROM audit_events WHERE entity_type = 'rmm_approval' AND entity_id = ? AND event_type = ? ORDER BY audit_id DESC LIMIT 1",
+                    [(string) $approvalId, ExecAudit::PREFIX . ExecAudit::EVENT_APPROVAL_GRANTED]);
+                $gm = is_string($g['metadata_json'] ?? null) ? json_decode((string) $g['metadata_json'], true) : null;
+                if (is_array($gm)) {
+                    $out['approval_kind'] = isset($gm['kind']) && is_string($gm['kind']) ? $gm['kind'] : null;
+                    $out['approved_by'] = array_values(array_filter(array_map('intval', is_array($gm['approver_ids'] ?? null) ? $gm['approver_ids'] : []), static fn (int $i): bool => $i > 0));
+                    $out['approval_from_trail'] = true;
+                }
             }
         }
 
