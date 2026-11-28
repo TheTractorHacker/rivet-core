@@ -53,6 +53,9 @@ type Executor struct {
 	DisablePatching bool
 	// DisableSoftware (config.disable_software) does the same for software_detect and software_install.
 	DisableSoftware bool
+	// Contexts are the runners of the non-system execution contexts by name (EXEC-B1: "restricted"). A job whose context has no runner is
+	// refused; it is never run in the system context instead.
+	Contexts map[string]ContextRunner
 
 	mu        sync.Mutex
 	active    map[string]bool
@@ -207,6 +210,22 @@ func (e *Executor) process(j api.Job) {
 		}
 		return
 	}
+	// A non-system execution context is established BEFORE the job is marked running: when it cannot be, the job is refused and nothing runs
+	// (EXEC-B1). An unsupported platform type is left to the unsupported_platform answer below (nothing runs either).
+	var launch *ContextLaunch
+	if !isSystemContext(j.ExecutionContext) && SupportsType(j.Type) {
+		l, err := e.beginContext(ctx, j)
+		if err != nil {
+			e.refuseAtRun(ctx, j, err)
+			return
+		}
+		launch = l
+		defer func() {
+			if launch.End != nil {
+				launch.End()
+			}
+		}()
+	}
 	started := e.now()
 	rec := Record{JobID: j.JobID, Attempt: j.Attempt, Type: j.Type, State: StateRunning, StartedAt: ts(started)}
 	if j.ExpiresAt.OK {
@@ -233,7 +252,7 @@ func (e *Executor) process(j api.Job) {
 	}
 	switch {
 	case j.Type == TypePowerShell || j.Type == TypeShell || j.Type == TypePython:
-		state, reason, output, exit = e.runScript(ctx, j, timeout, maxOut)
+		state, reason, output, exit = e.runScript(ctx, j, timeout, maxOut, launch)
 	case IsHandlerType(j.Type):
 		state, reason, output, exit = e.runRemote(ctx, j, timeout, maxOut)
 	case j.Type == TypeCollect:
@@ -272,12 +291,45 @@ func capText(s string, max int) string {
 	return s[:max] + "\n[output truncated]"
 }
 
-func (e *Executor) runScript(ctx context.Context, j api.Job, timeout time.Duration, maxOut int) (state, reason, output string, exit *int) {
-	sc, err := BuildJobCommand(j.Type, j.Script, j.Params)
+func (e *Executor) runScript(ctx context.Context, j api.Job, timeout time.Duration, maxOut int, launch *ContextLaunch) (state, reason, output string, exit *int) {
+	dir := ""
+	if launch != nil {
+		dir = launch.Dir
+	}
+	sc, err := BuildJobCommandIn(dir, j.Type, j.Script, j.Params)
 	if err != nil {
+		if launch != nil {
+			return e.contextFailed(j, &ContextError{Reason: RefuseContextUnavailable, Cause: "workdir_failed", Err: err})
+		}
 		return StateFailed, "cannot_launch", err.Error(), nil
 	}
-	res := RunBounded(ctx, ExecSpec{Name: sc.Name, Args: sc.Args, Env: sc.Env, Cleanup: sc.Cleanup, Timeout: timeout, MaxOutput: maxOut, Secrets: e.secrets()})
+	spec := ExecSpec{Name: sc.Name, Args: sc.Args, Env: sc.Env, Cleanup: sc.Cleanup, Timeout: timeout, MaxOutput: maxOut, Secrets: e.secrets()}
+	if launch != nil {
+		if launch.Seal != nil {
+			if err := launch.Seal(); err != nil {
+				if sc.Cleanup != nil {
+					sc.Cleanup()
+				}
+				return e.contextFailed(j, &ContextError{Reason: RefuseContextUnavailable, Cause: "workdir_failed", Err: err})
+			}
+		}
+		launchSpec(launch, &spec)
+	}
+	res := RunBounded(ctx, spec)
+	if launch != nil {
+		// the context failed before the job's own code ran (the launch helper could not drop to the identity, or the process could not be
+		// started as it): refused, nothing of the job ran, and never retried as system
+		var ferr error
+		if launch.Finish != nil {
+			ferr = launch.Finish()
+		}
+		if ferr == nil && res.StartErr != nil && !res.HaveExit {
+			ferr = &ContextError{Reason: RefuseContextUnavailable, Cause: "launch_failed", Err: res.StartErr}
+		}
+		if ferr != nil {
+			return e.contextFailed(j, ferr)
+		}
+	}
 	if res.HaveExit {
 		c := res.ExitCode
 		exit = &c

@@ -516,6 +516,44 @@ unit: **only a non-root job identity protects the trust files**, and it does, be
 0600 (`TestANonRootJobCannotChangeOrReadTheAgentState`, run as root). That is what the restricted execution context relies on; a System job
 is trusted with the device by definition.
 
+**Restricted execution context, Linux** (EXEC-B1, `internal/restricted`, `internal/jobs/context.go`). A script job (`shell`, `python`) whose
+signed `execution_context` is `restricted` runs as the system user **`rivet-restricted`**, which the agent (root) creates on the first such job
+with `useradd --system --user-group --no-create-home --home-dir /var/lib/rivet-restricted --shell <nologin>`: no login shell, a locked
+password, its own primary group and no other, no sudo rule. Before every restricted job the agent re-reads `/etc/passwd`, `/etc/group`,
+`/etc/shadow` and the sudoers files: it repairs a login shell (`usermod --shell`), an unlocked or empty password (`usermod --lock`) and
+membership of other groups (`usermod --groups ""`), and it **never uses and never edits** an account that has uid or gid 0, shares its uid with
+another entry, has another primary group, or is named (by name, `%group`, `#uid` or `%#gid`) in a sudoers file. How the job starts:
+
+* The context is established BEFORE the job is marked running. If it cannot be (the agent is not root; the account cannot be created or is
+  unsafe; the launch helper or the work directory is unusable) the job is **refused** with `identity_failed` or `context_unavailable` (fixed
+  cause words such as `restricted_account_unsafe`, `restricted_helper_unusable`; details only in the agent log) and nothing runs. It is never
+  run as root instead.
+* The script is written into a fresh private work directory `/var/lib/rivet-restricted/job-<random>` (created by root inside the root-owned
+  `/var/lib/rivet-restricted`, `root:rivet-restricted 0710`, then handed to the account, mode 0700). It is the job's working directory, `HOME`
+  and `TMPDIR`; it is outside the agent's state and program directories and is removed after the job.
+* The process is the agent's own binary started as a launch helper (`rivetit-agent __rivet-restricted-exec v1 -- <interpreter> ...`). The
+  kernel switches the child to the account at fork time (`SysProcAttr.Credential`: `setgroups` to none, `setgid`, `setuid`), so not one
+  instruction of the helper runs as root. The helper checks that no uid or gid slot is 0, that there is no supplementary group and no
+  capability in any set, and that `setuid(0)` fails; sets **`no_new_privs`** (no setuid/setgid program and no file capability can raise the
+  job: `sudo`, `su`, `pkexec`, `crontab`, `at` all stay unprivileged), lowers its limits (core 0, processes 1024, open files 1024/4096, file
+  size 4 GiB) and the umask (077), then executes the interpreter. When it gives up it says why on a pipe the job never inherits; the job is
+  then refused (`context_unavailable`, `restricted_helper_failed`). The helper must be executable by the account and changeable only by root
+  (the installed `/opt/rivetit-agent/rivetit-agent`, 0755 root, is).
+* The environment is an allow-list narrower than a System job's: `PATH` (fixed), `LANG=C.UTF-8`, `TZ` when set, `HOME`/`TMPDIR` (the work
+  directory), `USER`/`LOGNAME` (`rivet-restricted`), plus the job's parameter variables.
+* The job runs in its own cgroup (EXEC-A1-6) that it cannot leave (the cgroup files are root's), and **nothing of the account outlives the
+  job**: restricted jobs run one at a time, and when one ends every process of the account is killed (also one that left the cgroup tree,
+  started a new session or cleared its environment), and every file the account owns in `/tmp`, `/var/tmp` and `/dev/shm` is removed (links
+  are removed, never followed).
+* What the account cannot do (root-run test `TestRootRestrictedJobCannotTouchTheAgent`, each attempt with a root control): read
+  `device.token`, write `state.json` or `config.json`, list the state directory, write into the program directory or replace the binary,
+  signal the agent, read its environment or open its memory (ptrace), list its file descriptors, become root through `su`, `sudo` or a
+  setuid-root program, leave its cgroup, write into `/var/lib/rivet-restricted` or `/etc`, read another job's directory. The agent has no IPC
+  endpoint (no listening socket, no named pipe) for a job to talk to.
+* Limits: the account shares the machine like any local user (it can read world-readable files, use the network, consume CPU and memory up to
+  the job timeout; no memory or CPU controller is set on the job cgroup). A restricted job runs in the agent's session, so it can send SIGCONT
+  (only) to the agent's processes, which does nothing to a running process.
+
 **Account and privilege.** Jobs run as the service account, `LocalSystem`. That is a **high-privilege capability**: anyone who can submit a
 `powershell` job runs code as SYSTEM on the endpoint. It must be gated server-side by its own permission, separate from inventory viewing and
 remote access (rivet-core #59), and every submission audited. Least-privilege options: run the service as a dedicated virtual account

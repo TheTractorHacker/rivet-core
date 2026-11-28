@@ -65,10 +65,17 @@ func (t *Tree) Prepare(cmd *exec.Cmd) {
 	if t.opts.HideWindow {
 		flags |= createNoWindow | createNewProcessGroup
 	}
-	if t.job != 0 {
-		flags |= windows.CREATE_SUSPENDED
+	if t.job != 0 || t.opts.Require {
+		flags |= windows.CREATE_SUSPENDED // Require without a Job Object: created suspended and killed by Start, never run (EXEC-B1)
 	}
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: t.opts.HideWindow, CreationFlags: flags}
+	// keep what the caller set (the token of a non-system execution context, EXEC-B1)
+	attr := cmd.SysProcAttr
+	if attr == nil {
+		attr = &syscall.SysProcAttr{}
+	}
+	attr.HideWindow = t.opts.HideWindow
+	attr.CreationFlags |= flags
+	cmd.SysProcAttr = attr
 	cmd.Cancel = func() error {
 		t.Kill()
 		return nil
@@ -85,6 +92,9 @@ func (t *Tree) Started(cmd *exec.Cmd) error {
 	defer t.mu.Unlock()
 	t.pid = cmd.Process.Pid
 	if t.job == 0 {
+		if t.opts.Require {
+			return errors.New("the job's process cannot be contained (no Job Object); it was not run")
+		}
 		return nil
 	}
 	ph, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, uint32(t.pid))
@@ -95,6 +105,9 @@ func (t *Tree) Started(cmd *exec.Cmd) error {
 	if err != nil {
 		_ = windows.CloseHandle(t.job)
 		t.job = 0
+		if t.opts.Require {
+			return errors.New("the job's process cannot be assigned to its Job Object; it was not run")
+		}
 	}
 	return resumeProcess(uint32(t.pid))
 }

@@ -93,7 +93,13 @@ func sweepStale(parent string) {
 
 // Prepare sets the child up to start inside the container and installs cmd.Cancel. Call it before cmd.Start.
 func (t *Tree) Prepare(cmd *exec.Cmd) {
-	attr := &syscall.SysProcAttr{Setpgid: true}
+	// keep what the caller set (the credential of a non-system execution context, EXEC-B1); the process group and the cgroup are ours
+	attr := cmd.SysProcAttr
+	if attr == nil {
+		attr = &syscall.SysProcAttr{}
+	}
+	attr.Setpgid, attr.Pgid = true, 0
+	attr.UseCgroupFD, attr.CgroupFD = false, 0
 	if t.cg != "" {
 		attr.UseCgroupFD, attr.CgroupFD = true, t.cgFD
 	} else {

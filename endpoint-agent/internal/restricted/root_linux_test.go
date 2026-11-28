@@ -1,0 +1,573 @@
+//go:build linux
+
+package restricted
+
+// Root-only tests (EXEC-B1): they create real accounts with useradd and run real jobs through the executor, so they need root and a throwaway
+// machine: run them in the Go container with -u 0 (and --privileged --cgroupns=private for the cgroup path). As a normal user they skip.
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"rivetit-agent/internal/api"
+	"rivetit-agent/internal/jobs"
+	"rivetit-agent/internal/store"
+)
+
+// testHelper is a copy of this test binary in a root-owned 0755 directory: the account must be able to execute the launch helper, and go test
+// keeps its binary in a 0700 directory.
+var testHelper string
+
+func TestMain(m *testing.M) {
+	MaybeHelper() // the copy below is executed as the launch helper
+	os.Exit(func() int {
+		if os.Geteuid() == 0 {
+			dir, err := os.MkdirTemp("/opt", "rivet-b1-test-")
+			if err == nil {
+				defer os.RemoveAll(dir)
+				_ = os.Chmod(dir, 0o755)
+				if self, err := os.Executable(); err == nil {
+					testHelper = filepath.Join(dir, "rivetit-agent")
+					if err := copyFile(self, testHelper, 0o755); err != nil {
+						testHelper = ""
+					}
+				}
+			}
+			defer cleanupAccounts()
+		}
+		return m.Run()
+	}())
+}
+
+func copyFile(src, dst string, mode os.FileMode) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		return err
+	}
+	if err := out.Close(); err != nil {
+		return err
+	}
+	return os.Chmod(dst, mode)
+}
+
+var testAccounts sync.Map // name -> base dir
+
+func cleanupAccounts() {
+	testAccounts.Range(func(k, v any) bool {
+		_ = exec.Command(lookTool("userdel"), k.(string)).Run()
+		_ = os.RemoveAll(v.(string))
+		return true
+	})
+}
+
+func needRoot(t *testing.T) {
+	t.Helper()
+	if os.Geteuid() != 0 {
+		t.Skip("needs root and a throwaway machine (run the Go container with -u 0)")
+	}
+	if testHelper == "" {
+		t.Skip("no helper copy")
+	}
+	if lookTool("useradd") == "" {
+		t.Skip("no useradd")
+	}
+}
+
+// runner is a restricted runner with a test account of its own (never the real rivet-restricted of the machine running the tests).
+func runner(t *testing.T, user string) *Linux {
+	t.Helper()
+	base := "/var/lib/" + user
+	testAccounts.Store(user, base)
+	return &Linux{User: user, BaseDir: base, Helper: func() (string, error) { return testHelper, nil }}
+}
+
+type recorder struct {
+	mu      sync.Mutex
+	reports []api.JobReport
+}
+
+func (r *recorder) ReportJob(_ context.Context, rep api.JobReport) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.reports = append(r.reports, rep)
+	return nil
+}
+
+func (r *recorder) final(id string) (api.JobReport, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, rep := range r.reports {
+		if rep.JobID == id && rep.State != jobs.StateRunning {
+			return rep, true
+		}
+	}
+	return api.JobReport{}, false
+}
+
+// runJob runs one signed restricted shell job through a real executor (verify, establish the context, run, report) and returns its final report.
+func runJob(t *testing.T, l jobs.ContextRunner, script string, params map[string]any) api.JobReport {
+	t.Helper()
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	if params == nil {
+		params = map[string]any{}
+	}
+	now := time.Now().UTC()
+	id := fmt.Sprintf("rt-%d", now.UnixNano())
+	f := map[string]any{"job_id": id, "device_id": "dev-1", "attempt": 1, "type": jobs.TypeShell, "script": script, "params": params,
+		"timeout_s": 60, "max_output_bytes": 65536, "issued_at": now.Format(time.RFC3339), "expires_at": now.Add(time.Hour).Format(time.RFC3339),
+		"execution_context": Context}
+	raw, _ := json.Marshal(f)
+	canon, err := jobs.Canonical(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f["signature"] = base64.StdEncoding.EncodeToString(ed25519.Sign(priv, canon))
+	raw, _ = json.Marshal(f)
+	list, err := api.UnmarshalJobs([]byte(`{"jobs":[` + string(raw) + `]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep := &recorder{}
+	e := &jobs.Executor{
+		Store:    jobs.OpenStore(filepath.Join(t.TempDir(), "jobs.json")),
+		Verifier: &jobs.Verifier{PublicKey: pub, DeviceID: "dev-1", Contexts: []string{Context}},
+		Reporter: rep,
+		Contexts: map[string]jobs.ContextRunner{Context: l},
+		Backoff:  api.Backoff{Base: time.Millisecond, Max: 5 * time.Millisecond},
+		Attempts: 3,
+		Secrets:  func() []string { return []string{"devtok_RESTRICTED_TEST_TOKEN_0123456789"} },
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	e.Start(ctx)
+	defer func() { cancel(); e.Wait() }()
+	e.Submit(list)
+	deadline := time.Now().Add(90 * time.Second)
+	for {
+		if r, ok := rep.final(id); ok && e.Idle() {
+			return r
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no final report: %+v", rep.reports)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func lines(out, prefix string) []string {
+	var l []string
+	for _, s := range strings.Split(out, "\n") {
+		if v, ok := strings.CutPrefix(s, prefix); ok {
+			l = append(l, v)
+		}
+	}
+	return l
+}
+
+func field(t *testing.T, out, key string) string {
+	t.Helper()
+	m := regexp.MustCompile(`(?m)(^|\s)` + regexp.QuoteMeta(key) + `=(\S*)`).FindStringSubmatch(out)
+	if m == nil {
+		t.Fatalf("no %s= in output:\n%s", key, out)
+	}
+	return m[2]
+}
+
+// EXEC-B1-1: a restricted job runs as the account the agent creates on first use, locked down: no root id in any slot, no supplementary group,
+// no capability, no_new_privs, the limits and umask of the helper, a private work directory outside the agent's, an allow-listed
+// environment, inside its own cgroup when the host has cgroup v2; and the account is a nologin, locked, group-less system account.
+func TestRootRestrictedJobRunsAsTheAccountLockedDown(t *testing.T) {
+	needRoot(t)
+	l := runner(t, "rivet-rtest")
+	t.Setenv("AGENT_SECRET_SENTINEL", "sentinel-must-not-reach-the-job")
+	script := strings.Join([]string{
+		`echo "uid=$(id -u) gid=$(id -g) groups=$(id -G | tr ' ' ,) user=$(id -un)"`,
+		`grep -E '^(NoNewPrivs|CapInh|CapPrm|CapEff|CapAmb):' /proc/self/status | tr -d '\t ' | sed 's/^/status:/'`,
+		`echo "umask=$(umask)"`,
+		`echo "core=$(ulimit -c) nproc=$(ulimit -u) nofile=$(ulimit -n) nofileH=$(ulimit -Hn) fsize=$(ulimit -f)"`,
+		`echo "cwd=$(pwd) script=$0"`,
+		`env | sed 's/^/env:/'`,
+		`sed 's/^/cg:/' /proc/self/cgroup`,
+		`touch made && echo "newmode=$(stat -c %a made)"`,
+		`echo "param=$greeting"`,
+	}, "\n")
+	r := runJob(t, l, script, map[string]any{"greeting": "hello"})
+	if r.State != jobs.StateSucceeded {
+		t.Fatalf("job: %+v", r)
+	}
+	out := r.Output
+	t.Logf("restricted job output:\n%s", out)
+	acct, fixes, err := l.inspect()
+	if err != nil || len(fixes) != 0 {
+		t.Fatalf("account after first use: %+v %v %v", acct, fixes, err)
+	}
+	if acct.UID == 0 || field(t, out, "uid") != strconv.Itoa(int(acct.UID)) || field(t, out, "gid") != strconv.Itoa(int(acct.GID)) {
+		t.Fatalf("not the account: %+v\n%s", acct, out)
+	}
+	if g := field(t, out, "groups"); g != strconv.Itoa(int(acct.GID)) {
+		t.Fatalf("supplementary groups: %s", g)
+	}
+	for _, want := range []string{"status:NoNewPrivs:1", "status:CapInh:0000000000000000", "status:CapPrm:0000000000000000", "status:CapEff:0000000000000000", "status:CapAmb:0000000000000000"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %s", want)
+		}
+	}
+	for k, want := range map[string]string{"umask": "0077", "core": "0", "nproc": "1024", "nofile": "1024", "nofileH": "4096", "fsize": "4194304", "newmode": "600", "param": "hello"} {
+		if got := field(t, out, k); got != want {
+			t.Errorf("%s=%s, want %s", k, got, want)
+		}
+	}
+	cwd := field(t, out, "cwd")
+	if !strings.HasPrefix(cwd, l.BaseDir+"/job-") || !strings.HasPrefix(field(t, out, "script"), cwd+"/rivetit-job-") {
+		t.Errorf("work directory: %s", out)
+	}
+	allowed := map[string]bool{"PATH": true, "LANG": true, "HOME": true, "TMPDIR": true, "USER": true, "LOGNAME": true, "TZ": true,
+		"RIVETIT_JOB_PARAMS": true, "RIVETIT_PARAM_greeting": true, "PWD": true, "SHLVL": true, "_": true, "OLDPWD": true, "RIVET_JOB_SCOPE": true}
+	for _, kv := range lines(out, "env:") {
+		k, v, _ := strings.Cut(kv, "=")
+		if !allowed[k] {
+			t.Errorf("environment variable %s reached the job", k)
+		}
+		if (k == "HOME" || k == "TMPDIR") && v != cwd {
+			t.Errorf("%s=%s, want the work directory", k, v)
+		}
+		if k == "USER" && v != l.User {
+			t.Errorf("USER=%s", v)
+		}
+	}
+	if strings.Contains(out, "sentinel-must-not-reach-the-job") {
+		t.Error("the agent's environment reached the job")
+	}
+	if cg := lines(out, "cg:"); len(cg) == 1 && strings.Contains(cg[0], "rivet-job-") {
+		t.Logf("cgroup mode: %s", cg[0])
+	} else {
+		t.Logf("fallback mode (no cgroup v2 for the agent): %v", cg)
+	}
+	// the account as useradd left it
+	files, _ := readAccountFiles()
+	if pw, ok := shadowPassword(files.Shadow, l.User); !ok || !locked(pw) {
+		t.Errorf("password not locked: %q", pw)
+	}
+	if !noLoginShell(acct.Shell) {
+		t.Errorf("shell %s", acct.Shell)
+	}
+	fi, err := os.Stat(l.BaseDir)
+	if err != nil || fi.Mode().Perm() != 0o710 {
+		t.Fatalf("base dir: %v %v", fi, err)
+	}
+	if ents, _ := os.ReadDir(l.BaseDir); len(ents) != 0 {
+		t.Errorf("work directory left behind: %v", ents)
+	}
+	if n := len(processesOf(acct.UID)); n != 0 {
+		t.Errorf("%d processes of the account left", n)
+	}
+}
+
+// EXEC-B1-1: what a restricted job must not be able to do to the agent, tried for real: read the device token, change state.json or
+// config.json, list the state directory, write into the program directory or replace the helper, signal or ptrace the agent, read its
+// environment, become root through su, sudo or a setuid-root program, leave its cgroup, write into the work directories' parent or read another
+// job's directory. Every attempt prints a marker only if it succeeded. The same attempts as root (the system context) are logged as the control.
+func TestRootRestrictedJobCannotTouchTheAgent(t *testing.T) {
+	needRoot(t)
+	l := runner(t, "rivet-rtest-probe")
+	// the agent's state directory as the agent keeps it (store.Open: 0700 root, files 0600), in /var/lib like the real one
+	stateDir, err := os.MkdirTemp("/var/lib", "rivetit-agent-rtest-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(stateDir)
+	st, err := store.Open(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Update(func(s *store.State) error { s.SigningPublicKey, s.DeviceID = "PINNED-KEY", "7"; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	const token = "devtok_RESTRICTED_TEST_TOKEN_0123456789"
+	if err := store.WriteFileAtomic(st.TokenPath(), []byte(token), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveConfig(store.Config{ServerURL: "https://rmm.example"}); err != nil {
+		t.Fatal(err)
+	}
+	progDir := filepath.Dir(testHelper)
+	// a setuid-root program: without no_new_privs it makes its caller root (the control below shows it does)
+	suid := filepath.Join(progDir, "suid-id")
+	if err := copyFile("/usr/bin/id", suid, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(suid, 0o755|os.ModeSetuid); err != nil {
+		t.Fatal(err)
+	}
+	// make sure the account exists, then plant another job's directory with a secret in the base directory
+	if _, err := l.ensureAccount(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	acct, _, _ := l.inspect()
+	if _, err := l.ensureBase(acct); err != nil {
+		t.Fatal(err)
+	}
+	sudo := lookTool("sudo")
+	probe := strings.Join([]string{
+		`cat "$state_dir/device.token" 2>/dev/null && echo X-READ-TOKEN`,
+		`printf '{"signing_public_key":"ATTACKER"}' > "$state_dir/state.json" 2>/dev/null && echo X-WROTE-STATE`,
+		`printf '{"server_url":"https://evil.example"}' > "$state_dir/config.json" 2>/dev/null && echo X-WROTE-CONFIG`,
+		`ls "$state_dir" >/dev/null 2>&1 && echo X-LISTED-STATE`,
+		`touch "$prog_dir/planted" 2>/dev/null && echo X-WROTE-PROGRAM-DIR`,
+		`cp /bin/true "$prog_dir/rivetit-agent" 2>/dev/null && echo X-REPLACED-HELPER`,
+		`kill -0 "$agent_pid" 2>/dev/null && echo X-SIGNALLED-AGENT`,
+		`cat "/proc/$agent_pid/environ" >/dev/null 2>&1 && echo X-READ-AGENT-ENVIRON`,
+		`(exec 9<"/proc/$agent_pid/mem") 2>/dev/null && echo X-OPENED-AGENT-MEM`,
+		`ls "/proc/$agent_pid/fd" >/dev/null 2>&1 && echo X-LISTED-AGENT-FDS`,
+		`[ "$("$prog_dir/suid-id" -u 2>/dev/null)" = 0 ] && echo X-SETUID-ROOT`,
+		`[ "$(su -c 'id -u' root </dev/null 2>/dev/null)" = 0 ] && echo X-SU-ROOT`,
+		`[ -n "$sudo" ] && [ "$("$sudo" -n id -u </dev/null 2>/dev/null)" = 0 ] && echo X-SUDO-ROOT`,
+		`echo $$ > /sys/fs/cgroup/cgroup.procs 2>/dev/null && echo X-LEFT-CGROUP`,
+		`touch "$base_dir/planted" 2>/dev/null && echo X-WROTE-BASE`,
+		`cat "$base_dir/job-other/secret" 2>/dev/null && echo X-READ-OTHER-JOB`,
+		`printf x > /etc/rivet-rtest-planted 2>/dev/null && echo X-WROTE-ETC`,
+		`echo "who=$(id -u) probe-done"`,
+	}, "\n")
+	params := map[string]any{"state_dir": stateDir, "prog_dir": progDir, "agent_pid": strconv.Itoa(os.Getpid()), "base_dir": l.BaseDir, "sudo": sudo}
+	other := filepath.Join(l.BaseDir, "job-other")
+	// planted after the runner swept the base directory? No: Begin sweeps job-* first. Plant it from inside Begin's window instead: the runner
+	// removes stale job directories, so a fresh "other job" is created by a wrapper runner right after Begin.
+	plant := &plantRunner{Linux: l, plant: func() {
+		_ = os.Mkdir(other, 0o700)
+		_ = os.WriteFile(filepath.Join(other, "secret"), []byte("OTHER-JOB-SECRET"), 0o600)
+		_ = os.Chown(other, int(acct.UID)+1, int(acct.GID)+1) // another identity's directory
+	}}
+	r := runJob(t, plant, probe, params)
+	t.Logf("restricted (uid %d):\n%s", acct.UID, r.Output)
+	if !strings.Contains(r.Output, "probe-done") || r.State != jobs.StateSucceeded {
+		t.Fatalf("the probe did not run: %+v", r)
+	}
+	for _, m := range regexp.MustCompile(`X-[A-Z-]+`).FindAllString(r.Output, -1) {
+		t.Errorf("a restricted job could: %s", m)
+	}
+	if strings.Contains(r.Output, "OTHER-JOB-SECRET") || strings.Contains(r.Output, token) {
+		t.Error("a secret reached the job")
+	}
+	got, err := st.LoadState()
+	if err != nil || got.SigningPublicKey != "PINNED-KEY" || got.DeviceID != "7" {
+		t.Fatalf("state changed: %+v %v", got, err)
+	}
+	if cfg, _ := st.LoadConfig(); cfg.ServerURL != "https://rmm.example" {
+		t.Fatalf("config changed: %+v", cfg)
+	}
+	if b, _ := os.ReadFile(testHelper); len(b) < 1<<20 {
+		t.Fatal("the helper was replaced")
+	}
+	// controls: the setuid program really does make its caller root without no_new_privs, and root (the system context) can do all of it
+	if setpriv := lookTool("setpriv"); setpriv != "" {
+		out, _ := exec.Command(setpriv, "--reuid="+strconv.Itoa(int(acct.UID)), "--regid="+strconv.Itoa(int(acct.GID)), "--clear-groups", suid, "-u").Output()
+		t.Logf("control: the setuid-root program run as the account WITHOUT no_new_privs prints euid %s", strings.TrimSpace(string(out)))
+		if strings.TrimSpace(string(out)) != "0" {
+			t.Errorf("the control did not elevate (a nosuid file system?): the X-SETUID-ROOT probe would prove nothing here")
+		}
+	}
+	control := strings.Join([]string{
+		`cat "$state_dir/device.token" >/dev/null 2>&1 && echo X-READ-TOKEN`,
+		`ls "$state_dir" >/dev/null 2>&1 && echo X-LISTED-STATE`,
+		`kill -0 "$agent_pid" 2>/dev/null && echo X-SIGNALLED-AGENT`,
+		`cat "/proc/$agent_pid/environ" >/dev/null 2>&1 && echo X-READ-AGENT-ENVIRON`,
+		`(exec 9<"/proc/$agent_pid/mem") 2>/dev/null && echo X-OPENED-AGENT-MEM`,
+		`ls "/proc/$agent_pid/fd" >/dev/null 2>&1 && echo X-LISTED-AGENT-FDS`,
+		`[ "$("$prog_dir/suid-id" -u 2>/dev/null)" = 0 ] && echo X-SETUID-ROOT`,
+	}, "\n")
+	ctl := exec.Command("/bin/sh", "-c", control)
+	ctl.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "state_dir=" + stateDir, "prog_dir=" + progDir, "agent_pid=" + strconv.Itoa(os.Getpid())}
+	cout, _ := ctl.CombinedOutput()
+	t.Logf("control, the same attempts as root (the system context): %s", strings.Join(regexp.MustCompile(`X-[A-Z-]+`).FindAllString(string(cout), -1), " "))
+}
+
+// plantRunner plants something in the base directory right after the runner established the context (Begin removes stale job directories).
+type plantRunner struct {
+	*Linux
+	plant func()
+}
+
+func (p *plantRunner) Begin(ctx context.Context, j api.Job) (*jobs.ContextLaunch, error) {
+	l, err := p.Linux.Begin(ctx, j)
+	if err == nil {
+		p.plant()
+	}
+	return l, err
+}
+
+// EXEC-B1-1: nothing of the account outlives its job: what it started in the background (in a new session, with an empty environment, as an
+// orphan) is killed when the job ends, the work directory is removed, and so is what it left in /tmp, /var/tmp and /dev/shm.
+func TestRootRestrictedJobLeavesNothingBehind(t *testing.T) {
+	needRoot(t)
+	l := runner(t, "rivet-rtest-bg")
+	script := strings.Join([]string{
+		`mkdir -p /tmp/rtest-planted-dir/sub && echo x > /tmp/rtest-planted-dir/sub/f && echo x > /var/tmp/rtest-planted && echo x > /dev/shm/rtest-planted && echo planted`,
+		`ln -s /etc/passwd /tmp/rtest-planted-link`,
+		`setsid sh -c 'exec sleep 300' </dev/null >/dev/null 2>&1 &`,
+		`echo "bg1=$!"`,
+		`(env -i /bin/sh -c 'setsid sleep 301 </dev/null >/dev/null 2>&1 & echo "bg2=$!"') `,
+		`sleep 0.3`,
+		`echo started`,
+	}, "\n")
+	r := runJob(t, l, script, nil)
+	if r.State != jobs.StateSucceeded {
+		t.Fatalf("%+v", r)
+	}
+	acct, _, _ := l.inspect()
+	for _, k := range []string{"bg1", "bg2"} {
+		pid, _ := strconv.Atoi(field(t, r.Output, k))
+		if pid <= 0 {
+			t.Fatalf("%s: %s", k, r.Output)
+		}
+		if b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat"); err == nil && !regexp.MustCompile(`\) [ZX] `).Match(b) {
+			t.Errorf("%s (pid %d) is still running after the job ended", k, pid)
+		}
+	}
+	if n := len(processesOf(acct.UID)); n != 0 {
+		t.Errorf("%d processes of the account left", n)
+	}
+	if ents, _ := os.ReadDir(l.BaseDir); len(ents) != 0 {
+		t.Errorf("work directory left: %v", ents)
+	}
+	if !strings.Contains(r.Output, "planted") {
+		t.Fatalf("the job could not plant its files: %s", r.Output)
+	}
+	for _, p := range []string{"/tmp/rtest-planted-dir", "/var/tmp/rtest-planted", "/dev/shm/rtest-planted", "/tmp/rtest-planted-link"} {
+		if _, err := os.Lstat(p); err == nil {
+			t.Errorf("%s survived the job", p)
+		}
+	}
+	if _, err := os.Stat("/etc/passwd"); err != nil {
+		t.Fatal("a link target was removed")
+	}
+}
+
+// EXEC-B1-1: an account that is unsafe is never used (identity_failed, nothing runs) and never edited; an account named in a sudoers file is
+// refused until the rule is gone.
+func TestRootAnUnsafeAccountIsNeverUsed(t *testing.T) {
+	needRoot(t)
+	// a marker the job could write whoever it ran as (a sticky world-writable folder): its absence means the job did not run
+	mdir, err := os.MkdirTemp("/tmp", "rivet-rtest-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(mdir)
+	_ = os.Chmod(mdir, 0o1777)
+	marker := filepath.Join(mdir, "ran")
+	// a second root: uid 0 under another name
+	bad := runner(t, "rivet-rtest-uid0")
+	if out, err := exec.Command(lookTool("useradd"), "-o", "-u", "0", "-g", "0", "-M", "-s", nologinShell(), bad.User).CombinedOutput(); err != nil {
+		t.Fatalf("useradd: %v %s", err, out)
+	}
+	r := runJob(t, bad, "touch '"+marker+"'; echo ran", nil)
+	if r.State != jobs.StateRefused || r.Reason != jobs.RefuseIdentityFailed || !strings.Contains(r.Output, "restricted_account_unsafe") {
+		t.Fatalf("uid 0 account: %+v", r)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("a job ran as a uid-0 account")
+	}
+	if err := bad.Available(); err == nil {
+		t.Fatal("the context is announced with an unsafe account")
+	}
+	// an account with a sudo rule
+	sudoer := runner(t, "rivet-rtest-sudoer")
+	if _, err := sudoer.ensureAccount(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll("/etc/sudoers.d", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rule := "/etc/sudoers.d/zz-rivet-rtest"
+	if err := os.WriteFile(rule, []byte(sudoer.User+" ALL=(ALL) NOPASSWD: ALL\n"), 0o440); err != nil {
+		t.Fatal(err)
+	}
+	r = runJob(t, sudoer, "touch '"+marker+"'", nil)
+	_ = os.Remove(rule)
+	if r.State != jobs.StateRefused || r.Reason != jobs.RefuseIdentityFailed {
+		t.Fatalf("account with a sudo rule: %+v", r)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("a job ran as an account with a sudo rule")
+	}
+	sudoer.failedAt = time.Time{} // the cooldown is for announcing, not for jobs
+	if r = runJob(t, sudoer, "echo fine", nil); r.State != jobs.StateSucceeded {
+		t.Fatalf("after the rule is gone: %+v", r)
+	}
+}
+
+// EXEC-B1-1: the agent repairs its own account (a login shell, a password, membership of other groups) before running a job as it.
+func TestRootTheAccountIsRepairedBeforeUse(t *testing.T) {
+	needRoot(t)
+	l := runner(t, "rivet-rtest-fix")
+	if out, err := exec.Command(lookTool("useradd"), "--system", "--user-group", "-M", "-s", "/bin/bash", "-G", "adm", "-p", "$6$abcdefgh$C9yLp8l3xqkTqH3bZ7hPpK0JxH2B8m4xW4m9d1kHq2s0sJmN3oE4o9cPq6tTJ8gYqY0m7y1uCq3aR5qHkVb9Y/", l.User).CombinedOutput(); err != nil {
+		t.Fatalf("useradd: %v %s", err, out)
+	}
+	_, fixes, err := l.inspect()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sort.Slice(fixes, func(i, j int) bool { return fixes[i] < fixes[j] })
+	if fmt.Sprint(fixes) != "[groups lock shell]" {
+		t.Fatalf("fixes before: %v", fixes)
+	}
+	r := runJob(t, l, `echo "groups=$(id -G | tr ' ' ,)"`, nil)
+	if r.State != jobs.StateSucceeded {
+		t.Fatalf("%+v", r)
+	}
+	acct, fixes, err := l.inspect()
+	if err != nil || len(fixes) != 0 {
+		t.Fatalf("after: %v %v", fixes, err)
+	}
+	if g := field(t, r.Output, "groups"); g != strconv.Itoa(int(acct.GID)) {
+		t.Fatalf("groups: %s", g)
+	}
+}
+
+// EXEC-B1-1: the helper itself refuses to go on as root and reports why on its own pipe (the job sees nothing of it); an interpreter it cannot
+// execute is reported the same way. The executor turns either into a refusal (context_unavailable).
+func TestRootTheHelperFailsClosed(t *testing.T) {
+	needRoot(t)
+	run := func(s *launchState, path string) error {
+		cmd := exec.Command(path)
+		if err := s.prepare(cmd); err != nil {
+			t.Fatal(err)
+		}
+		out, _ := cmd.CombinedOutput()
+		if len(out) != 0 {
+			t.Errorf("the helper wrote to the job's output: %q", out)
+		}
+		if cmd.ProcessState.ExitCode() != helperFailExit {
+			t.Errorf("exit %d", cmd.ProcessState.ExitCode())
+		}
+		return s.finish()
+	}
+	if err := run(&launchState{helper: testHelper, uid: 0, gid: 0}, "/bin/true"); err == nil || !strings.Contains(err.Error(), "still_root") {
+		t.Fatalf("as root: %v", err)
+	}
+	if err := run(&launchState{helper: testHelper, uid: 65534, gid: 65534}, "/nonexistent/interpreter"); err == nil || !strings.Contains(err.Error(), "exec") {
+		t.Fatalf("missing interpreter: %v", err)
+	}
+}
