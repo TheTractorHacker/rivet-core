@@ -21,7 +21,7 @@ func TestACurrentUserJobNeverRunsInTheAgentsOwnAccount(t *testing.T) {
 			k, dir := newKeys(t), t.TempDir()
 			marker := filepath.Join(dir, "who")
 			rep := &fakeReporter{}
-			e := newExec(t, k, OpenStore(filepath.Join(dir, "jobs.json")), rep)
+			e := newExec(t, k, OpenStore(""), rep)  // in memory: durability is not what this test is about (no fsync stall under host load)
 			e.Verifier.Contexts = []string{ctxName} // the verifier accepts the context ...
 			f := baseJob("cu-guard", "id -u > '"+marker+"'")
 			f["execution_context"] = ctxName

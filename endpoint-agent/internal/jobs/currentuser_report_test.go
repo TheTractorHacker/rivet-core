@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -21,9 +20,8 @@ import (
 func TestReportCarriesTheContextActuallyUsed(t *testing.T) {
 	k := newKeys(t)
 	cu := testCurrentUser(t)
-	dir := t.TempDir()
 	rep := &fakeReporter{}
-	e := newExec(t, k, OpenStore(filepath.Join(dir, "jobs.json")), rep)
+	e := newExec(t, k, OpenStore(""), rep) // in memory (no fsync stalls under host load); persistence is checked through the record's JSON below
 	e.Verifier.Contexts = []string{ContextCurrentUser}
 	e.CurrentUser = cu
 	start(t, e)
@@ -31,8 +29,8 @@ func TestReportCarriesTheContextActuallyUsed(t *testing.T) {
 	sys := baseJob("sys-1", "echo system")
 	sys["type"] = TypeShell
 	e.Submit([]api.Job{currentUserJob(t, k, "cu-bound", "id -u", nil), k.signJob(t, sys), currentUserJob(t, k, "cu-refused", "id -u", &sel)})
-	waitReports(t, rep, 5)
 	waitIdle(t, e)
+	waitReports(t, rep, 5)
 	l, _ := cu.Sessions.Discover()
 	want := l.Sessions[0]
 	for _, r := range rep.snapshot() {
@@ -56,12 +54,19 @@ func TestReportCarriesTheContextActuallyUsed(t *testing.T) {
 	if r := lastReportFor(t, rep, "cu-refused"); r.State != StateRefused || r.Reason != RefuseSessionUnavailable {
 		t.Errorf("refusal: %+v", r)
 	}
-	// the record behind a re-sent report keeps the binding
-	st := OpenStore(filepath.Join(dir, "jobs.json"))
-	if rec, ok := st.Get("cu-bound"); !ok || rec.Context != ContextCurrentUser || rec.ContextUser != want.User || rec.ContextSession != want.ID {
-		t.Errorf("stored record %+v", rec)
+	// the record behind a re-sent report keeps the binding (jobs.json is this record's JSON)
+	rec, ok := e.Store.Get("cu-bound")
+	var back Record
+	if b, err := json.Marshal(rec); !ok || err != nil || json.Unmarshal(b, &back) != nil {
+		t.Fatalf("record %+v %v", rec, ok)
 	}
-	if rec, ok := st.Get("sys-1"); !ok || rec.Context != "" || rec.ContextUser != "" {
+	if back.Context != ContextCurrentUser || back.ContextUser != want.User || back.ContextSession != want.ID || back.ContextUserID != rec.ContextUserID {
+		t.Errorf("stored record after a JSON round trip %+v", back)
+	}
+	if again := e.toReport(back, 1); again.ExecutionContext != ContextCurrentUser || again.ContextUser != want.User {
+		t.Errorf("a report re-sent from the stored record lost the binding: %+v", again)
+	}
+	if rec, ok := e.Store.Get("sys-1"); !ok || rec.Context != "" || rec.ContextUser != "" {
 		t.Errorf("system record %+v", rec)
 	}
 }

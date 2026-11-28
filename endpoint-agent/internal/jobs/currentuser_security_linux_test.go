@@ -32,7 +32,7 @@ func TestCurrentUserRefusesAgentChangingJobTypes(t *testing.T) {
 	k := newKeys(t)
 	cu := &CurrentUser{Sessions: newFakeSessions(consoleSession("2", "self", os.Getuid())), Available: func() bool { return true }, identity: ownIdentity(t)}
 	rep := &fakeReporter{}
-	e := newExec(t, k, OpenStore(filepath.Join(t.TempDir(), "jobs.json")), rep)
+	e := newExec(t, k, OpenStore(""), rep)
 	e.Verifier.Contexts = []string{ContextCurrentUser}
 	e.CurrentUser = cu
 	var mu sync.Mutex
@@ -263,7 +263,7 @@ func TestCurrentUserOutputAndRefusalsAreRedacted(t *testing.T) {
 	var logBuf bytes.Buffer
 	var logMu sync.Mutex
 	rep := &fakeReporter{}
-	e := newExec(t, k, OpenStore(filepath.Join(t.TempDir(), "jobs.json")), rep)
+	e := newExec(t, k, OpenStore(""), rep)
 	e.Verifier.Contexts = []string{ContextCurrentUser}
 	e.CurrentUser = cu
 	e.Secrets = func() []string { return []string{"devtok_b2_redact_me_0123456789"} }

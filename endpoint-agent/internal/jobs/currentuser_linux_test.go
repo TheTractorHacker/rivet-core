@@ -113,7 +113,7 @@ func currentUserJob(t *testing.T, k keys, id, script string, sel *string) api.Jo
 
 func cuExec(t *testing.T, k keys, cu *CurrentUser) (*Executor, *fakeReporter) {
 	rep := &fakeReporter{}
-	e := newExec(t, k, OpenStore(filepath.Join(t.TempDir(), "jobs.json")), rep)
+	e := newExec(t, k, OpenStore(""), rep) // in-memory job table: these tests are not about durability (no fsync stalls under host load)
 	e.Verifier.Contexts = []string{ContextCurrentUser}
 	e.CurrentUser = cu
 	start(t, e)
