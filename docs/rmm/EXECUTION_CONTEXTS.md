@@ -38,6 +38,21 @@ cannot be re-pointed to another context.
   run the context.
 * A `current_user` job never carries secret parameters (refused): the logged-on user could read them.
 
+### 3a. What the agent reports it actually ran (lane B3; PROTOCOL.md 3.3)
+
+* A final report whose state means the job started (`succeeded`, `failed`, `timed_out`, `cancelled`) carries `actual_context` (the context the job REALLY ran
+  in) and optionally `actual_user` (the account name; never a credential). Both are ignored with `running` and `refused`. Agent (Go `api.JobReport`):
+  `ActualContext` / `ActualUser`, tags `json:"actual_context,omitempty"` / `json:"actual_user,omitempty"`.
+* `JobService::report()` compares it with `execution_context_requested` (`ExecutionContext::verifyActual()`). **For a non-system job it is required.** A value that
+  differs, is not one of the three (another spelling included) or is missing for a non-system job is never accepted as reported: the job is stored `failed`, reason
+  `context_mismatch`, `context_reason` `actual_context_differs` / `actual_context_invalid` / `actual_context_missing`, with the exit code and output kept as evidence;
+  `rmm.job.failed` (not `rmm.job.completed`) is emitted, the audit trail gets a `rmm.exec.context_failure` row carrying the reported state and context, the edition a
+  "Job Context Mismatch" line, and the agent gets 200 (it must not retry; a retry is an idempotent 200).
+* A match is stored in `execution_context_actual`; `actual_user` only in the job's outcome in the audit trail (control characters dropped, at most 128 characters).
+* A report without the members (every agent before 1.0.0, which runs System jobs only) is accepted exactly as before; its actual context stays unknown (null).
+* A refusal (`refused`, A1) stores its reason code as `context_reason` too (`context_unavailable`, `context_unsupported`, `session_unavailable`, `identity_failed`,
+  `policy`).
+
 ## 4. Permissions (abilities)
 
 | Ability | Grants | Administrative |
@@ -46,13 +61,14 @@ cannot be re-pointed to another context.
 | `rmm.script.run_restricted` | run a script in the Restricted context | no |
 | `rmm.script.run_current_user` | run a script in the Current User context | no |
 | `rmm.script.approve_final` | give the FINAL approval of a run whose chain ends with one (administrators always may) | no |
+| `rmm.audit.read` | read the execution audit trail (section 9) for the clients the caller may see; `rmm.admin` reads it too | no |
 
 A run needs the context's ability **besides** its run grant (`rmm.job.run_saved` for a library or edition-saved script, `rmm.job.run_script` for free-form
 text), for every client it reaches, with ONE exception: a System run while `exec_approval_enforcement` is off (the default, section 5a) needs its run grant only,
 exactly as before 1.0.0. Approving needs `rmm.job.approve` (unchanged); the final stage also needs `rmm.admin` or `rmm.script.approve_final`.
 
 **Adapter contract.** The abilities are asked through the existing `AccessPolicyInterface::can($userId, $ability, 'client', $clientId)`; nothing in that
-contract changes. The four are in `RmmAbility::all()`. A policy that denies abilities it does not know (RivetIT's `EndpointAccessPolicy`, `default => false`)
+contract changes. The four (and lane B3's `rmm.audit.read`, which administrators do not need: `rmm.admin` reads the trail too) are in `RmmAbility::all()`. A policy that denies abilities it does not know (RivetIT's `EndpointAccessPolicy`, `default => false`)
 denies all four, **administrators included**, until it maps them. While `exec_approval_enforcement` is off that only matters for the new Restricted and Current
 User contexts (System runs never ask for `rmm.script.*`); **turn the switch on only after the edition maps them**, or nobody can run a System script.
 Recommended mapping (the ability rows of `ExecutionApprovalChainTest`; `tests/Support/RoleMatrixPolicy.php` keeps the legacy mapping of before 1.0.0, which is
@@ -62,6 +78,7 @@ what the switch-off tests prove compatible):
 |---|---|
 | `rmm.script.run_system`, `run_restricted`, `run_current_user` | like `rmm.job.run_saved` (whoever could run a script may still ask for one; the approval chain decides when a System run happens). An edition may split them, e.g. Restricted for level 2 and System for level 3. |
 | `rmm.script.approve_final` | administrators, plus whoever an administrator grants it to through an edition setting (that is the point of the ability) |
+| `rmm.audit.read` (lane B3) | administrators (they read through `rmm.admin` anyway), plus auditors who should not administer |
 
 ## 5a. The compatibility switch `exec_approval_enforcement` (default OFF)
 
@@ -159,26 +176,70 @@ waiting for its approval is never approved by an edit that is not material (it u
 
 ## 8. Storage (migration 0056, additive and idempotent)
 
-`endpoint_agent_jobs`: `execution_context_requested` (default `system`), `execution_context_actual` (filled from the agent's report by the agent lane),
-`context_reason`, `user_session`; `run_as` now shows `SYSTEM`, `RESTRICTED` or `CURRENT_USER`. `rmm_script_versions.execution_context`;
+`endpoint_agent_jobs`: `execution_context_requested` (default `system`), `execution_context_actual` (filled from the agent report's `actual_context`, section 3a;
+null for an agent before 1.0.0), `context_reason` (`capability_missing` / `context_invalid` at delivery, the agent's refusal code, or `actual_context_differs` /
+`actual_context_invalid` / `actual_context_missing` with reason `context_mismatch`), `user_session`; `run_as` now shows `SYSTEM`, `RESTRICTED` or `CURRENT_USER`. `rmm_script_versions.execution_context`;
 `rmm_schedules.execution_context`, `user_session`; `rmm_approvals.execution_context`, `chain` (default `single`), `stage`, `steps_json`. New table
 `rmm_exec_policy` (its last column `exec_approval_enforcement`, `tinyint(1) NOT NULL DEFAULT 0`, is also added when missing, for a table a pre-release 0056
 created). Every column is the last of its table, with a default that keeps every existing row as it was.
 
-## 9. Audit
+## 9. Audit: the execution audit trail (lanes A2, A3, B3)
 
-Every event is written as the module's usual free-text line (`RmmAuditInterface`) and, when the edition passes Core's `AuditService` as the module option
-`audit_service`, as a structured `audit_events` row of type `rmm.exec.<event>`: `denied` (permission, approver scope, final-approval permission, own request,
-own stage, flag lowering), `approval_requested`, `approval_step`, `approval_granted`, `approval_rejected`, `approval_tampered`, `self_approved`, `flag_lowered`,
-`policy_changed`, `policy_denied`. Metadata carries the requester, the approver(s), the stage and chain, the context, the clients, the device or target, the
-script id and version and the FULL SHA-256 of the text; never a script body, a parameter value or a secret.
+**One trail, one writer.** Every event about running a script goes through `Exec\ExecAudit` (`RmmModule::execAudit()`): the module's usual free-text line
+(`RmmAuditInterface`, same action names as before) and a structured `audit_events` row of type `rmm.exec.<event>`, written through the `audit_service` option (the
+edition's `AuditService`: request facts and the hash chain) or, without it, through an unchained `AuditService` over the module's own database, so the trail exists
+on every install. A structured write that fails never fails the action (logged), except a resume, which fails closed.
+
+| Event | Written when | Entity |
+|---|---|---|
+| `denied` | a permission is missing: `run_permission` (run grant), `context_permission`, `approve_permission`, `approver_scope`, `final_approval_permission`, `own_request`, `own_stage`, flag lowering, `audit_read_permission` (metadata `reason`, `ability`) | `rmm_job`, `rmm_approval`, `rmm_script`, `rmm_exec_audit` |
+| `approval_requested`, `approval_step`, `approval_granted`, `approval_rejected`, `approval_tampered`, `self_approved` | the approval chain (section 5) | `rmm_approval` (or `rmm_job`) |
+| `flag_lowered`, `policy_changed`, `policy_denied` | library flags, the execution policy (section 6) | `rmm_script`, `rmm_exec_policy` |
+| `run_queued` | a run queued script jobs: a library run on a device or a target, a free-form or edition-saved script, an approved request | `rmm_job`, `rmm_script`, `rmm_approval` |
+| `run_refused` | a run the server refused to queue although asked for or approved: suspended, target changed, requester lost the grant, device gone | `rmm_job`, `rmm_approval` |
+| `job_finished` | a script job reached a final state (succeeded, failed, timed_out, cancelled, expired, a lost result) | `rmm_job` |
+| `job_refused` | the agent refused a script job and executed nothing | `rmm_job` |
+| `context_failure` | the server failed a script job for its execution context: `context_mismatch` (section 3a) or `context_unsupported` at delivery | `rmm_job` |
+| `suspended`, `resumed`, `suspension_denied` | the emergency suspension (A3) | `rmm_exec_suspension` |
+
+**Shared keys** (`ExecAudit::normalise()`, every row): `v` (1), `client_ids` and the tenant key `client_id` (the one client, else 0: no client, or several),
+`device_ids` (when the event concerns devices; at most 200), `approver_ids` (when somebody approved). Content keys (`script`, `params`, `output`, `env`, `request`,
+`secret`, `password`, `token`, ...) are dropped at any depth, and AuditService redacts secret-named keys on top: **never a script body, a parameter value (secret or
+not), output or a secret**; a script is identified by its id, version and FULL SHA-256.
+
+**One outcome per script job** (`Exec\ExecOutcomes`). The row is self-contained, so it answers after the job and approval rows are pruned: the job (`job_id`,
+`job_type`, `attempt`, `destructive`, `timeout_s`), device, client and asset, `requested_by` (the job's creator: technician, schedule creator or requester of the
+approved run), the approval (`approval_id`, `approval_kind`, `approval_chain`, `approved_by`: the run's approval, or the schedule's; from the trail's own
+`approval_granted` row once the approval row is pruned, `approval_from_trail`), what ran (`source` `library` / `text`, `script_id`, `script_version`, `schedule_id`,
+`run_id`, `script_sha256` = SHA-256 of the exact text the job carried, `version_sha256` and `version_match` for a library job), the contexts
+(`execution_context_requested`, `execution_context_actual`, `context_reason`, `user_session`, `run_as`, and from the report `actual_user`, `reported_state`,
+`reported_context`, `late`), the result (`state`, `reason`, `exit_code`) and the times (`queued_at`, `started_at`, `finished_at` UTC, `duration_s`). It is written
+at once when the agent reports the final state; every other way a job ends (expiry, lost result, timeout without result, cancellation by a technician, a suspension
+or a retired device, failure at delivery) and an outcome whose first write failed is written by housekeeping (`ExecOutcomes::reconcile()`, after the job sweep and
+before any prune; watermark `rmm_storage_state.exec_audit_outcomes`, 120 s grace, at most 2000 per run, idempotent). Non-script jobs (reboot, collect, remote
+tools, patch, software) have their own audit and are not in this trail. Schedules write no per-run row; each of their jobs' outcomes carries `schedule_id`, the
+creator and the schedule's approvers.
+
+**Reading** (`Exec\ExecAuditReader`, `RmmModule::execAuditReader()`, REST `GET endpoint_devices/exec_audit`): `rmm.audit.read` or `rmm.admin`; filters `device_id`,
+`client_id`, `requested_by`, `approver_id`, `context`, `actual_context`, `result`, `event`, `job_id`, `from`, `to`; newest first, 1 to 200 per page. A caller
+limited to some clients sees only rows whose tenant key is one of them (for which he holds the ability), never a row of no or several clients; a filter naming a
+foreign client, device or job is an empty page (nothing written). A refusal is audited. The trail is read from the module's own database: an edition that passes
+`audit_service` must write to the same database (both editions do).
+
+**Retention.** Housekeeping prunes finished jobs after `job_retention_days` and approvals and schedule runs after `max(30, job_retention_days)`; the trail must
+outlive them. `RmmModule::execAuditRetentionDays()` is that horizon; pass it to `RetentionService::withAuditFloor()` in the cron that prunes `audit_events` (the
+floor applies to the whole trail, which is pruned oldest first so the hash chain stays contiguous). Report fields: docs/reporting/DATA_DICTIONARY.md
+("RMM execution audit").
 
 ## 10. Edition adoption checklist
 
 1. Bump Core and add a DB step that re-runs `CoreMigrations::all()` (migration 0056); update `db.sql`. System runs keep working as before
    (`exec_approval_enforcement` is off).
 2. Map the four abilities in the access policy (section 4). Until then nobody can run a Restricted or Current User script, and the switch must stay off.
-3. Pass `audit_service` to `RmmModule` if the edition wants the structured events.
+3. Pass `audit_service` to `RmmModule` (the edition's `AuditService` with its request context and hash chain) so the execution audit trail is chained and carries
+   request facts; without it Core writes the trail unchained. Map `rmm.audit.read` (auditors) and show the trail (`GET endpoint_devices/exec_audit`). Pass
+   `RmmModule::execAuditRetentionDays()` to `RetentionService::withAuditFloor()` in the audit-pruning cron. Label the job reason `context_mismatch` and show
+   `execution_context_actual` / `context_reason` on job pages.
 4. UI: a context picker on the script editor (default context), the run dialog, the schedule form; show `chain`, `next_stage` and `steps` on the approval
    pages and the frozen text of an `adhoc` request; an administration page for `exec_policy` with the `exec_approval_enforcement` switch.
 5. Then turn `exec_approval_enforcement` on (section 5a). From then on expect 202 `pending_approval` for every System script run from `POST {d}/jobs`, including
