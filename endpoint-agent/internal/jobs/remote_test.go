@@ -122,8 +122,14 @@ func TestAnUnverifiedRemoteJobNeverRuns(t *testing.T) {
 	tampered.Raw = []byte(strings.Replace(string(tampered.Raw), `"pid":5`, `"pid":6`, 1))
 	e.Submit([]api.Job{tampered})
 	waitIdle(t, e)
-	if called || len(rep.reports) != 0 {
-		t.Fatalf("an unverified remote job ran (%v) or was reported (%d)", called, len(rep.reports))
+	waitReports(t, rep, 2)
+	if called {
+		t.Fatal("an unverified remote job ran")
+	}
+	for _, r := range rep.snapshot() { // EXEC-A1-1: reported as refused, never as anything that ran
+		if r.State != StateRefused || r.Reason != RefusePolicy || !strings.Contains(r.Output, "signature_invalid") {
+			t.Fatalf("%+v", r)
+		}
 	}
 }
 

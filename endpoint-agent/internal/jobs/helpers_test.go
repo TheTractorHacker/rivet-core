@@ -121,6 +121,24 @@ func newExec(t testing.TB, k keys, st *Store, rep Reporter) *Executor {
 	}
 }
 
+// waitReports waits until the reporter has received at least n reports (refusals are reported on their own goroutine).
+func waitReports(t testing.TB, rep *fakeReporter, n int) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for len(rep.snapshot()) < n {
+		if time.Now().After(deadline) {
+			t.Fatalf("only %d of %d reports arrived: %+v", len(rep.snapshot()), n, rep.snapshot())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func (f *fakeReporter) snapshot() []api.JobReport {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]api.JobReport(nil), f.reports...)
+}
+
 func waitIdle(t testing.TB, e *Executor) {
 	t.Helper()
 	deadline := time.Now().Add(30 * time.Second)

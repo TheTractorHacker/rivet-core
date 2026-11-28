@@ -15,7 +15,8 @@ use RivetCore\Rmm\Support\Sql;
 /**
  * The durable job queue.
  *
- * STATES: queued -> running -> succeeded | failed | timed_out | cancelled, plus expired (never started before expires_at).
+ * STATES: queued -> running -> succeeded | failed | timed_out | cancelled, plus expired (never started before expires_at) and refused (the agent
+ * refused the job and executed nothing; the reason is one of {@see RmmProtocol::JOB_REFUSAL_REASONS}).
  *
  * LOST ACKNOWLEDGEMENT RULES
  *  - Destructive jobs (every reboot, and any job flagged destructive) are offered AT MOST ONCE. If the result never arrives
@@ -42,6 +43,17 @@ final class JobService
         private readonly ?JobExtras $extras = null,
         private readonly ?DeviceState $deviceState = null,
     ) {
+    }
+
+    private ?\RivetCore\Rmm\Contracts\RmmAuditInterface $audit = null;
+
+    /**
+     * Where a refused job is audited ("Job Refused", EXEC-A1-1). RmmModule passes the edition's audit writer; without one a refusal is only stored
+     * on the job row.
+     */
+    public function setAudit(?\RivetCore\Rmm\Contracts\RmmAuditInterface $audit): void
+    {
+        $this->audit = $audit;
     }
 
     public static function uuid(): string
@@ -327,12 +339,20 @@ final class JobService
         }
         $started = $this->optTime($b['started_at'] ?? null, 'started_at');
         $finished = $this->optTime($b['finished_at'] ?? null, 'finished_at');
+        $refusal = null;
+        if ($state === 'refused') {
+            // nothing ran: no exit code and no start time; the reason is a closed code, never free text
+            $refusal = is_string($b['reason'] ?? null) && in_array($b['reason'], RmmProtocol::JOB_REFUSAL_REASONS, true) ? $b['reason'] : 'policy';
+            $exit = null;
+            $started = null;
+        }
 
         // Failures throw ApiError out of the transaction (rolled back, nothing to keep); the one outcome that must be KEPT and still
         // answer 409 (a queued job found past its expiry) is committed first and thrown afterwards.
         $emit = null;
         $finalType = null;
-        $expired = $this->sql->transaction(function () use ($dev, $jobId, $attempt, $state, $exit, $output, $started, $finished, $cfg, &$emit, &$finalType): bool {
+        $refusedRow = null;
+        $expired = $this->sql->transaction(function () use ($dev, $jobId, $attempt, $state, $exit, $output, $started, $finished, $cfg, $refusal, &$emit, &$finalType, &$refusedRow): bool {
             $j = $this->sql->one('SELECT * FROM endpoint_agent_jobs WHERE job_id = ? AND device_id = ? FOR UPDATE', [$jobId, $dev['device_id']]);
             if ($j === null) {
                 throw new ApiError(404, 'not_found', 'Unknown job.');
@@ -373,8 +393,14 @@ final class JobService
                 if ($def !== null && !$def->keepOutput) {
                     $text = '';
                 }
-                $this->sql->run('UPDATE endpoint_agent_jobs SET state = ?, reason = ?, exit_code = ?, output = ?, output_truncated = ?, started_at = COALESCE(started_at, ?), finished_at = ? WHERE job_id = ?',
-                    [$state, $late ? 'late_result' : null, $exit, $text, $truncated ? 1 : 0, $started ?? $now, $finished ?? $now, $jobId]);
+                if ($refusal !== null) {
+                    $this->sql->run('UPDATE endpoint_agent_jobs SET state = ?, reason = ?, exit_code = NULL, output = ?, output_truncated = ?, finished_at = ? WHERE job_id = ?',
+                        [$state, $refusal, $text, $truncated ? 1 : 0, $finished ?? $now, $jobId]);
+                    $refusedRow = $j;
+                } else {
+                    $this->sql->run('UPDATE endpoint_agent_jobs SET state = ?, reason = ?, exit_code = ?, output = ?, output_truncated = ?, started_at = COALESCE(started_at, ?), finished_at = ? WHERE job_id = ?',
+                        [$state, $late ? 'late_result' : null, $exit, $text, $truncated ? 1 : 0, $started ?? $now, $finished ?? $now, $jobId]);
+                }
                 $finalType = (string) $j['type'];
                 if ($state === 'succeeded' || $state === 'failed' || $state === 'timed_out') {
                     $emit = [$state === 'succeeded' ? \RivetCore\Rmm\RmmEvent::JOB_COMPLETED : \RivetCore\Rmm\RmmEvent::JOB_FAILED, ['job_id' => $jobId, 'job_type' => (string) $j['type'], 'state' => $state, 'exit_code' => $exit]];
@@ -385,6 +411,11 @@ final class JobService
         });
         if ($expired) {
             throw new ApiError(409, 'conflict', 'Job has expired.');
+        }
+        if ($refusedRow !== null && $this->audit !== null) {
+            // after the commit, once per refusal (an idempotent replay returns before $refusedRow is set); no output, no parameters
+            $this->audit->record('Job Refused', sprintf('Device %d refused %s job %s (attempt %d, reason %s); nothing was executed',
+                (int) $dev['device_id'], (string) $refusedRow['type'], $jobId, $attempt, (string) $refusal), (int) ($dev['client_id'] ?? 0), (int) ($dev['asset_id'] ?? 0));
         }
         if ($finalType !== null && $this->finishedListener !== null) {
             try {

@@ -502,7 +502,7 @@ final class RmmReadModel
         if (!$authz->allowed($who->userId, RmmAbility::DEVICE_VIEW, 0)) {
             return [];
         }
-        $where = ["j.state IN ('failed','timed_out')"];
+        $where = ["j.state IN ('failed','timed_out','refused')"];
         $params = [];
         $visible = $authz->visibleClientIds($who->userId);
         if ($visible !== null) {

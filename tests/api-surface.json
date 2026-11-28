@@ -5144,6 +5144,7 @@
                 "registry": "registry(): RivetCore\\Rmm\\Job\\JobTypeRegistry",
                 "report": "report(array $dev, array $b): void",
                 "sanitizeOutput": "static sanitizeOutput(string $out, int $cap): array",
+                "setAudit": "setAudit(?RivetCore\\Rmm\\Contracts\\RmmAuditInterface $audit): void",
                 "sweep": "sweep(?int $deviceId = NULL): int",
                 "uuid": "static uuid(): string"
             }
@@ -7083,7 +7084,8 @@
                     "failed",
                     "timed_out",
                     "cancelled",
-                    "expired"
+                    "expired",
+                    "refused"
                 ],
                 "JOB_MAX_SCRIPT_BYTES": 102400,
                 "JOB_REASONS": [
@@ -7092,12 +7094,20 @@
                     "no_result_by_deadline",
                     "device_retired"
                 ],
+                "JOB_REFUSAL_REASONS": [
+                    "context_unavailable",
+                    "context_unsupported",
+                    "session_unavailable",
+                    "identity_failed",
+                    "policy"
+                ],
                 "JOB_REPORTABLE_STATES": [
                     "running",
                     "succeeded",
                     "failed",
                     "timed_out",
-                    "cancelled"
+                    "cancelled",
+                    "refused"
                 ],
                 "JOB_STATES": [
                     "queued",
@@ -7106,7 +7116,8 @@
                     "failed",
                     "timed_out",
                     "cancelled",
-                    "expired"
+                    "expired",
+                    "refused"
                 ],
                 "JSON_FLAGS": 2098496,
                 "JUNK_SERIALS": [

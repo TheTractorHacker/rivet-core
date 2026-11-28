@@ -83,7 +83,7 @@ syscall filters are deliberately **not** set: they would silently break arbitrar
 the root-owned binary and unit, the 0700 state directory and the signed-job model. The exit code 75 after a self-update or rollback is simply restarted by systemd.
 
 **Jobs.** Job type `shell`: the script is written to a 0700 file in a fresh 0700 temp directory and run as `bash <file>` (`sh` when bash is missing) in its own process group with
-a minimal environment (`PATH`, `LANG`, `HOME`), `RIVETIT_JOB_PARAMS` holding the JSON params, a hard timeout (the whole group is killed), the same output cap and redaction as on Windows,
+a minimal environment (`PATH`, `LANG`, `HOME`), `RIVETIT_JOB_PARAMS` holding the JSON params, a hard timeout (the whole tree is killed: a per-job cgroup, see Jobs below), the same output cap and redaction as on Windows,
 and the file removed afterwards. The script never appears in argv (visible to all users in `/proc`) and is not fed through stdin (so `apt`/`ssh` cannot swallow it). A job type this OS cannot run
 (`powershell` on Linux, `shell` on Windows) is reported `failed` with output beginning `unsupported_platform:` and nothing is executed.
 Job type `python` (Linux, Python 3): the same file-in-a-private-directory model with `python3 -I -B -u <file>`; the capability `job:python` is announced only when `python3` is installed.
@@ -452,20 +452,47 @@ Types: `powershell` (Windows) or `shell` (Linux) (`script`, `params`), `reboot` 
 **Verification before anything runs** (`internal/jobs/verify.go`): ed25519 signature over the canonical JSON of the job (keys sorted
 lexicographically at every level, no insignificant whitespace, `signature` excluded, numbers as written, no HTML escaping; duplicate keys
 and trailing data are rejected) using the `signing_public_key` pinned at enrollment; then `expires_at` (against the skew-corrected clock),
-`issued_at` not in the future, `device_id` match when the job carries one, a known `type`, size limits. Timeout is clamped to 1-3600 s,
-output cap to <= 1 MiB.
+`issued_at` not in the future, `device_id` match when the job carries one, a known `type`, size limits, and last the execution context.
+Timeout is clamped to 1-3600 s, output cap to <= 1 MiB.
+
+**Strict decoding** (EXEC-A1-2). A job object has a closed member set (`job_id, device_id, attempt, type, script, params, timeout_s,
+max_output_bytes, issued_at, expires_at, signature`, plus `execution_context` / `user_session`), decoded with exact, case-sensitive names, each
+at most once. Any other member, another spelling (`Script`) or a wrong type makes the job refused after its signature is checked. This agent runs
+only the `system` context: a job with any other `execution_context` is refused (`context_unsupported`), never run as root/SYSTEM.
+
+**Refusals are reported** (EXEC-A1-1). A job that is not run (bad or missing signature, expired, another device, undecodable, an execution
+context this agent cannot run, `disable_jobs`) is logged once and reported as state `refused` with a reason (`policy`, `context_unsupported`;
+the contract also has `context_unavailable`, `session_unavailable`, `identity_failed`) and a fixed text naming the cause (`signature_invalid`,
+`expired`, `wrong_device`, `malformed`, `disabled_locally`, `execution_context_unsupported`); never job data. A refusal of a job whose signature
+verified is recorded in `jobs.json` first (that job_id is then never executed, and an unacknowledged report is re-sent by the flush); a job
+whose signature did not verify is reported once per offer and not recorded, so a forged object cannot block the real job. A server that
+predates `refused` answers 422 and the agent drops that report.
 
 **At most once.** A `running` record is fsynced to `jobs.json` *before* the process is launched. A job found `running` after a restart is
 reported `failed` (`agent_restarted`) and never re-run. A known `job_id` is never executed again whatever its `attempt` number; if its final
 report was not acknowledged the stored result is re-sent. Terminal state is persisted before reporting; reports retry on transient failure
 (5 attempts, jittered backoff) and are re-flushed after each check-in.
 
+**Child environment** (EXEC-A1-5, `internal/childenv`). No program the agent starts inherits the agent's own environment. A script job gets
+the fixed PATH, `LANG=C.UTF-8` and `HOME` (Linux) or the curated Windows set (`SystemRoot`, `PATHEXT`, `COMPUTERNAME`, the profile and
+processor variables) plus its parameters; remote tools, package listers, package managers, installers and system tools get the same
+allow-list (Linux adds `HOME`, `TMPDIR`, `TZ`, `USER`, `LOGNAME` and the locale variables when set), and only package managers and the
+MeshCentral installer also get the proxy variables (`http_proxy`, `https_proxy`, `no_proxy`, `all_proxy`, either case). The enrollment token,
+`RIVETIT_*`, systemd's `STATE_DIRECTORY`, `LD_PRELOAD` and any credential set for the service never reach a child.
+
 **Reboot** persists `succeeded`, reports it, and only then schedules `shutdown.exe /r /t <delay>`; it is never retried.
 
 **Execution** (`powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand <base64 UTF-16LE>`): the absolute
 `System32\WindowsPowerShell\v1.0` path is used, the script and `params` (as a `$Params` object) travel inside the encoded command so no
 server text is ever interpolated into a command line; minimal environment; stdin closed; no console window. Timeout kills the
-process tree (`taskkill /T /F`; on Linux the whole process group is killed). stdout+stderr are merged and capped at `max_output_bytes` with a
+process tree (EXEC-A1-6, `internal/proctree`): on Linux a per-job cgroup v2 under the agent's own cgroup, entered at clone time
+(`CLONE_INTO_CGROUP`) and killed with `cgroup.kill`, so a child that left the process group with `setsid` or was orphaned dies too; where
+the agent cannot create a cgroup (cgroup v1, read-only cgroup file system, not root) the process group, every descendant and every process
+carrying the job's `RIVET_JOB_SCOPE` marker are stopped and killed; on Windows a Job Object with `KILL_ON_JOB_CLOSE` (child created
+suspended, assigned, resumed; UNVERIFIED), else `taskkill /T /F` as before. The remote tools, package managers and installers run in the
+same kind of container. A job that ends normally keeps what it deliberately left running (as before; `ExecSpec.KillTreeOnExit` turns that
+off for the restricted and user contexts). The unit file does not set `Delegate=yes`: the job cgroups enable no controller, which systemd
+tolerates, and `KillMode=control-group` still kills them with the agent. stdout+stderr are merged and capped at `max_output_bytes` with a
 truncation marker. Concurrency is `max_concurrent_jobs` (default 1 = strictly serial). Scripts longer than ~10,000 characters do not fit
 `-EncodedCommand` (command line limit) and fail with `cannot_launch`.
 
@@ -478,6 +505,16 @@ mysql/mariadb/sshpass/mongo (not psql, where `-p` is the port), and the literal 
 text. The server's `Rmm\Crypto\Redactor` masks the same shapes: both are checked against the one vector file `src/Rmm/Crypto/redaction-vectors.json`.
 It is a safety net, not a guarantee: every rule needs a marker (a name, a header, a switch, a URL shape), so a secret printed bare, a cookie on a line that
 does not start with the header name, a `net use` with a quoted user name, or a URL password containing `/` stays visible. Scripts must not print secrets.
+
+**Trust files and job code** (EXEC-A1-4). A job runs as root/SYSTEM, so it can rewrite `state.json` (the pinned signing key, the device id,
+the learned release keys) and `config.json`; file permissions cannot stop root. What holds: the file tools' path policy never touches the
+state directory or the agent's program files (CORE-AGENT-6); the running agent pins its trust settings in memory when it adopts a state
+(start, enrolment) or changes them itself (a verified rollover) and never adopts a different value read back from the file: jobs and signed
+configuration are verified with the in-memory key, and self-update and rollovers are refused while `state.json` disagrees (logged once per
+value, not recorded as a failed version). A restart adopts the file again, and a root job can restart the agent, replace its binary or its
+unit: **only a non-root job identity protects the trust files**, and it does, because the state directory is root-only (0700) and its files
+0600 (`TestANonRootJobCannotChangeOrReadTheAgentState`, run as root). That is what the restricted execution context relies on; a System job
+is trusted with the device by definition.
 
 **Account and privilege.** Jobs run as the service account, `LocalSystem`. That is a **high-privilege capability**: anyone who can submit a
 `powershell` job runs code as SYSTEM on the endpoint. It must be gated server-side by its own permission, separate from inventory viewing and
@@ -606,7 +643,9 @@ the installer paths (exe and MSI on a clean machine, Add/Remove Programs, elevat
 - `internal/collect/collector_windows.go` (registry reads: MachineGuid, OS version, CPU name, pending-reboot keys; GetSystemTimes, GlobalMemoryStatusEx,
   GetDiskFreeSpaceEx/GetVolumeInformation, GetIfEntry2Ex, GetTickCount64; `mgr` service state; the PowerShell CIM identity query; MeshAgent dir lookup)
 - `internal/store/perm_windows.go` (directory DACL via SDDL `D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)`, DPAPI protect/unprotect)
-- `internal/jobs/exec_windows.go`, `shell_windows.go` (PowerShell `-EncodedCommand` execution, `taskkill /T /F` tree kill, minimal environment)
+- `internal/jobs/exec_windows.go`, `shell_windows.go` (PowerShell `-EncodedCommand` execution, minimal environment) and `internal/proctree/proctree_windows.go`
+  (Job Object with `KILL_ON_JOB_CLOSE`, suspended start and resume through the toolhelp thread list, `taskkill /T /F` fallback; EXEC-A1-6, never run on Windows:
+  `go test ./internal/proctree/` on the test machine runs `TestJobObjectKillsDetachedChildrenOnTimeout` and `TestJobObjectNormalExitKeepsChildren`)
 - `internal/agent/reboot_windows.go` (`shutdown.exe /r /t`), `cmd_install_windows.go` (install/uninstall, self-copy, delayed self-delete, `MeshAgent.exe -fulluninstall`)
 - `scripts/install-windows.ps1`
 - `internal/remote/svc_windows.go`, `proc_windows.go`, `resolve_windows.go` (file open and junction-safe path resolution, since 0.7.0) and the Windows branches of the path policy (service manager, toolhelp and process APIs, file handling), and the `wevtutil` event-log reader in `internal/logs` (RMM Phases 6 and 8)

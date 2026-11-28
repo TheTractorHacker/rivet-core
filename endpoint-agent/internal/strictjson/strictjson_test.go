@@ -80,3 +80,26 @@ func TestNestedKeysAreNotCaseChecked(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestUnmarshalKnownRefusesUnknownMembers(t *testing.T) {
+	var s sample
+	if err := UnmarshalKnown([]byte(`{"script":"a","timeout_s":5,"NoTag":"n"}`), &s); err != nil || s.Script != "a" || s.NoTag != "n" {
+		t.Fatalf("known members refused: %v %+v", err, s)
+	}
+	for _, in := range []string{
+		`{"script":"a","extra":1}`,
+		`{"script":"a","Script":"b"}`,
+		`{"script":"a","script":"b"}`,
+		`{"Skip":"x"}`, // a json:"-" field is not a member
+		`{"-":"x"}`,
+	} {
+		var s sample
+		if err := UnmarshalKnown([]byte(in), &s); err == nil {
+			t.Errorf("%s accepted: %+v", in, s)
+		}
+	}
+	// Unmarshal keeps ignoring unknown members
+	if err := Unmarshal([]byte(`{"script":"a","extra":1}`), &s); err != nil {
+		t.Fatal(err)
+	}
+}

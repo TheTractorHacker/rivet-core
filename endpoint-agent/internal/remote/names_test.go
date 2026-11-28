@@ -409,3 +409,22 @@ func TestSystemdStatusAndNotFound(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 }
+
+// Remote tool params are decoded with exact member names: {"path":"/ok","Path":"/etc/shadow"} used to decode to the second (EXEC-A1-2).
+func TestDecodeParamsIsCaseSensitive(t *testing.T) {
+	var p struct {
+		Path string `json:"path"`
+	}
+	for _, in := range []string{`{"path":"/ok","Path":"/etc/shadow"}`, `{"PATH":"/etc/shadow"}`, `{"path":"/ok","path":"/x"}`} {
+		p.Path = ""
+		if err := decodeParams([]byte(in), &p); err == nil {
+			t.Errorf("%s accepted as %q", in, p.Path)
+		}
+	}
+	if err := decodeParams([]byte(`{"path":"/ok","other":1}`), &p); err != nil || p.Path != "/ok" {
+		t.Errorf("exact params refused: %v %q", err, p.Path)
+	}
+	if err := decodeParams(nil, &p); err != nil {
+		t.Errorf("absent params: %v", err)
+	}
+}

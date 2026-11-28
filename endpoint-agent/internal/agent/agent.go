@@ -106,6 +106,8 @@ type Agent struct {
 	logs         *logs.Manager        // RMM Phase 8 log collection; idle until a check-in offers logs:collect
 	hv           *hypervisor.Manager  // Proxmox / Hyper-V visibility; idle until a check-in offers "hypervisor" with a signed configuration
 	chg          *change.Manager      // change monitoring; idle until a check-in offers change:monitor with a signed configuration
+	trustPin     atomic.Value         // trustPrint of the trust settings this process adopted or wrote (EXEC-A1-4, trust.go)
+	trustWarned  atomic.Value         // the last differing trustPrint that was logged
 	signedSeen   atomic.Int32         // highest signed_config version announced since start
 	checksSigned atomic.Bool          // this server has delivered a check list that was entirely signed (CORE-AGENT-4, see checkSigningRequired)
 	updTransient map[string]int       // temporary self-update failures per version (drives the back-off)
@@ -340,6 +342,7 @@ func (a *Agent) syncVerifier(st store.State) {
 		a.verifier.SetKey(nil)
 	}
 	a.verifier.SetDevice(st.DeviceID)
+	a.pinTrust(st) // EXEC-A1-4: this is the trust this process uses until it adopts a state again
 }
 
 func (a *Agent) newExecutor(ctx context.Context) {
@@ -1268,17 +1271,24 @@ func (a *Agent) applyRollover(r *api.ReleaseRollover) {
 		return
 	}
 	st, _ := a.o.Store.LoadState()
+	if !a.trustIntact(st) {
+		return // EXEC-A1-4: a rollover is verified with release keys read from state.json, which no longer holds the pinned trust
+	}
 	res, err := update.VerifyRollover(a.releaseKeys(), st.ReleaseRolloverSeq, *r)
 	if err != nil {
 		a.log.Warn("release key rollover refused", "err", err)
 		return
 	}
-	_ = a.o.Store.Update(func(s *store.State) error {
+	var written store.State
+	if err := a.o.Store.Update(func(s *store.State) error {
 		s.ReleaseKeys = append(s.ReleaseKeys, base64.StdEncoding.EncodeToString(res.NewKey))
 		s.ReleaseRevoked = append(s.ReleaseRevoked, res.Revoked...)
 		s.ReleaseRolloverSeq = r.Seq
+		written = *s
 		return nil
-	})
+	}); err == nil {
+		a.pinTrust(written) // the agent's own, verified change
+	}
 	a.log.Info("release signing key rolled over", "seq", r.Seq, "revoked", len(res.Revoked))
 }
 
@@ -1472,6 +1482,9 @@ func (a *Agent) maybeUpdate(ctx context.Context, man *api.UpdateManifest, st sto
 		a.log.Info("update offered but jobs are running; will apply it when they have finished", "version", man.Version)
 		return
 	}
+	if !a.trustIntact(st) {
+		return // EXEC-A1-4: state.json no longer holds the trust this process pinned (logged); not a failed version
+	}
 	pub, err := base64.StdEncoding.DecodeString(st.SigningPublicKey)
 	if err != nil {
 		return
@@ -1597,6 +1610,9 @@ func (a *Agent) Run(ctx context.Context) error {
 			a.log.Error("state unreadable", "err", err)
 			a.wait(ctx, dormantPoll)
 			continue
+		}
+		if !st.Dormant && a.token() != "" {
+			a.trustIntact(st) // EXEC-A1-4: log a trust change made behind the agent's back as soon as it is seen
 		}
 		if st.Dormant {
 			if !a.loggedDormant {

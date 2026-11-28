@@ -156,6 +156,6 @@ final class JobExtras
     public function wipeFinished(): int
     {
         return $this->sql->run("UPDATE rmm_job_extra e JOIN endpoint_agent_jobs j ON j.job_id = e.job_id SET e.secret_params_enc = NULL
-            WHERE e.secret_params_enc IS NOT NULL AND j.state IN ('succeeded','failed','timed_out','cancelled','expired')");
+            WHERE e.secret_params_enc IS NOT NULL AND j.state IN ('succeeded','failed','timed_out','cancelled','expired','refused')");
     }
 }

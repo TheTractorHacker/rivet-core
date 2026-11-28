@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"rivetit-agent/internal/childenv"
 	"rivetit-agent/internal/jobs"
 )
 
@@ -25,7 +26,11 @@ type linuxRebooter struct {
 // variable; there is no shell and no server text in the command line.
 func NewRebooter(log *slog.Logger) jobs.Rebooter {
 	return linuxRebooter{log: log, lookPath: exec.LookPath,
-		run: func(name string, args ...string) ([]byte, error) { return exec.Command(name, args...).CombinedOutput() }}
+		run: func(name string, args ...string) ([]byte, error) {
+			c := exec.Command(name, args...)
+			c.Env = childenv.Base()
+			return c.CombinedOutput()
+		}}
 }
 
 // Schedule arranges `systemctl reboot` after d (minimum 5 s). A transient

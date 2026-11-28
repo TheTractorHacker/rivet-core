@@ -8,6 +8,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"rivetit-agent/internal/proctree"
 )
 
 // ExecSpec describes one bounded child process. Name/Args are passed to the
@@ -20,6 +22,9 @@ type ExecSpec struct {
 	MaxOutput int
 	Secrets   []string // literal values to redact
 	Cleanup   func()   // optional; called once the process has ended (temp script files)
+	// KillTreeOnExit also kills what the job left running when it ends normally (a timeout or cancellation always kills the whole tree,
+	// EXEC-A1-6). Off for the system context: a script may deliberately start a daemon or schedule a delayed action.
+	KillTreeOnExit bool
 }
 
 // ExecResult is the outcome of RunBounded.
@@ -59,7 +64,10 @@ func (w *capWriter) Write(p []byte) (int, error) {
 }
 
 // RunBounded runs the process with a hard timeout, killing the whole process
-// tree on timeout/cancellation, with combined stdout+stderr capped.
+// tree on timeout/cancellation, with combined stdout+stderr capped. The tree is
+// contained by internal/proctree (EXEC-A1-6): a per-job cgroup on Linux (so a
+// child that left the process group with setsid, or was orphaned, is killed
+// too), a Job Object on Windows.
 func RunBounded(ctx context.Context, s ExecSpec) ExecResult {
 	if s.MaxOutput <= 0 {
 		s.MaxOutput = DefaultMaxOutputBytes
@@ -69,24 +77,28 @@ func RunBounded(ctx context.Context, s ExecSpec) ExecResult {
 	}
 	tctx, cancel := context.WithTimeout(ctx, s.Timeout)
 	defer cancel()
-	cmd := exec.CommandContext(tctx, s.Name, s.Args...)
-	cmd.Env = append(minimalEnv(), s.Env...)
-	configureProc(cmd)
 	w := &capWriter{limit: s.MaxOutput + redactSlack}
-	cmd.Stdout, cmd.Stderr = w, w
-	cmd.WaitDelay = 3 * time.Second
+	tree := proctree.New(proctree.Options{HideWindow: true})
 	var res ExecResult
-	if err := cmd.Start(); err != nil {
+	cmd, err := proctree.Start(tree, func() *exec.Cmd {
+		c := exec.CommandContext(tctx, s.Name, s.Args...)
+		c.Env = append(minimalEnv(), s.Env...)
+		c.Stdout, c.Stderr = w, w
+		c.WaitDelay = 3 * time.Second
+		return c
+	})
+	if err != nil {
 		res.StartErr = err
 		return res
 	}
-	err := cmd.Wait()
+	err = cmd.Wait()
 	switch {
 	case tctx.Err() == context.DeadlineExceeded:
 		res.TimedOut = true
 	case ctx.Err() != nil:
 		res.Cancelled = true
 	}
+	tree.Release(res.TimedOut || res.Cancelled || s.KillTreeOnExit)
 	if cmd.ProcessState != nil && cmd.ProcessState.Exited() {
 		res.ExitCode, res.HaveExit = cmd.ProcessState.ExitCode(), true
 	} else if err != nil && !res.TimedOut && !res.Cancelled {

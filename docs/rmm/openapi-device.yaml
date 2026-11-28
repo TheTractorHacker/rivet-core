@@ -4038,7 +4038,7 @@ components:
       type: object
       properties:
         job_id: {type: [string, 'null']}
-        state: {type: string, description: 'none, queued, running, succeeded, failed, timed_out, cancelled or expired'}
+        state: {type: string, description: 'none, queued, running, succeeded, failed, timed_out, cancelled, expired or refused'}
         requested_at: {type: [string, 'null']}
         finished_at: {type: [string, 'null']}
         data: {type: [object, 'null'], description: 'The document the agent reported: {v, platform, truncated, count, services[]} or {v, sampled_ms, count, truncated, processes[]}'}
@@ -4394,7 +4394,8 @@ components:
       properties:
         job_id: {type: string, format: uuid}
         attempt: {type: integer, minimum: 1}
-        state: {type: string, enum: [running, succeeded, failed, timed_out, cancelled]}
+        state: {type: string, enum: [running, succeeded, failed, timed_out, cancelled, refused]}
+        reason: {type: string, enum: [context_unavailable, context_unsupported, session_unavailable, identity_failed, policy], description: 'Only with state `refused` (the agent executed nothing). A missing or unknown value is stored as `policy`.'}
         exit_code: {type: [integer, 'null']}
         output: {type: string}
         started_at: {type: [string, 'null'], format: date-time}
@@ -4471,7 +4472,7 @@ components:
       properties:
         job_id: {type: string, format: uuid}
         type: {type: string}
-        state: {type: string, enum: [queued, running, succeeded, failed, timed_out, cancelled, expired]}
+        state: {type: string, enum: [queued, running, succeeded, failed, timed_out, cancelled, expired, refused]}
         reason: {type: [string, 'null']}
         attempt: {type: integer}
         destructive: {type: boolean}

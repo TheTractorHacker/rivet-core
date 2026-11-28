@@ -21,7 +21,14 @@ import (
 // struct). It refuses duplicate members and any member whose name matches a
 // field of v case-insensitively but not exactly. Unknown members are ignored
 // (forward compatibility).
-func Unmarshal(data []byte, v any) error {
+func Unmarshal(data []byte, v any) error { return unmarshal(data, v, false) }
+
+// UnmarshalKnown is Unmarshal that also refuses every member that is not exactly the name of a field of v. It is for objects whose whole content is
+// covered by a signature and whose member set is a closed contract (a signed job): a member the agent does not understand must not be silently
+// ignored, because it may be one that changes what the object means (an execution context).
+func UnmarshalKnown(data []byte, v any) error { return unmarshal(data, v, true) }
+
+func unmarshal(data []byte, v any, known bool) error {
 	if string(bytes.TrimSpace(data)) == "null" {
 		return nil // as encoding/json: null leaves v untouched
 	}
@@ -44,10 +51,16 @@ func Unmarshal(data []byte, v any) error {
 		seen[k] = true
 		// strings.EqualFold applies Unicode simple folding (U+212A Kelvin sign folds to k, U+017F long s to s), which is the rule encoding/json
 		// binds members to fields with; strings.ToLower would miss those.
+		match := false
 		for _, exact := range names {
-			if k != exact && strings.EqualFold(k, exact) {
+			if k == exact {
+				match = true
+			} else if strings.EqualFold(k, exact) {
 				return fmt.Errorf("member %q is not spelled %q", k, exact)
 			}
+		}
+		if known && !match {
+			return fmt.Errorf("unknown member %q", k)
 		}
 		var skip json.RawMessage
 		if err := dec.Decode(&skip); err != nil {

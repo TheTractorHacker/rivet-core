@@ -87,6 +87,12 @@ func IsRemoteType(typ string) bool {
 	return false
 }
 
+// IsHandlerType reports whether typ is run by an injected handler (Executor.Remote): a remote tool, patch or software job. Verify and process both
+// decide with it, so a type cannot be dispatched by one and refused by the other.
+func IsHandlerType(typ string) bool {
+	return IsRemoteType(typ) || IsPatchType(typ) || IsSoftwareType(typ)
+}
+
 // ReasonUnsupportedPlatform is the local reason (and the output prefix) of a
 // job that is authentic but cannot run on this OS.
 const ReasonUnsupportedPlatform = "unsupported_platform"

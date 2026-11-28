@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"errors"
+	"fmt"
 )
 
 func TestCanonicalRules(t *testing.T) {
@@ -140,5 +141,25 @@ func TestVerifyIntegerDeviceID(t *testing.T) {
 	sj.Raw = []byte(strings.Replace(string(sj.Raw), `"device_id":"7"`, `"device_id":7`, 1))
 	if err := v.Verify(sj); !errors.Is(err, ErrBadSignature) {
 		t.Fatalf("form swap must break the signature: %v", err)
+	}
+}
+
+// Every handler-backed job type the executor dispatches must pass Verify: patch_configure was announced (patch:configure, job:patch_configure on
+// Windows), queued by the server and dispatched by process(), but missing from Verify's allow-list, so every Windows Update control job was refused.
+func TestVerifyAcceptsEveryHandlerType(t *testing.T) {
+	k := newKeys(t)
+	v := &Verifier{PublicKey: k.pub, DeviceID: "dev-1"}
+	types := append(append(append([]string{}, RemoteTypes...), PatchTypes...), SoftwareTypes...)
+	for i, typ := range types {
+		f := baseJob(fmt.Sprintf("h%d", i), "")
+		f["type"] = typ
+		if err := v.Verify(k.signJob(t, f)); err != nil {
+			t.Errorf("%s: signed job refused: %v", typ, err)
+		}
+		f = baseJob(fmt.Sprintf("hs%d", i), "echo smuggled")
+		f["type"] = typ
+		if err := v.Verify(k.signJob(t, f)); !errors.Is(err, ErrInvalidJob) {
+			t.Errorf("%s: a handler job carrying a script must be refused, got %v", typ, err)
+		}
 	}
 }

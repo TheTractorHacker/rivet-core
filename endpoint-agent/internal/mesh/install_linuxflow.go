@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"rivetit-agent/internal/childenv"
 )
 
 // The Linux install follows MeshCentral's own script (GET <mesh>/meshagents?script=1):
@@ -247,7 +249,9 @@ func verifyLinux(ctx context.Context, o InstallOptions, startup int) string {
 func runSystemctl(ctx context.Context, args ...string) (string, int) {
 	c, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	b, err := exec.CommandContext(c, "systemctl", args...).Output()
+	cmd := exec.CommandContext(c, "systemctl", args...)
+	cmd.Env = childenv.Base()
+	b, err := cmd.Output()
 	if err != nil {
 		if ee, ok := err.(*exec.ExitError); ok {
 			return string(b), ee.ExitCode()
