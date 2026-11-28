@@ -506,6 +506,16 @@ text. The server's `Rmm\Crypto\Redactor` masks the same shapes: both are checked
 It is a safety net, not a guarantee: every rule needs a marker (a name, a header, a switch, a URL shape), so a secret printed bare, a cookie on a line that
 does not start with the header name, a `net use` with a quoted user name, or a URL password containing `/` stays visible. Scripts must not print secrets.
 
+**Trust files and job code** (EXEC-A1-4). A job runs as root/SYSTEM, so it can rewrite `state.json` (the pinned signing key, the device id,
+the learned release keys) and `config.json`; file permissions cannot stop root. What holds: the file tools' path policy never touches the
+state directory or the agent's program files (CORE-AGENT-6); the running agent pins its trust settings in memory when it adopts a state
+(start, enrolment) or changes them itself (a verified rollover) and never adopts a different value read back from the file: jobs and signed
+configuration are verified with the in-memory key, and self-update and rollovers are refused while `state.json` disagrees (logged once per
+value, not recorded as a failed version). A restart adopts the file again, and a root job can restart the agent, replace its binary or its
+unit: **only a non-root job identity protects the trust files**, and it does, because the state directory is root-only (0700) and its files
+0600 (`TestANonRootJobCannotChangeOrReadTheAgentState`, run as root). That is what the restricted execution context relies on; a System job
+is trusted with the device by definition.
+
 **Account and privilege.** Jobs run as the service account, `LocalSystem`. That is a **high-privilege capability**: anyone who can submit a
 `powershell` job runs code as SYSTEM on the endpoint. It must be gated server-side by its own permission, separate from inventory viewing and
 remote access (rivet-core #59), and every submission audited. Least-privilege options: run the service as a dedicated virtual account
