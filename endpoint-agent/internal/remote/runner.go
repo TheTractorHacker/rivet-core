@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"rivetit-agent/internal/childenv"
+	"rivetit-agent/internal/proctree"
 )
 
 // RunResult is what a Runner reports about one finished command.
@@ -61,17 +62,26 @@ func (r ExecRunner) Run(ctx context.Context, name string, args []string, maxOut 
 	}
 	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	cmd := exec.CommandContext(cctx, name, args...)
 	env := childenv.Base()
 	if r.Network {
 		env = childenv.Network()
 	}
-	cmd.Env = append(env, "LC_ALL=C", "LANG=C")
-	cmd.Stdin = nil
 	out, errb := &capBuf{max: maxOut}, &capBuf{max: 16 << 10}
-	cmd.Stdout, cmd.Stderr = out, errb
-	cmd.WaitDelay = 2 * time.Second
-	err := cmd.Run()
+	// EXEC-A1-6: the whole process tree is contained (a per-job cgroup on Linux, a Job Object on Windows) and killed on timeout; before, only
+	// the direct child was killed and what it had started (dpkg under apt, an installer's children) ran on unsupervised.
+	tree := proctree.New(proctree.Options{})
+	cmd, err := proctree.Start(tree, func() *exec.Cmd {
+		c := exec.CommandContext(cctx, name, args...)
+		c.Env = append(env, "LC_ALL=C", "LANG=C")
+		c.Stdin = nil
+		c.Stdout, c.Stderr = out, errb
+		c.WaitDelay = 2 * time.Second
+		return c
+	})
+	if err == nil {
+		err = cmd.Wait()
+		tree.Release(cctx.Err() != nil)
+	}
 	res := RunResult{Stdout: out.b.Bytes(), Stderr: errb.b.Bytes(), Truncated: out.cut}
 	if err != nil {
 		var ee *exec.ExitError

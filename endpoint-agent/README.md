@@ -83,7 +83,7 @@ syscall filters are deliberately **not** set: they would silently break arbitrar
 the root-owned binary and unit, the 0700 state directory and the signed-job model. The exit code 75 after a self-update or rollback is simply restarted by systemd.
 
 **Jobs.** Job type `shell`: the script is written to a 0700 file in a fresh 0700 temp directory and run as `bash <file>` (`sh` when bash is missing) in its own process group with
-a minimal environment (`PATH`, `LANG`, `HOME`), `RIVETIT_JOB_PARAMS` holding the JSON params, a hard timeout (the whole group is killed), the same output cap and redaction as on Windows,
+a minimal environment (`PATH`, `LANG`, `HOME`), `RIVETIT_JOB_PARAMS` holding the JSON params, a hard timeout (the whole tree is killed: a per-job cgroup, see Jobs below), the same output cap and redaction as on Windows,
 and the file removed afterwards. The script never appears in argv (visible to all users in `/proc`) and is not fed through stdin (so `apt`/`ssh` cannot swallow it). A job type this OS cannot run
 (`powershell` on Linux, `shell` on Windows) is reported `failed` with output beginning `unsupported_platform:` and nothing is executed.
 Job type `python` (Linux, Python 3): the same file-in-a-private-directory model with `python3 -I -B -u <file>`; the capability `job:python` is announced only when `python3` is installed.
@@ -485,7 +485,14 @@ MeshCentral installer also get the proxy variables (`http_proxy`, `https_proxy`,
 **Execution** (`powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand <base64 UTF-16LE>`): the absolute
 `System32\WindowsPowerShell\v1.0` path is used, the script and `params` (as a `$Params` object) travel inside the encoded command so no
 server text is ever interpolated into a command line; minimal environment; stdin closed; no console window. Timeout kills the
-process tree (`taskkill /T /F`; on Linux the whole process group is killed). stdout+stderr are merged and capped at `max_output_bytes` with a
+process tree (EXEC-A1-6, `internal/proctree`): on Linux a per-job cgroup v2 under the agent's own cgroup, entered at clone time
+(`CLONE_INTO_CGROUP`) and killed with `cgroup.kill`, so a child that left the process group with `setsid` or was orphaned dies too; where
+the agent cannot create a cgroup (cgroup v1, read-only cgroup file system, not root) the process group, every descendant and every process
+carrying the job's `RIVET_JOB_SCOPE` marker are stopped and killed; on Windows a Job Object with `KILL_ON_JOB_CLOSE` (child created
+suspended, assigned, resumed; UNVERIFIED), else `taskkill /T /F` as before. The remote tools, package managers and installers run in the
+same kind of container. A job that ends normally keeps what it deliberately left running (as before; `ExecSpec.KillTreeOnExit` turns that
+off for the restricted and user contexts). The unit file does not set `Delegate=yes`: the job cgroups enable no controller, which systemd
+tolerates, and `KillMode=control-group` still kills them with the agent. stdout+stderr are merged and capped at `max_output_bytes` with a
 truncation marker. Concurrency is `max_concurrent_jobs` (default 1 = strictly serial). Scripts longer than ~10,000 characters do not fit
 `-EncodedCommand` (command line limit) and fail with `cannot_launch`.
 
@@ -626,7 +633,9 @@ the installer paths (exe and MSI on a clean machine, Add/Remove Programs, elevat
 - `internal/collect/collector_windows.go` (registry reads: MachineGuid, OS version, CPU name, pending-reboot keys; GetSystemTimes, GlobalMemoryStatusEx,
   GetDiskFreeSpaceEx/GetVolumeInformation, GetIfEntry2Ex, GetTickCount64; `mgr` service state; the PowerShell CIM identity query; MeshAgent dir lookup)
 - `internal/store/perm_windows.go` (directory DACL via SDDL `D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)`, DPAPI protect/unprotect)
-- `internal/jobs/exec_windows.go`, `shell_windows.go` (PowerShell `-EncodedCommand` execution, `taskkill /T /F` tree kill, minimal environment)
+- `internal/jobs/exec_windows.go`, `shell_windows.go` (PowerShell `-EncodedCommand` execution, minimal environment) and `internal/proctree/proctree_windows.go`
+  (Job Object with `KILL_ON_JOB_CLOSE`, suspended start and resume through the toolhelp thread list, `taskkill /T /F` fallback; EXEC-A1-6, never run on Windows:
+  `go test ./internal/proctree/` on the test machine runs `TestJobObjectKillsDetachedChildrenOnTimeout` and `TestJobObjectNormalExitKeepsChildren`)
 - `internal/agent/reboot_windows.go` (`shutdown.exe /r /t`), `cmd_install_windows.go` (install/uninstall, self-copy, delayed self-delete, `MeshAgent.exe -fulluninstall`)
 - `scripts/install-windows.ps1`
 - `internal/remote/svc_windows.go`, `proc_windows.go`, `resolve_windows.go` (file open and junction-safe path resolution, since 0.7.0) and the Windows branches of the path policy (service manager, toolhelp and process APIs, file handling), and the `wevtutil` event-log reader in `internal/logs` (RMM Phases 6 and 8)
