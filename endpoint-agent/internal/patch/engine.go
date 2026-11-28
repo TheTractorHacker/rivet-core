@@ -68,7 +68,7 @@ func (e Engine) goos() string {
 
 func (e Engine) runner() remote.Runner {
 	if e.R == nil {
-		return remote.ExecRunner{}
+		return remote.ExecRunner{Network: true} // apt/dnf/zypper may need the service's proxy settings
 	}
 	return e.R
 }

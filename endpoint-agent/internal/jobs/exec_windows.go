@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"syscall"
+
+	"rivetit-agent/internal/childenv"
 )
 
 // UNVERIFIED on real Windows. The child is started in its own process group
@@ -23,6 +25,7 @@ func configureProc(cmd *exec.Cmd) {
 		tk := filepath.Join(os.Getenv("SystemRoot"), "System32", "taskkill.exe")
 		kill := exec.Command(tk, "/T", "/F", "/PID", strconv.Itoa(cmd.Process.Pid))
 		kill.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+		kill.Env = childenv.Base()
 		_ = kill.Run()
 		return cmd.Process.Kill()
 	}

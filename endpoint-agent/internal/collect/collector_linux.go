@@ -11,6 +11,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"rivetit-agent/internal/childenv"
 )
 
 // LinuxPlatform reads /proc, /sys and statfs and asks systemd about services.
@@ -182,7 +184,9 @@ func (p *LinuxPlatform) PendingReboot(ctx context.Context) (bool, []string, erro
 		if nr != "" {
 			cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 			defer cancel()
-			err := exec.CommandContext(cctx, nr, "-r").Run()
+			c := exec.CommandContext(cctx, nr, "-r")
+			c.Env = childenv.Base()
+			err := c.Run()
 			var ee *exec.ExitError
 			if errors.As(err, &ee) && ee.ExitCode() == 1 {
 				why = append(why, "needs-restarting -r")
@@ -202,6 +206,7 @@ func (p *LinuxPlatform) ServiceState(ctx context.Context, name string) (ServiceI
 	}
 	var out, stderr bytes.Buffer
 	cmd := exec.CommandContext(ctx, sc, "show", "--property=ActiveState,LoadState,UnitFileState", "--", name)
+	cmd.Env = childenv.Base()
 	cmd.Stdout, cmd.Stderr = &out, &stderr
 	if err := cmd.Run(); err != nil && out.Len() == 0 {
 		return ServiceInfo{}, errors.New("systemctl unavailable: " + strings.TrimSpace(stderr.String()))

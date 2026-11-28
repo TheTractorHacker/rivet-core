@@ -473,6 +473,13 @@ reported `failed` (`agent_restarted`) and never re-run. A known `job_id` is neve
 report was not acknowledged the stored result is re-sent. Terminal state is persisted before reporting; reports retry on transient failure
 (5 attempts, jittered backoff) and are re-flushed after each check-in.
 
+**Child environment** (EXEC-A1-5, `internal/childenv`). No program the agent starts inherits the agent's own environment. A script job gets
+the fixed PATH, `LANG=C.UTF-8` and `HOME` (Linux) or the curated Windows set (`SystemRoot`, `PATHEXT`, `COMPUTERNAME`, the profile and
+processor variables) plus its parameters; remote tools, package listers, package managers, installers and system tools get the same
+allow-list (Linux adds `HOME`, `TMPDIR`, `TZ`, `USER`, `LOGNAME` and the locale variables when set), and only package managers and the
+MeshCentral installer also get the proxy variables (`http_proxy`, `https_proxy`, `no_proxy`, `all_proxy`, either case). The enrollment token,
+`RIVETIT_*`, systemd's `STATE_DIRECTORY`, `LD_PRELOAD` and any credential set for the service never reach a child.
+
 **Reboot** persists `succeeded`, reports it, and only then schedules `shutdown.exe /r /t <delay>`; it is never retried.
 
 **Execution** (`powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand <base64 UTF-16LE>`): the absolute
