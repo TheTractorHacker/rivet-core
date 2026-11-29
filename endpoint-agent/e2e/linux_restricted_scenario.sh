@@ -87,7 +87,7 @@ pushwait ctx-push-1 || bad "the restricted job never finished"
 R1="$(final ctx-push-1)"
 echo "   report: $R1" | cut -c1-2000
 UIDR="$(id -u rivet-restricted 2>/dev/null)"; GIDR="$(id -g rivet-restricted 2>/dev/null)"
-chk "it ran and succeeded, reported with execution_context_actual=restricted" 'echo "$R1" | grep -q "state=succeeded" && echo "$R1" | grep -q "actual=restricted" && echo "$R1" | grep -q probe-done'
+chk "it ran and succeeded, reported with actual_context=restricted, actual_user=rivet-restricted and its uid" 'echo "$R1" | grep -q "state=succeeded" && echo "$R1" | grep -q "actual=restricted" && echo "$R1" | grep -q "actual_user=rivet-restricted" && echo "$R1" | grep -q "actual_user_id=$UIDR " && echo "$R1" | grep -q probe-done'
 chk "the running report also carried actual=restricted" 'grep "JOB-REPORT job=ctx-push-1 state=running" $OUT/events.log | grep -q "actual=restricted"'
 chk "as rivet-restricted (non-zero uid and gid), no supplementary group" '[ -n "$UIDR" ] && [ "$UIDR" != 0 ] && echo "$R1" | grep -qF "ids=$UIDR:$GIDR user=rivet-restricted groups=$GIDR\\n"'
 chk "no_new_privs set, no capability" 'echo "$R1" | grep -q "status:NoNewPrivs:1" && echo "$R1" | grep -q "status:CapEff:0000000000000000" && echo "$R1" | grep -q "status:CapPrm:0000000000000000"'
@@ -114,7 +114,7 @@ echo "== a non-script job type in the restricted context is refused, nothing run
 ctl "ctx_job=svc_list&ctx=restricted"
 pushwait ctx-push-2 || bad "no answer"
 R2="$(final ctx-push-2)"
-chk "svc_list (restricted): refused, reason policy, execution_context_job_type, no actual context" 'echo "$R2" | grep -q "state=refused" && echo "$R2" | grep -q "reason=policy" && echo "$R2" | grep -q "execution_context_job_type" && echo "$R2" | grep -q "actual=<nil>"'
+chk "svc_list (restricted): refused, reason policy, execution_context_job_type, no actual context or account" 'echo "$R2" | grep -q "state=refused" && echo "$R2" | grep -q "reason=policy" && echo "$R2" | grep -q "execution_context_job_type" && echo "$R2" | grep -q "actual=<nil> actual_user=<nil>"'
 
 echo "== no file readable by the account holds a credential; the agent has no IPC endpoint"
 TOK="$(sed -n 's/^v1:plain://p' /var/lib/rivetit-agent/device.token)"

@@ -109,7 +109,7 @@ func TestCurrentUserSessionTable(t *testing.T) {
 				}
 				return
 			}
-			if r.State != StateSucceeded || ranErr != nil || r.ContextSession != c.session || r.ContextUserID != strconv.Itoa(uid) {
+			if r.State != StateSucceeded || ranErr != nil || r.ActualSession != c.session || r.ActualUserID != strconv.Itoa(uid) {
 				t.Fatalf("want a run in session %s as uid %d, got %+v (marker: %v)", c.session, uid, r, ranErr)
 			}
 		})

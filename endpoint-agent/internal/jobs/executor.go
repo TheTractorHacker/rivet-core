@@ -212,10 +212,16 @@ func (e *Executor) process(j api.Job) {
 	}
 	// A non-system execution context (restricted, current_user) is established BEFORE the job is marked running, through the context's
 	// ContextRunner: when it cannot be, the job is refused with its reason and nothing runs; it is never run in the agent's own account (root /
-	// SYSTEM) instead (EXEC-B1, EXEC-B2). An unsupported platform type is left to the unsupported_platform answer below (nothing runs either).
+	// SYSTEM) instead (EXEC-B1, EXEC-B2). A non-system job of a type this platform cannot run is refused (context_unsupported) the same way.
 	var launch *ContextLaunch
 	endLaunch := func() {}
-	if !isSystemContext(j.ExecutionContext) && SupportsType(j.Type) {
+	if !isSystemContext(j.ExecutionContext) {
+		if !SupportsType(j.Type) {
+			// nothing of it can run here (a PowerShell script on Linux): refused before any context is established, so no report of it ever
+			// claims, or fails to claim, a context it ran in (the server requires actual_context on a started non-system job's result)
+			e.refuseAtRun(ctx, j, contextErr(RefuseContextUnsupported, ReasonUnsupportedPlatform, fmt.Errorf("%s job on this platform", j.Type)))
+			return
+		}
 		l, err := e.beginContext(ctx, j)
 		if err != nil {
 			e.refuseAtRun(ctx, j, err)
@@ -458,9 +464,8 @@ func (e *Executor) toReport(r Record, attempt int) api.JobReport {
 	if r.State == StateRefused {
 		rep.Reason, rep.ExitCode = r.Reason, nil // the reason travels only with a refusal; other reports are unchanged on the wire
 	} else if !isSystemContext(r.Context) {
-		// only a job that ran in a non-system context says which, and as whom; a System job's report is unchanged on the wire
-		rep.ExecutionContextActual = r.Context
-		rep.ExecutionContext, rep.ContextUser, rep.ContextUserID, rep.ContextSession = r.Context, r.ContextUser, r.ContextUserID, r.ContextSession
+		// only a job that ran in a non-system context says which, and as whom (PROTOCOL.md 3.3); a System job's report is unchanged on the wire
+		rep.ActualContext, rep.ActualUser, rep.ActualUserID, rep.ActualSession = r.Context, r.ContextUser, r.ContextUserID, r.ContextSession
 	}
 	if r.StartedAt != "" {
 		s := r.StartedAt

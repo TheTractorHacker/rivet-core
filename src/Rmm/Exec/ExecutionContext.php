@@ -135,8 +135,8 @@ final class ExecutionContext
 
     /**
      * The final report states that mean the job was started on the device. With one of them the agent's report carries `actual_context` (the context the job
-     * really ran in) and, optionally, `actual_user` (the account name); a non-system job's report MUST carry `actual_context`. `running` and `refused` reports
-     * ignore both (a refusal executed nothing; its `reason` is what counts).
+     * really ran in) and, optionally, `actual_user` (the account name), `actual_user_id` (uid / SID) and `actual_session` (the user session); a non-system
+     * job's report MUST carry `actual_context`. `running` and `refused` reports ignore them (a refusal executed nothing; its `reason` is what counts).
      */
     public const ACTUAL_REPORT_STATES = ['succeeded', 'failed', 'timed_out', 'cancelled'];
 
@@ -171,7 +171,10 @@ final class ExecutionContext
         return $reported === $requested ? ['ok' => true, 'actual' => $reported, 'why' => null] : ['ok' => false, 'actual' => $reported, 'why' => self::ACTUAL_DIFFERS];
     }
 
-    /** The `actual_user` of a report as it is kept: control characters dropped, trimmed, at most {@see ACTUAL_USER_MAX} characters; null when empty or not text. */
+    /**
+     * The `actual_user` of a report as it is kept (also its `actual_user_id` and `actual_session`): control characters dropped, trimmed, at most
+     * {@see ACTUAL_USER_MAX} characters; null when empty or not text.
+     */
     public static function actualUser(mixed $value): ?string
     {
         if (!is_string($value) || !mb_check_encoding($value, 'UTF-8')) {

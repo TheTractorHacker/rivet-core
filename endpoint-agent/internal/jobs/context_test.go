@@ -29,6 +29,8 @@ type fakeContext struct {
 	prepared []*exec.Cmd   // commands Prepare saw
 	env      []string      // the launch's base environment
 	onBegin  func(api.Job) // optional
+	// the identity the launch names (default: the restricted context, no account): what the reports must carry as the actual context
+	ctxName, user, userID, session string
 }
 
 func (f *fakeContext) Begin(_ context.Context, j api.Job) (*ContextLaunch, error) {
@@ -41,8 +43,15 @@ func (f *fakeContext) Begin(_ context.Context, j api.Job) (*ContextLaunch, error
 	if f.err != nil {
 		return nil, f.err
 	}
+	name := f.ctxName
+	if name == "" {
+		name = ContextRestricted
+	}
 	return &ContextLaunch{
-		Context: ContextRestricted,
+		Context: name,
+		User:    f.user,
+		UserID:  f.userID,
+		Session: f.session,
 		Dir:     f.dir,
 		Env:     f.env,
 		Seal:    func(*ScriptCmd) error { f.mu.Lock(); f.sealed++; f.mu.Unlock(); return nil },
@@ -257,12 +266,12 @@ func TestTheReportCarriesTheActualContext(t *testing.T) {
 	for _, r := range rep.snapshot() {
 		switch r.JobID {
 		case "a1":
-			if r.ExecutionContextActual != ContextRestricted {
-				t.Errorf("a1 %s: actual %q", r.State, r.ExecutionContextActual)
+			if r.ActualContext != ContextRestricted {
+				t.Errorf("a1 %s: actual %q", r.State, r.ActualContext)
 			}
 		case "s1":
 			b, _ := json.Marshal(r)
-			if r.ExecutionContextActual != "" || strings.Contains(string(b), "execution_context") {
+			if r.ActualContext != "" || strings.Contains(string(b), "actual_") {
 				t.Errorf("a system job's report changed: %s", b)
 			}
 		}
@@ -276,7 +285,7 @@ func TestTheReportCarriesTheActualContext(t *testing.T) {
 	fc.mu.Unlock()
 	e.Submit([]api.Job{k.signJob(t, restrictedJob("a2", "echo hi"))})
 	waitIdle(t, e)
-	if r := reportOf(t, rep, "a2", StateRefused); r.ExecutionContextActual != "" {
+	if r := reportOf(t, rep, "a2", StateRefused); r.ActualContext != "" {
 		t.Fatalf("refused: %+v", r)
 	}
 	// a launch failure after the job was marked running: refused, and the final report does not claim it ran either
@@ -285,7 +294,7 @@ func TestTheReportCarriesTheActualContext(t *testing.T) {
 	fc.mu.Unlock()
 	e.Submit([]api.Job{k.signJob(t, restrictedJob("a3", "echo hi"))})
 	waitIdle(t, e)
-	if r := reportOf(t, rep, "a3", StateRefused); r.ExecutionContextActual != "" {
+	if r := reportOf(t, rep, "a3", StateRefused); r.ActualContext != "" {
 		t.Fatalf("refused after running: %+v", r)
 	}
 }

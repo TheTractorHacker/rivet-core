@@ -37,11 +37,11 @@ func TestReportCarriesTheContextActuallyUsed(t *testing.T) {
 		raw, _ := json.Marshal(r)
 		switch r.JobID {
 		case "cu-bound":
-			if r.ExecutionContext != ContextCurrentUser || r.ContextUser != want.User || r.ContextSession != want.ID || r.ContextUserID == "" || r.ContextUserID == "0" {
+			if r.ActualContext != ContextCurrentUser || r.ActualUser != want.User || r.ActualSession != want.ID || r.ActualUserID == "" || r.ActualUserID == "0" {
 				t.Errorf("%s report: %s", r.State, raw)
 			}
-			if r.State == StateSucceeded && strings.TrimSpace(r.Output) != r.ContextUserID {
-				t.Errorf("reported uid %q, but the job ran as %q", r.ContextUserID, strings.TrimSpace(r.Output))
+			if r.State == StateSucceeded && strings.TrimSpace(r.Output) != r.ActualUserID {
+				t.Errorf("reported uid %q, but the job ran as %q", r.ActualUserID, strings.TrimSpace(r.Output))
 			}
 		case "sys-1", "cu-refused":
 			for _, m := range []string{`"execution_context"`, `"context_user"`, `"context_user_id"`, `"context_session"`} {
@@ -63,7 +63,7 @@ func TestReportCarriesTheContextActuallyUsed(t *testing.T) {
 	if back.Context != ContextCurrentUser || back.ContextUser != want.User || back.ContextSession != want.ID || back.ContextUserID != rec.ContextUserID {
 		t.Errorf("stored record after a JSON round trip %+v", back)
 	}
-	if again := e.toReport(back, 1); again.ExecutionContext != ContextCurrentUser || again.ContextUser != want.User {
+	if again := e.toReport(back, 1); again.ActualContext != ContextCurrentUser || again.ActualUser != want.User {
 		t.Errorf("a report re-sent from the stored record lost the binding: %+v", again)
 	}
 	if rec, ok := e.Store.Get("sys-1"); !ok || rec.Context != "" || rec.ContextUser != "" {

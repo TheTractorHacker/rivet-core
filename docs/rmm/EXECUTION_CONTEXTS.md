@@ -43,14 +43,19 @@ cannot be re-pointed to another context.
 ### 3a. What the agent reports it actually ran (lane B3; PROTOCOL.md 3.3)
 
 * A final report whose state means the job started (`succeeded`, `failed`, `timed_out`, `cancelled`) carries `actual_context` (the context the job REALLY ran
-  in) and optionally `actual_user` (the account name; never a credential). Both are ignored with `running` and `refused`. Agent (Go `api.JobReport`):
-  `ActualContext` / `ActualUser`, tags `json:"actual_context,omitempty"` / `json:"actual_user,omitempty"`.
+  in) and optionally `actual_user` (the account name; never a credential), `actual_user_id` (Linux uid, Windows SID) and `actual_session` (`current_user`: the
+  user session it was bound to). All are ignored with `running` and `refused`. Agent (Go `api.JobReport`): `ActualContext` / `ActualUser` / `ActualUserID` /
+  `ActualSession`, tags `json:"actual_context,omitempty"` / `json:"actual_user,omitempty"` / `json:"actual_user_id,omitempty"` / `json:"actual_session,omitempty"`.
+  The 1.0.0 agent sends them on every report of a job it ran in `restricted` or `current_user` except a refusal (the running one and every final one, also one
+  re-sent after a restart), never for a System job (byte-identical reports); a non-system job of a type its platform cannot run is refused
+  (`context_unsupported`, cause `unsupported_platform`), never failed.
 * `JobService::report()` compares it with `execution_context_requested` (`ExecutionContext::verifyActual()`). **For a non-system job it is required.** A value that
   differs, is not one of the three (another spelling included) or is missing for a non-system job is never accepted as reported: the job is stored `failed`, reason
   `context_mismatch`, `context_reason` `actual_context_differs` / `actual_context_invalid` / `actual_context_missing`, with the exit code and output kept as evidence;
   `rmm.job.failed` (not `rmm.job.completed`) is emitted, the audit trail gets a `rmm.exec.context_failure` row carrying the reported state and context, the edition a
   "Job Context Mismatch" line, and the agent gets 200 (it must not retry; a retry is an idempotent 200).
-* A match is stored in `execution_context_actual`; `actual_user` only in the job's outcome in the audit trail (control characters dropped, at most 128 characters).
+* A match is stored in `execution_context_actual`; `actual_user`, `actual_user_id` and `actual_session` only in the job's outcome in the audit trail (control
+  characters dropped, at most 128 characters each).
 * A report without the members (every agent before 1.0.0, which runs System jobs only) is accepted exactly as before; its actual context stays unknown (null).
 * A refusal (`refused`, A1) stores its reason code as `context_reason` too (`context_unavailable`, `context_unsupported`, `session_unavailable`, `identity_failed`,
   `policy`).
@@ -310,16 +315,22 @@ no exit code, no start time) and nothing runs. It is never run as root / SYSTEM 
 * **Capability.** The agent announces the strict capability `exec:current_user` in its check-in only while it can run the context right
   now: Linux while systemd-logind (or elogind) keeps session state (`/run/systemd/sessions`, root-owned); Windows while the Terminal Services
   API answers AND the local `config.json` sets `windows_exec_contexts` (default false: the Windows path is UNVERIFIED on real machines; the
-  same flag will gate `exec:restricted` on Windows); never on other systems. Section 3: the server never queues a `current_user` job for a
+  same flag gates `exec:restricted` on Windows); never on other systems. Section 3: the server never queues a `current_user` job for a
   device that did not announce it.
 * **Verifier.** The job verifier accepts `current_user` exactly while the capability is announced: one function decides both at every
   check-in (and when the executor starts, so a job fetched before the first check-in of a new process is judged the same way). Otherwise:
   refused, `context_unsupported`. A job accepted while logind was present whose session source is gone when it runs: `context_unavailable`.
-* **Actual context and account.** Every report of a job that ran in the context (`running` and the final one) carries `execution_context`
-  (`current_user`), `context_user` (the account name; Windows `DOMAIN\name`), `context_user_id` (Linux uid, Windows SID) and
-  `context_session` (the session id); the stored job record keeps them for a re-sent report. Never with `refused` (nothing ran) and never
-  for a system job, whose report is unchanged byte for byte. Core stores them as the job's actual context (`execution_context_actual`) and
-  actual user (lane B3); a server that predates them ignores them. PROTOCOL.md 3.3, `openapi-device.yaml` `JobReport`.
+* **Actual context and account.** Every report of a job that ran in the context (`running` and the final one) carries `actual_context`
+  (`current_user`), `actual_user` (the account name; Windows `DOMAIN\name`), `actual_user_id` (Linux uid, Windows SID) and
+  `actual_session` (the session id); the stored job record keeps them for a re-sent report. Never with `refused` (nothing ran) and never
+  for a system job, whose report is unchanged byte for byte. Core stores the context as `execution_context_actual` and the account and
+  session in the job's outcome in the audit trail (section 3a); a server that predates them ignores them. PROTOCOL.md 3.3,
+  `openapi-device.yaml` `JobReport`. (Lane B2 first named them `execution_context`, `context_user`, `context_user_id`, `context_session`;
+  the integration renamed them to the server's contract.)
+* **One list for both contexts.** `restricted` (agent README, "Restricted execution context") and `current_user` are registered as the same
+  kind of runner (`jobs.ContextRunner`) and decided by the same list at every check-in (`agent/contexts.go` `contextsAvailable`): the
+  capabilities announced and the contexts the verifier accepts are always the same set. The restricted verdict is cached for two minutes
+  (it reads the account files), the current_user one is re-checked at every check-in.
 
 ### 11.4 What a current_user job cannot do (EXEC-B2-4)
 

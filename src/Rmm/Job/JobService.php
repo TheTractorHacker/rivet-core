@@ -520,10 +520,17 @@ final class JobService
         if ($actualIn !== null && !is_string($actualIn)) {
             throw new ApiError(422, 'invalid', 'actual_context must be a string');
         }
-        if (isset($b['actual_user']) && !is_string($b['actual_user'])) {
-            throw new ApiError(422, 'invalid', 'actual_user must be a string');
+        foreach (['actual_user', 'actual_user_id', 'actual_session'] as $member) {
+            if (isset($b[$member]) && !is_string($b[$member])) {
+                throw new ApiError(422, 'invalid', "$member must be a string");
+            }
         }
-        $actualUser = ExecutionContext::actualUser($b['actual_user'] ?? null);
+        // the account (name, uid / SID) and user session the job ran as: kept in the execution audit trail only, bounded and without control characters
+        $actualAs = array_filter([
+            'actual_user' => ExecutionContext::actualUser($b['actual_user'] ?? null),
+            'actual_user_id' => ExecutionContext::actualUser($b['actual_user_id'] ?? null),
+            'actual_session' => ExecutionContext::actualUser($b['actual_session'] ?? null),
+        ], static fn (?string $v): bool => $v !== null);
         $refusal = null;
         if ($state === 'refused') {
             // nothing ran: no exit code and no start time; the reason is a closed code, never free text
@@ -631,7 +638,7 @@ final class JobService
             try {
                 $row = $this->sql->one('SELECT * FROM endpoint_agent_jobs WHERE job_id = ?', [$jobId]);
                 if ($row !== null) {
-                    $reported = ($wasLate ? ['late' => true] : []) + ($actualUser !== null && $refusal === null ? ['actual_user' => $actualUser] : []);
+                    $reported = ($wasLate ? ['late' => true] : []) + ($refusal === null ? $actualAs : []);
                     if ($mismatch !== null) {
                         // the agent's own words are kept (bounded, never free text) next to the state the server recorded
                         $said = is_string($actualIn) && preg_match('/^[A-Za-z_]{1,32}$/D', $actualIn) === 1 ? $actualIn : ($actualIn === null || $actualIn === '' ? null : '[invalid]');

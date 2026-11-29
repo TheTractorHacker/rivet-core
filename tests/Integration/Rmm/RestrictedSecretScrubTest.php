@@ -59,8 +59,10 @@ final class RestrictedSecretScrubTest extends AutomationTestCase
     }
 
     /**
-     * EXEC-B1-6: a 1.0.0 agent reports the context a job actually ran in as `execution_context_actual` on its running and final reports. This server
-     * accepts the member (storing it in endpoint_agent_jobs.execution_context_actual is lane B3's); a report without it is unchanged.
+     * EXEC-B1-6 (Wave B integration): a 1.0.0 agent reports the context a job actually ran in, and as whom, with the server's members (`actual_context`,
+     * `actual_user`, `actual_user_id`; PROTOCOL.md 3.3) on its running and final reports. The final one is stored as `execution_context_actual`; the
+     * running one carries them too and the server ignores them there. Lane B1's original member (`execution_context_actual`) is not part of the contract:
+     * a restricted result carrying only it is NOT accepted as reported (context_mismatch, actual_context_missing).
      */
     public function testAReportCarryingTheActualContextIsAccepted(): void
     {
@@ -68,17 +70,28 @@ final class RestrictedSecretScrubTest extends AutomationTestCase
         $this->checkin($linT, ['job:shell', 'exec:restricted'], ['platform' => 'linux']);
         $r = $this->h->module->scriptActions()->createScript($this->admin, ['name' => 'Who', 'language' => 'bash', 'body' => "id -u\n", 'params' => []]);
         $this->assertTrue($r->ok, $r->message);
-        $run = $this->h->module->scriptActions()->runOnDevice($this->admin, $lin, ['library_script_id' => (int) $r->data['script']['script_id'], 'execution_context' => 'restricted']);
-        $this->assertSame(201, $run->http, $run->message);
-        $jobId = (string) $run->data['job_id'];
-        [$c, , $j] = $this->h->call('GET', 'agent_jobs', null, $linT);
-        $this->assertSame([200, 'restricted'], [$c, $j['jobs'][0]['execution_context'] ?? null]);
-        [$c] = $this->h->call('POST', 'agent_jobs', ['job_id' => $jobId, 'attempt' => 1, 'state' => 'running', 'execution_context_actual' => 'restricted'], $linT);
+        $queue = function () use ($lin, $linT, $r): string {
+            $run = $this->h->module->scriptActions()->runOnDevice($this->admin, $lin, ['library_script_id' => (int) $r->data['script']['script_id'], 'execution_context' => 'restricted']);
+            $this->assertSame(201, $run->http, $run->message);
+            [$c, , $j] = $this->h->call('GET', 'agent_jobs', null, $linT);
+            $this->assertSame([200, 'restricted'], [$c, $j['jobs'][0]['execution_context'] ?? null]);
+
+            return (string) $run->data['job_id'];
+        };
+        $as = ['actual_context' => 'restricted', 'actual_user' => 'rivet-restricted', 'actual_user_id' => '999'];
+        $jobId = $queue();
+        [$c] = $this->h->call('POST', 'agent_jobs', ['job_id' => $jobId, 'attempt' => 1, 'state' => 'running'] + $as, $linT);
         $this->assertSame(200, $c);
-        [$c] = $this->h->call('POST', 'agent_jobs', ['job_id' => $jobId, 'attempt' => 1, 'state' => 'succeeded', 'exit_code' => 0, 'output' => "999\n",
+        [$c] = $this->h->call('POST', 'agent_jobs', ['job_id' => $jobId, 'attempt' => 1, 'state' => 'succeeded', 'exit_code' => 0, 'output' => "999\n"] + $as, $linT);
+        $this->assertSame(200, $c);
+        $row = $this->h->rows("SELECT state, exit_code, execution_context_requested, execution_context_actual FROM endpoint_agent_jobs WHERE job_id = '$jobId'")[0];
+        $this->assertSame(['succeeded', 0, 'restricted', 'restricted'], [$row['state'], (int) $row['exit_code'], $row['execution_context_requested'], $row['execution_context_actual']]);
+
+        $old = $queue();
+        [$c] = $this->h->call('POST', 'agent_jobs', ['job_id' => $old, 'attempt' => 1, 'state' => 'succeeded', 'exit_code' => 0, 'output' => "999\n",
             'execution_context_actual' => 'restricted'], $linT);
         $this->assertSame(200, $c);
-        $row = $this->h->rows("SELECT state, exit_code, execution_context_requested FROM endpoint_agent_jobs WHERE job_id = '$jobId'")[0];
-        $this->assertSame(['succeeded', 0, 'restricted'], [$row['state'], (int) $row['exit_code'], $row['execution_context_requested']]);
+        $row = $this->h->rows("SELECT state, reason, context_reason, execution_context_actual FROM endpoint_agent_jobs WHERE job_id = '$old'")[0];
+        $this->assertSame(['failed', 'context_mismatch', 'actual_context_missing', null], [$row['state'], $row['reason'], $row['context_reason'], $row['execution_context_actual']]);
     }
 }

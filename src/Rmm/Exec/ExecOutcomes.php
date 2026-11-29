@@ -23,9 +23,9 @@ use RivetCore\Rmm\Support\Sql;
  * (`queued_at`, `started_at`, `finished_at`, `duration_s`, UTC). Never the text, the parameters or the output.
  *
  * WHEN IT IS WRITTEN. At once when the agent reports the final state ({@see \RivetCore\Rmm\Job\JobService::report()}, which adds what only the report knows: the
- * agent's `actual_user`, the state the agent reported when the server overrode it, a late result). Every other way a job ends (expired before it ran, a lost
- * result, timed out without a result, cancelled by a technician, a suspension or a retired device, failed at delivery for its context) and an outcome whose first
- * write failed is written by {@see reconcile()}, which housekeeping runs: it walks the finished script jobs in `updated_at` order from a watermark
+ * agent's `actual_user` / `actual_user_id` / `actual_session`, the state the agent reported when the server overrode it, a late result). Every other way a
+ * job ends (expired before it ran, a lost result, timed out without a result, cancelled by a technician, a suspension or a retired device, failed at delivery
+ * for its context) and an outcome whose first write failed is written by {@see reconcile()}, which housekeeping runs: it walks the finished script jobs in `updated_at` order from a watermark
  * (`rmm_storage_state` row {@see WATERMARK}) and writes the outcome of each that has none yet for its state. A job's outcome is therefore in the trail within one
  * housekeeping run of the job ending, whatever path ended it.
  *
@@ -72,7 +72,8 @@ final class ExecOutcomes
      * Write the outcome of one job (an `endpoint_agent_jobs` row read after its final update). Does nothing for a job that is not a script job or not final.
      *
      * @param array<string,mixed> $job
-     * @param array<string,mixed> $reported what the agent's report adds (`actual_user`, `reported_state`, `reported_context`, `late`, `actual_context_reported`)
+     * @param array<string,mixed> $reported what the agent's report adds (`actual_user`, `actual_user_id`, `actual_session`, `reported_state`, `reported_context`,
+     *                                    `late`, `actual_context_reported`)
      * @param string|null $action a free-text line to write too (null: structured only)
      * @param bool $strict throw when the structured row cannot be written (the reconciliation must not move past an outcome it did not write)
      */

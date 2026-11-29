@@ -614,6 +614,7 @@ second row with `late`):
 | `execution_context_requested`, `execution_context_actual` | text | `system`, `restricted`, `current_user`: asked for, and what the agent reported it ran in (null: not reported, an agent before 1.0.0). |
 | `context_reason` | text | Why a context was refused or not accepted: an agent refusal code, `capability_missing`, `context_invalid`, `actual_context_differs`, `actual_context_invalid`, `actual_context_missing`. |
 | `actual_user` | text | The account the agent reported it ran as (a name; at most 128 characters). |
+| `actual_user_id`, `actual_session` | text | The uid (Linux) or SID (Windows) of that account, and the user session a Current User job was bound to, as the agent reported them (at most 128 characters each). |
 | `reported_state`, `reported_context` | text | With `context_failure`: what the agent reported, before the server recorded the job as failed. |
 | `user_session`, `run_as` | text | The session selector of a Current User job; `SYSTEM`, `RESTRICTED` or `CURRENT_USER`. |
 | `state`, `reason`, `exit_code` | text, text, int | The final state, its reason (`context_mismatch`, `expired_before_run`, `result_lost`, a refusal code, ...) and the exit code. |

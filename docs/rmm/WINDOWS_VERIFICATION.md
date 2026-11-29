@@ -121,7 +121,8 @@ restarted (EXECUTION_CONTEXTS.md section 11):
 2. Check-in capabilities contain `exec:current_user` with the flag on and not with it off.
 3. With one user at the console: a `current_user` script `whoami; whoami /groups; [Environment]::UserName; $env:USERPROFILE; (Get-Process -Id $PID).SessionId`
    runs as that user, in that session, Medium integrity (an administrator under UAC: "BUILTIN\Administrators ... Group used for deny only");
-   the job report carries `execution_context`, `context_user` (DOMAIN\name), `context_user_id` (the SID) and `context_session`.
+   the job report carries `actual_context` (`current_user`), `actual_user` (DOMAIN\name), `actual_user_id` (the SID) and `actual_session`, and
+   the server stores the job with `execution_context_actual` = `current_user` (no `context_mismatch`).
 4. Refusals (state `refused`, nothing runs): no one logged on (`no_session`); console locked (`session_locked`); fast user switching with
    the other user disconnected and named (`session_inactive`); only an RDP session and no `user_session` (`remote_session_not_named`); two
    RDP users on a Server named by neither (`remote_session_not_named`) and one named (runs in that RDP session); a session id that does not

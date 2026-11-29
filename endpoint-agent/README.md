@@ -552,8 +552,9 @@ another entry, has another primary group, or is named (by name, `%group`, `#uid`
   size 4 GiB) and the umask (077), then executes the interpreter. When it gives up it says why on a pipe the job never inherits; the job is
   then refused (`context_unavailable`, `restricted_helper_failed`). The helper must be executable by the account and changeable only by root
   (the installed `/opt/rivetit-agent/rivetit-agent`, 0755 root, is).
-* The report says which context ran: a job that ran as the restricted account carries `"execution_context_actual": "restricted"` on its running
-  and final reports (EXEC-B1-6); a System job's report and a refusal carry nothing new.
+* The report says which context ran and as whom: a job that ran as the restricted account carries `"actual_context": "restricted"`,
+  `"actual_user": "rivet-restricted"` (Windows `COMPUTER\RivetRestricted`) and `"actual_user_id"` (uid / SID) on its running and every final
+  report (EXEC-B1-6, PROTOCOL.md 3.3, the server's contract); a System job's report and a refusal carry nothing new.
 * Output and logs: a restricted job's output goes through exactly the redaction of a System job (`RunBounded`: the device and enrollment
   token literals and the credential-shaped patterns, see **Redaction**), and its parameters and output are never logged, whether it ran or was
   refused (EXEC-B1-5); the server's exact scrub of secret library parameters applies to every report whatever the context.
@@ -586,9 +587,9 @@ The context is established BEFORE the job is recorded as running; if it cannot b
 `root_session`) and nothing runs: never as root / SYSTEM instead.
 - *Announced only when it can run.* The strict capability `exec:current_user` is in the check-in only while the context is available
   (Linux: systemd-logind / elogind keeps session state; Windows: the Terminal Services API and `windows_exec_contexts` in `config.json`,
-  off by default), and the job verifier accepts the context exactly while it is announced (both decided at every check-in). Every report of
-  a job that ran in it carries `execution_context: current_user`, `context_user`, `context_user_id` (uid / SID) and `context_session`; a
-  system job's and a refusal's reports are unchanged.
+  off by default), and the job verifier accepts the context exactly while it is announced (both decided at every check-in, by the one list
+  that decides `exec:restricted` too). Every report of a job that ran in it carries `actual_context: current_user`, `actual_user`,
+  `actual_user_id` (uid / SID) and `actual_session` (PROTOCOL.md 3.3); a system job's and a refusal's reports are unchanged.
 - *Which session.* The signed `user_session` selector: empty = the single active, unlocked, local console session (Linux: a logind session
   on a seat; Windows: the console session); a session id or an account name (Linux exact; Windows `name`, `DOMAIN\name`, `name@DOMAIN`) names
   one, and only a named session may be remote (ssh, RDP). No eligible session, several and none named, a named one that is gone, locked,

@@ -241,7 +241,7 @@ func TestCurrentUserJobEndToEnd(t *testing.T) {
 	r.s.mu.Unlock()
 	r.a.checkIn(ctx, 0)
 	rep := waitServerReport(t, r, "e2e-unavailable", jobs.StateRefused)
-	if rep.Reason != jobs.RefuseContextUnsupported || rep.ExecutionContext != "" {
+	if rep.Reason != jobs.RefuseContextUnsupported || rep.ActualContext != "" {
 		t.Fatalf("unavailable: %+v", rep)
 	}
 	if strings.Contains(string(lastCheckin(r)), "exec:current_user") {
@@ -290,8 +290,8 @@ func TestCurrentUserJobEndToEnd(t *testing.T) {
 		return
 	}
 	rep = waitServerReport(t, r, "e2e-available", jobs.StateSucceeded)
-	if strings.TrimSpace(rep.Output) != name || rep.ExecutionContext != jobs.ContextCurrentUser || rep.ContextUser != name ||
-		rep.ContextUserID != strconv.Itoa(uid) || rep.ContextSession != "3" {
+	if strings.TrimSpace(rep.Output) != name || rep.ActualContext != jobs.ContextCurrentUser || rep.ActualUser != name ||
+		rep.ActualUserID != strconv.Itoa(uid) || rep.ActualSession != "3" {
 		t.Fatalf("available: %+v", rep)
 	}
 }

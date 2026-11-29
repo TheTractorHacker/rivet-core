@@ -78,8 +78,8 @@ func TestRealLogindSession(t *testing.T) {
 	r := lastReportFor(t, rep, "logind-named")
 	env := envOf(r.Output)
 	t.Logf("named run: state=%s context=%s user=%s uid=%s session=%s XDG_RUNTIME_DIR=%s DBUS_SESSION_BUS_ADDRESS=%s",
-		r.State, r.ExecutionContext, r.ContextUser, r.ContextUserID, r.ContextSession, env["XDG_RUNTIME_DIR"], env["DBUS_SESSION_BUS_ADDRESS"])
-	if r.State != StateSucceeded || env["WHO"] != name || env["NNP"] != "1" || r.ContextSession != mine.ID || r.ContextUserID != strconv.Itoa(uid) ||
+		r.State, r.ActualContext, r.ActualUser, r.ActualUserID, r.ActualSession, env["XDG_RUNTIME_DIR"], env["DBUS_SESSION_BUS_ADDRESS"])
+	if r.State != StateSucceeded || env["WHO"] != name || env["NNP"] != "1" || r.ActualSession != mine.ID || r.ActualUserID != strconv.Itoa(uid) ||
 		env["XDG_RUNTIME_DIR"] != "/run/user/"+strconv.Itoa(uid) || env["XDG_SESSION_ID"] != mine.ID {
 		t.Fatalf("named: %+v", r)
 	}

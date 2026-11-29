@@ -150,12 +150,36 @@ final class JobResultContextTest extends AutomationTestCase
         $this->assertCount(5, array_filter($this->h->audit->records(), static fn (array $r): bool => $r['action'] === 'Job Refused'), 'the free-text line of before');
     }
 
+    /**
+     * Wave B integration: the 1.0.0 agent also names the account's id (Linux uid, Windows SID) and, for current_user, the user session it was bound to
+     * (`actual_user_id`, `actual_session`, PROTOCOL.md 3.3). Both are kept in the execution audit trail next to `actual_user`, bounded and without control
+     * characters, never on the job row, and ignored with a refusal.
+     */
+    public function testTheAccountIdAndTheSessionAreRecordedWithTheAccount(): void
+    {
+        $cu = $this->queue(ExecutionContext::CURRENT_USER);
+        $this->assertSame(200, $this->report($cu, ['state' => 'succeeded', 'exit_code' => 0, 'actual_context' => 'current_user', 'actual_user' => 'alice',
+            'actual_user_id' => "1001\n", 'actual_session' => str_repeat('7', 300)])[0]);
+        $this->assertSame(['succeeded', null, '0', 'current_user', 'current_user', null], array_values($this->row($cu)));
+        $m = $this->outcomes($cu)[0]['metadata'];
+        $this->assertSame(['alice', '1001', str_repeat('7', ExecutionContext::ACTUAL_USER_MAX)], [$m['actual_user'], $m['actual_user_id'], $m['actual_session']]);
+        $res = $this->queue(ExecutionContext::RESTRICTED);
+        $this->assertSame(200, $this->report($res, ['state' => 'refused', 'reason' => 'identity_failed', 'actual_user' => 'rivet-restricted', 'actual_user_id' => '999',
+            'actual_session' => '3'])[0]);
+        $m = $this->outcomes($res)[0]['metadata'];
+        foreach (['actual_user', 'actual_user_id', 'actual_session'] as $k) {
+            $this->assertArrayNotHasKey($k, $m, "a refusal ran nothing, as nobody ($k)");
+        }
+    }
+
     public function testMembersOfTheWrongTypeAreRefusedLikeAnyOtherField(): void
     {
         $job = $this->queue();
         $this->assertSame(422, $this->report($job, ['state' => 'succeeded', 'actual_context' => 5])[0]);
         $this->assertSame(422, $this->report($job, ['state' => 'succeeded', 'actual_context' => ['system']])[0]);
         $this->assertSame(422, $this->report($job, ['state' => 'succeeded', 'actual_user' => ['root']])[0]);
+        $this->assertSame(422, $this->report($job, ['state' => 'succeeded', 'actual_user_id' => 0])[0]);
+        $this->assertSame(422, $this->report($job, ['state' => 'succeeded', 'actual_session' => ['c1']])[0]);
         $this->assertSame('queued', $this->row($job)['state'], 'nothing was recorded');
         $this->assertSame([], $this->outcomes($job));
     }

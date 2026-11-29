@@ -411,7 +411,9 @@ func (s *server) jobsH(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
 	var rep map[string]any
 	json.Unmarshal(body, &rep)
-	s.logf("JOB-REPORT job=%v state=%v exit=%v output=%q reason=%v actual=%v", rep["job_id"], rep["state"], rep["exit_code"], rep["output"], rep["reason"], rep["execution_context_actual"])
+	// actual / actual_user / actual_user_id / actual_session: what the job ACTUALLY ran as (PROTOCOL.md 3.3; absent = <nil>)
+	s.logf("JOB-REPORT job=%v state=%v exit=%v output=%q reason=%v actual=%v actual_user=%v actual_user_id=%v actual_session=%v", rep["job_id"], rep["state"],
+		rep["exit_code"], rep["output"], rep["reason"], rep["actual_context"], rep["actual_user"], rep["actual_user_id"], rep["actual_session"])
 	if st, _ := rep["state"].(string); st != "running" {
 		s.mu.Lock()
 		switch id, _ := rep["job_id"].(string); {
