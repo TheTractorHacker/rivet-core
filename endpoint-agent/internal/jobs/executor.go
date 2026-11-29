@@ -210,8 +210,9 @@ func (e *Executor) process(j api.Job) {
 		}
 		return
 	}
-	// A non-system execution context is established BEFORE the job is marked running: when it cannot be, the job is refused and nothing runs
-	// (EXEC-B1). An unsupported platform type is left to the unsupported_platform answer below (nothing runs either).
+	// A non-system execution context (restricted, current_user) is established BEFORE the job is marked running, through the context's
+	// ContextRunner: when it cannot be, the job is refused with its reason and nothing runs; it is never run in the agent's own account (root /
+	// SYSTEM) instead (EXEC-B1, EXEC-B2). An unsupported platform type is left to the unsupported_platform answer below (nothing runs either).
 	var launch *ContextLaunch
 	endLaunch := func() {}
 	if !isSystemContext(j.ExecutionContext) && SupportsType(j.Type) {
@@ -234,7 +235,8 @@ func (e *Executor) process(j api.Job) {
 	started := e.now()
 	rec := Record{JobID: j.JobID, Attempt: j.Attempt, Type: j.Type, State: StateRunning, StartedAt: ts(started)}
 	if launch != nil {
-		rec.Context = launch.Context // reported as execution_context_actual (EXEC-B1-6)
+		// the context the job runs in and as whom (never a secret): kept with the record so every report of it, also a re-sent one, says so
+		rec.Context, rec.ContextUser, rec.ContextUserID, rec.ContextSession = launch.Context, launch.User, launch.UserID, launch.Session
 	}
 	if j.ExpiresAt.OK {
 		rec.ExpiresAt = j.ExpiresAt.T.UTC().Format(time.RFC3339)
@@ -300,6 +302,9 @@ func capText(s string, max int) string {
 	return s[:max] + "\n[output truncated]"
 }
 
+// runScript runs a script job, in the agent's own account (launch == nil, the system context) or as the identity of an established non-system
+// context. A non-system job never leaves anything running (KillTreeOnExit, launchSpec); one bound to a user session is also stopped when that
+// session ends (the launch's Watch).
 func (e *Executor) runScript(ctx context.Context, j api.Job, timeout time.Duration, maxOut int, launch *ContextLaunch) (state, reason, output string, exit *int) {
 	dir := ""
 	if launch != nil {
@@ -313,9 +318,10 @@ func (e *Executor) runScript(ctx context.Context, j api.Job, timeout time.Durati
 		return StateFailed, "cannot_launch", err.Error(), nil
 	}
 	spec := ExecSpec{Name: sc.Name, Args: sc.Args, Env: sc.Env, Cleanup: sc.Cleanup, Timeout: timeout, MaxOutput: maxOut, Secrets: e.secrets()}
+	rctx, ended := ctx, func() bool { return false }
 	if launch != nil {
 		if launch.Seal != nil {
-			if err := launch.Seal(); err != nil {
+			if err := launch.Seal(&sc); err != nil {
 				if sc.Cleanup != nil {
 					sc.Cleanup()
 				}
@@ -323,8 +329,13 @@ func (e *Executor) runScript(ctx context.Context, j api.Job, timeout time.Durati
 			}
 		}
 		launchSpec(launch, &spec)
+		if launch.Watch != nil {
+			var stop func()
+			rctx, ended, stop = launch.Watch(ctx)
+			defer stop()
+		}
 	}
-	res := RunBounded(ctx, spec)
+	res := RunBounded(rctx, spec)
 	if launch != nil {
 		// the context failed before the job's own code ran (the launch helper could not drop to the identity, or the process could not be
 		// started as it): refused, nothing of the job ran, and never retried as system
@@ -342,6 +353,9 @@ func (e *Executor) runScript(ctx context.Context, j api.Job, timeout time.Durati
 	if res.HaveExit {
 		c := res.ExitCode
 		exit = &c
+	}
+	if ended() && ctx.Err() == nil {
+		return StateFailed, "session_ended", res.Output + sessionEndedNote, exit
 	}
 	switch {
 	case res.StartErr != nil && !res.HaveExit:
@@ -444,7 +458,9 @@ func (e *Executor) toReport(r Record, attempt int) api.JobReport {
 	if r.State == StateRefused {
 		rep.Reason, rep.ExitCode = r.Reason, nil // the reason travels only with a refusal; other reports are unchanged on the wire
 	} else if !isSystemContext(r.Context) {
-		rep.ExecutionContextActual = r.Context // only a job that ran in a non-system context says so; a System job's report is unchanged
+		// only a job that ran in a non-system context says which, and as whom; a System job's report is unchanged on the wire
+		rep.ExecutionContextActual = r.Context
+		rep.ExecutionContext, rep.ContextUser, rep.ContextUserID, rep.ContextSession = r.Context, r.ContextUser, r.ContextUserID, r.ContextSession
 	}
 	if r.StartedAt != "" {
 		s := r.StartedAt

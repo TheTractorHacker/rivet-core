@@ -46,11 +46,15 @@ type Record struct {
 	FinishedAt string `json:"finished_at,omitempty"`
 	Reported   bool   `json:"reported"`
 	UpdatedAt  string `json:"updated_at"`
+	// The non-system execution context the job runs in ("" = system) and the account (name, uid / SID) and session it runs as, kept so every
+	// report of the job, also a re-sent one, carries them (EXEC-B1-6, EXEC-B2-3). Empty for a system job.
+	Context        string `json:"execution_context,omitempty"`
+	ContextUser    string `json:"context_user,omitempty"`
+	ContextUserID  string `json:"context_user_id,omitempty"`
+	ContextSession string `json:"context_session,omitempty"`
 	// ExpiresAt is the signed job's expiry. The record is the dedupe entry that stops a re-offered job from running twice, so it is kept at least
 	// until then (CORE-DS-76).
 	ExpiresAt string `json:"expires_at,omitempty"`
-	// Context is the non-system execution context the job runs in ("" = system); reported as execution_context_actual (EXEC-B1-6).
-	Context string `json:"execution_context,omitempty"`
 }
 
 // pinned reports whether the record must not be pruned yet: its job could still be re-offered and accepted.

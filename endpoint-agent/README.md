@@ -333,7 +333,7 @@ On Linux the default is `/var/lib/rivetit-agent` (override with `--state-dir DIR
 
 | File | Contents |
 |---|---|
-| `config.json` | operator config (also `disable_change`, `change_extra_roots`): `server_url`, `ca_file`, `pin_spki_sha256`, `department`, `mesh_node_id` (override), `max_concurrent_jobs` (default 1), `disable_jobs`, `disable_script_checks`, `disable_update`, `require_signed_config`, `allow_unsigned_checks` (undo the learned signed-checks rule), `checks_block_private` (network checks also refuse loopback and private addresses), `update_hosts`, `buffer_max_samples` (100), `buffer_max_bytes` (1 MiB), `software_store_apps` (Windows: also list Microsoft Store apps in the software inventory; default off), `windows_exec_contexts` (Windows: turn on the execution contexts other than System, which are Windows-unverified; default off; read at start) |
+| `config.json` | operator config (also `disable_change`, `change_extra_roots`): `server_url`, `ca_file`, `pin_spki_sha256`, `department`, `mesh_node_id` (override), `max_concurrent_jobs` (default 1), `disable_jobs`, `disable_script_checks`, `disable_update`, `require_signed_config`, `allow_unsigned_checks` (undo the learned signed-checks rule), `checks_block_private` (network checks also refuse loopback and private addresses), `update_hosts`, `buffer_max_samples` (100), `buffer_max_bytes` (1 MiB), `software_store_apps` (Windows: also list Microsoft Store apps in the software inventory; default off), `windows_exec_contexts` (Windows: turn on the execution contexts other than System, `restricted` and `current_user`, which are Windows-unverified; default off; read at start; ignored on Linux) |
 | `state.json` | `install_id`, `device_id`, status, `seq`, pinned `signing_public_key`, server config (checks/intervals), last check-in/error, update failure |
 | `device.token` | the device credential: `v1:dpapi:<base64>` on Windows (`CryptProtectData`, machine scope + entropy), `v1:plain:<token>` `0600` on Linux |
 | `enroll.token` | one-shot enrollment token, only between an offline install and the first successful enrollment |
@@ -459,10 +459,14 @@ Timeout is clamped to 1-3600 s, output cap to <= 1 MiB.
 **Strict decoding** (EXEC-A1-2). A job object has a closed member set (`job_id, device_id, attempt, type, script, params, timeout_s,
 max_output_bytes, issued_at, expires_at, signature`, plus `execution_context` / `user_session`), decoded with exact, case-sensitive names, each
 at most once. Any other member, another spelling (`Script`) or a wrong type makes the job refused after its signature is checked. This agent runs
-the `system` context and the `restricted` one (EXEC-B1: Linux; Windows only with `windows_exec_contexts`); a job with any other `execution_context`
-is refused (`context_unsupported`), never run as root/SYSTEM. It announces `exec:restricted` in the check-in only while the restricted context
-can be used now (root/SYSTEM, the account sound or creatable, the launch helper usable, no failure in the last 10 minutes; re-checked at most
-every 2 minutes and right after a restricted job could not be established, and the reason it is not announced is logged when it changes).
+the `system` context, `restricted` (EXEC-B1) and `current_user` (EXEC-B2), on Linux, and on Windows only with `windows_exec_contexts`. It
+announces `exec:restricted` / `exec:current_user` in the check-in only while that context can be used now, and its job verifier accepts exactly
+the contexts of that same list (one list, refreshed at every check-in; restricted: root/SYSTEM, the account sound or creatable, the launch
+helper usable, no failure in the last 10 minutes, re-checked at most every 2 minutes and right after a restricted job could not be established;
+current_user: systemd-logind / the Terminal Services API present, re-checked at every check-in). A job with any other `execution_context` is
+refused (`context_unsupported`), never run as root/SYSTEM; the reason a context is not announced is logged when it changes. Only a script job
+(`shell`, `python`, `powershell`) runs in a non-system context: any other type is refused (`policy`, `execution_context_job_type`) by the
+verifier and again by the executor (one shared rule, `jobs.contextJobType`).
 
 **Refusals are reported** (EXEC-A1-1). A job that is not run (bad or missing signature, expired, another device, undecodable, an execution
 context this agent cannot run, `disable_jobs`) is logged once and reported as state `refused` with a reason (`policy`, `context_unsupported`;
@@ -574,6 +578,45 @@ another entry, has another primary group, or is named (by name, `%group`, `#uid`
 * Limits: the account shares the machine like any local user (it can read world-readable files, use the network, consume CPU and memory up to
   the job timeout; no memory or CPU controller is set on the job cgroup). A restricted job runs in the agent's session, so it can send SIGCONT
   (only) to the agent's processes, which does nothing to a running process.
+
+**Current User execution context** (EXEC-B2, `internal/session`, `internal/jobs/currentuser*.go`; docs/rmm/EXECUTION_CONTEXTS.md section 11).
+A script job signed with `execution_context: current_user` runs as the user of one interactive session; the agent itself stays root / SYSTEM.
+The context is established BEFORE the job is recorded as running; if it cannot be, the job is refused and reported (`session_unavailable`,
+`context_unavailable`, `identity_failed` or `policy`, with a fixed cause word such as `no_session`, `ambiguous_session`, `session_locked`,
+`root_session`) and nothing runs: never as root / SYSTEM instead.
+- *Announced only when it can run.* The strict capability `exec:current_user` is in the check-in only while the context is available
+  (Linux: systemd-logind / elogind keeps session state; Windows: the Terminal Services API and `windows_exec_contexts` in `config.json`,
+  off by default), and the job verifier accepts the context exactly while it is announced (both decided at every check-in). Every report of
+  a job that ran in it carries `execution_context: current_user`, `context_user`, `context_user_id` (uid / SID) and `context_session`; a
+  system job's and a refusal's reports are unchanged.
+- *Which session.* The signed `user_session` selector: empty = the single active, unlocked, local console session (Linux: a logind session
+  on a seat; Windows: the console session); a session id or an account name (Linux exact; Windows `name`, `DOMAIN\name`, `name@DOMAIN`) names
+  one, and only a named session may be remote (ssh, RDP). No eligible session, several and none named, a named one that is gone, locked,
+  inactive (another session holds the seat, closing, disconnected) or not interactive (greeter, cron, `systemd-run`): refused. A root (uid 0)
+  or Local SYSTEM session is never selected.
+- *Linux.* Sessions come from systemd-logind's state files (`/run/systemd/sessions`, root-owned or ignored; `LockedHint` from `loginctl`).
+  Without logind (utmp only) the context is unavailable. The account comes from passwd (local files, else NSS via `getent`), its groups from
+  NSS (`id -G`); uid 0, gid 0 as primary or supplementary group, or a passwd name that is not the session's user is refused. The job runs
+  with setgroups/setgid/setuid to that account and `no_new_privs` (set on a locked, discarded thread the child is cloned from: setuid
+  binaries such as sudo cannot raise it), inside its cgroup; environment: the fixed PATH, `LANG=C.UTF-8`, `HOME`, `USER`, `LOGNAME`,
+  `XDG_SESSION_ID/CLASS/TYPE`, and only when they exist and are the user's: `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`, `WAYLAND_DISPLAY`
+  (Wayland), `DISPLAY` + `XAUTHORITY` (X11 on a local display); nothing of the agent's. The staged script becomes the user's (0400) in a
+  root-owned 0711 directory with a private `tmp/` (0700, the user's, `TMPDIR`); the working directory is the home directory (else that
+  `tmp/`). Everything is removed after the job.
+- *Windows* (UNVERIFIED on a real machine): `WTSQueryUserToken` for the session, `DuplicateTokenEx` to a primary token, the user's
+  environment from `CreateEnvironmentBlock`, `CreateProcessAsUser` (os/exec with `SysProcAttr.Token`) suspended into the job's Job Object, on
+  the user's non-interactive window station (the script runs hidden). Session 0, a SYSTEM / LocalService / NetworkService token, an elevated
+  token (UAC off), a token of another session or account: refused.
+- *Bound to the session.* The job's whole process tree is killed when it ends (`KillTreeOnExit`) and when its session ends (checked every
+  2 s; state `failed`, local reason `session_ended`, a note in the output).
+- *What it cannot do* (EXEC-B2-4). Only a script job runs as the user: a `reboot`, `collect`, remote-tool, MeshCentral, patch or software job
+  signed with `current_user` is refused (`policy`, `context_job_type`), never carried out as root. As the session user the job cannot read
+  the device token, `state.json` or `jobs.json`, write `state.json` or `config.json`, list or rename the state directory, or signal the agent
+  (root-only 0700 directory, 0600 files; Windows: the SYSTEM + Administrators DACL, and a non-elevated token holds Administrators for deny
+  only); it cannot climb back (no_new_privs: a setuid-root binary keeps the user's uid; no capabilities); its timeout kills the whole tree,
+  `setsid` escapees included (the job cgroup, else the marker fallback); its output is redacted like a System job's, and a refusal report
+  or log line never carries its script or parameter values. Secret parameters are refused for this context by the server (the user could
+  read its own environment); the signed job does not mark them, so the agent cannot.
 
 **Account and privilege.** Jobs run as the service account, `LocalSystem`. That is a **high-privilege capability**: anyone who can submit a
 `powershell` job runs code as SYSTEM on the endpoint. It must be gated server-side by its own permission, separate from inventory viewing and
@@ -736,6 +779,10 @@ per-job cgroup mode) checks the capability, a restricted job's identity and lock
 a refused non-script type, that no file the account can read holds a credential, that the agent has no listening socket, and an unsafe account.
 
 End-to-end: `e2e/run_linux_container_e2e.sh` (Linux as root in a container, see above) and `e2e/run_e2e.sh` (self-contained against `e2e/fakeserver`, or against a real scratch server with `RIVETIT_E2E_SERVER_URL`/`RIVETIT_E2E_TOKEN`/`RIVETIT_E2E_CA`).
+
+Current User context (EXEC-B2): the session rule and the executor tables run anywhere; the tests that switch to a real account need root (`docker run -u 0`,
+plus `--privileged --cgroupns=private` for cgroup mode); `e2e/run_current_user_proof.sh` runs the jobs suite as root in a real systemd + logind container
+with a real user session (`TestRealLogindSession`). See `docs/rmm/EXECUTION_CONTEXTS.md` 11.5.
 
 ## Change monitoring (RivetCore 1.0.0-rc.22)
 

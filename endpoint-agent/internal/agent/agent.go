@@ -193,7 +193,7 @@ func New(o Options) (*Agent, error) {
 	a.runner = collect.NewCheckRunner(a.col)
 	a.ring = buffer.Open(o.Store.BufferPath(), cfg.BufferMaxSamples, cfg.BufferMaxBytes)
 	a.verifier = &jobs.Verifier{Now: a.securityNow} // expiry is a security decision: never earlier than the server-time floor (CORE-AGENT-3)
-	a.setupContexts(cfg)                            // the execution contexts besides system this build runs (EXEC-B1-3)
+	a.setupContexts(cfg)                            // the execution contexts besides system this build runs (EXEC-B1-3, EXEC-B2-3)
 	a.logs = logs.New(logs.Options{
 		Offset:    func() time.Duration { a.mu.Lock(); defer a.mu.Unlock(); return a.skew },
 		Readers:   logs.PlatformReaders(remote.ExecRunner{}),
@@ -391,7 +391,10 @@ func (a *Agent) newExecutor(ctx context.Context) {
 	}
 	e.DisableSoftware = cfg.DisableSoftware
 	e.OnRevoked = func(err error) { a.goDormant(revokedMessage + " (" + err.Error() + ")") }
-	e.Contexts = a.contextRunners() // EXEC-B1-3: the runners of the contexts the Verifier accepts
+	// The non-system execution contexts (EXEC-B1-3, EXEC-B2-3): the runner of every context this build offers, and the Verifier's accepted
+	// contexts as the next check-in will announce them (a job can arrive before the first check-in of this process).
+	e.Contexts = a.contextRunners()
+	a.execCapabilities()
 	e.Recover()
 	e.Start(ctx)
 	a.mu.Lock()
@@ -638,7 +641,9 @@ func (a *Agent) capabilities() []string {
 	a.mu.Lock()
 	cfg := a.cfg
 	a.mu.Unlock()
-	caps := a.withContextCaps(Capabilities()) // exec:<context> only while that context can run here (EXEC-B1-3)
+	// exec:<context> only while that context can run here, and from now on exactly what the job Verifier accepts (EXEC-B1-3, EXEC-B2-3)
+	caps := append(Capabilities(), a.execCapabilities()...)
+	sort.Strings(caps)
 	if !cfg.DisableRemote && !cfg.DisableLogs && !cfg.DisablePatching && !cfg.DisableSoftware && !cfg.DisableChange && !cfg.DisableHypervisor {
 		return caps
 	}

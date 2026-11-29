@@ -25,13 +25,16 @@ type ExecSpec struct {
 	// KillTreeOnExit also kills what the job left running when it ends normally (a timeout or cancellation always kills the whole tree,
 	// EXEC-A1-6). Off for the system context: a script may deliberately start a daemon or schedule a delayed action.
 	KillTreeOnExit bool
-	// Non-system execution contexts (EXEC-B1, ContextLaunch): Dir is the working directory ("" = the agent's), BaseEnv replaces the minimal
-	// environment Env is appended to (nil = the system context's), Prepare sets the identity on the command before it starts (an error
-	// stops the start: nothing runs), RequireContainer refuses to run the process outside its container (Windows: a child that cannot be
-	// put into the Job Object is killed before it ever ran instead of running uncontained).
+	// Non-system execution contexts (EXEC-B1 restricted, EXEC-B2 current_user; set from a ContextLaunch by launchSpec): Dir is the working
+	// directory ("" = the agent's), BaseEnv replaces the minimal environment Env is appended to (nil = the system context's), Prepare sets the
+	// identity on the command before it starts (an error stops the start: nothing runs), Start creates the process in its container instead
+	// of proctree.Start (the current_user context starts it from a no_new_privs thread with the user's credentials or token; nil =
+	// proctree.Start), RequireContainer refuses to run the process outside its container (Windows: a child that cannot be put into the Job
+	// Object is killed before it ever ran instead of running uncontained).
 	Dir              string
 	BaseEnv          []string
 	Prepare          func(cmd *exec.Cmd) error
+	Start            func(t *proctree.Tree, mk func() *exec.Cmd) (*exec.Cmd, error)
 	RequireContainer bool
 }
 
@@ -88,7 +91,11 @@ func RunBounded(ctx context.Context, s ExecSpec) ExecResult {
 	w := &capWriter{limit: s.MaxOutput + redactSlack}
 	tree := proctree.New(proctree.Options{HideWindow: true, Require: s.RequireContainer})
 	var res ExecResult
-	cmd, err := proctree.Start(tree, func() *exec.Cmd {
+	start := s.Start
+	if start == nil {
+		start = proctree.Start
+	}
+	cmd, err := start(tree, func() *exec.Cmd {
 		c := exec.CommandContext(tctx, s.Name, s.Args...)
 		base := s.BaseEnv
 		if base == nil {

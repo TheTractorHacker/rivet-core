@@ -412,6 +412,14 @@ type JobReport struct {
 	// the wire. The server stores it as endpoint_agent_jobs.execution_context_actual; a server that does not know it ignores it (it can only
 	// receive it for a job it signed with an execution_context, i.e. a 1.0.0 server).
 	ExecutionContextActual string `json:"execution_context_actual,omitempty"`
+	// The execution context the job ACTUALLY ran in and the account it ran as (1.0.0, lane B2), sent only for a job that ran in a context
+	// other than system: ExecutionContext the context, ContextUser the account name (Windows DOMAIN\name), ContextUserID the Linux uid in
+	// decimal or the Windows SID, ContextSession the session id. Never a secret. Absent for a system job and for a refusal (nothing ran), so
+	// those reports are byte-identical to before; a server that predates them ignores them.
+	ExecutionContext string `json:"execution_context,omitempty"`
+	ContextUser      string `json:"context_user,omitempty"`
+	ContextUserID    string `json:"context_user_id,omitempty"`
+	ContextSession   string `json:"context_session,omitempty"`
 }
 
 // ServerTime accepts RFC 3339, "YYYY-MM-DD HH:MM:SS" (UTC) or unix seconds.

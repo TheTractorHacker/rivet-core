@@ -249,3 +249,118 @@ floor applies to the whole trail, which is pruned oldest first so the hash chain
    the edition's own automation that queues scripts as a user: decide first how automation should run (Restricted, or an administrator identity with
    `allow_admin_self_approval`).
 6. Route the edition's own bypasses (legacy Tactical runs, saved-script paths that do not call Core) through `submitJob()`.
+
+## 11. Agent side: the Current User context (lane B2)
+
+Status: built in the endpoint agent for Linux; Windows written, cross-compiled and unit-tested where possible, **UNVERIFIED on a real Windows
+machine** and announced only when the local configuration enables it (`windows_exec_contexts`, section 11.3). The agent keeps running as root / Local SYSTEM: only the
+job's process tree changes identity.
+
+### 11.1 Choosing the session
+
+The signed `user_session` (section 2) is the selector (`internal/session.Select`, the same rule on every OS):
+
+| Selector | Chosen session | Refused (`session_unavailable` unless noted) |
+|---|---|---|
+| absent or `""` | the single active, unlocked, interactive LOCAL CONSOLE session: Linux a logind session of class `user` on a seat (`SEAT` set, not remote); Windows the console session | none (`no_session`); only remote sessions (`remote_session_not_named`); more than one eligible (`ambiguous_session`, never one picked); the console one locked (`session_locked`) or not active (`session_inactive`) |
+| a session id | that session, local or remote (it was named) | gone (`session_not_found`), locked, inactive, not interactive (`session_not_interactive`), or an id that is also another session's account name (`ambiguous_session`) |
+| an account (Linux exact; Windows `name`, `DOMAIN\name`, `name@DOMAIN`, case-insensitive) | its single eligible local session, else its single eligible remote session (naming the account names it) | not logged on (`session_not_found`), more than one at that level, or every session of it locked / inactive |
+
+Never selected, whatever the selector: a uid 0 or Local SYSTEM / service session (`root_session`, reason `policy`); a greeter, lock-screen,
+background or service-manager session; a logind session of type `unspecified` (cron, `systemd-run`, ssh without a terminal); Windows session 0.
+An "active" Linux session is `ACTIVE=1` with `STATE=active` (a closing session, whose user logged out, is not). Locked: logind `LockedHint`
+(asked from `loginctl`; unknown counts as unlocked), Windows `WTSINFOEX_LEVEL1.SessionFlags`.
+
+Sources: Linux systemd-logind / elogind state files `/run/systemd/sessions/<id>` (what sd-login reads; the directory and each file must be
+root-owned and not group/other-writable or they are ignored). Without logind the agent falls back to utmp, which it lists but never selects
+from (no active / locked / remote signal it can trust; group-writable): the context is then unavailable (`context_unavailable`,
+`no_session_source`). Windows: `WTSEnumerateSessions`, `WTSQuerySessionInformation` (`WTSUserName`, `WTSDomainName`, `WTSClientProtocolType`,
+`WTSSessionInfoEx`), `WTSGetActiveConsoleSessionId`.
+
+### 11.2 Running as the session user
+
+The context is established BEFORE the job is recorded `running`; a failure refuses the job (state `refused`, the reason and a fixed cause word,
+no exit code, no start time) and nothing runs. It is never run as root / SYSTEM instead.
+
+* **Linux.** Account from passwd (local files, else NSS via `getent passwd <uid>`); its passwd name must be the session's user name
+  (`identity_failed`, `account_mismatch`); supplementary groups from NSS (`id -G`, else `/etc/group`). Refused (`policy`): uid 0, a primary
+  or supplementary group 0. The child is created with setgroups / setgid / setuid to the account and **no_new_privs** (set with
+  `prctl(PR_SET_NO_NEW_PRIVS)` on a locked OS thread that clones the child and is then discarded; setuid / setgid bits and file capabilities
+  of anything the job runs are ignored, so `sudo`, `su`, `pkexec` cannot raise it), in the job's cgroup (EXEC-A1-6). Environment: the fixed
+  PATH, `LANG=C.UTF-8`, `HOME`, `USER`, `LOGNAME`, `XDG_SESSION_ID`, `XDG_SESSION_CLASS`, `XDG_SESSION_TYPE`, and only when they exist and
+  belong to the user: `XDG_RUNTIME_DIR` (`/run/user/<uid>`, a real 0700 directory of the user), `DBUS_SESSION_BUS_ADDRESS` (its `bus`
+  socket), `WAYLAND_DISPLAY` (a Wayland session with a `wayland-0` socket), `DISPLAY` + `XAUTHORITY` (an X11 session on a local `:N`
+  display). Nothing of the agent's environment. The staged script is the user's, mode 0400, in a root-owned 0711 directory (traversable,
+  not listable or writable by the user) with a private `tmp/` (the user's, 0700, `TMPDIR`); working directory: the user's home when it is
+  a real directory of the user, else that `tmp/`. All removed after the job.
+* **Windows** (UNVERIFIED). `WTSQueryUserToken(session)`, `DuplicateTokenEx` to a primary token; refused: session 0 (`policy`,
+  `services_session`), a LocalSystem / LocalService / NetworkService token (`policy`, `root_session`), an elevated token (`policy`,
+  `elevated_token`: UAC is off or the account is the built-in Administrator), a token of another session or of another account than the
+  session's (`identity_failed`). Environment from `CreateEnvironmentBlock` for that token (without the agent's); working directory the
+  user's profile. `CreateProcessAsUser` (os/exec with `SysProcAttr.Token`), created suspended and assigned to the job's Job Object
+  (EXEC-A1-6). os/exec passes no `lpDesktop`, so the process runs on the user's non-interactive window station: hidden, it cannot show
+  windows on the user's desktop. The agent enables its own (held) SeAssignPrimaryTokenPrivilege and SeIncreaseQuotaPrivilege once.
+* **Bound to the session.** The job's whole process tree is killed when the job ends (`KillTreeOnExit`, unlike a System job) and when its
+  session ends: the session is re-read every 2 s; when it is no longer the same login (gone, another user or another leader in that id) or is
+  closing, the job is stopped: state `failed`, local reason `session_ended`, the output ends with a note. Locking or switching away from the
+  session does not stop a running job.
+
+### 11.3 Announcing, accepting and reporting the context (EXEC-B2-3)
+
+* **Capability.** The agent announces the strict capability `exec:current_user` in its check-in only while it can run the context right
+  now: Linux while systemd-logind (or elogind) keeps session state (`/run/systemd/sessions`, root-owned); Windows while the Terminal Services
+  API answers AND the local `config.json` sets `windows_exec_contexts` (default false: the Windows path is UNVERIFIED on real machines; the
+  same flag will gate `exec:restricted` on Windows); never on other systems. Section 3: the server never queues a `current_user` job for a
+  device that did not announce it.
+* **Verifier.** The job verifier accepts `current_user` exactly while the capability is announced: one function decides both at every
+  check-in (and when the executor starts, so a job fetched before the first check-in of a new process is judged the same way). Otherwise:
+  refused, `context_unsupported`. A job accepted while logind was present whose session source is gone when it runs: `context_unavailable`.
+* **Actual context and account.** Every report of a job that ran in the context (`running` and the final one) carries `execution_context`
+  (`current_user`), `context_user` (the account name; Windows `DOMAIN\name`), `context_user_id` (Linux uid, Windows SID) and
+  `context_session` (the session id); the stored job record keeps them for a re-sent report. Never with `refused` (nothing ran) and never
+  for a system job, whose report is unchanged byte for byte. Core stores them as the job's actual context (`execution_context_actual`) and
+  actual user (lane B3); a server that predates them ignores them. PROTOCOL.md 3.3, `openapi-device.yaml` `JobReport`.
+
+### 11.4 What a current_user job cannot do (EXEC-B2-4)
+
+* **Change the agent.** Only the script types (`powershell`, `shell`, `python`) run in this context. Any other type signed with
+  `current_user` (reboot, collect, the remote tools, MeshCentral, patch, software, which act on the machine or the agent as root / SYSTEM by
+  design) is refused, reason `policy`, cause `context_job_type`, before anything runs (the server never signs one, `JobType::$contexts`; this
+  is the agent's own check).
+* **Read or change the agent's credentials and state.** Linux: the state directory is root's 0700 and its files 0600, so the session user
+  cannot read `device.token`, `state.json`, `jobs.json`, write `state.json` / `config.json`, list, rename or empty the directory, nor signal
+  the agent (root). Tested as a real account in a root container, with a control that loosens the permissions and sees the read succeed
+  (`TestCurrentUserJobCannotReadOrChangeTheAgentState`). Windows: the state directory's protected DACL grants SYSTEM and Administrators
+  only, and the session token is never elevated (a filtered administrator token holds Administrators for deny only); Windows-unverified.
+* **Escalate.** no_new_privs (Linux): a setuid-root copy of `id` run by the job reports the user's uid (the same binary run as that user
+  without no_new_privs reports 0: the control), and the job's permitted, effective and ambient capability sets are empty
+  (`TestCurrentUserJobCannotEscalate`). Windows: never an elevated token, never SYSTEM.
+* **Outlive its time.** The timeout (and the end of the job, and the end of its session) kills the whole tree, a `setsid` child included:
+  the job's cgroup (the job's processes are in `rivet-job-<id>`), else the process group + marker fallback (EXEC-A1-6); Windows: the Job
+  Object.
+* **Leak secrets through the agent.** The job's output is redacted like a System job's (the device and enrollment token literals,
+  credential shapes); a refusal report carries a fixed text only and the agent's log line no script and no parameter value
+  (`TestCurrentUserOutputAndRefusalsAreRedacted`). Secret parameters are refused for this context by the server (section 3): the user can
+  read its own process environment, and the signed job does not mark which parameters were secret, so the agent cannot refuse them itself.
+
+### 11.5 How it is tested (EXEC-B2-5)
+
+* **Selection rule** (`internal/session`, pure): `TestSelectTable` (41 cases: zero / one / many sessions, locked, inactive, closing, greeter,
+  cron-like seatless sessions, remote only, root, named by account and by id, id-vs-account collisions, Windows name forms, utmp never
+  selected), the logind state-file reader on real-shaped fixtures (and its root-ownership rule as root), utmp parsing, the `WTSINFOEXW` layout.
+* **Through the executor with a stand-in session provider** (`TestCurrentUserSessionTable`): each case ends either refused (state, reason,
+  fixed cause, no exit code, no start time, never reported `running`, nothing ran) or run in exactly the selected session (its reports
+  name it): zero / one / two sessions, named by account or id, locked, not in the foreground, remote unnamed / named, root on the console /
+  named, a named account or id that is gone, only the login screen, utmp only, the session source gone, discovery failing.
+  `TestCurrentUserSessionVanishesMidRun`: logged off, the id reused by another login, closing (each stops the job and its background child),
+  locked meanwhile (keeps running). Run unprivileged (the test's own account) and as root in a privileged container (real throw-away
+  accounts, cgroup mode).
+* **Real systems.** `TestCurrentUserRefusedWithoutLogind`: in the Go container (no logind; also as root in a privileged one) nothing is
+  available, and a job that arrives anyway is refused `context_unavailable` / `no_session_source` and never runs. `TestRealLogindSession`
+  (`endpoint-agent/e2e/run_current_user_proof.sh`: jrei/systemd-ubuntu:24.04 with dbus and systemd-logind, a throw-away user with a real
+  logind session): logind's own state file and `loginctl` LockedHint are read, the unnamed selector refuses the seatless session, a named job
+  runs as that user with no_new_privs and the real `XDG_RUNTIME_DIR` and session bus, and `loginctl terminate-session` stops a running job;
+  the rest of the jobs suite passes there as root.
+* **Not tested on real machines:** Windows (every Windows path above; compiled, vetted and unit-tested where pure, `TestCurrentUserWindows*`
+  compiled only), a graphical desktop session on a physical seat (X11 `DISPLAY` / `XAUTHORITY`, Wayland), SSSD / LDAP accounts (`getent`
+  path), elogind distributions.

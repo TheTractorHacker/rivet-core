@@ -53,9 +53,9 @@ type Config struct {
 	// ChecksBlockPrivate makes the http, port and cert-host checks refuse loopback, private (RFC 1918, ULA, CGNAT) and unspecified destinations too;
 	// link-local and cloud metadata addresses are always refused (CORE-AGENT-2). Off by default: monitoring internal services is the checks' main use.
 	ChecksBlockPrivate bool `json:"checks_block_private,omitempty"`
-	// WindowsExecContexts turns on the Windows execution contexts other than System (restricted; current user is lane B2's). Off by default:
-	// they are Windows-unverified until the Windows verification plan has been run on real machines (EXEC-B1-2). Linux ignores it. Read at
-	// start: restart the service after changing it.
+	// WindowsExecContexts turns on the Windows execution contexts other than System (restricted, EXEC-B1-2, and current_user, EXEC-B2). Off by
+	// default: they are Windows-unverified until the Windows verification plans have been run on real machines. Linux ignores it (restricted is
+	// always offered there, current_user where systemd-logind runs). Read at start: restart the service after changing it.
 	WindowsExecContexts bool `json:"windows_exec_contexts,omitempty"`
 }
 

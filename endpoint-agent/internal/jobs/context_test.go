@@ -45,7 +45,7 @@ func (f *fakeContext) Begin(_ context.Context, j api.Job) (*ContextLaunch, error
 		Context: ContextRestricted,
 		Dir:     f.dir,
 		Env:     f.env,
-		Seal:    func() error { f.mu.Lock(); f.sealed++; f.mu.Unlock(); return nil },
+		Seal:    func(*ScriptCmd) error { f.mu.Lock(); f.sealed++; f.mu.Unlock(); return nil },
 		Prepare: func(c *exec.Cmd) error {
 			f.mu.Lock()
 			defer f.mu.Unlock()

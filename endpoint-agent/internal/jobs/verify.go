@@ -65,6 +65,14 @@ type Verifier struct {
 	mu sync.RWMutex
 }
 
+// SetContexts replaces Contexts while the Verifier is shared (lane B2: the agent refreshes it with every check-in's capability list, so the
+// verifier accepts exactly the contexts the server was told about).
+func (v *Verifier) SetContexts(c []string) {
+	v.mu.Lock()
+	v.Contexts = append([]string(nil), c...)
+	v.mu.Unlock()
+}
+
 // SetKey replaces the pinned signing key (nil = none).
 func (v *Verifier) SetKey(pub ed25519.PublicKey) { v.mu.Lock(); v.PublicKey = pub; v.mu.Unlock() }
 
@@ -222,15 +230,15 @@ func (v *Verifier) checkContext(j api.Job) error {
 		}
 		return nil
 	}
-	for _, ok := range v.Contexts {
+	v.mu.RLock()
+	contexts := v.Contexts
+	v.mu.RUnlock()
+	for _, ok := range contexts {
 		if c == ok && ok != ContextSystem {
 			if j.UserSession != nil && c != ContextCurrentUser {
 				return fmt.Errorf("%w: user_session on a %s job", ErrInvalidJob, c)
 			}
-			if !IsScriptType(j.Type) {
-				return fmt.Errorf("%w: %s job in the %s context", ErrContextJobType, j.Type, c)
-			}
-			return nil
+			return contextJobType(j) // the one rule, shared with the executor: only a script runs in a non-system context
 		}
 	}
 	if len(c) > 40 {

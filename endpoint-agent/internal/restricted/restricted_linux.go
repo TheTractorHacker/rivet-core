@@ -182,9 +182,11 @@ func (l *Linux) begin(ctx context.Context) (*jobs.ContextLaunch, error) {
 	sem := l.sem
 	return &jobs.ContextLaunch{
 		Context: Context,
+		User:    acct.Name, // reported as the actual account (never a secret)
+		UserID:  strconv.FormatUint(uint64(acct.UID), 10),
 		Dir:     dir,
 		Env:     jobEnv(dir, acct.Name),
-		Seal:    func() error { return chownTree(dir, acct.UID, acct.GID) },
+		Seal:    func(*jobs.ScriptCmd) error { return chownTree(dir, acct.UID, acct.GID) },
 		Prepare: st.prepare,
 		Finish:  st.finish,
 		End: func() {

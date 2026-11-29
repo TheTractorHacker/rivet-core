@@ -152,7 +152,7 @@ func TestServerContextVectors(t *testing.T) {
 		t.Fatalf("vectors: %v", err)
 	}
 	pubB, _ := base64.StdEncoding.DecodeString(v.PublicKey)
-	contexts := []string{ContextRestricted}
+	contexts := []string{ContextCurrentUser, ContextRestricted} // every context this agent implements, as when both are announced
 	for _, c := range v.Jobs {
 		var obj map[string]any
 		d := json.NewDecoder(stringsReader(c.JobJSON))

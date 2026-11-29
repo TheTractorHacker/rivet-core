@@ -237,6 +237,8 @@ func (w *Windows) begin() (*jobs.ContextLaunch, error) {
 	closeTok := func() { closeOnce.Do(func() { _ = tok.Close() }) }
 	return &jobs.ContextLaunch{
 		Context: Context,
+		User:    computer + `\` + w.User, // reported as the actual account (never a secret)
+		UserID:  sid.String(),
 		Dir:     dir,
 		Env:     windowsJobEnv(os.LookupEnv, dir, w.User, computer),
 		Prepare: func(cmd *exec.Cmd) error {
