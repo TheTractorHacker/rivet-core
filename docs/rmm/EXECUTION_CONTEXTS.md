@@ -48,7 +48,8 @@ cannot be re-pointed to another context.
   `ActualSession`, tags `json:"actual_context,omitempty"` / `json:"actual_user,omitempty"` / `json:"actual_user_id,omitempty"` / `json:"actual_session,omitempty"`.
   The 1.0.0 agent sends them on every report of a job it ran in `restricted` or `current_user` except a refusal (the running one and every final one, also one
   re-sent after a restart), never for a System job (byte-identical reports); a non-system job of a type its platform cannot run is refused
-  (`context_unsupported`, cause `unsupported_platform`), never failed.
+  (`context_unsupported`, cause `unsupported_platform`), never failed. Proven with the real agent against the PHP server:
+  `endpoint-agent/e2e/run_exec_context_proof.sh` (restricted and current_user stored as run, forged results flagged, a v1.0.0-rc.79 agent accepted).
 * `JobService::report()` compares it with `execution_context_requested` (`ExecutionContext::verifyActual()`). **For a non-system job it is required.** A value that
   differs, is not one of the three (another spelling included) or is missing for a non-system job is never accepted as reported: the job is stored `failed`, reason
   `context_mismatch`, `context_reason` `actual_context_differs` / `actual_context_invalid` / `actual_context_missing`, with the exit code and output kept as evidence;
@@ -240,6 +241,9 @@ floor applies to the whole trail, which is pruned oldest first so the hash chain
 ("RMM execution audit").
 
 ## 10. Edition adoption checklist
+
+The full, ordered guide for RivetIT and RivetMSP (abilities, audit wiring, the edition's own script paths, UI, the Windows flag, the switch rollout) is
+[EXEC_EDITION_ADOPTION.md](EXEC_EDITION_ADOPTION.md); the threat model behind it is [EXEC_THREAT_MODEL.md](EXEC_THREAT_MODEL.md). In short:
 
 1. Bump Core and add a DB step that re-runs `CoreMigrations::all()` (migration 0056); update `db.sql`. System runs keep working as before
    (`exec_approval_enforcement` is off).

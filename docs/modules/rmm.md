@@ -205,7 +205,8 @@ approval by an administrator or a holder of `rmm.script.approve_final` (three di
 unless `allow_admin_self_approval` is on. Turn it on after the edition maps the four abilities.
 Restricted and Current User follow the clients' policy (`rmm_exec_policy`, default: the permission alone). Free-form and edition-saved scripts go through the same
 gate (an `adhoc` request freezes the text). Classes: `Exec\ExecutionContext`, `Exec\ApprovalChain`, `Exec\ExecPolicy`, `Exec\ExecPolicyStore`,
-`Exec\ExecPolicySettingsService`, `Exec\ExecAudit`. Full contract and edition checklist: [docs/rmm/EXECUTION_CONTEXTS.md](../rmm/EXECUTION_CONTEXTS.md).
+`Exec\ExecPolicySettingsService`, `Exec\ExecAudit`. Full contract and edition checklist: [docs/rmm/EXECUTION_CONTEXTS.md](../rmm/EXECUTION_CONTEXTS.md); the
+ordered edition guide: [docs/rmm/EXEC_EDITION_ADOPTION.md](../rmm/EXEC_EDITION_ADOPTION.md); the threat model: [docs/rmm/EXEC_THREAT_MODEL.md](../rmm/EXEC_THREAT_MODEL.md).
 
 ## Phase 3: alerting maturity
 

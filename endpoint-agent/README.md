@@ -624,7 +624,10 @@ The context is established BEFORE the job is recorded as running; if it cannot b
 remote access (rivet-core #59), and every submission audited. Least-privilege options: run the service as a dedicated virtual account
 (`NT SERVICE\RivetITAgent`, enable with `sc config RivetITAgent obj= "NT SERVICE\RivetITAgent"`) and grant it only what your jobs need — then
 inventory/service/pending-reboot checks work but most maintenance does not; or split a low-privilege collector from an on-demand elevated
-executor (follow-up). The default is SYSTEM because maintenance jobs generally need it.
+executor (follow-up). The default is SYSTEM because maintenance jobs generally need it. Since 1.0.0 a script can instead be signed for the
+**Restricted** or **Current User** execution context (above): the agent stays SYSTEM / root and runs only that job's process tree as the
+restricted account or the session's user. What a System job can still do (read the agent's credentials, rewrite its files) is listed with the
+other residual risks in [EXEC_THREAT_MODEL.md](../docs/rmm/EXEC_THREAT_MODEL.md).
 
 ## Remote tools and log collection (RMM Phases 6 and 8)
 

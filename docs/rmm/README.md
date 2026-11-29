@@ -11,6 +11,8 @@ RivetIT and RivetMSP, and the roadmap to a complete RMM. Status: **Phase 0 in pr
 | [openapi-device.yaml](openapi-device.yaml) | OpenAPI 3.1 of the device endpoints and the technician REST API |
 | [../modules/rmm.md](../modules/rmm.md) | The module page: what it owns, the contracts and abilities, key classes, runnable examples, failure modes |
 | [EXECUTION_CONTEXTS.md](EXECUTION_CONTEXTS.md) | Execution contexts (System, Restricted, Current User) and the approval chain, server side: signed job members, strict capabilities, abilities, per-client policy, audit, edition checklist |
+| [EXEC_THREAT_MODEL.md](EXEC_THREAT_MODEL.md) | Threat model of script execution contexts: assets, actors, abuse cases with their mitigations and test names, residual risks |
+| [EXEC_EDITION_ADOPTION.md](EXEC_EDITION_ADOPTION.md) | What RivetIT and RivetMSP must do to adopt the execution contexts, approvals, suspension and audit trail, in rollout order |
 | [RESTRICTED_CONTEXT_WINDOWS_TEST.md](RESTRICTED_CONTEXT_WINDOWS_TEST.md) | Restricted execution context on Windows (Windows-unverified, behind `windows_exec_contexts`): what it does and the test plan for real machines |
 | [REMOTE_AND_LOGS.md](REMOTE_AND_LOGS.md) | Operator guide for the remote tools (service and process managers, file transfer, Mesh terminal and files) and log collection: the switches and their risk texts, limits, what is built and what remains |
 | [CHANGE_MONITOR.md](CHANGE_MONITOR.md) | Operator guide for change monitoring: registry, configuration file, local group and scheduled-task changes, the Security log presets, the signed configuration, privacy and redaction, rules and the timeline, scale numbers, the security review |

@@ -106,6 +106,21 @@ operators will notice:
 5. **Behaviour change of the switches (no action unless you used them).** With the `jobs` sub-switch off, `JobService::create()` now refuses every job type (`feature_disabled`; the technician actions answer `409 feature_disabled`) instead of queuing jobs that ran when the switch came back. With `scripts` off, manual, target and approved library runs are refused the same way (approval requests stay pending); free-form text and saved scripts still follow `jobs` only, so the legacy defaults (NULL `features_json`) behave as before. Both editions already hide the library UI while `scripts` is off.
 6. **Not covered by Core** (edition paths that never reach `JobService`): the legacy Tactical `agent/post/rmm_script_run.php`, `includes/automation_functions.php` `run_script`, and anything else that runs scripts outside Core. Gate them on `executionGate()->check($device)` or retire them.
 
+## The 1.0.0 agent runs Restricted and Current User scripts (unreleased; agent lanes B1 and B2; no migration)
+
+The whole order for an edition is [docs/rmm/EXEC_EDITION_ADOPTION.md](docs/rmm/EXEC_EDITION_ADOPTION.md); the risks it addresses and leaves are in
+[docs/rmm/EXEC_THREAT_MODEL.md](docs/rmm/EXEC_THREAT_MODEL.md). Upgrade the server (Core, migrations 0056 and 0057 first) before the agents: an older
+server never signs a non-system job, and a 1.0.0 server never queues one for an agent that did not announce `exec:restricted` / `exec:current_user`
+(an older agent announces neither), so either order is safe, but only a 1.0.0 server stores what the agent reports it ran.
+
+| Change | Who is affected | What to do |
+|---|---|---|
+| **Linux: the first Restricted job creates a local system account** `rivet-restricted` (`useradd --system --user-group --no-create-home --home-dir /var/lib/rivet-restricted --shell <nologin>`, locked password, no other group, no sudo rule) and the root-owned directory `/var/lib/rivet-restricted` (0710). The agent re-checks the account before every Restricted job and refuses (never edits) one that was turned into something else (uid/gid 0, a shared uid, a sudoers rule). Without `useradd` (Alpine) the context is not announced. | Operators of Linux devices; configuration-management tools that reconcile local accounts | Leave the account alone (or exclude it from account reconciliation); do not add it to groups or sudoers. |
+| **Linux: Current User jobs need systemd-logind (or elogind)**: without it `exec:current_user` is not announced. A job runs as the selected session's user with `no_new_privs`, the user's session environment and no PAM session (no `pam_limits`, no SELinux user mapping). | Hosts without logind; SELinux-enforcing hosts (untested) | None; test on RHEL/SELinux before relying on it there. |
+| **Windows: both contexts stay OFF** until `config.json` sets `windows_exec_contexts: true` (read at start: restart the service). They are Windows-unverified. | Windows devices | Do not set the flag before [RESTRICTED_CONTEXT_WINDOWS_TEST.md](docs/rmm/RESTRICTED_CONTEXT_WINDOWS_TEST.md) and the Current User steps of [WINDOWS_VERIFICATION.md](docs/rmm/WINDOWS_VERIFICATION.md) pass on real machines. |
+| **The agent reports what it actually ran**: `actual_context`, `actual_user`, `actual_user_id` and, for Current User, `actual_session` on every report of a non-system job except a refusal (PROTOCOL.md 3.3). A System job's reports and every refusal are byte-identical to before. A non-system job of a type the platform cannot run is now refused (`context_unsupported`, `unsupported_platform`) instead of failed. | Pages that show jobs | Show `execution_context_actual`; label `refused` and `context_mismatch` (a result the server did not accept as reported). |
+| **Only script jobs** (`shell`, `python`, `powershell`) run in a non-system context; any other type signed with one is refused (`policy`, `execution_context_job_type`). The server already never signs one. | None | None. |
+
 ## Execution audit trail and agent result context (unreleased; lane B3; no migration)
 
 The structured audit of script execution is one trail now (`Exec\ExecAudit`, docs/rmm/EXECUTION_CONTEXTS.md section 9), with the outcome of every script job and
