@@ -3584,6 +3584,42 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFoundOrDisabled'}
+  /endpoint_devices/exec_audit:
+    get:
+      tags: [Technician]
+      operationId: listExecutionAudit
+      summary: The execution audit trail (1.0.0), newest first, a page at a time
+      description: |
+        Every structured event of the execution audit trail (`audit_events` rows of type `rmm.exec.*`): permission denials, approval requests and steps, queued
+        and refused runs, the outcome of every script job (requester, approvers, script id, version and FULL SHA-256, requested and ACTUAL execution context,
+        state, exit code, times), agent refusals, context failures and suspensions. Never script text, parameter values, output or secrets. Needs
+        `rmm.audit.read` or `rmm.admin` (a refusal is audited). A caller limited to some clients sees only the rows of exactly one of his clients, never a row of
+        another client, of no client (an instance-wide suspension, a policy change) or of several; a filter naming a client, device or job outside them answers
+        an empty page. `from` and `to` are in the database's time zone, like `created_at`. See docs/rmm/EXECUTION_CONTEXTS.md section 9 and
+        docs/reporting/DATA_DICTIONARY.md ("RMM execution audit") for the fields of `data`.
+      security: [{userToken: []}]
+      parameters:
+        - {name: device_id, in: query, schema: {type: integer, minimum: 1}}
+        - {name: client_id, in: query, schema: {type: integer, minimum: 1}}
+        - {name: requested_by, in: query, schema: {type: integer, minimum: 1}}
+        - {name: approver_id, in: query, schema: {type: integer, minimum: 1}}
+        - {name: context, in: query, description: 'the execution context asked for', schema: {type: string, enum: [system, restricted, current_user]}}
+        - {name: actual_context, in: query, description: 'the execution context the agent reported it ran in', schema: {type: string, enum: [system, restricted, current_user]}}
+        - {name: result, in: query, description: 'a final job state', schema: {type: string, enum: [succeeded, failed, timed_out, cancelled, expired, refused]}}
+        - {name: event, in: query, description: 'one or more event names, comma separated', schema: {type: string}}
+        - {name: job_id, in: query, schema: {type: string, format: uuid}}
+        - {name: from, in: query, description: 'YYYY-MM-DD or YYYY-MM-DD HH:MM:SS, inclusive', schema: {type: string}}
+        - {name: to, in: query, description: 'YYYY-MM-DD (end of that day) or YYYY-MM-DD HH:MM:SS, inclusive', schema: {type: string}}
+        - {name: page, in: query, schema: {type: integer, minimum: 1}}
+        - {name: per_page, in: query, schema: {type: integer, minimum: 1, maximum: 200}}
+      responses:
+        '200':
+          description: A page
+          content: {application/json: {schema: {type: object, required: [data, total, page, pages, per_page], properties: {data: {type: array, items: {$ref: '#/components/schemas/ExecAuditEvent'}}, total: {type: integer}, page: {type: integer}, pages: {type: integer}, per_page: {type: integer}}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFoundOrDisabled'}
+        '422': {$ref: '#/components/responses/Invalid'}
   /endpoint_devices/suspensions:
     get:
       tags: [Technician]
@@ -4565,6 +4601,18 @@ components:
         execution_context: {type: string, enum: [restricted, current_user], description: '1.0.0. Signed. Present only when the job does not run as system (left out = system, so a System job is the job of before). Sent only to an agent that announced exec:restricted / exec:current_user; an agent that cannot run the context must refuse the job, never run it as SYSTEM or root. See EXECUTION_CONTEXTS.md'}
         user_session: {type: string, maxLength: 64, description: '1.0.0. Signed. current_user only: the user name or session id to run in; left out = the single active console user'}
         signature: {type: string, description: Base64 Ed25519 over the canonical JSON of all other fields (the signature covers the attempt)}
+    ExecAuditEvent:
+      type: object
+      required: [audit_id, event, created_at, actor_user_id, entity_type, entity_id, summary, data]
+      properties:
+        audit_id: {type: integer}
+        event: {type: string, enum: [denied, approval_requested, approval_step, approval_granted, approval_rejected, approval_tampered, self_approved, flag_lowered, policy_changed, policy_denied, run_queued, run_refused, job_finished, job_refused, context_failure, suspended, resumed, suspension_denied]}
+        created_at: {type: string, description: 'YYYY-MM-DD HH:MM:SS in the database time zone'}
+        actor_user_id: {type: [integer, 'null'], description: 'null for the system or the agent (a job outcome)'}
+        entity_type: {type: [string, 'null'], description: 'rmm_job, rmm_approval, rmm_script, rmm_exec_suspension, rmm_exec_policy, rmm_exec_audit'}
+        entity_id: {type: [string, 'null']}
+        summary: {type: [string, 'null']}
+        data: {type: [object, 'null'], description: 'The metadata: always v, client_id (the tenant key: the one client, else 0) and client_ids; device_ids and approver_ids when there are some; then the event''s fields (docs/reporting/DATA_DICTIONARY.md "RMM execution audit"). Never script text, parameters, output or secrets.'}
     JobReport:
       type: object
       required: [job_id, attempt, state]
@@ -4577,6 +4625,8 @@ components:
         output: {type: string}
         started_at: {type: [string, 'null'], format: date-time}
         finished_at: {type: [string, 'null'], format: date-time}
+        actual_context: {type: string, enum: [system, restricted, current_user], description: 'Additive (1.0.0). The execution context the job ACTUALLY ran in, sent with a final state that means the job started (`succeeded`, `failed`, `timed_out`, `cancelled`); ignored with `running` and `refused`. REQUIRED for a job whose `execution_context` is not `system`. A value that differs from the requested context, is not one of the three, or is missing for a non-system job is never accepted as reported: the job is recorded `failed` with reason `context_mismatch` (`context_reason` `actual_context_differs`, `actual_context_invalid` or `actual_context_missing`), audited, and the answer is still 200. Left out by an agent before 1.0.0 (System jobs only): accepted as before, the actual context stays unknown. A non-string value is 422.'}
+        actual_user: {type: string, maxLength: 128, description: 'Additive (1.0.0), optional. The account name the job ran as (`rivet-restricted`, `DOMAIN\alice`, `root`): a name only, never a credential. Kept in the execution audit trail (control characters dropped, at most 128 characters), not on the job row; ignored with `running` and `refused`. A non-string value is 422.'}
     InstallerRequest:
       type: object
       required: [arch]
@@ -4656,7 +4706,7 @@ components:
         run_as: {type: string, description: 'SYSTEM, RESTRICTED or CURRENT_USER (1.0.0; every job before it is SYSTEM)'}
         execution_context: {type: string, enum: [system, restricted, current_user], description: '1.0.0. The context the job was queued for. Present (with the three members below) only for a job that is not System or that the agent reported a context or a reason for: a System row keeps the shape it always had'}
         execution_context_actual: {type: [string, 'null'], description: '1.0.0. The context the agent reported it ran in; null until it did'}
-        context_reason: {type: [string, 'null'], description: '1.0.0. Why the context was refused (capability_missing, context_invalid, or the agent''s refusal code)'}
+        context_reason: {type: [string, 'null'], description: '1.0.0. Why the context was refused or not accepted: capability_missing, context_invalid (at delivery), the agent''s refusal code (with state refused), or actual_context_differs, actual_context_missing, actual_context_invalid (with reason context_mismatch: the agent reported another context, or none for a non-system job)'}
         user_session: {type: [string, 'null'], description: '1.0.0. current_user only: the session the job was asked to run in (null = the active console user)'}
         timeout_s: {type: integer}
         exit_code: {type: [integer, 'null']}

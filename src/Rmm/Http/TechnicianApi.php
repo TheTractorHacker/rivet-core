@@ -78,7 +78,8 @@ use RivetCore\Rmm\Technician\TechnicianActions;
  * {@see AlertingApi}, which lists them.
  *
  * Execution hardening: the emergency suspension of script execution (`endpoint_devices/suspensions`, `endpoint_devices/{id}/suspension`) is routed to
- * {@see SuspensionApi}, which lists them. A job or run refused because script execution is suspended answers 409 `suspended` with its `suspension_id`.
+ * {@see SuspensionApi}, which lists them. A job or run refused because script execution is suspended answers 409 `suspended` with its `suspension_id`. The
+ * execution audit trail (`GET endpoint_devices/exec_audit`, `rmm.audit.read` or `rmm.admin`, filters and paging) is routed to {@see ExecAuditApi}.
  *
  * Responses are `{"error": "...", "code": "..."}` for errors, with the status codes of {@see ActionResult}. A device outside the caller's
  * clients is the same 404 as a missing one; a role that cannot view devices at all is a 403. A response carries no CORS headers and no
@@ -136,6 +137,7 @@ final class TechnicianApi
         private readonly ?HypervisorApi $hypervisorApi = null,
         private readonly ?\RivetCore\Rmm\Exec\ExecPolicySettingsService $execPolicy = null,
         private readonly ?SuspensionApi $suspensionApi = null,
+        private readonly ?ExecAuditApi $execAuditApi = null,
     ) {
     }
 
@@ -193,6 +195,9 @@ final class TechnicianApi
             }
             if ($seg !== [] && $this->suspensionApi !== null && in_array($seg[0], SuspensionApi::FLEET, true)) {
                 return $this->suspensionApi->fleet($req, $who, $seg);
+            }
+            if ($seg !== [] && $this->execAuditApi !== null && in_array($seg[0], ExecAuditApi::FLEET, true)) {
+                return $this->execAuditApi->fleet($req, $who, $seg);
             }
             if ($seg !== [] && $this->starterApi !== null && in_array($seg[0], StarterApi::FLEET, true)) {
                 return $this->starterApi->fleet($req, $who, $seg);

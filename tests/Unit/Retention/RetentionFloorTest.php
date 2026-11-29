@@ -57,6 +57,29 @@ final class RetentionFloorTest extends TestCase
         $this->assertSame($this->expected(365), $this->cutoff($this->pruned(30, 365), 'audit_events'));
     }
 
+    public function testAModuleFloorRaisesTheAuditHorizonOnlyAndNeverLowersIt(): void
+    {
+        $prune = function (int $days, ?int $audit, int ...$floors): FakeDatabase {
+            $db = new FakeDatabase();
+            $db->rows = [['n' => '2030-06-01 00:00:00']];
+            $svc = new RetentionService($db);
+            foreach ($floors as $f) {
+                $svc = $svc->withAuditFloor($f);
+            }
+            $svc->prune($days, $audit);
+
+            return $db;
+        };
+        $this->assertSame($this->expected(180), $this->cutoff($prune(7, 90, 180), 'audit_events'), 'the RMM job retention (180) outlives an audit horizon of 90');
+        $this->assertSame($this->expected(7), $this->cutoff($prune(7, 90, 180), 'webhook_deliveries'), 'other tables are not touched');
+        $this->assertSame($this->expected(365), $this->cutoff($prune(7, 365, 180), 'audit_events'), 'a longer audit horizon stays');
+        $this->assertSame($this->expected(90), $this->cutoff($prune(7, 7, 30), 'audit_events'), 'below the baseline floor: the floor');
+        $this->assertSame($this->expected(400), $this->cutoff($prune(7, 90, 180, 400, 0), 'audit_events'), 'the highest floor wins, 0 adds none');
+        $this->assertNull($this->cutoff($prune(7, 0, 180), 'audit_events'), 'keep everything is still keep everything');
+        $base = new RetentionService(new FakeDatabase());
+        $this->assertNotSame($base, $base->withAuditFloor(10), 'a copy: a shared service is never changed');
+    }
+
     public function testBelowOneStillMeansKeepEverythingAndPlanAgrees(): void
     {
         $this->assertNull($this->cutoff($this->pruned(30, 0), 'audit_events'));

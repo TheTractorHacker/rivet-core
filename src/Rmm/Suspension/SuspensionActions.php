@@ -4,13 +4,13 @@ declare(strict_types=1);
 
 namespace RivetCore\Rmm\Suspension;
 
-use RivetCore\Audit\AuditService;
 use RivetCore\Rmm\Authz\RmmAbility;
 use RivetCore\Rmm\Authz\RmmAuthorizer;
 use RivetCore\Rmm\Authz\RmmPrincipal;
 use RivetCore\Rmm\Contracts\RmmAuditInterface;
 use RivetCore\Rmm\Contracts\RmmTenancyInterface;
 use RivetCore\Rmm\Device\DeviceRepository;
+use RivetCore\Rmm\Exec\ExecAudit;
 use RivetCore\Rmm\Tags\GroupService;
 use RivetCore\Rmm\Technician\ActionResult;
 
@@ -28,8 +28,9 @@ use RivetCore\Rmm\Technician\ActionResult;
  * and in the audit) and from then on no script job is created or delivered there (see {@see ExecutionGate} for what keeps working). Resuming lifts the record: new
  * runs, schedules (from their next slot) and approvals work again; cancelled jobs are not re-queued. One active suspension per scope; the history is kept.
  *
- * AUDIT. Every suspend, resume and attempt refused for a missing grant (403) writes a structured event through {@see AuditService} (event types {@see EVENT_SUSPENDED}, {@see EVENT_RESUMED},
- * {@see EVENT_DENIED}; entity `rmm_exec_suspension`; metadata: scope type and id, client, reason, cancelled job count, actor) and a line through the edition's
+ * AUDIT. Every suspend, resume and attempt refused for a missing grant (403) writes a structured event of the execution audit trail through {@see ExecAudit} (event
+ * types {@see EVENT_SUSPENDED}, {@see EVENT_RESUMED}, {@see EVENT_DENIED}; entity `rmm_exec_suspension`; metadata: scope type and id, client, reason, cancelled job
+ * count, actor, plus the trail's shared keys) and a line through the edition's
  * {@see RmmAuditInterface}. A scope that does not exist or lies outside the caller's clients is a 404 that writes nothing (the same answer and the same absence of
  * side effects as every other action of the module, so neither the answer nor a write reveals another client's ids). A suspension is applied even when its audit cannot be written (stopping execution must never wait for the audit; the record itself names the
  * actor, time and reason); a resume is not: its audit is written first and a failure leaves the suspension in force (fail closed).
@@ -38,9 +39,9 @@ use RivetCore\Rmm\Technician\ActionResult;
  */
 final class SuspensionActions
 {
-    public const EVENT_SUSPENDED = 'rmm.exec.suspended';
-    public const EVENT_RESUMED = 'rmm.exec.resumed';
-    public const EVENT_DENIED = 'rmm.exec.suspension_denied';
+    public const EVENT_SUSPENDED = ExecAudit::PREFIX . ExecAudit::EVENT_SUSPENDED;
+    public const EVENT_RESUMED = ExecAudit::PREFIX . ExecAudit::EVENT_RESUMED;
+    public const EVENT_DENIED = ExecAudit::PREFIX . ExecAudit::EVENT_SUSPENSION_DENIED;
     public const ENTITY = 'rmm_exec_suspension';
 
     private const INPUT_KEYS = ['scope_type', 'scope_id', 'client_id', 'reason'];
@@ -53,7 +54,7 @@ final class SuspensionActions
         private readonly DeviceRepository $devices,
         private readonly GroupService $groups,
         private readonly RmmAuditInterface $audit,
-        private readonly ?AuditService $structured = null,
+        private readonly ?ExecAudit $exec = null,
     ) {
     }
 
@@ -111,8 +112,9 @@ final class SuspensionActions
             error_log('rmm execution suspension #' . $id . ': audit line not written (' . get_class($e) . ')');
         }
         try {
-            $this->structured?->log(self::EVENT_SUSPENDED, $who->userId, self::ENTITY, $id, 'suspend', "Script execution suspended for $scope",
-                ['suspension_id' => $id, 'scope_type' => $type, 'scope_id' => $scopeId, 'client_id' => $clientId, 'reason' => $reason, 'cancelled_jobs' => $cancelled, 'actor_user_id' => $who->userId]);
+            $this->exec?->log(ExecAudit::EVENT_SUSPENDED, $who->userId, $clientId, self::ENTITY, $id, "Script execution suspended for $scope",
+                ['suspension_id' => $id, 'scope_type' => $type, 'scope_id' => $scopeId, 'client_id' => $clientId, 'reason' => $reason, 'cancelled_jobs' => $cancelled, 'actor_user_id' => $who->userId]
+                + ($type === SuspensionStore::SCOPE_DEVICE ? ['device_id' => $scopeId] : []), false, 'suspend');
         } catch (\Throwable $e) {
             error_log('rmm execution suspension #' . $id . ': structured audit event not written (' . get_class($e) . ')');
         }
@@ -151,9 +153,10 @@ final class SuspensionActions
         $scope = self::scopeText((string) $s['scope_type'], (int) $s['scope_id'], $clientId);
         // Fail closed: no audit, no resume (neither write is caught).
         $this->audit->record('Execution Resumed', $this->label($who) . " lifted suspension #$suspensionId of script execution for $scope: " . self::short($reason), $clientId, $asset);
-        $this->structured?->log(self::EVENT_RESUMED, $who->userId, self::ENTITY, $suspensionId, 'resume', "Script execution resumed for $scope",
+        $this->exec?->log(ExecAudit::EVENT_RESUMED, $who->userId, $clientId, self::ENTITY, $suspensionId, "Script execution resumed for $scope",
             ['suspension_id' => $suspensionId, 'scope_type' => $s['scope_type'], 'scope_id' => $s['scope_id'], 'client_id' => $clientId, 'reason' => $reason,
-                'suspended_reason' => $s['reason'], 'suspended_by' => $s['created_by'], 'cancelled_jobs' => $s['cancelled_jobs'], 'actor_user_id' => $who->userId]);
+                'suspended_reason' => $s['reason'], 'suspended_by' => $s['created_by'], 'cancelled_jobs' => $s['cancelled_jobs'], 'actor_user_id' => $who->userId]
+            + ($s['scope_type'] === SuspensionStore::SCOPE_DEVICE ? ['device_id' => (int) $s['scope_id']] : []), true, 'resume');
         if (!$this->store->lift($suspensionId, $who->userId, $reason)) {
             $this->audit->record('Execution Resume Failed', $this->label($who) . " could not lift suspension #$suspensionId: it was lifted by someone else first", $clientId, $asset);
 
@@ -377,12 +380,8 @@ final class SuspensionActions
         } catch (\Throwable $e) {
             error_log('rmm execution suspension: denial audit line not written (' . get_class($e) . ')');
         }
-        try {
-            $this->structured?->log(self::EVENT_DENIED, $who->userId, self::ENTITY, null, 'denied', "Refused to $operation script execution for $scope",
-                ['operation' => $operation, 'scope_type' => $type, 'scope_id' => $scopeId, 'client_id' => $clientId, 'why' => $why, 'actor_user_id' => $who->userId]);
-        } catch (\Throwable $e) {
-            error_log('rmm execution suspension: denial audit event not written (' . get_class($e) . ')');
-        }
+        $this->exec?->log(ExecAudit::EVENT_SUSPENSION_DENIED, $who->userId, $clientId, self::ENTITY, null, "Refused to $operation script execution for $scope",
+            ['operation' => $operation, 'scope_type' => $type, 'scope_id' => $scopeId, 'client_id' => $clientId, 'why' => $why, 'actor_user_id' => $who->userId], false, 'denied');
 
         return ActionResult::fail($http, $code, $message ?? $why);
     }

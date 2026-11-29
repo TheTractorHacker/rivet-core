@@ -579,6 +579,54 @@ WHO-did-WHAT-WHEN at the level of event type and action. The summary, metadata, 
 
 <!-- END GENERATED: views -->
 
+## RMM execution audit (`rmm.exec.*` rows of `audit_events`; not a view)
+
+The execution audit trail of the RMM module (docs/rmm/EXECUTION_CONTEXTS.md section 9) lives in `audit_events`, one row per event, `event_type` `rmm.exec.<event>`.
+`rpt_audit_events` shows its event type, action, entity type, actor and time like every other audit row (administrators only). The fields below are in
+`metadata_json`; they are **not** a view of their own, because they hold what the view rules above exclude (full SHA-256 hashes, account names, free-text summaries).
+Read them per client through the read API (`GET endpoint_devices/exec_audit`, `rmm.audit.read` or `rmm.admin`, tenant-isolated, filtered, paged:
+`Exec\ExecAuditReader`), or build an edition view over `JSON_VALUE(metadata_json, '$.<field>')` with the same tenant rule. Rows are kept at least
+`max(30, job_retention_days)` days when the edition passes `RmmModule::execAuditRetentionDays()` to `RetentionService::withAuditFloor()`.
+
+Every row:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `v` | int | Version of these shared keys (1). |
+| `client_id` | int | The tenant key: the one client the event concerns, 0 when it concerns none (instance-wide) or several. A per-client report filters on it. |
+| `client_ids` | list of int | Every client the event concerns (sorted). |
+| `device_ids` | list of int | The devices the event concerns, when there are some (at most 200; `device_ids_truncated` true beyond). |
+| `approver_ids` | list of int | Who approved, when somebody did (approval steps, approved runs, job outcomes, self-approvals). |
+
+The outcome of a script job (`job_finished`, `job_refused`, `context_failure`; entity `rmm_job` / job id; one row per job and final state, a late real result is a
+second row with `late`):
+
+| Field | Type | Meaning |
+|---|---|---|
+| `job_id`, `job_type`, `attempt` | text, text, int | The job (`powershell`, `shell`, `python`). |
+| `device_id`, `asset_id`, `client_id` | int | Where it ran. |
+| `requested_by` | int | Who asked: the technician, the schedule's creator, or the requester of the approved run. |
+| `approval_id`, `approval_kind`, `approval_chain`, `approved_by` | int, text, text, list of int | The approval it ran under (the run's, or the schedule's); `approval_from_trail` true when the approval row was already pruned and the approvers come from the trail's `approval_granted` row. |
+| `source` | text | `library` (a library version) or `text` (free-form or edition-saved text). |
+| `script_id`, `script_version`, `schedule_id`, `run_id` | int | Library script and version, schedule, bulk run, when there are. |
+| `script_sha256` | text | FULL SHA-256 of the exact text the job carried (never the text). |
+| `version_sha256`, `version_match` | text, bool | A library job: the version's recorded hash and whether the job's text matched it. |
+| `execution_context_requested`, `execution_context_actual` | text | `system`, `restricted`, `current_user`: asked for, and what the agent reported it ran in (null: not reported, an agent before 1.0.0). |
+| `context_reason` | text | Why a context was refused or not accepted: an agent refusal code, `capability_missing`, `context_invalid`, `actual_context_differs`, `actual_context_invalid`, `actual_context_missing`. |
+| `actual_user` | text | The account the agent reported it ran as (a name; at most 128 characters). |
+| `reported_state`, `reported_context` | text | With `context_failure`: what the agent reported, before the server recorded the job as failed. |
+| `user_session`, `run_as` | text | The session selector of a Current User job; `SYSTEM`, `RESTRICTED` or `CURRENT_USER`. |
+| `state`, `reason`, `exit_code` | text, text, int | The final state, its reason (`context_mismatch`, `expired_before_run`, `result_lost`, a refusal code, ...) and the exit code. |
+| `queued_at`, `started_at`, `finished_at`, `duration_s` | datetime (ISO 8601 UTC), int | When it was queued, started and finished. |
+| `destructive`, `timeout_s` | bool, int | As queued. |
+
+A run (`run_queued`, `run_refused`): `trigger` (`device`, `target`, `approved`), `source` (`library`, `free_form`, `saved`), `requested_by`, `approved_by`,
+`approval_id`, `target`, `job_id` or `device_count` / `created` / `skipped_denied` / `skipped_error` / `skipped_suspended`, `script_id`, `script_version`,
+`script_sha256`, `saved_script_id`, `job_type`, `execution_context`, `user_session`, `self_approved`, and for a refusal `reason` (`suspended`, `target_changed`,
+`requester_grant`, `not_runnable`) and `suspension_id`. A denial (`denied`): `reason`, `ability`, `requested_by` or `approver`. Approval events: `approval_id`,
+`kind`, `stage`, `chain`, `requested_by`, `approver`, `approvers`, `execution_context`, `body_sha256`. Suspension events: `suspension_id`, `scope_type`, `scope_id`,
+`reason`, `cancelled_jobs`, `actor_user_id`. Never in any row: a script body, a parameter value, output, a token or a password.
+
 ## Changing the contract
 
 1. Append the column to the END of the view in `ReportingCatalog` (both dialects where the PostgreSQL copy has it) with a type and a meaning.

@@ -27,10 +27,17 @@ use RivetCore\Security\SecurityBaseline;
  * After deleting audit rows it records a checkpoint for the audit hash chain (Audit\AuditChainCheckpoints), so the chain still verifies
  * from its new oldest row; the audit rows are deleted oldest first so the remaining chain stays contiguous.
  *
+ * A module whose own records are pruned on a longer horizon and whose history then lives only in the audit trail raises the audit horizon with
+ * {@see withAuditFloor()} (1.0.0: the RMM execution audit trail must outlive the job and approval rows it replaces, see
+ * {@see \RivetCore\Rmm\RmmModule::execAuditRetentionDays()}). The trail is pruned as a whole, oldest first (a hole would break the hash chain), so the floor
+ * applies to every audit row.
+ *
  * @api
  */
 final class RetentionService
 {
+    private int $auditFloor = 0;
+
     /**
      * @param string|null $profile compliance preset (Compliance\RetentionPolicy); when set, every horizon is raised to that preset's
      *                             floor for its kind inside prune()/plan(), so a caller cannot delete audit rows younger than the floor
@@ -41,6 +48,18 @@ final class RetentionService
 
     /** Rows deleted per statement, so a large table never holds a long lock. */
     public const DEFAULT_BATCH = 5000;
+
+    /**
+     * A copy that never prunes audit rows younger than `$days` (on top of the baseline floor and any compliance preset); the highest floor given wins, 0 or less
+     * adds none. A horizon below 1 ("keep everything") is left alone. Example: `->withAuditFloor($rmm->execAuditRetentionDays())`.
+     */
+    public function withAuditFloor(int $days): self
+    {
+        $copy = clone $this;
+        $copy->auditFloor = max($this->auditFloor, $days);
+
+        return $copy;
+    }
 
     /**
      * @param int $days horizon for webhook deliveries and finished jobs (and for the audit trail when $auditDays is null)
@@ -102,7 +121,7 @@ final class RetentionService
         // The baseline floor holds here too, so an edition that forgets SecurityBaseline::auditRetentionDays() still cannot prune audit rows younger than 90 days.
         // A horizon below 1 keeps meaning "keep everything" and is left alone.
         if ($horizons['audit_events'] >= 1) {
-            $horizons['audit_events'] = max($horizons['audit_events'], SecurityBaseline::MIN_AUDIT_RETENTION_DAYS);
+            $horizons['audit_events'] = max($horizons['audit_events'], SecurityBaseline::MIN_AUDIT_RETENTION_DAYS, $this->auditFloor);
         }
         if (max($horizons) < 1) {
             return [];

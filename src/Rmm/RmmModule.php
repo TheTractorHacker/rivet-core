@@ -372,6 +372,7 @@ final class RmmModule
         if ($this->jobs === null) {
             $this->jobs = new JobService($this->sql(), $this->settings(), $this->registry ?? JobTypeRegistry::withDefaults(), $this->eventPublisher(), $this->jobExtras(), $this->deviceState());
             $this->jobs->setAudit($this->audit);   // EXEC-A1-1: refusals reported by agents are audited
+            $this->jobs->setExecOutcomes($this->execOutcomes());   // 1.0.0: a script job's reported outcome goes to the execution audit trail at once
             // Execution hardening P2: the emergency suspension of script execution is enforced when a job is created and when it is offered.
             $this->jobs->setExecutionGate($this->executionGate());
             // Phase 4: a finished patch job is applied as soon as its report arrives (the patch services are only built when one does).
@@ -980,11 +981,14 @@ final class RmmModule
 
     public function housekeeping(): Housekeeping
     {
-        return new Housekeeping($this->sql(), $this->settings(), $this->bridge, $this->jobs(), null, $this->shedder(), $this->ingestQueue(), $this->eventPublisher(), $this->deviceState(),
+        $h = new Housekeeping($this->sql(), $this->settings(), $this->bridge, $this->jobs(), null, $this->shedder(), $this->ingestQueue(), $this->eventPublisher(), $this->deviceState(),
             null, $this->scheduleRunner(), $this->approvals(), $this->approvedRunExecutor(), $this->jobExtras(), $this->policyStore(),
             new AlertingHousekeeping($this->maintenance(), $this->escalation(), $this->alerts(), $this->storm(), $this->checkEval()), null, $this->cache(), $this->externalSink(),
             $this->logService(), $this->logRules(), $this->transfers(), $this->patchScheduler(), $this->deployScheduler(), $this->changeService(), $this->changeRules(), $this->hypervisorService(),
             $this->dataStores()->checkHistory(), $this->dataStores()->softwareHistory(), $this->metricStore(), $this->dataStores()->maintenance(), $this->dataStores(), $this->remoteSettings(), new \RivetCore\Rmm\Remote\ConsoleRetention($this->sql()), fn () => $this->meshVerifyService());
+        $h->setExecOutcomes($this->execOutcomes());   // 1.0.0: the outcome of every script job in the execution audit trail
+
+        return $h;
     }
 
     /**
@@ -1345,6 +1349,7 @@ final class RmmModule
             $this->approvedRunExecutor = new ApprovedRunExecutor($this->sql(), $this->settings(), $this->approvals(), $this->scripts(), $this->bulkRunner(), $this->tenancy, $this->audit,
                 $this->authorizer(), $this->targets(), $this->jobs());
             $this->approvedRunExecutor->setExecPolicy($this->execPolicy());   // exec_approval_enforcement decides whether a System run needs rmm.script.run_system
+            $this->approvedRunExecutor->setExecAudit($this->execAudit());     // approved runs queued or refused are part of the execution audit trail
         }
 
         return $this->approvedRunExecutor;
@@ -1368,14 +1373,50 @@ final class RmmModule
     }
 
     /**
-     * 1.0.0: the audit events of the execution contexts: the module's free-text line plus, when the edition passed Core's AuditService as the `audit_service`
-     * option, a structured `rmm.exec.*` row.
+     * 1.0.0: THE execution audit trail (docs/rmm/EXECUTION_CONTEXTS.md section 9): the module's free-text line plus a structured `rmm.exec.*` row for every
+     * permission denial, approval step, queued or refused run, script job outcome (with the actual execution context), agent refusal, context failure and
+     * suspension. The structured rows go through the `audit_service` option (the edition's {@see \RivetCore\Audit\AuditService}, with its request facts and hash
+     * chain) or, without it, through an unchained AuditService over the module's own database, so the trail always exists.
      */
     public function execAudit(): \RivetCore\Rmm\Exec\ExecAudit
     {
-        $structured = $this->options['audit_service'] ?? null;
+        return $this->execAudit ??= new \RivetCore\Rmm\Exec\ExecAudit($this->audit, $this->structuredAudit());
+    }
 
-        return $this->execAudit ??= new \RivetCore\Rmm\Exec\ExecAudit($this->audit, $structured instanceof \RivetCore\Audit\AuditService ? $structured : null);
+    /**
+     * 1.0.0: the shortest audit retention (days) the execution audit trail needs: the horizon of the RMM job, approval and schedule-run rows whose history then
+     * lives only in the trail (`max(30, job_retention_days)`, what {@see housekeeping()} prunes them at). The edition passes it to Core's
+     * {@see \RivetCore\Retention\RetentionService::withAuditFloor()} so that pruning the audit trail never removes the record of a job or approval that is still kept,
+     * or was kept until a moment ago: `(new RetentionService($db))->withAuditFloor($rmm->execAuditRetentionDays())->prune(...)`.
+     */
+    public function execAuditRetentionDays(): int
+    {
+        return max(30, (int) ($this->settings()->get()['job_retention_days'] ?? 180));
+    }
+
+    private ?\RivetCore\Rmm\Exec\ExecAuditReader $execAuditReader = null;
+
+    /** 1.0.0: reading the execution audit trail: filters, tenant isolation, paging; `rmm.audit.read` or `rmm.admin` (needs the edition's AccessPolicy). */
+    public function execAuditReader(): \RivetCore\Rmm\Exec\ExecAuditReader
+    {
+        return $this->execAuditReader ??= new \RivetCore\Rmm\Exec\ExecAuditReader($this->sql(), $this->authorizer(), $this->execAudit());
+    }
+
+    /** The execution audit trail route of the technician REST API (mounted by {@see technicianApi()}). */
+    public function execAuditApi(): \RivetCore\Rmm\Http\ExecAuditApi
+    {
+        return new \RivetCore\Rmm\Http\ExecAuditApi($this->execAuditReader());
+    }
+
+    private ?\RivetCore\Rmm\Exec\ExecOutcomes $execOutcomes = null;
+
+    /**
+     * 1.0.0: the outcome of every script job in the execution audit trail ({@see \RivetCore\Rmm\Exec\ExecOutcomes}): written at once when the agent reports, and by
+     * housekeeping for every other way a job ends (expired, lost, cancelled, failed at delivery) and for an outcome whose first write failed.
+     */
+    public function execOutcomes(): \RivetCore\Rmm\Exec\ExecOutcomes
+    {
+        return $this->execOutcomes ??= new \RivetCore\Rmm\Exec\ExecOutcomes($this->sql(), $this->execAudit(), $this->jobs()->registry(), new \RivetCore\Rmm\Storage\StorageState($this->sql()));
     }
 
     /** 1.0.0: reading and changing the execution-context approval policy (administrators; audited, fail closed). */
@@ -1429,13 +1470,14 @@ final class RmmModule
 
     /**
      * Suspend and resume remote script execution (instance, client, site, group, device), with the `rmm.exec.suspend` permission, tenant isolation and structured
-     * audit events (needs the edition's AccessPolicy). The structured events go through the option `audit_service` (an {@see \RivetCore\Audit\AuditService} with the
-     * edition's request context and, when it uses one, the hash chain); without it Core writes them to `audit_events` itself, unchained and without request facts.
+     * audit events (needs the edition's AccessPolicy). The structured events are part of the execution audit trail ({@see execAudit()}): through the option
+     * `audit_service` (an {@see \RivetCore\Audit\AuditService} with the edition's request context and, when it uses one, the hash chain); without it Core writes them to
+     * `audit_events` itself, unchained and without request facts.
      */
     public function suspensionActions(): \RivetCore\Rmm\Suspension\SuspensionActions
     {
         return $this->suspensionActions ??= new \RivetCore\Rmm\Suspension\SuspensionActions($this->suspensions(), $this->executionGate(), $this->authorizer(), $this->tenancy,
-            $this->devices(), $this->groups(), $this->audit, $this->structuredAudit());
+            $this->devices(), $this->groups(), $this->audit, $this->execAudit());
     }
 
     /** The suspension routes of the technician REST API (mounted by {@see technicianApi()}). */
@@ -1444,9 +1486,12 @@ final class RmmModule
         return new \RivetCore\Rmm\Http\SuspensionApi($this->suspensionActions());
     }
 
+    /** The edition's AuditService (option `audit_service`) or an unchained one over the module's database, without request facts. */
     private function structuredAudit(): \RivetCore\Audit\AuditService
     {
-        return $this->structuredAudit ??= $this->options['audit_service'] ?? new \RivetCore\Audit\AuditService($this->database, new \RivetCore\Support\NullRequestContext());
+        $given = $this->options['audit_service'] ?? null;
+
+        return $this->structuredAudit ??= $given instanceof \RivetCore\Audit\AuditService ? $given : new \RivetCore\Audit\AuditService($this->database, new \RivetCore\Support\NullRequestContext());
     }
 
     /** Custom field definitions and values (needs the edition's AccessPolicy). */
@@ -1646,7 +1691,7 @@ final class RmmModule
     /** The technician REST API handler (`endpoint_devices`): the edition authenticates and passes the principal. */
     public function technicianApi(): TechnicianApi
     {
-        return new TechnicianApi($this->authorizer(), $this->technician(), $this->readModel(), $this->inventory(), $this->policyActions(), $this->scriptActions(), $this->fieldActions(), $this->alertingApi(), $this->remoteApi(), $this->starterApi(), $this->patchApi(), $this->deployApi(), $this->changeApi(), $this->autoInstallApi(), $this->hypervisorApi(), $this->execPolicySettings(), $this->suspensionApi());
+        return new TechnicianApi($this->authorizer(), $this->technician(), $this->readModel(), $this->inventory(), $this->policyActions(), $this->scriptActions(), $this->fieldActions(), $this->alertingApi(), $this->remoteApi(), $this->starterApi(), $this->patchApi(), $this->deployApi(), $this->changeApi(), $this->autoInstallApi(), $this->hypervisorApi(), $this->execPolicySettings(), $this->suspensionApi(), $this->execAuditApi());
     }
 
     /** The alerts, maintenance windows, escalation policies and thresholds routes (mounted by {@see technicianApi()}). */

@@ -106,6 +106,20 @@ operators will notice:
 5. **Behaviour change of the switches (no action unless you used them).** With the `jobs` sub-switch off, `JobService::create()` now refuses every job type (`feature_disabled`; the technician actions answer `409 feature_disabled`) instead of queuing jobs that ran when the switch came back. With `scripts` off, manual, target and approved library runs are refused the same way (approval requests stay pending); free-form text and saved scripts still follow `jobs` only, so the legacy defaults (NULL `features_json`) behave as before. Both editions already hide the library UI while `scripts` is off.
 6. **Not covered by Core** (edition paths that never reach `JobService`): the legacy Tactical `agent/post/rmm_script_run.php`, `includes/automation_functions.php` `run_script`, and anything else that runs scripts outside Core. Gate them on `executionGate()->check($device)` or retire them.
 
+## Execution audit trail and agent result context (unreleased; lane B3; no migration)
+
+The structured audit of script execution is one trail now (`Exec\ExecAudit`, docs/rmm/EXECUTION_CONTEXTS.md section 9), with the outcome of every script job and
+what the agent says it actually ran. No migration (the trail is `audit_events` rows; the result columns came with 0056).
+
+| Change | Who is affected | What to do |
+|---|---|---|
+| The structured `rmm.exec.*` rows are written on every install: without the `audit_service` option Core writes them itself (unchained, no request facts), as A3's suspension events already did. | Editions that mirror their own activity log into `audit_events` (RivetIT's `logAction`) see one structured row besides the mirrored free-text row. | Pass your `AuditService` (request context, hash chain) as `audit_service`; it must write to the module's database (the reader and the outcome reconciliation read it there). |
+| A row per script job outcome (`job_finished`, `job_refused`, `context_failure`) and per queued or refused run (`run_queued`, `run_refused`). Roughly one audit insert per finished script job (the agent's report) plus one per run; housekeeping writes the outcomes of jobs that end without a report. | Busy fleets (audit table growth; with the hash chain, one short serialized transaction per row) | Size `audit_events` for it; nothing to configure. Non-script jobs are not in the trail. |
+| New ability `rmm.audit.read` (read the trail, `GET endpoint_devices/exec_audit`). `rmm.admin` reads it too. | Editions with a deny-by-default policy (RivetIT) | Map it for auditors; administrators need nothing. |
+| `RmmModule::execAuditRetentionDays()` / `RetentionService::withAuditFloor()`: the trail must outlive the job and approval rows (`max(30, job_retention_days)`, default 180) while the audit retention may be 90. | Every edition that prunes `audit_events` | In the pruning cron: `(new RetentionService($db))->withAuditFloor($rmm->execAuditRetentionDays())->prune($days, $auditDays)`. Until then, keep the audit retention at or above `max(30, job_retention_days)`. |
+| Agent reports may carry `actual_context` / `actual_user` (PROTOCOL.md 3.3). A non-system job whose report says another context, an invalid one or none is stored `failed` with reason `context_mismatch` (`context_reason` `actual_context_*`), never as reported; a refusal's code is also its `context_reason`. Reports without the members (agents before 1.0.0, System only) are accepted as before. | Job pages, alerting on `rmm.job.failed` | Label the reason `context_mismatch`; show `execution_context_actual`. |
+| `SuspensionActions`' last constructor argument is now `?ExecAudit` (was `?AuditService`); `TechnicianApi` takes `?ExecAuditApi` as a new optional last argument. Both classes are new in this release. | Code that builds them by hand (`RmmModule` builds both) | Use `RmmModule::suspensionActions()` / `technicianApi()`. |
+
 ## Red team 2026-11-21 fixes (unreleased; no migration; read before updating)
 
 Fixes for the 2026-11-21 red-team report (agent, panel/data and RMM server/inbound monitoring). No migration and no breaking signature change (new

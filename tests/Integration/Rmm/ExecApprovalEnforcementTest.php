@@ -29,7 +29,7 @@ use RivetCore\Tests\Support\ScratchDb;
  */
 final class ExecApprovalEnforcementTest extends AutomationTestCase
 {
-    private const NEW_ABILITIES = [RmmAbility::SCRIPT_RUN_SYSTEM, RmmAbility::SCRIPT_RUN_RESTRICTED, RmmAbility::SCRIPT_RUN_CURRENT_USER, RmmAbility::SCRIPT_APPROVE_FINAL, RmmAbility::EXEC_SUSPEND];
+    private const NEW_ABILITIES = [RmmAbility::SCRIPT_RUN_SYSTEM, RmmAbility::SCRIPT_RUN_RESTRICTED, RmmAbility::SCRIPT_RUN_CURRENT_USER, RmmAbility::SCRIPT_APPROVE_FINAL, RmmAbility::EXEC_SUSPEND, RmmAbility::AUDIT_READ];
 
     /** The members of every signed job object before 1.0.0 (Core rc.55 to rc.79). */
     private const LEGACY_JOB_MEMBERS = ['attempt', 'device_id', 'expires_at', 'issued_at', 'job_id', 'max_output_bytes', 'params', 'script', 'signature', 'timeout_s', 'type'];
