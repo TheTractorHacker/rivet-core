@@ -41,4 +41,10 @@ func BuildJobCommand(typ, script string, params []byte) (ScriptCmd, error) {
 	return BuildScriptCommand(script, params)
 }
 
+// BuildJobCommandIn is BuildJobCommand: the script travels on the command line, no file is written, so the work directory is not needed here
+// (it is still the process's working directory, ContextLaunch.Dir).
+func BuildJobCommandIn(_ string, typ, script string, params []byte) (ScriptCmd, error) {
+	return BuildJobCommand(typ, script, params)
+}
+
 func pythonAvailable() bool { return false }

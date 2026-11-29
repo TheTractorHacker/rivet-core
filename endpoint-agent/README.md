@@ -333,7 +333,7 @@ On Linux the default is `/var/lib/rivetit-agent` (override with `--state-dir DIR
 
 | File | Contents |
 |---|---|
-| `config.json` | operator config (also `disable_change`, `change_extra_roots`): `server_url`, `ca_file`, `pin_spki_sha256`, `department`, `mesh_node_id` (override), `max_concurrent_jobs` (default 1), `disable_jobs`, `disable_script_checks`, `disable_update`, `require_signed_config`, `allow_unsigned_checks` (undo the learned signed-checks rule), `checks_block_private` (network checks also refuse loopback and private addresses), `update_hosts`, `buffer_max_samples` (100), `buffer_max_bytes` (1 MiB), `software_store_apps` (Windows: also list Microsoft Store apps in the software inventory; default off) |
+| `config.json` | operator config (also `disable_change`, `change_extra_roots`): `server_url`, `ca_file`, `pin_spki_sha256`, `department`, `mesh_node_id` (override), `max_concurrent_jobs` (default 1), `disable_jobs`, `disable_script_checks`, `disable_update`, `require_signed_config`, `allow_unsigned_checks` (undo the learned signed-checks rule), `checks_block_private` (network checks also refuse loopback and private addresses), `update_hosts`, `buffer_max_samples` (100), `buffer_max_bytes` (1 MiB), `software_store_apps` (Windows: also list Microsoft Store apps in the software inventory; default off), `windows_exec_contexts` (Windows: turn on the execution contexts other than System, which are Windows-unverified; default off; read at start) |
 | `state.json` | `install_id`, `device_id`, status, `seq`, pinned `signing_public_key`, server config (checks/intervals), last check-in/error, update failure |
 | `device.token` | the device credential: `v1:dpapi:<base64>` on Windows (`CryptProtectData`, machine scope + entropy), `v1:plain:<token>` `0600` on Linux |
 | `enroll.token` | one-shot enrollment token, only between an offline install and the first successful enrollment |
@@ -343,6 +343,7 @@ On Linux the default is `/var/lib/rivetit-agent` (override with `--state-dir DIR
 | `update.json` | update probation state |
 | `software.json` | the installed-software list the server last acknowledged (software inventory, PROTOCOL 3.2.1); re-hashed against `state.json` on load, a mismatch means "send a full list" |
 | `agent.log`, `agent.log.1` | service log (5 MiB x 2, rotated); no secrets or job output are logged |
+| `restricted.secret` | Windows only, with `windows_exec_contexts`: the password of the local account `RivetRestricted` the restricted execution context runs jobs as, `v1:dpapi:<base64>` like `device.token`; never logged |
 
 Local kill switches (set in `config.json` by an administrator of the endpoint): `disable_jobs` (never execute server jobs) and
 `disable_script_checks`, plus (RMM Phases 6 and 8) `disable_remote` (the service, process and file tools fail with `disabled_locally`, and the agent stops announcing
@@ -458,7 +459,10 @@ Timeout is clamped to 1-3600 s, output cap to <= 1 MiB.
 **Strict decoding** (EXEC-A1-2). A job object has a closed member set (`job_id, device_id, attempt, type, script, params, timeout_s,
 max_output_bytes, issued_at, expires_at, signature`, plus `execution_context` / `user_session`), decoded with exact, case-sensitive names, each
 at most once. Any other member, another spelling (`Script`) or a wrong type makes the job refused after its signature is checked. This agent runs
-only the `system` context: a job with any other `execution_context` is refused (`context_unsupported`), never run as root/SYSTEM.
+the `system` context and the `restricted` one (EXEC-B1: Linux; Windows only with `windows_exec_contexts`); a job with any other `execution_context`
+is refused (`context_unsupported`), never run as root/SYSTEM. It announces `exec:restricted` in the check-in only while the restricted context
+can be used now (root/SYSTEM, the account sound or creatable, the launch helper usable, no failure in the last 10 minutes; re-checked at most
+every 2 minutes and right after a restricted job could not be established, and the reason it is not announced is logged when it changes).
 
 **Refusals are reported** (EXEC-A1-1). A job that is not run (bad or missing signature, expired, another device, undecodable, an execution
 context this agent cannot run, `disable_jobs`) is logged once and reported as state `refused` with a reason (`policy`, `context_unsupported`;
@@ -515,6 +519,61 @@ value, not recorded as a failed version). A restart adopts the file again, and a
 unit: **only a non-root job identity protects the trust files**, and it does, because the state directory is root-only (0700) and its files
 0600 (`TestANonRootJobCannotChangeOrReadTheAgentState`, run as root). That is what the restricted execution context relies on; a System job
 is trusted with the device by definition.
+
+**Restricted execution context, Linux** (EXEC-B1, `internal/restricted`, `internal/jobs/context.go`). A script job (`shell`, `python`) whose
+signed `execution_context` is `restricted` runs as the system user **`rivet-restricted`**, which the agent (root) creates on the first such job
+with `useradd --system --user-group --no-create-home --home-dir /var/lib/rivet-restricted --shell <nologin>`: no login shell, a locked
+password, its own primary group and no other, no sudo rule. Before every restricted job the agent re-reads `/etc/passwd`, `/etc/group`,
+`/etc/shadow` and the sudoers files: it repairs a login shell (`usermod --shell`), an unlocked or empty password (`usermod --lock`) and
+membership of other groups (`usermod --groups ""`), and it **never uses and never edits** an account that has uid or gid 0, shares its uid with
+another entry, has another primary group, or is named (by name, `%group`, `#uid` or `%#gid`) in a sudoers file. How the job starts:
+
+* Only a script job (`shell`, `python`; `powershell` on Windows) can run in a non-system context. Every other type (reboot, collect, the remote
+  tools including `file_put`, MeshCentral install/uninstall, patching including `patch_configure`, software deployment) is carried out by the
+  agent itself, as root/SYSTEM, so such a job with `execution_context` `restricted` (or `current_user`) is refused after its signature is
+  checked (`policy`, cause `execution_context_job_type`; EXEC-B1-4) and nothing is established or run: a restricted job can never change the
+  agent's configuration, updates or trust through an in-agent job type.
+* The context is established BEFORE the job is marked running. If it cannot be (the agent is not root; the account cannot be created or is
+  unsafe; the launch helper or the work directory is unusable) the job is **refused** with `identity_failed` or `context_unavailable` (fixed
+  cause words such as `restricted_account_unsafe`, `restricted_helper_unusable`; details only in the agent log) and nothing runs. It is never
+  run as root instead.
+* The script is written into a fresh private work directory `/var/lib/rivet-restricted/job-<random>` (created by root inside the root-owned
+  `/var/lib/rivet-restricted`, `root:rivet-restricted 0710`, then handed to the account, mode 0700). It is the job's working directory, `HOME`
+  and `TMPDIR`; it is outside the agent's state and program directories and is removed after the job.
+* The process is the agent's own binary started as a launch helper (`rivetit-agent __rivet-restricted-exec v1 -- <interpreter> ...`). The
+  kernel switches the child to the account at fork time (`SysProcAttr.Credential`: `setgroups` to none, `setgid`, `setuid`), so not one
+  instruction of the helper runs as root. The helper checks that no uid or gid slot is 0, that there is no supplementary group and no
+  capability in any set, and that `setuid(0)` fails; sets **`no_new_privs`** (no setuid/setgid program and no file capability can raise the
+  job: `sudo`, `su`, `pkexec`, `crontab`, `at` all stay unprivileged), lowers its limits (core 0, processes 1024, open files 1024/4096, file
+  size 4 GiB) and the umask (077), then executes the interpreter. When it gives up it says why on a pipe the job never inherits; the job is
+  then refused (`context_unavailable`, `restricted_helper_failed`). The helper must be executable by the account and changeable only by root
+  (the installed `/opt/rivetit-agent/rivetit-agent`, 0755 root, is).
+* The report says which context ran: a job that ran as the restricted account carries `"execution_context_actual": "restricted"` on its running
+  and final reports (EXEC-B1-6); a System job's report and a refusal carry nothing new.
+* Output and logs: a restricted job's output goes through exactly the redaction of a System job (`RunBounded`: the device and enrollment
+  token literals and the credential-shaped patterns, see **Redaction**), and its parameters and output are never logged, whether it ran or was
+  refused (EXEC-B1-5); the server's exact scrub of secret library parameters applies to every report whatever the context.
+* The environment is an allow-list narrower than a System job's: `PATH` (fixed), `LANG=C.UTF-8`, `TZ` when set, `HOME`/`TMPDIR` (the work
+  directory), `USER`/`LOGNAME` (`rivet-restricted`), plus the job's parameter variables.
+* The job runs in its own cgroup (EXEC-A1-6) that it cannot leave (the cgroup files are root's), and **nothing of the account outlives the
+  job**: restricted jobs run one at a time, and when one ends every process of the account is killed (also one that left the cgroup tree,
+  started a new session or cleared its environment), and every file the account owns in `/tmp`, `/var/tmp` and `/dev/shm` is removed (links
+  are removed, never followed).
+* What the account cannot do (root-run test `TestRootRestrictedJobCannotTouchTheAgent`, each attempt with a root control): read
+  `device.token`, write `state.json` or `config.json`, list the state directory, write into the program directory or replace the binary,
+  signal the agent, read its environment or open its memory (ptrace), list its file descriptors, become root through `su`, `sudo` or a
+  setuid-root program, leave its cgroup, write into `/var/lib/rivet-restricted` or `/etc`, read another job's directory. The agent has no IPC
+  endpoint (no listening socket, no named pipe) for a job to talk to.
+* Windows (EXEC-B1-2, **Windows-unverified, off unless `windows_exec_contexts` is true**): the local standard user `RivetRestricted` (created with
+  `NetUserAdd`; a random 40-character password kept only DPAPI-protected in `restricted.secret`, never logged; denied interactive, Remote Desktop,
+  network and service logon; an explicit deny on the agent's program and state directories; refused while it is in any local group but Users,
+  disabled, or not a local standard user). Each job: `SeBatchLogonRight` granted only around `LogonUser(LOGON32_LOGON_BATCH)`, the token restricted
+  with `CreateRestrictedToken(DISABLE_MAX_PRIVILEGE)`, the job started with it (`CreateProcessAsUser`) suspended inside a REQUIRED Job Object, in
+  `%ProgramData%\RivetRestricted\job-<random>` (SYSTEM, Administrators and the account only); at the end every process of the account is terminated.
+  Details and the test plan: [RESTRICTED_CONTEXT_WINDOWS_TEST.md](../docs/rmm/RESTRICTED_CONTEXT_WINDOWS_TEST.md).
+* Limits: the account shares the machine like any local user (it can read world-readable files, use the network, consume CPU and memory up to
+  the job timeout; no memory or CPU controller is set on the job cgroup). A restricted job runs in the agent's session, so it can send SIGCONT
+  (only) to the agent's processes, which does nothing to a running process.
 
 **Account and privilege.** Jobs run as the service account, `LocalSystem`. That is a **high-privilege capability**: anyone who can submit a
 `powershell` job runs code as SYSTEM on the endpoint. It must be gated server-side by its own permission, separate from inventory viewing and
@@ -652,6 +711,9 @@ the installer paths (exe and MSI on a clean machine, Add/Remove Programs, elevat
 - The self-installing installer's elevation, MessageBox, Add/Remove Programs entry and manifest (see "Self-installing per-department installer")
 - The update rename/restart sequence on a real SCM, and the whole system under EDR/AV
 - Authenticode signing (not performed), MSI packaging (not built)
+- `internal/restricted/restricted_windows.go`: the restricted execution context (EXEC-B1-2; account `RivetRestricted` via `NetUserAdd`, LSA user rights,
+  deny ACEs on the agent's directories, `LogonUser` batch logon + `CreateRestrictedToken` + `CreateProcessAsUser`, window station/desktop ACE, process sweep by
+  token user). Off unless `windows_exec_contexts` is true; test plan: [RESTRICTED_CONTEXT_WINDOWS_TEST.md](../docs/rmm/RESTRICTED_CONTEXT_WINDOWS_TEST.md)
 
 Windows 11 detection from the registry (`ProductName` still says "Windows 10") uses build >= 22000 and is likewise untested.
 
@@ -666,6 +728,12 @@ crash-loop and deadline rollback, last good kept, fixed staging path), credentia
 Linux additions: table tests of every `/proc`/`/sys`/systemd parser (they run on any host), the platform against a fake root tree and shim programs, the unit file and systemd
 calls (with a recording `systemctl`), the whole install/uninstall path against the real service layer, the shell runner (file modes, no script in argv, process-group kill, cleanup),
 `unsupported_platform`, reboot scheduling, `module_disabled` back-off, jitter bounds and the platform/capabilities block.
+
+Restricted execution context (EXEC-B1): the root-only tests of `internal/restricted` create real accounts with `useradd` and run real jobs; run them
+on a throwaway machine or in the Go container as root (`docker run -u 0 --privileged --cgroupns=private --init ... go test ./internal/restricted/`; as a
+normal user they skip). `e2e/run_restricted_e2e.sh` (real binary installed by `install-linux.sh`, as root in ubuntu:24.04; `PRIVILEGED=1` for the
+per-job cgroup mode) checks the capability, a restricted job's identity and lockdown, what it cannot reach, the reported actual context, the cleanup,
+a refused non-script type, that no file the account can read holds a credential, that the agent has no listening socket, and an unsafe account.
 
 End-to-end: `e2e/run_linux_container_e2e.sh` (Linux as root in a container, see above) and `e2e/run_e2e.sh` (self-contained against `e2e/fakeserver`, or against a real scratch server with `RIVETIT_E2E_SERVER_URL`/`RIVETIT_E2E_TOKEN`/`RIVETIT_E2E_CA`).
 

@@ -25,6 +25,14 @@ type ExecSpec struct {
 	// KillTreeOnExit also kills what the job left running when it ends normally (a timeout or cancellation always kills the whole tree,
 	// EXEC-A1-6). Off for the system context: a script may deliberately start a daemon or schedule a delayed action.
 	KillTreeOnExit bool
+	// Non-system execution contexts (EXEC-B1, ContextLaunch): Dir is the working directory ("" = the agent's), BaseEnv replaces the minimal
+	// environment Env is appended to (nil = the system context's), Prepare sets the identity on the command before it starts (an error
+	// stops the start: nothing runs), RequireContainer refuses to run the process outside its container (Windows: a child that cannot be
+	// put into the Job Object is killed before it ever ran instead of running uncontained).
+	Dir              string
+	BaseEnv          []string
+	Prepare          func(cmd *exec.Cmd) error
+	RequireContainer bool
 }
 
 // ExecResult is the outcome of RunBounded.
@@ -78,13 +86,23 @@ func RunBounded(ctx context.Context, s ExecSpec) ExecResult {
 	tctx, cancel := context.WithTimeout(ctx, s.Timeout)
 	defer cancel()
 	w := &capWriter{limit: s.MaxOutput + redactSlack}
-	tree := proctree.New(proctree.Options{HideWindow: true})
+	tree := proctree.New(proctree.Options{HideWindow: true, Require: s.RequireContainer})
 	var res ExecResult
 	cmd, err := proctree.Start(tree, func() *exec.Cmd {
 		c := exec.CommandContext(tctx, s.Name, s.Args...)
-		c.Env = append(minimalEnv(), s.Env...)
+		base := s.BaseEnv
+		if base == nil {
+			base = minimalEnv()
+		}
+		c.Env = append(append([]string(nil), base...), s.Env...)
+		c.Dir = s.Dir
 		c.Stdout, c.Stderr = w, w
 		c.WaitDelay = 3 * time.Second
+		if s.Prepare != nil && c.Err == nil {
+			if err := s.Prepare(c); err != nil {
+				c.Err = err // Start returns it: nothing is started
+			}
+		}
 		return c
 	})
 	if err != nil {

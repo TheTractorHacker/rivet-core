@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"rivetit-agent/internal/embed"
+	"rivetit-agent/internal/restricted"
 	"rivetit-agent/internal/update"
 )
 
@@ -41,6 +42,9 @@ Run "rivetit-agent <command> -h" for command flags.
 var devCommands = map[string]func([]string) int{}
 
 func main() {
+	// The restricted execution context starts its jobs through this binary as a launch helper (Linux, EXEC-B1): it runs as the restricted
+	// account, never as root, and never returns from here.
+	restricted.MaybeHelper()
 	if len(os.Args) < 2 {
 		// Double-click on a stamped installer = setup; otherwise show help.
 		if hasEmbeddedConfig() {

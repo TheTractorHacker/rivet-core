@@ -407,6 +407,11 @@ type JobReport struct {
 	// Reason is sent only with state "refused" (the agent executed nothing): one of the refusal codes of the execution-context contract
 	// (context_unavailable, context_unsupported, session_unavailable, identity_failed, policy). A server that predates "refused" answers 422.
 	Reason string `json:"reason,omitempty"`
+	// ExecutionContextActual is the execution context the job actually ran in ("restricted", "current_user"), sent only for a job that ran in a
+	// non-system context (EXEC-B1-6), on its running and its final report: a System job's report and a refusal (nothing ran) are unchanged on
+	// the wire. The server stores it as endpoint_agent_jobs.execution_context_actual; a server that does not know it ignores it (it can only
+	// receive it for a job it signed with an execution_context, i.e. a 1.0.0 server).
+	ExecutionContextActual string `json:"execution_context_actual,omitempty"`
 }
 
 // ServerTime accepts RFC 3339, "YYYY-MM-DD HH:MM:SS" (UTC) or unix seconds.

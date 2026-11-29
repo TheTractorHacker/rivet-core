@@ -2,7 +2,9 @@
 
 Status: Core 1.0.0, unreleased. This document is the server-side contract: data model, signed job members, strict capabilities, permissions, the approval
 chain and the REST surface. The agent side (creating the Restricted account, launching in a user session, refusing what it cannot run) is the endpoint
-agent's, built in a separate step; the Windows contexts ship behind an agent capability flag that is off until they are verified on real machines.
+agent's: the Restricted context is in the agent README ("Restricted execution context", EXEC-B1; Linux `rivet-restricted`, Windows `RivetRestricted`); the
+Windows contexts ship behind the agent's `config.json` flag `windows_exec_contexts`, off until they are verified on real machines
+([RESTRICTED_CONTEXT_WINDOWS_TEST.md](RESTRICTED_CONTEXT_WINDOWS_TEST.md)).
 
 ## 1. The three contexts
 

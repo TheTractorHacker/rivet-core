@@ -23,6 +23,10 @@ import (
 type Options struct {
 	// Windows only: start the child without a console window and in its own process group (what script jobs always did).
 	HideWindow bool
+	// Require refuses to let the child run outside its container (Windows: a child that cannot be assigned to the Job Object is killed while it
+	// is still suspended, and Start fails). Set for the non-system execution contexts (EXEC-B1). Linux needs nothing more: the fallback of a
+	// host without cgroup v2 still contains the job, and the restricted context also kills every process of its account at the end.
+	Require bool
 }
 
 // MarkerVar is the environment variable the Linux fallback marks a job's processes with (value: a random token per job). It is added to the
