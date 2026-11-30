@@ -113,7 +113,7 @@ final class ExecAuditTrailTest extends AutomationTestCase
             [$m['job_id'], $m['job_type'], $m['device_id'], $m['client_id'], $m['requested_by'], $m['approval_id'], $m['approval_kind'], $m['approved_by'], $m['source'], $m['script_id'], $m['script_version'],
                 $m['script_sha256'], $m['version_sha256'], $m['version_match']]);
         $this->assertSame(['failed', null, 3, 'system', null, null, 'SYSTEM'], [$m['state'], $m['reason'], $m['exit_code'], $m['execution_context_requested'], $m['execution_context_actual'], $m['context_reason'], $m['run_as']]);
-        $this->assertSame(30, $m['duration_s']);
+        $this->assertEqualsWithDelta(30, $m['duration_s'], 2, 'start and finish timestamps are taken a moment apart');
         foreach (['queued_at', 'started_at', 'finished_at'] as $k) {
             $this->assertMatchesRegularExpression('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/', (string) $m[$k], $k);
         }
