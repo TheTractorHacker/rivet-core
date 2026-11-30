@@ -2,7 +2,9 @@
 
 All notable changes to RivetCore. Semantic versioning.
 
+
 ## [Unreleased]
+## 1.0.0-rc.80
 
 RMM execution security hardening, Wave B integration (lanes B1, B2, B3 merged; docs/rmm/EXECUTION_CONTEXTS.md, docs/rmm/EXEC_THREAT_MODEL.md, docs/rmm/EXEC_EDITION_ADOPTION.md).
 
