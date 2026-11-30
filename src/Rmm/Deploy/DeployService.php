@@ -481,7 +481,7 @@ final class DeployService
     public function applyPending(int $limit): int
     {
         $rows = $this->sql->all("SELECT j.* FROM rmm_package_jobs p JOIN endpoint_agent_jobs j ON j.job_id = p.job_id
-            WHERE p.applied_at IS NULL AND j.state IN ('succeeded','failed','timed_out','cancelled','expired')
+            WHERE p.applied_at IS NULL AND j.state IN ('succeeded','failed','timed_out','cancelled','expired','refused')
               AND NOT (COALESCE(j.reason, '') IN ('result_lost','no_result_by_deadline') AND j.finished_at > ?) ORDER BY p.created_at LIMIT " . max(1, $limit), [$this->sql->utcAt(-3600)]);
         $n = 0;
         foreach ($rows as $j) {

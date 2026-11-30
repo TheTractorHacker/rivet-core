@@ -129,3 +129,9 @@
 
 # CORE-DATA-2 redactor regression test (red team 2026-11-21): its 800 KB linear-time inputs repeat a made-up sk_live_ string of ten characters after the prefix, which is too short to be a Stripe key and authenticates nowhere; gitleaks' stripe rule reads it as a token.
 /tests/Unit/Rmm/RedactionSharedVectorsTest.php
+
+# EXEC-B1-5 redaction test (lane B1): the job prints a made-up HS256 JWT (payload {"sub":"b1"}, signature the ASCII text signatureb1) and a URL on example.test whose password is the word pw-b1-hidden, to prove both are redacted from a restricted job's output; they authenticate nothing.
+/endpoint-agent/internal/jobs/context_redact_test.go
+
+# EXEC-B1 root tests (lane B1): a made-up device token (devtok_RESTRICTED_TEST_TOKEN_...) written into a throw-away state directory to prove a restricted job cannot read it, and a made-up sk-live- parameter value to prove it is redacted; neither authenticates anything.
+/endpoint-agent/internal/restricted/root_linux_test.go

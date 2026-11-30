@@ -183,6 +183,42 @@
       "status": "current",
       "github": "https://github.com/TheTractorHacker/rivet-core/blob/main/docs/rmm/starter-pack.manifest.json",
       "raw": "https://raw.githubusercontent.com/TheTractorHacker/rivet-core/main/docs/rmm/starter-pack.manifest.json"
+    },
+    {
+      "id": "execution-contexts",
+      "title": "Execution contexts and the approval chain (server side)",
+      "summary": "System, Restricted and Current User: the signed job members, the strict exec:* capabilities, the per-context abilities, the System approval chain (second, then final), the per-client policy, the REST routes, the audit events and the edition adoption checklist",
+      "path": "docs/rmm/EXECUTION_CONTEXTS.md",
+      "status": "current",
+      "github": "https://github.com/TheTractorHacker/rivet-core/blob/main/docs/rmm/EXECUTION_CONTEXTS.md",
+      "raw": "https://raw.githubusercontent.com/TheTractorHacker/rivet-core/main/docs/rmm/EXECUTION_CONTEXTS.md"
+    },
+    {
+      "id": "restricted-context-windows-test",
+      "title": "Restricted execution context on Windows: test plan",
+      "summary": "What the Windows-unverified restricted context does (RivetRestricted account, user rights, DACLs, batch logon with a restricted token, Job Object) and the steps that must pass on real machines before windows_exec_contexts is turned on",
+      "path": "docs/rmm/RESTRICTED_CONTEXT_WINDOWS_TEST.md",
+      "status": "draft",
+      "github": "https://github.com/TheTractorHacker/rivet-core/blob/main/docs/rmm/RESTRICTED_CONTEXT_WINDOWS_TEST.md",
+      "raw": "https://raw.githubusercontent.com/TheTractorHacker/rivet-core/main/docs/rmm/RESTRICTED_CONTEXT_WINDOWS_TEST.md"
+    },
+    {
+      "id": "exec-threat-model",
+      "title": "Threat model: RMM script execution contexts",
+      "summary": "Assets, actors, abuse cases (privilege escalation, unsigned or tampered job, approval bypass, cross-tenant, wrong user, secret leakage, agent self-modification, suspension bypass, old-agent downgrade) with their mitigations and test names, and the accepted residual risks",
+      "path": "docs/rmm/EXEC_THREAT_MODEL.md",
+      "status": "draft",
+      "github": "https://github.com/TheTractorHacker/rivet-core/blob/main/docs/rmm/EXEC_THREAT_MODEL.md",
+      "raw": "https://raw.githubusercontent.com/TheTractorHacker/rivet-core/main/docs/rmm/EXEC_THREAT_MODEL.md"
+    },
+    {
+      "id": "exec-edition-adoption",
+      "title": "Edition adoption: RMM execution security hardening",
+      "summary": "What RivetIT and RivetMSP must do: migrations 0056/0057 first, the six abilities, audit_service and the retention floor, routing Tactical, automation and saved-script paths through Core, the UI, the Windows flag and test plans, the exec_approval_enforcement rollout order",
+      "path": "docs/rmm/EXEC_EDITION_ADOPTION.md",
+      "status": "draft",
+      "github": "https://github.com/TheTractorHacker/rivet-core/blob/main/docs/rmm/EXEC_EDITION_ADOPTION.md",
+      "raw": "https://raw.githubusercontent.com/TheTractorHacker/rivet-core/main/docs/rmm/EXEC_EDITION_ADOPTION.md"
     }
   ]
 }

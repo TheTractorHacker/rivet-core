@@ -4,3 +4,8 @@ f269b2cb1577c51a928c3e16e0c9c131e09a3a64:tests/Unit/Rmm/RemoteSession/RemoteSess
 c8e387cacf3aef2019cb0832203f7ea393b16b6e:tests/Unit/Rmm/RemoteSession/RemoteSessionStorageTest.php:generic-api-key:82
 # Red team 2026-11-21 integration: the inbound monitoring conformance kit's longest-key fixture ('abcdefghijkl/' . 18 nines, a store key, not a credential) in the RMM lane's commit; the line was rewritten at the branch head, the commit keeps it.
 d5767b95ca76f03074fdbd7a317d1643d8aea7b1:src/Testing/IncidentStoreConformanceTestCase.php:generic-api-key:109
+# RMM execution hardening (EXEC-A1-5, lane A1): the child-environment tests set made-up sentinel values ("rvte1.leak.secret0123", "leak-aws-0123") to prove they do NOT reach child processes; they authenticate nothing. 969fa4c is the commit on feat/exec-hardening, b29423c the same tree on feat/exec-a1-agent-preflight before its trailer was rewritten; both are listed so either branch scans clean. If either commit is rewritten, its fingerprints must follow it.
+969fa4c8f38805e6efaba1ce350e270591ec36ee:endpoint-agent/internal/collect/software_run_env_test.go:generic-api-key:13
+969fa4c8f38805e6efaba1ce350e270591ec36ee:endpoint-agent/internal/remote/runner_env_test.go:generic-api-key:21
+b29423cc08d6ae3ba68924832f18ae62ed0e0ccc:endpoint-agent/internal/collect/software_run_env_test.go:generic-api-key:13
+b29423cc08d6ae3ba68924832f18ae62ed0e0ccc:endpoint-agent/internal/remote/runner_env_test.go:generic-api-key:21

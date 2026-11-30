@@ -53,6 +53,10 @@ The one-off 0.x to 1.0 steps are in [UPGRADING.md](../UPGRADING.md); the compati
 - [ ] If the release changes `assets/ui` (the changelog says so), re-run `scripts/install-ui-assets.php --css=css --js=js` and review the `css/` diff, then run
       `scripts/check-ui-assets.php --css=css --js=js`. Shared files are never edited in the edition; see [ui/DESIGN_ASSETS.md](ui/DESIGN_ASSETS.md).
 
+- [ ] RMM execution hardening (1.0.0: execution contexts, approval chain, suspension, execution audit trail): follow
+      [rmm/EXEC_EDITION_ADOPTION.md](rmm/EXEC_EDITION_ADOPTION.md) step by step (migrations 0056/0057 before the code; map the six abilities; route every
+      script path of the edition through Core; turn `exec_approval_enforcement` on last).
+
 ## 6. Roll out
 
 - [ ] Beta first: update, health endpoint, sign in, one flow per module in use (audit view, a webhook delivery, a queued job, retention preview, and so on).

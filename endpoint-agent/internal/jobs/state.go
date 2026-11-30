@@ -15,6 +15,19 @@ const (
 	StateFailed    = "failed"
 	StateTimedOut  = "timed_out"
 	StateCancelled = "cancelled"
+	// StateRefused: the agent did not execute the job at all (it failed verification, asks for an execution context this agent cannot run,
+	// or jobs are disabled locally). Reported with one of the Refuse* reason codes instead of being dropped silently.
+	StateRefused = "refused"
+)
+
+// Refusal reason codes (the frozen execution-context contract). Every refusal that is not about the execution context is RefusePolicy; the
+// report's output names the cause in a fixed word (signature_invalid, expired, wrong_device, malformed, disabled_locally), never job data.
+const (
+	RefuseContextUnavailable = "context_unavailable"
+	RefuseContextUnsupported = "context_unsupported"
+	RefuseSessionUnavailable = "session_unavailable"
+	RefuseIdentityFailed     = "identity_failed"
+	RefusePolicy             = "policy"
 )
 
 func isTerminal(s string) bool { return s != StateRunning && s != "" }
@@ -33,6 +46,12 @@ type Record struct {
 	FinishedAt string `json:"finished_at,omitempty"`
 	Reported   bool   `json:"reported"`
 	UpdatedAt  string `json:"updated_at"`
+	// The non-system execution context the job runs in ("" = system) and the account (name, uid / SID) and session it runs as, kept so every
+	// report of the job, also a re-sent one, carries them (EXEC-B1-6, EXEC-B2-3). Empty for a system job.
+	Context        string `json:"execution_context,omitempty"`
+	ContextUser    string `json:"context_user,omitempty"`
+	ContextUserID  string `json:"context_user_id,omitempty"`
+	ContextSession string `json:"context_session,omitempty"`
 	// ExpiresAt is the signed job's expiry. The record is the dedupe entry that stops a re-offered job from running twice, so it is kept at least
 	// until then (CORE-DS-76).
 	ExpiresAt string `json:"expires_at,omitempty"`

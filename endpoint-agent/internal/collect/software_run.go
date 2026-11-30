@@ -3,9 +3,10 @@ package collect
 import (
 	"context"
 	"io"
-	"os"
 	"os/exec"
 	"time"
+
+	"rivetit-agent/internal/childenv"
 )
 
 // CmdRunner runs a program and returns its standard output. It is injectable so
@@ -26,7 +27,7 @@ func execRunner(ctx context.Context, name string, args ...string) ([]byte, error
 		return nil, err
 	}
 	cmd := exec.CommandContext(ctx, path, args...)
-	cmd.Env = append(os.Environ(), "LC_ALL=C", "LANG=C")
+	cmd.Env = append(childenv.Base(), "LC_ALL=C", "LANG=C") // allow-listed, never the agent's own environment (EXEC-A1-5)
 	out := &limitBuffer{max: maxToolOutput}
 	cmd.Stdout, cmd.Stderr = out, io.Discard
 	cmd.WaitDelay = 2 * time.Second

@@ -440,7 +440,7 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFoundOrDisabled'}
-        '409': {description: 'The device is not linked to an asset (`conflict`)', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '409': {description: 'The device is not linked to an asset (`conflict`); the `jobs` switch (or, for a library script, the `scripts` switch) is off (`feature_disabled`); script execution is suspended for this device (`suspended`, with `suspension_id`)', content: {application/json: {schema: {$ref: '#/components/schemas/SuspendedError'}}}}
         '413': {$ref: '#/components/responses/TooLarge'}
         '422': {description: 'Unknown job type, unusable script or parameters, or `confirmation_required`', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
   /endpoint_devices/{id}/jobs/{job_id}/cancel:
@@ -1404,11 +1404,39 @@ paths:
                   created: {type: integer}
                   skipped_denied: {type: integer}
                   skipped_error: {type: integer}
+                  skipped_suspended: {type: integer, description: 'Devices an execution suspension reaches (no job)'}
                   errors: {type: array, items: {type: string}}
         '202': {description: Waiting for approval, content: {application/json: {schema: {$ref: '#/components/schemas/PendingApproval'}}}}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {description: 'The `jobs` or `scripts` switch is off (`feature_disabled`), or the whole instance is suspended (`suspended`, with `suspension_id`): nothing is queued and no approval is asked for', content: {application/json: {schema: {$ref: '#/components/schemas/SuspendedError'}}}}
         '422': {description: 'Invalid, no device, `too_many` or `confirmation_required`', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+  /endpoint_devices/exec_policy:
+    get:
+      tags: [Technician]
+      operationId: getExecPolicy
+      summary: The approval policy of the execution contexts (1.0.0, administrators)
+      description: '`exec_approval_enforcement` (default false for every install) is the compatibility switch of the System context: while false a System run is decided as before 1.0.0 (`system_approval` `legacy`: no `rmm.script.run_system`, no chain; only a script flagged requires_approval or a bulk run waits for one other person); while true it needs `rmm.script.run_system` and its approval chain (`system_approval` `chain`). `restricted_approval` and `current_user_approval` are `none` (the permission alone), `second` or `chain`, for the instance and per client (`clients`, the rows the caller may see); `allow_admin_self_approval` (default false) lets an administrator give the final approval of their own System run.'
+      security: [{userToken: []}]
+      responses:
+        '200': {description: The policy, content: {application/json: {schema: {type: object, properties: {policy: {type: object, properties: {system_approval: {type: string, enum: [chain, legacy]}, exec_approval_enforcement: {type: boolean}, restricted_approval: {type: string, enum: [none, second, chain]}, current_user_approval: {type: string, enum: [none, second, chain]}, allow_admin_self_approval: {type: boolean}, clients: {type: array, items: {type: object, properties: {client_id: {type: integer}, restricted_approval: {type: [string, 'null']}, current_user_approval: {type: [string, 'null']}}}}}}}}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+    put:
+      tags: [Technician]
+      operationId: setExecPolicy
+      summary: Change the instance policy (client_id 0 or absent) or one client's (1.0.0, administrators; audited)
+      description: 'A null mode inherits the instance default (both null removes the client''s row); an absent switch is left as it is. The instance row, `allow_admin_self_approval` and `exec_approval_enforcement` need an administrator whose access is not limited to some clients (the two switches are instance settings: 422 with a client_id); a client''s row an administrator who can access that client. Every change is audited with the old and the new values before it is made (turning `exec_approval_enforcement` on or off is named in the audit action); a refused change is audited. Turn `exec_approval_enforcement` on only after the edition maps the four `rmm.script.*` abilities.'
+      security: [{userToken: []}]
+      requestBody:
+        content:
+          application/json:
+            schema: {type: object, properties: {client_id: {type: integer}, restricted_approval: {type: [string, 'null'], enum: [none, second, chain, null]}, current_user_approval: {type: [string, 'null'], enum: [none, second, chain, null]}, allow_admin_self_approval: {type: boolean}, exec_approval_enforcement: {type: boolean}}}
+      responses:
+        '200': {description: Saved, content: {application/json: {schema: {type: object, properties: {client_id: {type: integer}, old: {type: object}, new: {type: object}}}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '422': {description: 'Invalid value', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
   /endpoint_devices/approvals:
     get:
       tags: [Technician]
@@ -1416,7 +1444,7 @@ paths:
       summary: Approval requests (Phase 2)
       parameters:
         - {name: state, in: query, schema: {type: string, enum: [pending_approval, approved, rejected, cancelled, expired]}}
-        - {name: kind, in: query, schema: {type: string, enum: [run, schedule]}}
+        - {name: kind, in: query, schema: {type: string, enum: [run, schedule, adhoc, patch, software]}}
         - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 200}}
         - {name: offset, in: query, schema: {type: integer, minimum: 0}}
       security: [{userToken: []}]
@@ -1446,6 +1474,9 @@ paths:
         Needs `rmm.job.approve` for every client the request reaches, and must be somebody other than the requester (403 `own_request`). Approving a run queues its
         jobs at once (as the requester, inside the requester's clients); approving a schedule lets it start. A request is decided once (409) and lapses after the
         `approval_expiry_h` limit (409 `expired`). A script changed since the request, or a request that no longer matches its recorded hash, is 409 `conflict`.
+        1.0.0 approval chain: a request may need a `second` approval and then a `final` one (`next_stage`); approving an earlier stage answers 200 with
+        `state` `pending_approval` and `next_stage`, and nothing runs until the last stage. The final stage needs `rmm.admin` or `rmm.script.approve_final` for every
+        client reached (403); nobody approves two stages of the same request (403 `own_stage`).
       parameters:
         - {name: approval_id, in: path, required: true, schema: {type: integer}}
       security: [{userToken: []}]
@@ -1454,7 +1485,7 @@ paths:
           application/json:
             schema: {type: object, properties: {note: {type: string, maxLength: 300}}}
       responses:
-        '200': {description: Approved, content: {application/json: {schema: {type: object, properties: {approval_id: {type: integer}, state: {type: string, const: approved}, result: {type: object}}}}}}
+        '200': {description: Approved (or one stage of it approved), content: {application/json: {schema: {type: object, properties: {approval_id: {type: integer}, state: {type: string, enum: [approved, pending_approval]}, next_stage: {type: string, enum: [second, final]}, result: {type: object}}}}}}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFoundOrDisabled'}
@@ -3553,6 +3584,163 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFoundOrDisabled'}
+  /endpoint_devices/exec_audit:
+    get:
+      tags: [Technician]
+      operationId: listExecutionAudit
+      summary: The execution audit trail (1.0.0), newest first, a page at a time
+      description: |
+        Every structured event of the execution audit trail (`audit_events` rows of type `rmm.exec.*`): permission denials, approval requests and steps, queued
+        and refused runs, the outcome of every script job (requester, approvers, script id, version and FULL SHA-256, requested and ACTUAL execution context,
+        state, exit code, times), agent refusals, context failures and suspensions. Never script text, parameter values, output or secrets. Needs
+        `rmm.audit.read` or `rmm.admin` (a refusal is audited). A caller limited to some clients sees only the rows of exactly one of his clients, never a row of
+        another client, of no client (an instance-wide suspension, a policy change) or of several; a filter naming a client, device or job outside them answers
+        an empty page. `from` and `to` are in the database's time zone, like `created_at`. See docs/rmm/EXECUTION_CONTEXTS.md section 9 and
+        docs/reporting/DATA_DICTIONARY.md ("RMM execution audit") for the fields of `data`.
+      security: [{userToken: []}]
+      parameters:
+        - {name: device_id, in: query, schema: {type: integer, minimum: 1}}
+        - {name: client_id, in: query, schema: {type: integer, minimum: 1}}
+        - {name: requested_by, in: query, schema: {type: integer, minimum: 1}}
+        - {name: approver_id, in: query, schema: {type: integer, minimum: 1}}
+        - {name: context, in: query, description: 'the execution context asked for', schema: {type: string, enum: [system, restricted, current_user]}}
+        - {name: actual_context, in: query, description: 'the execution context the agent reported it ran in', schema: {type: string, enum: [system, restricted, current_user]}}
+        - {name: result, in: query, description: 'a final job state', schema: {type: string, enum: [succeeded, failed, timed_out, cancelled, expired, refused]}}
+        - {name: event, in: query, description: 'one or more event names, comma separated', schema: {type: string}}
+        - {name: job_id, in: query, schema: {type: string, format: uuid}}
+        - {name: from, in: query, description: 'YYYY-MM-DD or YYYY-MM-DD HH:MM:SS, inclusive', schema: {type: string}}
+        - {name: to, in: query, description: 'YYYY-MM-DD (end of that day) or YYYY-MM-DD HH:MM:SS, inclusive', schema: {type: string}}
+        - {name: page, in: query, schema: {type: integer, minimum: 1}}
+        - {name: per_page, in: query, schema: {type: integer, minimum: 1, maximum: 200}}
+      responses:
+        '200':
+          description: A page
+          content: {application/json: {schema: {type: object, required: [data, total, page, pages, per_page], properties: {data: {type: array, items: {$ref: '#/components/schemas/ExecAuditEvent'}}, total: {type: integer}, page: {type: integer}, pages: {type: integer}, per_page: {type: integer}}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFoundOrDisabled'}
+        '422': {$ref: '#/components/responses/Invalid'}
+  /endpoint_devices/suspensions:
+    get:
+      tags: [Technician]
+      operationId: listExecutionSuspensions
+      summary: Emergency suspensions of script execution the caller may see, newest first
+      description: |
+        Needs `rmm.device.view`. A caller limited to some clients sees the instance-wide suspensions and those of his clients (never another client's, never a
+        group's). Without `include_lifted=1` only the active ones.
+      security: [{userToken: []}]
+      parameters:
+        - {name: include_lifted, in: query, schema: {type: string, enum: ['0', '1']}}
+        - {name: scope_type, in: query, schema: {type: string, enum: [instance, client, site, group, device]}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 500}}
+        - {name: offset, in: query, schema: {type: integer, minimum: 0}}
+      responses:
+        '200':
+          description: A page
+          content: {application/json: {schema: {type: object, required: [data, total], properties: {data: {type: array, items: {$ref: '#/components/schemas/ExecutionSuspension'}}, total: {type: integer}}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFoundOrDisabled'}
+        '422': {$ref: '#/components/responses/Invalid'}
+    post:
+      tags: [Technician]
+      operationId: suspendScriptExecution
+      summary: Suspend remote script execution on the instance, a client, a site, a group or a device
+      description: |
+        Needs `rmm.exec.suspend` at the scope's client; a `group` also needs access to every client and the `instance` also `rmm.admin`. The ability is checked
+        before the body is read and every refusal is audited. A client, site or device outside the caller's clients is a 404, the same as a missing one; a site
+        needs its `client_id`. The queued script jobs (powershell, shell, python) of every device the scope reaches are cancelled (`execution_suspended`, counted
+        in `cancelled_jobs`), and until the suspension is lifted no script job is created for or delivered to them. Check-ins, monitoring, metrics, inventory,
+        other job types and the reports of running jobs are not affected. Audited (`rmm.exec.suspended`: actor, scope, reason, cancelled job count).
+      security: [{userToken: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [scope_type, reason]
+              properties:
+                scope_type: {type: string, enum: [instance, client, site, group, device]}
+                scope_id: {type: integer, minimum: 1, description: 'Required except for instance'}
+                client_id: {type: integer, minimum: 1, description: 'Sites only: the client the site belongs to'}
+                reason: {type: string, minLength: 1, maxLength: 500}
+      responses:
+        '201':
+          description: Suspended
+          content: {application/json: {schema: {type: object, required: [suspension, cancelled_jobs], properties: {suspension: {$ref: '#/components/schemas/ExecutionSuspension'}, cancelled_jobs: {type: integer}}}}}
+        '400': {description: 'The body is not a JSON object', content: {application/json: {schema: {type: object, properties: {error: {type: string}}}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFoundOrDisabled'}
+        '409': {description: 'This scope is already suspended (`conflict`, with the active `suspension_id`)', content: {application/json: {schema: {$ref: '#/components/schemas/SuspendedError'}}}}
+        '413': {$ref: '#/components/responses/TooLarge'}
+        '422': {$ref: '#/components/responses/Invalid'}
+  /endpoint_devices/suspensions/{suspension_id}:
+    get:
+      tags: [Technician]
+      operationId: getExecutionSuspension
+      summary: One emergency suspension of script execution
+      description: |
+        Needs `rmm.device.view`; one the caller may not see is a 404.
+      security: [{userToken: []}]
+      parameters:
+        - {name: suspension_id, in: path, required: true, schema: {type: integer}}
+      responses:
+        '200': {description: Found, content: {application/json: {schema: {type: object, required: [suspension], properties: {suspension: {$ref: '#/components/schemas/ExecutionSuspension'}}}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFoundOrDisabled'}
+  /endpoint_devices/suspensions/{suspension_id}/resume:
+    post:
+      tags: [Technician]
+      operationId: resumeScriptExecution
+      summary: Lift an emergency suspension of script execution
+      description: |
+        Needs `rmm.exec.suspend` with the same scope rules as suspending (checked before the body is read; refusals audited). The audit event (`rmm.exec.resumed`)
+        is written first: if it cannot be written nothing is lifted (500). Cancelled jobs are not re-queued; schedules continue from their next slot.
+      security: [{userToken: []}]
+      parameters:
+        - {name: suspension_id, in: path, required: true, schema: {type: integer}}
+      requestBody:
+        required: true
+        content: {application/json: {schema: {type: object, additionalProperties: false, required: [reason], properties: {reason: {type: string, minLength: 1, maxLength: 500}}}}}
+      responses:
+        '200': {description: Lifted, content: {application/json: {schema: {type: object, required: [suspension], properties: {suspension: {$ref: '#/components/schemas/ExecutionSuspension'}}}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFoundOrDisabled'}
+        '409': {description: 'Already lifted (`conflict`)', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '422': {$ref: '#/components/responses/Invalid'}
+  /endpoint_devices/{id}/suspension:
+    get:
+      tags: [Technician]
+      operationId: getDeviceExecutionSuspension
+      summary: Is script execution suspended for this device, and by which suspensions
+      description: |
+        Needs `rmm.device.view` for the device. Lists every active suspension that reaches the device (instance, client, site, group, device). When the
+        suspension state cannot be read the answer is `suspended: true` with `unreadable: true` (enforcement fails closed the same way).
+      security: [{userToken: []}]
+      parameters:
+        - {$ref: '#/components/parameters/DeviceId'}
+      responses:
+        '200':
+          description: The state
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [device_id, suspended, unreadable, suspensions, job_types]
+                properties:
+                  device_id: {type: integer}
+                  suspended: {type: boolean}
+                  unreadable: {type: boolean}
+                  suspensions: {type: array, items: {$ref: '#/components/schemas/ExecutionSuspension'}}
+                  job_types: {type: array, items: {type: string}, description: 'The job types a suspension stops'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFoundOrDisabled'}
   /endpoint_devices/hypervisor:
     get:
       tags: [Technician]
@@ -3946,6 +4134,29 @@ components:
       headers: {Retry-After: {schema: {type: integer}}}
       content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}
   schemas:
+    ExecutionSuspension:
+      type: object
+      required: [suspension_id, scope_type, scope_id, client_id, reason, created_by, created_at, cancelled_jobs, active]
+      properties:
+        suspension_id: {type: integer}
+        scope_type: {type: string, enum: [instance, client, site, group, device]}
+        scope_id: {type: integer, description: '0 for instance'}
+        client_id: {type: integer, description: 'The client the scope belongs to; 0 for instance and group'}
+        reason: {type: string}
+        created_by: {type: integer}
+        created_at: {type: string, format: date-time}
+        cancelled_jobs: {type: integer}
+        active: {type: boolean}
+        lifted_by: {type: [integer, 'null']}
+        lifted_at: {type: [string, 'null'], format: date-time}
+        lift_reason: {type: [string, 'null']}
+    SuspendedError:
+      type: object
+      required: [error, code]
+      properties:
+        error: {type: string}
+        code: {type: string}
+        suspension_id: {type: integer, description: 'With `suspended` and with the `conflict` of an already suspended scope; 0 when the suspension state could not be read'}
     DevicePatches:
       type: object
       properties:
@@ -4038,7 +4249,7 @@ components:
       type: object
       properties:
         job_id: {type: [string, 'null']}
-        state: {type: string, description: 'none, queued, running, succeeded, failed, timed_out, cancelled or expired'}
+        state: {type: string, description: 'none, queued, running, succeeded, failed, timed_out, cancelled, expired or refused'}
         requested_at: {type: [string, 'null']}
         finished_at: {type: [string, 'null']}
         data: {type: [object, 'null'], description: 'The document the agent reported: {v, platform, truncated, count, services[]} or {v, sampled_ms, count, truncated, processes[]}'}
@@ -4183,7 +4394,7 @@ components:
         code:
           type: string
           description: The contract. One of the codes listed in PROTOCOL.md.
-          enum: [invalid_token, revoked, expired, forbidden, not_found, method_not_allowed, conflict, too_large, invalid, tls_required, rate_limited, internal, unavailable, token_in_url, device_limit, module_disabled, feature_disabled, confirmation_required, device_offline, unmapped, not_configured, device_retired, mesh_unavailable, disabled, protected, unsupported, path_denied, checksum_mismatch]
+          enum: [invalid_token, revoked, expired, forbidden, not_found, method_not_allowed, conflict, too_large, invalid, tls_required, rate_limited, internal, unavailable, token_in_url, device_limit, module_disabled, feature_disabled, confirmation_required, device_offline, unmapped, not_configured, device_retired, mesh_unavailable, disabled, protected, unsupported, path_denied, checksum_mismatch, suspended]
     EnrollRequest:
       type: object
       required: [enrollment_token, device]
@@ -4387,18 +4598,37 @@ components:
         max_output_bytes: {type: integer}
         issued_at: {type: string, format: date-time}
         expires_at: {type: string, format: date-time}
+        execution_context: {type: string, enum: [restricted, current_user], description: '1.0.0. Signed. Present only when the job does not run as system (left out = system, so a System job is the job of before). Sent only to an agent that announced exec:restricted / exec:current_user; an agent that cannot run the context must refuse the job, never run it as SYSTEM or root. See EXECUTION_CONTEXTS.md'}
+        user_session: {type: string, maxLength: 64, description: '1.0.0. Signed. current_user only: the user name or session id to run in; left out = the single active console user'}
         signature: {type: string, description: Base64 Ed25519 over the canonical JSON of all other fields (the signature covers the attempt)}
+    ExecAuditEvent:
+      type: object
+      required: [audit_id, event, created_at, actor_user_id, entity_type, entity_id, summary, data]
+      properties:
+        audit_id: {type: integer}
+        event: {type: string, enum: [denied, approval_requested, approval_step, approval_granted, approval_rejected, approval_tampered, self_approved, flag_lowered, policy_changed, policy_denied, run_queued, run_refused, job_finished, job_refused, context_failure, suspended, resumed, suspension_denied]}
+        created_at: {type: string, description: 'YYYY-MM-DD HH:MM:SS in the database time zone'}
+        actor_user_id: {type: [integer, 'null'], description: 'null for the system or the agent (a job outcome)'}
+        entity_type: {type: [string, 'null'], description: 'rmm_job, rmm_approval, rmm_script, rmm_exec_suspension, rmm_exec_policy, rmm_exec_audit'}
+        entity_id: {type: [string, 'null']}
+        summary: {type: [string, 'null']}
+        data: {type: [object, 'null'], description: 'The metadata: always v, client_id (the tenant key: the one client, else 0) and client_ids; device_ids and approver_ids when there are some; then the event''s fields (docs/reporting/DATA_DICTIONARY.md "RMM execution audit"). Never script text, parameters, output or secrets.'}
     JobReport:
       type: object
       required: [job_id, attempt, state]
       properties:
         job_id: {type: string, format: uuid}
         attempt: {type: integer, minimum: 1}
-        state: {type: string, enum: [running, succeeded, failed, timed_out, cancelled]}
+        state: {type: string, enum: [running, succeeded, failed, timed_out, cancelled, refused]}
+        reason: {type: string, enum: [context_unavailable, context_unsupported, session_unavailable, identity_failed, policy], description: 'Only with state `refused` (the agent executed nothing). A missing or unknown value is stored as `policy`.'}
         exit_code: {type: [integer, 'null']}
         output: {type: string}
         started_at: {type: [string, 'null'], format: date-time}
         finished_at: {type: [string, 'null'], format: date-time}
+        actual_context: {type: string, enum: [system, restricted, current_user], description: 'Additive (1.0.0). The execution context the job ACTUALLY ran in, sent with a final state that means the job started (`succeeded`, `failed`, `timed_out`, `cancelled`); ignored with `running` and `refused`. REQUIRED for a job whose `execution_context` is not `system`. A value that differs from the requested context, is not one of the three, or is missing for a non-system job is never accepted as reported: the job is recorded `failed` with reason `context_mismatch` (`context_reason` `actual_context_differs`, `actual_context_invalid` or `actual_context_missing`), audited, and the answer is still 200. Left out by an agent before 1.0.0 (System jobs only): accepted as before, the actual context stays unknown. A non-string value is 422.'}
+        actual_user: {type: string, maxLength: 128, description: 'Additive (1.0.0), optional. The account name the job ran as (`rivet-restricted`, `DOMAIN\alice`, `root`): a name only, never a credential. Kept in the execution audit trail (control characters dropped, at most 128 characters), not on the job row; ignored with `running` and `refused`. A non-string value is 422.'}
+        actual_user_id: {type: string, maxLength: 128, description: 'Additive (1.0.0), optional. The Linux uid (decimal) or the Windows SID of the account the job ran as. Kept in the execution audit trail (control characters dropped, at most 128 characters), not on the job row; ignored with `running` and `refused`. A non-string value is 422.'}
+        actual_session: {type: string, maxLength: 128, description: 'Additive (1.0.0), optional, `current_user` only. The id of the user session the job was bound to (logind session id, Windows session id). Kept in the execution audit trail only; ignored with `running` and `refused`. A non-string value is 422.'}
     InstallerRequest:
       type: object
       required: [arch]
@@ -4471,11 +4701,15 @@ components:
       properties:
         job_id: {type: string, format: uuid}
         type: {type: string}
-        state: {type: string, enum: [queued, running, succeeded, failed, timed_out, cancelled, expired]}
+        state: {type: string, enum: [queued, running, succeeded, failed, timed_out, cancelled, expired, refused]}
         reason: {type: [string, 'null']}
         attempt: {type: integer}
         destructive: {type: boolean}
-        run_as: {type: string}
+        run_as: {type: string, description: 'SYSTEM, RESTRICTED or CURRENT_USER (1.0.0; every job before it is SYSTEM)'}
+        execution_context: {type: string, enum: [system, restricted, current_user], description: '1.0.0. The context the job was queued for. Present (with the three members below) only for a job that is not System or that the agent reported a context or a reason for: a System row keeps the shape it always had'}
+        execution_context_actual: {type: [string, 'null'], description: '1.0.0. The context the agent reported it ran in; null until it did'}
+        context_reason: {type: [string, 'null'], description: '1.0.0. Why the context was refused or not accepted: capability_missing, context_invalid (at delivery), the agent''s refusal code (with state refused), or actual_context_differs, actual_context_missing, actual_context_invalid (with reason context_mismatch: the agent reported another context, or none for a non-system job)'}
+        user_session: {type: [string, 'null'], description: '1.0.0. current_user only: the session the job was asked to run in (null = the active console user)'}
         timeout_s: {type: integer}
         exit_code: {type: [integer, 'null']}
         created_by: {type: integer}
@@ -4498,6 +4732,8 @@ components:
         timeout_s: {type: integer}
         destructive: {type: boolean}
         confirm: {type: boolean, description: 'Required for reboot and every destructive job'}
+        execution_context: {type: string, enum: [system, restricted, current_user], description: '1.0.0. Script jobs only (powershell, shell, python; any other type is system only). Default: the library version''s default context, else system. Needs the context''s ability (rmm.script.run_system / run_restricted / run_current_user) besides the run grant; a non-system context needs a device whose agent announced exec:restricted / exec:current_user (else 422 `context_unsupported`, never downgraded). A System run, and a context a client''s policy raised, answers 202 `pending_approval` with its approval chain; a free-form or edition-saved script is then frozen, text included, in an `adhoc` request. See EXECUTION_CONTEXTS.md'}
+        user_session: {type: string, maxLength: 64, description: '1.0.0. current_user only: the user name or session id to run in (absent = the single active console user)'}
     PendingApproval:
       type: object
       required: [state, approval_id]
@@ -4505,6 +4741,8 @@ components:
         state: {type: string, const: pending_approval}
         approval_id: {type: integer}
         device_count: {type: integer}
+        chain: {type: array, items: {type: string, enum: [second, final]}, description: '1.0.0. The approvals the request needs, in order'}
+        execution_context: {type: string, enum: [system, restricted, current_user], description: '1.0.0'}
     EffectivePolicy:
       type: object
       properties:
@@ -4619,7 +4857,7 @@ components:
       type: object
       properties:
         approval_id: {type: integer}
-        kind: {type: string, enum: [run, schedule]}
+        kind: {type: string, enum: [run, schedule, adhoc, patch, software], description: 'adhoc (1.0.0): a free-form or edition-saved script whose text is frozen in the request'}
         state: {type: string, enum: [pending_approval, approved, rejected, cancelled, expired]}
         summary: {type: string}
         device_count: {type: integer}
@@ -4632,6 +4870,12 @@ components:
         decided_at: {type: [string, 'null'], format: date-time}
         decision_note: {type: string}
         result: {type: [object, 'null']}
+        execution_context: {type: string, enum: [system, restricted, current_user], description: '1.0.0. A copy for lists: the frozen value inside the hashed request is the one that counts'}
+        chain: {type: string, enum: [single, second, final, second_final], description: '1.0.0. single = the one approval of a request made before 1.0.0 (and of patch and software requests)'}
+        stage: {type: integer, description: '1.0.0. Approvals collected'}
+        next_stage: {type: [string, 'null'], enum: [second, final, null], description: '1.0.0. While pending: the approval it waits for'}
+        steps: {type: array, items: {type: object, properties: {stage: {type: string}, by: {type: integer}, at: {type: [string, 'null'], format: date-time}, decision: {type: string, enum: [approve, reject]}}}}
+        request: {type: object, description: '1.0.0, adhoc only, for a caller with rmm.job.approve or rmm.job.run_saved on its client: the frozen script text, its SHA-256, job type, parameters, target and session'}
     ScheduleInput:
       type: object
       properties:

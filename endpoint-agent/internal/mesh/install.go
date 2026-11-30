@@ -19,6 +19,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"rivetit-agent/internal/childenv"
 )
 
 const (
@@ -324,11 +326,16 @@ func withoutRivetitEnv(env []string) []string {
 	return out
 }
 
+// installerEnv is the installer's environment. CORE-DS-56 / EXEC-A1-5: an allow-list (plus the proxy variables: the installer may download),
+// never the agent's own, so neither the enrollment token (RIVETIT_ENROLL_TOKEN) nor anything else of the agent's reaches a third-party installer.
+// A variable only so the tests can hand their stub installer its target folder.
+var installerEnv = func() []string { return withoutRivetitEnv(childenv.Network()) }
+
 // RunProgram is the real RunFunc: it runs path with args in dir and returns the exit code and the tail of the output.
 func RunProgram(ctx context.Context, dir, path string, args []string) (int, string, error) {
 	c := exec.CommandContext(ctx, path, args...)
 	c.Dir = dir
-	c.Env = withoutRivetitEnv(os.Environ()) // CORE-DS-56: never hand the enrollment token (RIVETIT_ENROLL_TOKEN) to a third-party installer
+	c.Env = installerEnv()
 	var out tailBuf
 	c.Stdout, c.Stderr = &out, &out
 	c.WaitDelay = 2 * time.Second // a grandchild holding the pipes open must not hold us past the timeout

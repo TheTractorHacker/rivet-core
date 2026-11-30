@@ -108,3 +108,28 @@ Findings (nothing needed a code fix to the scan itself):
 **What this does not prove:** only *Drivers* were exercised, so the mapping of *Security Updates*, *Critical Updates*, rollups and definition updates to kinds, the KB number, `MsrcSeverity` and the category filter are untested on Windows; `reboot_pending` was false (the true branches are untested); `wu_state` was `running` (stopped and disabled are untested); the machine is not WSUS-managed. **`install.ps1` and every Windows install behaviour (download, install, result codes, EULA refusal, `max_minutes`, restart reporting) have never been run on any real machine**: they were exercised only against a stubbed COM layer in PowerShell on Linux.
 
 Left on the laptop and the beta site: agent **0.8.0** (a test build from the Phase 4 branch; the beta site's stable release row for 0.8.0 stays active, the laptop is its only device; agents never downgrade, a later build supersedes it), one job row in the job history. The temporary files in `/var/tmp` were removed.
+
+## Current User execution context (lane B2), NOT YET VERIFIED on Windows
+
+Written, cross-compiled (`GOOS=windows`, amd64 and arm64), vetted and unit-tested where pure; never run on Windows. It is **off** until this
+plan has passed: the agent offers `current_user` on Windows only when `config.json` sets `"windows_exec_contexts": true` (the same switch will
+gate the Restricted context). What to run, on a disposable Windows 10/11 VM and a Windows Server with RDP, with the flag on and the service
+restarted (EXECUTION_CONTEXTS.md section 11):
+
+1. `go test -run CurrentUserWindows ./internal/jobs/` and `go test ./internal/session/` as SYSTEM (`psexec -s`) with a user logged on at the
+   console: the console user's token is found, not elevated, in that session, with the user's `USERPROFILE`.
+2. Check-in capabilities contain `exec:current_user` with the flag on and not with it off.
+3. With one user at the console: a `current_user` script `whoami; whoami /groups; [Environment]::UserName; $env:USERPROFILE; (Get-Process -Id $PID).SessionId`
+   runs as that user, in that session, Medium integrity (an administrator under UAC: "BUILTIN\Administrators ... Group used for deny only");
+   the job report carries `actual_context` (`current_user`), `actual_user` (DOMAIN\name), `actual_user_id` (the SID) and `actual_session`, and
+   the server stores the job with `execution_context_actual` = `current_user` (no `context_mismatch`).
+4. Refusals (state `refused`, nothing runs): no one logged on (`no_session`); console locked (`session_locked`); fast user switching with
+   the other user disconnected and named (`session_inactive`); only an RDP session and no `user_session` (`remote_session_not_named`); two
+   RDP users on a Server named by neither (`remote_session_not_named`) and one named (runs in that RDP session); a session id that does not
+   exist (`session_not_found`); UAC disabled (`elevated_token`); a `reboot` job signed with `current_user` (`context_job_type`).
+5. The job's processes are in its Job Object (Process Explorer, Job tab): a `Start-Process notepad` child dies at the timeout and when the
+   job ends; signing the user out while a job runs stops it (`failed`, "session ended").
+6. The job cannot read `C:\ProgramData\RivetIT\Agent\device.token`, `state.json` or write `config.json` (Access denied in its output).
+7. HKCU writes of the job land in that user's hive (`reg query HKCU\Software\RivetITVerify` as the user afterwards); a mapped drive or
+   printer added by the job is visible in the user's session after logon refresh (the job runs on the user's non-interactive window
+   station: it shows no window; record whether that is acceptable).

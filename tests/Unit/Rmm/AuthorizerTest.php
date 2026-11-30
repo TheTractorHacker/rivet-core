@@ -36,14 +36,14 @@ final class AuthorizerTest extends TestCase
 
     public function testAbilityNamesAreTheDocumentedOnesAndMatchTheJobRegistry(): void
     {
-        $this->assertSame(['rmm.device.view', 'rmm.device.manage', 'rmm.job.run_saved', 'rmm.job.reboot', 'rmm.job.run_script', 'rmm.job.approve', 'rmm.remote.launch', 'rmm.token.manage', 'rmm.binary.publish', 'rmm.alert.manage', 'rmm.remote.manage', 'rmm.patch.view', 'rmm.patch.manage', 'rmm.patch.install', 'rmm.software.view', 'rmm.software.manage', 'rmm.software.deploy', 'rmm.change.view', 'rmm.change.manage', 'rmm.hypervisor.view', 'rmm.hypervisor.manage', 'rmm.admin'], RmmAbility::all());
+        $this->assertSame(['rmm.device.view', 'rmm.device.manage', 'rmm.job.run_saved', 'rmm.job.reboot', 'rmm.job.run_script', 'rmm.job.approve', 'rmm.remote.launch', 'rmm.token.manage', 'rmm.binary.publish', 'rmm.alert.manage', 'rmm.remote.manage', 'rmm.patch.view', 'rmm.patch.manage', 'rmm.patch.install', 'rmm.software.view', 'rmm.software.manage', 'rmm.software.deploy', 'rmm.change.view', 'rmm.change.manage', 'rmm.hypervisor.view', 'rmm.hypervisor.manage', 'rmm.script.run_system', 'rmm.script.run_restricted', 'rmm.script.run_current_user', 'rmm.script.approve_final', 'rmm.exec.suspend', 'rmm.audit.read', 'rmm.admin'], RmmAbility::all());
         $this->assertSame(JobTypeRegistry::ABILITY_RUN_SAVED, RmmAbility::JOB_RUN_SAVED);
         $this->assertSame(JobTypeRegistry::ABILITY_REBOOT, RmmAbility::JOB_REBOOT);
         $this->assertSame(JobTypeRegistry::ABILITY_RUN_SCRIPT, RmmAbility::JOB_RUN_SCRIPT);
         foreach (['rmm.admin', 'rmm.device.manage', 'rmm.token.manage', 'rmm.binary.publish'] as $a) {
             $this->assertTrue(RmmAbility::isAdministrative($a));
         }
-        foreach (['rmm.device.view', 'rmm.job.run_saved', 'rmm.job.reboot', 'rmm.job.run_script', 'rmm.job.approve', 'rmm.remote.launch'] as $a) {
+        foreach (['rmm.device.view', 'rmm.job.run_saved', 'rmm.job.reboot', 'rmm.job.run_script', 'rmm.job.approve', 'rmm.remote.launch', 'rmm.script.run_system', 'rmm.script.run_restricted', 'rmm.script.run_current_user', 'rmm.script.approve_final', 'rmm.exec.suspend', 'rmm.audit.read'] as $a) {
             $this->assertFalse(RmmAbility::isAdministrative($a));
         }
         foreach (RmmAbility::all() as $a) {

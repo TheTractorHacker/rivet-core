@@ -18,6 +18,24 @@ var (
 	ErrExpired      = errors.New("job expired")
 	ErrWrongDevice  = errors.New("job is scoped to a different device")
 	ErrInvalidJob   = errors.New("job malformed")
+	// ErrContextUnsupported: an authentic job asks for an execution context this agent does not implement (or one it does not know). It is
+	// refused, never run as root/SYSTEM instead.
+	ErrContextUnsupported = errors.New("execution context not supported by this agent")
+	// ErrContextJobType: an authentic job asks for a non-system execution context for a job type that is not a script. Only a script runs as
+	// another identity; every other type (reboot, collect, the remote tools including file_put, MeshCentral, patching, software) is carried out
+	// by the agent itself, as root/SYSTEM, so it is refused instead (EXEC-B1-4).
+	ErrContextJobType = errors.New("only a script job can run in a non-system execution context")
+	// errUnauthenticated marks an ErrInvalidJob found before the signature could be checked (the object cannot even be canonicalised): the
+	// job is not known to come from the server, so its refusal is reported but never recorded as the job's outcome.
+	errUnauthenticated = errors.New("signature not checked")
+)
+
+// Execution contexts of a signed job (the frozen contract). A job without execution_context is a system job; the server adds the member only
+// for the other two, so legacy jobs and their signatures are unchanged.
+const (
+	ContextSystem      = "system"
+	ContextRestricted  = "restricted"
+	ContextCurrentUser = "current_user"
 )
 
 // Hard limits applied after the signature has been verified.
@@ -40,8 +58,19 @@ type Verifier struct {
 	PublicKey ed25519.PublicKey
 	DeviceID  string
 	Now       func() time.Time // skew-corrected clock
+	// Contexts are the execution contexts other than system that this agent can run (ContextRestricted, ContextCurrentUser). Empty: system
+	// only, and a job asking for anything else is refused with ErrContextUnsupported. Set before the Verifier is shared.
+	Contexts []string
 
 	mu sync.RWMutex
+}
+
+// SetContexts replaces Contexts while the Verifier is shared (lane B2: the agent refreshes it with every check-in's capability list, so the
+// verifier accepts exactly the contexts the server was told about).
+func (v *Verifier) SetContexts(c []string) {
+	v.mu.Lock()
+	v.Contexts = append([]string(nil), c...)
+	v.mu.Unlock()
 }
 
 // SetKey replaces the pinned signing key (nil = none).
@@ -138,12 +167,17 @@ func (v *Verifier) Verify(j api.Job) error {
 	}
 	canon, err := Canonical(j.Raw)
 	if err != nil {
-		return fmt.Errorf("%w: %v", ErrInvalidJob, err)
+		return fmt.Errorf("%w (%w): %v", ErrInvalidJob, errUnauthenticated, err)
 	}
 	if !ed25519.Verify(pub, canon, sig) {
 		return ErrBadSignature
 	}
 	// ---- signature OK; everything below is policy on authentic data ----
+	if j.DecodeErr != nil {
+		// authentic, but not a job object this agent understands exactly (an unknown member, another spelling, a wrong type): refused, never
+		// run with part of what was signed ignored
+		return fmt.Errorf("%w: %v", ErrInvalidJob, j.DecodeErr)
+	}
 	if j.JobID == "" || j.Attempt < 0 {
 		return fmt.Errorf("%w: job_id/attempt", ErrInvalidJob)
 	}
@@ -160,14 +194,15 @@ func (v *Verifier) Verify(j api.Job) error {
 	if j.IssuedAt.OK && j.IssuedAt.T.After(now.Add(futureSkew)) {
 		return fmt.Errorf("%w: issued_at in the future", ErrInvalidJob)
 	}
-	switch j.Type {
-	case TypePowerShell, TypeShell, TypePython:
+	switch {
+	case j.Type == TypePowerShell || j.Type == TypeShell || j.Type == TypePython:
 		if j.Script == "" || len(j.Script) > MaxScriptBytes {
 			return fmt.Errorf("%w: script size", ErrInvalidJob)
 		}
-	case "reboot", "collect":
-	case TypeSvcList, TypeSvcControl, TypeProcList, TypeProcKill, TypeFileGet, TypeFilePut, TypeMeshInstall, TypeMeshUninstall, TypePatchScan, TypePatchInstall, TypeSoftwareDetect, TypeSoftwareInstall:
-		// remote tools and patch jobs carry no script; their params are validated by the handler (and signed with the job)
+	case j.Type == TypeReboot || j.Type == TypeCollect:
+	case IsHandlerType(j.Type):
+		// remote tools, patch and software jobs carry no script; their params are validated by the handler (and signed with the job). The list
+		// comes from the type tables, the same ones process() dispatches on: a hand-kept list here once missed patch_configure.
 		if j.Script != "" {
 			return fmt.Errorf("%w: a remote tool job carries no script", ErrInvalidJob)
 		}
@@ -182,7 +217,34 @@ func (v *Verifier) Verify(j api.Job) error {
 	if j.DeviceID == "" || dev == "" || string(j.DeviceID) != dev {
 		return ErrWrongDevice
 	}
-	return nil
+	// The execution context comes after the device check: only a job that is otherwise runnable on this device is refused for its context.
+	return v.checkContext(j)
+}
+
+// checkContext refuses a job whose execution context this agent cannot run. A job is never downgraded to the system context.
+func (v *Verifier) checkContext(j api.Job) error {
+	c := j.ExecutionContext
+	if c == "" || c == ContextSystem {
+		if j.UserSession != nil {
+			return fmt.Errorf("%w: user_session on a system job", ErrInvalidJob)
+		}
+		return nil
+	}
+	v.mu.RLock()
+	contexts := v.Contexts
+	v.mu.RUnlock()
+	for _, ok := range contexts {
+		if c == ok && ok != ContextSystem {
+			if j.UserSession != nil && c != ContextCurrentUser {
+				return fmt.Errorf("%w: user_session on a %s job", ErrInvalidJob, c)
+			}
+			return contextJobType(j) // the one rule, shared with the executor: only a script runs in a non-system context
+		}
+	}
+	if len(c) > 40 {
+		c = c[:40]
+	}
+	return fmt.Errorf("%w: %q", ErrContextUnsupported, c)
 }
 
 // Limits returns clamped timeout and output cap for a verified job.

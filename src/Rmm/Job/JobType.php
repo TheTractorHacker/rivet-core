@@ -23,6 +23,8 @@ final class JobType
      * @param bool $keepOutput false for types whose output is never stored
      * @param string|null $capability a capability flag the device must have ANNOUNCED ("remote:services" ...) before the job can be queued or offered: unlike the
      *        `job:<type>` rule, an agent that announced nothing is never assumed to have it (null: no such requirement)
+     * @param list<string> $contexts the execution contexts ({@see \RivetCore\Rmm\Exec\ExecutionContext}) a job of this type may ask for: `system` only for every
+     *        type except the script runners (powershell, shell, python), which take all three; a job asking for another one is refused
      */
     public function __construct(
         public readonly string $type,
@@ -34,6 +36,7 @@ final class JobType
         public readonly ?int $defaultTimeoutS = null,
         public readonly bool $keepOutput = true,
         public readonly ?string $capability = null,
+        public readonly array $contexts = ['system'],
     ) {
     }
 }

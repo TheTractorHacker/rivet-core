@@ -12,6 +12,7 @@ import (
 
 	"rivetit-agent/internal/api"
 	"rivetit-agent/internal/remote"
+	"rivetit-agent/internal/strictjson"
 )
 
 // Reporter sends job state transitions to the server.
@@ -42,7 +43,7 @@ type Executor struct {
 	RetryAfterCap time.Duration
 	FlushBudget   time.Duration
 	Log           *slog.Logger
-	Disabled      bool // config.disable_jobs: never execute
+	Disabled      bool // config.disable_jobs: never execute (a job that arrives anyway is refused and reported)
 
 	// Remote holds the handlers of the remote-tool job types (RMM Phase 6) by type; DisableRemote
 	// (config.disable_remote) makes every one of them fail with disabled_locally without running.
@@ -52,15 +53,20 @@ type Executor struct {
 	DisablePatching bool
 	// DisableSoftware (config.disable_software) does the same for software_detect and software_install.
 	DisableSoftware bool
+	// Contexts are the runners of the non-system execution contexts by name (EXEC-B1: "restricted"). A job whose context has no runner is
+	// refused; it is never run in the system context instead.
+	Contexts map[string]ContextRunner
 
-	mu       sync.Mutex
-	active   map[string]bool
-	rejected map[string]bool
-	queue    chan api.Job
-	wg       sync.WaitGroup
-	runCtx   context.Context
-	halt     context.CancelFunc
-	started  bool
+	mu        sync.Mutex
+	active    map[string]bool
+	rejected  map[string]bool
+	refusing  chan struct{}   // refusal reports in flight (maxRefusalReports)
+	reporting map[string]bool // job_ids whose refusal report is in flight (Flush skips them; they do not make the executor busy)
+	queue     chan api.Job
+	wg        sync.WaitGroup
+	runCtx    context.Context
+	halt      context.CancelFunc
+	started   bool
 }
 
 func (e *Executor) log() *slog.Logger {
@@ -94,6 +100,8 @@ func (e *Executor) Start(ctx context.Context) {
 	}
 	e.active = map[string]bool{}
 	e.rejected = map[string]bool{}
+	e.refusing = make(chan struct{}, maxRefusalReports)
+	e.reporting = map[string]bool{}
 	e.queue = make(chan api.Job, 256)
 	e.runCtx, e.halt = context.WithCancel(ctx)
 	for i := 0; i < n; i++ {
@@ -135,8 +143,8 @@ func (e *Executor) Recover() {
 	}
 }
 
-// Submit verifies each job and queues the authentic, new ones. Unverifiable
-// jobs are logged once and never executed or acknowledged.
+// Submit verifies each job and queues the authentic, new ones. A job that is not run (it fails verification, asks for an execution context
+// this agent cannot run, or jobs are disabled locally) is never executed: it is logged once and reported as refused (see refuse).
 func (e *Executor) Submit(jobs []api.Job) {
 	for _, j := range jobs {
 		e.submitOne(j)
@@ -144,21 +152,16 @@ func (e *Executor) Submit(jobs []api.Job) {
 }
 
 func (e *Executor) submitOne(j api.Job) {
-	if e.Disabled {
-		return
+	err := e.Verifier.Verify(j)
+	if err == nil && e.Disabled {
+		err = ErrDisabledLocally
 	}
-	if err := e.Verifier.Verify(j); err != nil {
-		e.mu.Lock()
-		first := !e.rejected[j.JobID+"|"+err.Error()]
-		e.rejected[j.JobID+"|"+err.Error()] = true
-		e.mu.Unlock()
-		if first {
-			e.log().Warn("rejected job (not executed)", "job", j.JobID, "reason", err.Error())
-		}
+	if err != nil {
+		e.refuse(j, err)
 		return
 	}
 	e.mu.Lock()
-	if e.active[j.JobID] {
+	if e.active[j.JobID] || e.reporting[j.JobID] {
 		e.mu.Unlock()
 		return
 	}
@@ -207,8 +210,40 @@ func (e *Executor) process(j api.Job) {
 		}
 		return
 	}
+	// A non-system execution context (restricted, current_user) is established BEFORE the job is marked running, through the context's
+	// ContextRunner: when it cannot be, the job is refused with its reason and nothing runs; it is never run in the agent's own account (root /
+	// SYSTEM) instead (EXEC-B1, EXEC-B2). A non-system job of a type this platform cannot run is refused (context_unsupported) the same way.
+	var launch *ContextLaunch
+	endLaunch := func() {}
+	if !isSystemContext(j.ExecutionContext) {
+		if !SupportsType(j.Type) {
+			// nothing of it can run here (a PowerShell script on Linux): refused before any context is established, so no report of it ever
+			// claims, or fails to claim, a context it ran in (the server requires actual_context on a started non-system job's result)
+			e.refuseAtRun(ctx, j, contextErr(RefuseContextUnsupported, ReasonUnsupportedPlatform, fmt.Errorf("%s job on this platform", j.Type)))
+			return
+		}
+		l, err := e.beginContext(ctx, j)
+		if err != nil {
+			e.refuseAtRun(ctx, j, err)
+			return
+		}
+		launch = l
+		var once sync.Once
+		endLaunch = func() {
+			once.Do(func() {
+				if l.End != nil {
+					l.End()
+				}
+			})
+		}
+		defer endLaunch()
+	}
 	started := e.now()
 	rec := Record{JobID: j.JobID, Attempt: j.Attempt, Type: j.Type, State: StateRunning, StartedAt: ts(started)}
+	if launch != nil {
+		// the context the job runs in and as whom (never a secret): kept with the record so every report of it, also a re-sent one, says so
+		rec.Context, rec.ContextUser, rec.ContextUserID, rec.ContextSession = launch.Context, launch.User, launch.UserID, launch.Session
+	}
 	if j.ExpiresAt.OK {
 		rec.ExpiresAt = j.ExpiresAt.T.UTC().Format(time.RFC3339)
 	}
@@ -231,12 +266,12 @@ func (e *Executor) process(j api.Job) {
 		e.finish(ctx, j, rec, state, reason, output, exit)
 		return
 	}
-	switch j.Type {
-	case TypePowerShell, TypeShell, TypePython:
-		state, reason, output, exit = e.runScript(ctx, j, timeout, maxOut)
-	case TypeSvcList, TypeSvcControl, TypeProcList, TypeProcKill, TypeFileGet, TypeFilePut, TypeMeshInstall, TypeMeshUninstall, TypePatchScan, TypePatchInstall, TypePatchConfigure, TypeSoftwareDetect, TypeSoftwareInstall:
+	switch {
+	case j.Type == TypePowerShell || j.Type == TypeShell || j.Type == TypePython:
+		state, reason, output, exit = e.runScript(ctx, j, timeout, maxOut, launch)
+	case IsHandlerType(j.Type):
 		state, reason, output, exit = e.runRemote(ctx, j, timeout, maxOut)
-	case "collect":
+	case j.Type == TypeCollect:
 		state, reason, output = StateSucceeded, "", ""
 		if e.Collect == nil {
 			state, reason, output = StateFailed, "unsupported", "collect not available"
@@ -245,13 +280,14 @@ func (e *Executor) process(j api.Job) {
 		} else {
 			output = capText(Redact(out, e.secrets()...), maxOut)
 		}
-	case "reboot":
+	case j.Type == TypeReboot:
 		e.processReboot(ctx, j, rec)
 		return
 	}
 	if ctx.Err() != nil && state != StateTimedOut {
 		state, reason = StateCancelled, "agent_stopping"
 	}
+	endLaunch() // a non-system context's leftovers (processes, files, the work directory) are gone before the result is reported
 	e.finish(ctx, j, rec, state, reason, output, exit)
 }
 
@@ -272,15 +308,60 @@ func capText(s string, max int) string {
 	return s[:max] + "\n[output truncated]"
 }
 
-func (e *Executor) runScript(ctx context.Context, j api.Job, timeout time.Duration, maxOut int) (state, reason, output string, exit *int) {
-	sc, err := BuildJobCommand(j.Type, j.Script, j.Params)
+// runScript runs a script job, in the agent's own account (launch == nil, the system context) or as the identity of an established non-system
+// context. A non-system job never leaves anything running (KillTreeOnExit, launchSpec); one bound to a user session is also stopped when that
+// session ends (the launch's Watch).
+func (e *Executor) runScript(ctx context.Context, j api.Job, timeout time.Duration, maxOut int, launch *ContextLaunch) (state, reason, output string, exit *int) {
+	dir := ""
+	if launch != nil {
+		dir = launch.Dir
+	}
+	sc, err := BuildJobCommandIn(dir, j.Type, j.Script, j.Params)
 	if err != nil {
+		if launch != nil {
+			return e.contextFailed(j, &ContextError{Reason: RefuseContextUnavailable, Cause: "workdir_failed", Err: err})
+		}
 		return StateFailed, "cannot_launch", err.Error(), nil
 	}
-	res := RunBounded(ctx, ExecSpec{Name: sc.Name, Args: sc.Args, Env: sc.Env, Cleanup: sc.Cleanup, Timeout: timeout, MaxOutput: maxOut, Secrets: e.secrets()})
+	spec := ExecSpec{Name: sc.Name, Args: sc.Args, Env: sc.Env, Cleanup: sc.Cleanup, Timeout: timeout, MaxOutput: maxOut, Secrets: e.secrets()}
+	rctx, ended := ctx, func() bool { return false }
+	if launch != nil {
+		if launch.Seal != nil {
+			if err := launch.Seal(&sc); err != nil {
+				if sc.Cleanup != nil {
+					sc.Cleanup()
+				}
+				return e.contextFailed(j, &ContextError{Reason: RefuseContextUnavailable, Cause: "workdir_failed", Err: err})
+			}
+		}
+		launchSpec(launch, &spec)
+		if launch.Watch != nil {
+			var stop func()
+			rctx, ended, stop = launch.Watch(ctx)
+			defer stop()
+		}
+	}
+	res := RunBounded(rctx, spec)
+	if launch != nil {
+		// the context failed before the job's own code ran (the launch helper could not drop to the identity, or the process could not be
+		// started as it): refused, nothing of the job ran, and never retried as system
+		var ferr error
+		if launch.Finish != nil {
+			ferr = launch.Finish()
+		}
+		if ferr == nil && res.StartErr != nil && !res.HaveExit {
+			ferr = &ContextError{Reason: RefuseContextUnavailable, Cause: "launch_failed", Err: res.StartErr}
+		}
+		if ferr != nil {
+			return e.contextFailed(j, ferr)
+		}
+	}
 	if res.HaveExit {
 		c := res.ExitCode
 		exit = &c
+	}
+	if ended() && ctx.Err() == nil {
+		return StateFailed, "session_ended", res.Output + sessionEndedNote, exit
 	}
 	switch {
 	case res.StartErr != nil && !res.HaveExit:
@@ -349,7 +430,7 @@ type RebootParams struct {
 func (e *Executor) processReboot(ctx context.Context, j api.Job, rec Record) {
 	var p RebootParams
 	if len(j.Params) > 0 {
-		_ = json.Unmarshal(j.Params, &p)
+		_ = strictjson.Unmarshal(j.Params, &p) // exact "delay_s" only (EXEC-A1-2); anything else keeps the default delay
 	}
 	if p.DelayS == 0 {
 		p.DelayS = 30
@@ -380,6 +461,12 @@ func (e *Executor) processReboot(ctx context.Context, j api.Job, rec Record) {
 
 func (e *Executor) toReport(r Record, attempt int) api.JobReport {
 	rep := api.JobReport{JobID: r.JobID, Attempt: attempt, State: r.State, ExitCode: r.ExitCode, Output: r.Output}
+	if r.State == StateRefused {
+		rep.Reason, rep.ExitCode = r.Reason, nil // the reason travels only with a refusal; other reports are unchanged on the wire
+	} else if !isSystemContext(r.Context) {
+		// only a job that ran in a non-system context says which, and as whom (PROTOCOL.md 3.3); a System job's report is unchanged on the wire
+		rep.ActualContext, rep.ActualUser, rep.ActualUserID, rep.ActualSession = r.Context, r.ContextUser, r.ContextUserID, r.ContextSession
+	}
 	if r.StartedAt != "" {
 		s := r.StartedAt
 		rep.StartedAt = &s
@@ -518,7 +605,7 @@ func (e *Executor) Flush(ctx context.Context) {
 			return
 		}
 		e.mu.Lock()
-		busy := e.active[r.JobID]
+		busy := e.active[r.JobID] || e.reporting[r.JobID]
 		e.mu.Unlock()
 		if busy {
 			continue

@@ -6,6 +6,7 @@ namespace RivetCore\Rmm\Job;
 
 use RivetCore\Rmm\Crypto\Redactor;
 use RivetCore\Rmm\Device\DeviceState;
+use RivetCore\Rmm\Exec\ExecutionContext;
 use RivetCore\Rmm\Crypto\Signer;
 use RivetCore\Rmm\Http\ApiError;
 use RivetCore\Rmm\RmmProtocol;
@@ -15,7 +16,8 @@ use RivetCore\Rmm\Support\Sql;
 /**
  * The durable job queue.
  *
- * STATES: queued -> running -> succeeded | failed | timed_out | cancelled, plus expired (never started before expires_at).
+ * STATES: queued -> running -> succeeded | failed | timed_out | cancelled, plus expired (never started before expires_at) and refused (the agent
+ * refused the job and executed nothing; the reason is one of {@see RmmProtocol::JOB_REFUSAL_REASONS}).
  *
  * LOST ACKNOWLEDGEMENT RULES
  *  - Destructive jobs (every reboot, and any job flagged destructive) are offered AT MOST ONCE. If the result never arrives
@@ -24,6 +26,11 @@ use RivetCore\Rmm\Support\Sql;
  *  - Non-destructive jobs that were offered but never reported running may be re-offered with attempt + 1 after the ack timeout,
  *    up to job_max_attempts. A job that reported running is never re-offered: past its deadline it becomes timed_out.
  *  - Every offer is signed (Ed25519 over the canonical JSON of the job fields), and the signature covers the attempt.
+ *
+ * EXECUTION CONTEXT (1.0.0, {@see ExecutionContext}). A job runs as `system` unless its creator asked for `restricted` or `current_user` (`$opts['execution_context']`,
+ * script types only). A non-system job is created only for a device whose agent ANNOUNCED the strict capability of that context, is offered only while it still
+ * does (otherwise it fails with reason `context_unsupported`; it is never sent as a system job), and carries `execution_context` (and, for a chosen session,
+ * `user_session`) inside the signed job object. A system job's object has neither member, so it is byte for byte (and signature for signature) what it was.
  *
  * @api
  */
@@ -44,6 +51,17 @@ final class JobService
     ) {
     }
 
+    private ?\RivetCore\Rmm\Contracts\RmmAuditInterface $audit = null;
+
+    /**
+     * Where a refused job is audited ("Job Refused", EXEC-A1-1). RmmModule passes the edition's audit writer; without one a refusal is only stored
+     * on the job row.
+     */
+    public function setAudit(?\RivetCore\Rmm\Contracts\RmmAuditInterface $audit): void
+    {
+        $this->audit = $audit;
+    }
+
     public static function uuid(): string
     {
         $b = random_bytes(16);
@@ -57,6 +75,17 @@ final class JobService
     public function registry(): JobTypeRegistry
     {
         return $this->registry;
+    }
+
+    private ?\RivetCore\Rmm\Exec\ExecOutcomes $outcomes = null;
+
+    /**
+     * 1.0.0: where the outcome of a script job goes when its agent reports the final state (the execution audit trail, {@see \RivetCore\Rmm\Exec\ExecOutcomes}).
+     * RmmModule sets it; housekeeping writes the outcomes of the jobs that end any other way.
+     */
+    public function setExecOutcomes(?\RivetCore\Rmm\Exec\ExecOutcomes $outcomes): void
+    {
+        $this->outcomes = $outcomes;
     }
 
     /** @var (\Closure(array<string,mixed>,string,string,string):void)|null */
@@ -73,37 +102,163 @@ final class JobService
         $this->finishedListener = $listener;
     }
 
-    // ------------------------------------------------------------------ creation (a technician, after the caller's authorization)
+    private ?\RivetCore\Rmm\Suspension\ExecutionGate $executionGate = null;
 
     /**
+     * The emergency suspension of remote script execution ({@see \RivetCore\Rmm\Suspension\ExecutionGate}): with a gate, {@see create()} refuses a script job
+     * (code `suspended`) for a suspended device and {@see offer()} cancels a queued one instead of sending it. {@see \RivetCore\Rmm\RmmModule::jobs()} sets it; without
+     * one (a JobService built by hand) nothing is suspended.
+     */
+    public function setExecutionGate(?\RivetCore\Rmm\Suspension\ExecutionGate $gate): void
+    {
+        $this->executionGate = $gate;
+    }
+
+    // ------------------------------------------------------------------ creation (a technician, after the caller's authorization)
+
+    /** The refusal of {@see create()} while the `jobs` sub-switch is off. */
+    public const JOBS_OFF = 'Jobs are switched off on this server, so nothing can be queued. An administrator can turn them on in the RMM settings.';
+    /** The refusal of {@see create()} for a library script job while the `scripts` sub-switch is off. */
+    public const SCRIPTS_OFF = 'The script library is switched off on this server, so library scripts cannot run. An administrator can turn it on in the RMM settings.';
+
+    /**
+     * SWITCHES (refused before anything else is checked, code `feature_disabled`): with the `jobs` sub-switch off no job of any type is queued (devices cannot fetch or
+     * report one either, see {@see \RivetCore\Rmm\Http\DeviceApi::jobs()}), and with the `scripts` sub-switch off no LIBRARY script job is queued (a job with
+     * `extra.script_id`: manual, bulk, approved and scheduled runs of the script library). Free-form script text and the edition's saved scripts are governed by
+     * `jobs` alone, as before the library existed.
+     *
+     * SUSPENSION: a script job (powershell, shell, python) for a device an active execution suspension reaches is refused with code `suspended` and its
+     * `suspension_id` ({@see setExecutionGate()}); every other job type is created as usual.
+     *
      * @param array<string,mixed> $dev the device row
      * @param array<array-key,mixed> $params
-     * @param array{job_id?:string,expires_in_s?:int,extra?:array{script_id?:?int,script_version?:?int,schedule_id?:?int,run_id?:?int,approval_id?:?int,idem_key?:?string,secret?:array<string,string>}} $opts
+     * @param array{job_id?:string,expires_in_s?:int,extra?:array{script_id?:?int,script_version?:?int,schedule_id?:?int,run_id?:?int,approval_id?:?int,idem_key?:?string,secret?:array<string,string>},execution_context?:string,user_session?:?string} $opts
      *        Phase 2: `job_id` (chosen by the caller), `expires_in_s` (how long the job may wait for the device, default job_expiry_s) and `extra`, the
      *        sidecar rows ({@see JobExtras}); with an `idem_key` already present nothing is created and `duplicate` is true. Secret parameters are listed in
-     *        `extra.secret` and carry {@see JobExtras::SECRET_MARK} in `$params`
-     * @return array{ok:bool,error?:string,code?:string,job_id?:string,duplicate?:bool}
+     *        `extra.secret` and carry {@see JobExtras::SECRET_MARK} in `$params`. 1.0.0: `execution_context` (default `system`) and, for `current_user`,
+     *        `user_session` (null = the single active console user). This method checks the context against the type and the device's announced capabilities
+     *        (code `context_unsupported`); WHO may ask for a context, and whether it needs an approval, is the caller's decision
+     * @return array{ok:bool,error?:string,code?:string,job_id?:string,duplicate?:bool,suspension_id?:int}
      */
     public function create(array $dev, string $type, ?string $script, array $params, ?int $timeout, bool $destructive, int $userId, array $opts = []): array
     {
         $cfg = $this->settings->get();
+        $v = $this->validate($dev, $type, $script, $params, $timeout, $destructive, $opts);
+        if (!$v['ok']) {
+            return ['ok' => false, 'error' => $v['error']] + ($v['code'] !== null ? ['code' => $v['code']] : []) + (isset($v['suspension_id']) ? ['suspension_id' => $v['suspension_id']] : []);
+        }
+        ['script' => $script, 'params' => $params, 'timeout' => $timeout, 'destructive' => $destructive, 'context' => $context, 'session' => $session] = $v;
+        $id = isset($opts['job_id']) && preg_match(self::UUID_RE, $opts['job_id']) === 1 ? $opts['job_id'] : self::uuid();
+        $now = $this->sql->time();
+        $expiresIn = max(60, min(7 * 86400, (int) ($opts['expires_in_s'] ?? $cfg['job_expiry_s'])));
+        $extra = $opts['extra'] ?? null;
+        if ($extra !== null && $this->extras === null) {
+            return ['ok' => false, 'error' => 'Library jobs are not available on this module.'];
+        }
+        $insert = function () use ($id, $dev, $type, $script, $params, $timeout, $cfg, $destructive, $now, $userId, $expiresIn, $extra, $context, $session): bool {
+            if ($extra !== null && $this->extras !== null && !$this->extras->record($id, (int) $dev['device_id'], $extra)) {
+                return false;
+            }
+            $values = [$id, $dev['device_id'], empty($dev['asset_id']) ? null : $dev['asset_id'], (int) $dev['client_id'], $type, $script, $params !== [] ? json_encode($params) : '{}', $timeout,
+                (int) $cfg['job_output_max_bytes'], $destructive ? 1 : 0, ExecutionContext::RUN_AS[$context], gmdate('Y-m-d H:i:s', $now), gmdate('Y-m-d H:i:s', $now + $expiresIn), $userId, gmdate('Y-m-d H:i:s', $now)];
+            if ($context === ExecutionContext::SYSTEM) {
+                // The statement of before: a System job's row is what it always was (the new columns keep their defaults).
+                $this->sql->run("INSERT INTO endpoint_agent_jobs (job_id, device_id, asset_id, client_id, type, script, params_json, timeout_s, max_output_bytes, destructive, run_as, state,
+                    attempt, issued_at, expires_at, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', 1, ?, ?, ?, ?)", $values);
+            } else {
+                $this->sql->run("INSERT INTO endpoint_agent_jobs (job_id, device_id, asset_id, client_id, type, script, params_json, timeout_s, max_output_bytes, destructive, run_as, state,
+                    attempt, issued_at, expires_at, created_by, created_at, execution_context_requested, user_session) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', 1, ?, ?, ?, ?, ?, ?)", [...$values, $context, $session]);
+            }
+
+            return true;
+        };
+        $created = $extra === null ? $insert() : (bool) $this->sql->transaction($insert);
+        if (!$created) {
+            return ['ok' => true, 'duplicate' => true];
+        }
+
+        return ['ok' => true, 'job_id' => $id];
+    }
+
+    /**
+     * 1.0.0: check a job exactly as {@see create()} would, without creating it: a free-form run that needs an approval is checked BEFORE the request is made, so an
+     * approver is never asked about a job that could not be queued. Null when it would be accepted (the device's state may still change before it is queued).
+     *
+     * @param array<string,mixed> $dev
+     * @param array<array-key,mixed> $params
+     * @param array{execution_context?:string,user_session?:?string,extra?:array{secret?:array<string,string>}} $opts
+     * @return array{error:string,code:?string,suspension_id?:int}|null
+     */
+    public function check(array $dev, string $type, ?string $script, array $params, ?int $timeout, bool $destructive, array $opts = []): ?array
+    {
+        $v = $this->validate($dev, $type, $script, $params, $timeout, $destructive, $opts);
+
+        return $v['ok'] ? null : ['error' => $v['error'], 'code' => $v['code']] + (isset($v['suspension_id']) ? ['suspension_id' => $v['suspension_id']] : []);
+    }
+
+    /** @return array{ok:false,error:string,code:?string} */
+    private static function bad(string $error, ?string $code = null): array
+    {
+        return ['ok' => false, 'error' => $error, 'code' => $code];
+    }
+
+    /**
+     * @param array<string,mixed> $dev
+     * @param array<array-key,mixed> $params
+     * @param array<string,mixed> $opts
+     * @return array{ok:false,error:string,code:?string,suspension_id?:int}|array{ok:true,script:?string,params:array<array-key,mixed>,timeout:int,destructive:bool,context:string,session:?string}
+     */
+    private function validate(array $dev, string $type, ?string $script, array $params, ?int $timeout, bool $destructive, array $opts): array
+    {
+        $cfg = $this->settings->get();
         if ($dev['revoked_at'] !== null || $dev['retired_at'] !== null || $dev['link_state'] === 'rejected') {
-            return ['ok' => false, 'error' => 'This device is revoked or retired and cannot receive jobs.'];
+            return self::bad('This device is revoked or retired and cannot receive jobs.');
+        }
+        if (!$this->settings->featureOn('jobs')) {
+            return ['ok' => false, 'error' => self::JOBS_OFF, 'code' => 'feature_disabled'];   // a job queued now would wait unseen and run whenever the switch came back
+        }
+        if (($opts['extra']['script_id'] ?? null) !== null && !$this->settings->featureOn('scripts')) {
+            return ['ok' => false, 'error' => self::SCRIPTS_OFF, 'code' => 'feature_disabled'];
         }
         $def = $this->registry->get($type);
         if ($def === null) {
-            return ['ok' => false, 'error' => 'Unknown job type.'];
+            return self::bad('Unknown job type.');
+        }
+        if ($this->executionGate !== null && $this->executionGate->isExecutionType($type) && ($s = $this->executionGate->check($dev)) !== null) {
+            return ['ok' => false, 'error' => \RivetCore\Rmm\Suspension\ExecutionGate::message($s), 'code' => 'suspended', 'suspension_id' => (int) $s['suspension_id']];
         }
         $os = (string) ($dev['os'] ?? '');
         if ($def->platforms !== [] && $os !== '' && !in_array($os, $def->platforms, true)) {
-            return ['ok' => false, 'error' => 'That job type cannot run on a ' . $os . ' device.'];
+            return self::bad('That job type cannot run on a ' . $os . ' device.');
         }
         if ($def->capability !== null && $this->deviceState !== null && !in_array($def->capability, DeviceState::capabilitiesOf($this->deviceState->get((int) $dev['device_id'])), true)) {
-            return ['ok' => false, 'error' => 'This device\'s agent does not support that yet. Update the agent first.', 'code' => 'unsupported'];
+            return self::bad('This device\'s agent does not support that yet. Update the agent first.', 'unsupported');
+        }
+        [$context, $cerr] = ExecutionContext::fromInput($opts['execution_context'] ?? null);
+        if ($context === null) {
+            return self::bad((string) $cerr, 'invalid');
+        }
+        if (!in_array($context, $def->contexts, true)) {
+            return self::bad('That job type runs only in the System context.', 'invalid');
+        }
+        [$session, $serr] = ExecutionContext::sessionFromInput($opts['user_session'] ?? null, $context);
+        if ($serr !== null) {
+            return self::bad($serr, 'invalid');
+        }
+        if ($context !== ExecutionContext::SYSTEM) {
+            // Strict: an agent that did not announce the context (every agent before it existed) is never assumed to support it, and the request is never
+            // turned into a System job. Without the device state there is no way to know: refused.
+            $caps = $this->deviceState === null ? [] : DeviceState::capabilitiesOf($this->deviceState->get((int) $dev['device_id']));
+            if (!ExecutionContext::deviceSupports($caps, $context)) {
+                return self::bad('This device\'s agent cannot run a job in the ' . ExecutionContext::label($context) . ' context (it did not announce ' . ExecutionContext::capability($context) . '). Update the agent, or choose another context.', 'context_unsupported');
+            }
+            if ($context === ExecutionContext::CURRENT_USER && ($opts['extra']['secret'] ?? []) !== []) {
+                return self::bad('A Current User job cannot carry secret parameters: the logged-on user could read them.', 'invalid');
+            }
         }
         if ($def->requiresScript) {
             if ($script === null || trim($script) === '' || strlen($script) > self::MAX_SCRIPT_BYTES || str_contains($script, "\0") || !mb_check_encoding($script, 'UTF-8')) {
-                return ['ok' => false, 'error' => 'A PowerShell job needs a script of at most ' . self::MAX_SCRIPT_BYTES . ' bytes.'];
+                return self::bad('A PowerShell job needs a script of at most ' . self::MAX_SCRIPT_BYTES . ' bytes.');
             }
         } else {
             $script = null;
@@ -114,45 +269,23 @@ final class JobService
         if ($def->paramValidator !== null) {
             [$params, $err] = ($def->paramValidator)($params);
             if ($err !== null) {
-                return ['ok' => false, 'error' => $err];
+                return self::bad($err);
             }
         }
         if (count($params) > 20) {
-            return ['ok' => false, 'error' => 'At most 20 parameters.'];
+            return self::bad('At most 20 parameters.');
         }
         foreach ($params as $k => $v) {
             if (!is_string($k) || preg_match('/^[A-Za-z_][A-Za-z0-9_]{0,63}$/D', $k) !== 1 || !(is_null($v) || is_bool($v) || is_int($v) || (is_string($v) && strlen($v) <= 1024 && !str_contains($v, "\0")))) {
-                return ['ok' => false, 'error' => 'Parameter names must be identifiers and values short strings, whole numbers or booleans.'];
+                return self::bad('Parameter names must be identifiers and values short strings, whole numbers or booleans.');
             }
         }
         $timeout ??= $def->defaultTimeoutS ?? (int) $cfg['job_default_timeout_s'];
         if ($timeout < 1 || $timeout > (int) $cfg['job_max_timeout_s']) {
-            return ['ok' => false, 'error' => 'Timeout must be 1 to ' . (int) $cfg['job_max_timeout_s'] . ' seconds.'];
-        }
-        $id = isset($opts['job_id']) && preg_match(self::UUID_RE, $opts['job_id']) === 1 ? $opts['job_id'] : self::uuid();
-        $now = $this->sql->time();
-        $expiresIn = max(60, min(7 * 86400, (int) ($opts['expires_in_s'] ?? $cfg['job_expiry_s'])));
-        $extra = $opts['extra'] ?? null;
-        if ($extra !== null && $this->extras === null) {
-            return ['ok' => false, 'error' => 'Library jobs are not available on this module.'];
-        }
-        $insert = function () use ($id, $dev, $type, $script, $params, $timeout, $cfg, $destructive, $now, $userId, $expiresIn, $extra): bool {
-            if ($extra !== null && $this->extras !== null && !$this->extras->record($id, (int) $dev['device_id'], $extra)) {
-                return false;
-            }
-            $this->sql->run("INSERT INTO endpoint_agent_jobs (job_id, device_id, asset_id, client_id, type, script, params_json, timeout_s, max_output_bytes, destructive, run_as, state,
-                attempt, issued_at, expires_at, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'SYSTEM', 'queued', 1, ?, ?, ?, ?)",
-                [$id, $dev['device_id'], empty($dev['asset_id']) ? null : $dev['asset_id'], (int) $dev['client_id'], $type, $script, $params !== [] ? json_encode($params) : '{}', $timeout,
-                    (int) $cfg['job_output_max_bytes'], $destructive ? 1 : 0, gmdate('Y-m-d H:i:s', $now), gmdate('Y-m-d H:i:s', $now + $expiresIn), $userId, gmdate('Y-m-d H:i:s', $now)]);
-
-            return true;
-        };
-        $created = $extra === null ? $insert() : (bool) $this->sql->transaction($insert);
-        if (!$created) {
-            return ['ok' => true, 'duplicate' => true];
+            return self::bad('Timeout must be 1 to ' . (int) $cfg['job_max_timeout_s'] . ' seconds.');
         }
 
-        return ['ok' => true, 'job_id' => $id];
+        return ['ok' => true, 'script' => $script, 'params' => $params, 'timeout' => $timeout, 'destructive' => $destructive, 'context' => $context, 'session' => $session];
     }
 
     /** Scoped to the device the caller was authorized for: a job id from another client's device cannot be cancelled through this one. */
@@ -191,8 +324,15 @@ final class JobService
         // pending polls and drains at its shortest interval until the job expires.
         $caps = DeviceState::capabilitiesOf($this->deviceState->get($deviceId));
         $offerable = 0;
-        foreach ($this->sql->all("SELECT type, COUNT(*) AS c FROM endpoint_agent_jobs WHERE $where GROUP BY type", $params) as $r) {
-            if (self::deviceCanRun($caps, (string) $r['type'])) {
+        try {
+            $rows = $this->sql->all("SELECT type, execution_context_requested AS ctx, COUNT(*) AS c FROM endpoint_agent_jobs WHERE $where GROUP BY type, execution_context_requested", $params);
+        } catch (\Throwable) {
+            // migration 0056 not applied yet: every job is a System job
+            $rows = $this->sql->all("SELECT type, COUNT(*) AS c FROM endpoint_agent_jobs WHERE $where GROUP BY type", $params);
+        }
+        foreach ($rows as $r) {
+            // A non-system job for a device that does not announce its context is never offered (offer() fails it), so it is not pending either.
+            if (self::deviceCanRun($caps, (string) $r['type']) && ExecutionContext::deviceSupports($caps, ExecutionContext::ofRow($r, 'ctx'))) {
                 $offerable += (int) $r['c'];
             }
         }
@@ -212,18 +352,51 @@ final class JobService
         $cfg = $this->settings->get();
         $this->sweep((int) $dev['device_id']);
         [$sec] = $this->settings->signingKey();
+        $suspension = null;
+        $cancelled = [];
 
-        return $this->sql->transaction(function () use ($dev, $cfg, $sec): array {
+        $offered = $this->sql->transaction(function () use ($dev, $cfg, $sec, &$suspension, &$cancelled): array {
             $out = [];
             $ackBefore = gmdate('Y-m-d H:i:s', $this->sql->time() - (int) $cfg['job_ack_timeout_s']);
             $rows = $this->sql->all("SELECT * FROM endpoint_agent_jobs WHERE device_id = ? AND state = 'queued' AND expires_at > ? ORDER BY created_at, job_id LIMIT " . RmmProtocol::JOBS_OFFER_LIMIT . ' FOR UPDATE',
                 [$dev['device_id'], $this->sql->utcNow()]);
             $caps = null;
+            $checked = false;
             foreach ($rows as $j) {
                 if ($this->deviceState !== null) {
                     $caps ??= DeviceState::capabilitiesOf($this->deviceState->get((int) $dev['device_id']));
                     if (!self::deviceCanRun($caps, (string) $j['type'])) {
                         continue;   // the device announced what it can run and this is not in it: leave the job queued (it expires), never send it
+                    }
+                }
+                $context = ExecutionContext::ofRow($j, 'execution_context_requested');
+                if ($context !== ExecutionContext::SYSTEM) {
+                    $def = $this->registry->get((string) $j['type']);
+                    $announced = $this->deviceState === null ? null : $caps;   // read above, whenever there is a device state
+                    $why = !ExecutionContext::valid($context) || $def === null || !in_array($context, $def->contexts, true) ? 'context_invalid'
+                        : ($announced === null || !ExecutionContext::deviceSupports($announced, $context) ? 'capability_missing' : null);
+                    if ($why !== null) {
+                        // Never sent without its context, and never as a System job: it fails, with the reason on the row.
+                        $this->sql->run("UPDATE endpoint_agent_jobs SET state = 'failed', reason = 'context_unsupported', context_reason = ?, finished_at = ? WHERE job_id = ? AND state = 'queued'",
+                            [$why, $this->sql->utcNow(), $j['job_id']]);
+                        continue;
+                    }
+                }
+                if ($this->executionGate !== null && $this->executionGate->isExecutionType((string) $j['type'])) {
+                    if (!$checked) {
+                        $suspension = $this->executionGate->check($dev);   // asked once per poll, and only when a script job is waiting
+                        $checked = true;
+                    }
+                    if ($suspension !== null) {
+                        // A script job that slipped in while the suspension was being written is cancelled, never sent. When the state cannot be read it is
+                        // held instead (fail closed, nothing lost).
+                        if (empty($suspension['unreadable'])) {
+                            $this->sql->run("UPDATE endpoint_agent_jobs SET state = 'cancelled', reason = ?, finished_at = ? WHERE job_id = ? AND state = 'queued'",
+                                [\RivetCore\Rmm\Suspension\SuspensionStore::JOB_REASON, $this->sql->utcNow(), $j['job_id']]);
+                            $this->extras?->wipe((string) $j['job_id']);
+                            $cancelled[] = (string) $j['job_id'];
+                        }
+                        continue;
                     }
                 }
                 $attempt = (int) $j['attempt'];
@@ -246,6 +419,11 @@ final class JobService
 
             return $out;
         });
+        if ($cancelled !== [] && $suspension !== null && $this->executionGate !== null) {
+            $this->executionGate->recordCancelledAtDelivery($dev, $cancelled, $suspension);
+        }
+
+        return $offered;
     }
 
     /**
@@ -295,6 +473,16 @@ final class JobService
             'issued_at' => Sql::iso((string) $j['issued_at']),
             'expires_at' => Sql::iso((string) $j['expires_at']),
         ];
+        // 1.0.0: the context is signed only when it is not `system`, so a System job's object and signature are exactly what they were (the golden transcripts
+        // and the shared vectors pin that). The session selector is signed only for a current_user job that names one.
+        $context = ExecutionContext::ofRow($j, 'execution_context_requested');
+        if ($context !== ExecutionContext::SYSTEM) {
+            $obj['execution_context'] = $context;
+            $session = $j['user_session'] ?? null;
+            if ($context === ExecutionContext::CURRENT_USER && is_string($session) && $session !== '') {
+                $obj['user_session'] = $session;
+            }
+        }
         $obj['signature'] = Signer::sign(Signer::jobMessage($obj), $secretKey);
 
         return $obj;
@@ -327,12 +515,39 @@ final class JobService
         }
         $started = $this->optTime($b['started_at'] ?? null, 'started_at');
         $finished = $this->optTime($b['finished_at'] ?? null, 'finished_at');
+        // 1.0.0: what the agent says it actually ran (PROTOCOL.md 3.3). Checked against the requested context below; a wrong TYPE is refused like any other field.
+        $actualIn = $b['actual_context'] ?? null;
+        if ($actualIn !== null && !is_string($actualIn)) {
+            throw new ApiError(422, 'invalid', 'actual_context must be a string');
+        }
+        foreach (['actual_user', 'actual_user_id', 'actual_session'] as $member) {
+            if (isset($b[$member]) && !is_string($b[$member])) {
+                throw new ApiError(422, 'invalid', "$member must be a string");
+            }
+        }
+        // the account (name, uid / SID) and user session the job ran as: kept in the execution audit trail only, bounded and without control characters
+        $actualAs = array_filter([
+            'actual_user' => ExecutionContext::actualUser($b['actual_user'] ?? null),
+            'actual_user_id' => ExecutionContext::actualUser($b['actual_user_id'] ?? null),
+            'actual_session' => ExecutionContext::actualUser($b['actual_session'] ?? null),
+        ], static fn (?string $v): bool => $v !== null);
+        $refusal = null;
+        if ($state === 'refused') {
+            // nothing ran: no exit code and no start time; the reason is a closed code, never free text
+            $refusal = is_string($b['reason'] ?? null) && in_array($b['reason'], RmmProtocol::JOB_REFUSAL_REASONS, true) ? $b['reason'] : 'policy';
+            $exit = null;
+            $started = null;
+        }
 
         // Failures throw ApiError out of the transaction (rolled back, nothing to keep); the one outcome that must be KEPT and still
         // answer 409 (a queued job found past its expiry) is committed first and thrown afterwards.
         $emit = null;
         $finalType = null;
-        $expired = $this->sql->transaction(function () use ($dev, $jobId, $attempt, $state, $exit, $output, $started, $finished, $cfg, &$emit, &$finalType): bool {
+        $finalState = $state;
+        $refusedRow = null;
+        $wasLate = false;
+        $mismatch = null;
+        $expired = $this->sql->transaction(function () use ($dev, $jobId, $attempt, $state, $exit, $output, $started, $finished, $cfg, $refusal, $actualIn, &$emit, &$finalType, &$finalState, &$refusedRow, &$wasLate, &$mismatch): bool {
             $j = $this->sql->one('SELECT * FROM endpoint_agent_jobs WHERE job_id = ? AND device_id = ? FOR UPDATE', [$jobId, $dev['device_id']]);
             if ($j === null) {
                 throw new ApiError(404, 'not_found', 'Unknown job.');
@@ -347,12 +562,13 @@ final class JobService
 
             if (in_array($cur, RmmProtocol::JOB_FINAL_STATES, true)) {
                 $late = ($cur === 'failed' && $j['reason'] === 'result_lost') || ($cur === 'timed_out' && $j['reason'] === 'no_result_by_deadline');
-                if ($isFinal && $cur === $state) {
-                    return false;   // an idempotent replay of the result we already hold
+                if ($isFinal && ($cur === $state || ($cur === 'failed' && $j['reason'] === 'context_mismatch'))) {
+                    return false;   // an idempotent replay of the result we already hold (a context mismatch is held as failed, whatever the agent reported)
                 }
                 if (!($isFinal && $late)) {
                     throw new ApiError(409, 'conflict', "Job is already $cur.");
                 }
+                $wasLate = true;
                 // The agent finally reports what happened to a job whose result was lost: the real outcome wins.
             } elseif ($cur === 'queued' && Sql::ts((string) $j['expires_at']) <= $this->sql->time()) {
                 $this->sql->run("UPDATE endpoint_agent_jobs SET state = 'expired', reason = 'expired_before_run', finished_at = ? WHERE job_id = ?", [$now, $jobId]);
@@ -373,11 +589,36 @@ final class JobService
                 if ($def !== null && !$def->keepOutput) {
                     $text = '';
                 }
-                $this->sql->run('UPDATE endpoint_agent_jobs SET state = ?, reason = ?, exit_code = ?, output = ?, output_truncated = ?, started_at = COALESCE(started_at, ?), finished_at = ? WHERE job_id = ?',
-                    [$state, $late ? 'late_result' : null, $exit, $text, $truncated ? 1 : 0, $started ?? $now, $finished ?? $now, $jobId]);
+                if ($refusal !== null) {
+                    // 1.0.0: the refusal code is also the job's context_reason (the agent could not establish, or does not support, its context)
+                    $this->runWithContext('state = ?, reason = ?, exit_code = NULL, output = ?, output_truncated = ?, finished_at = ?', [$state, $refusal, $text, $truncated ? 1 : 0, $finished ?? $now],
+                        ['context_reason' => $refusal], $jobId);
+                    $refusedRow = $j;
+                } else {
+                    // 1.0.0: a job the agent reports to have started must have run in the context it was queued for. A report that says another context, says none
+                    // for a non-system job, or says something that is not a context is NEVER accepted as reported: the job is failed with reason
+                    // context_mismatch (output and exit code kept as evidence) and audited. A system job's report without the member (an agent before 1.0.0) is
+                    // accepted as before, its actual context unknown.
+                    // (Here the state is one of ExecutionContext::ACTUAL_REPORT_STATES: not running, not refused.)
+                    $ctx = [];
+                    $storeReason = $late ? 'late_result' : null;
+                    $requested = ExecutionContext::ofRow($j, 'execution_context_requested');
+                    $v = ExecutionContext::verifyActual($requested, $actualIn);
+                    if ($v['actual'] !== null) {
+                        $ctx['execution_context_actual'] = $v['actual'];
+                    }
+                    if (!$v['ok']) {
+                        $finalState = 'failed';
+                        $storeReason = 'context_mismatch';
+                        $ctx['context_reason'] = $v['why'];
+                        $mismatch = ['requested' => $requested, 'actual' => $v['actual'], 'why' => $v['why']];
+                    }
+                    $this->runWithContext('state = ?, reason = ?, exit_code = ?, output = ?, output_truncated = ?, started_at = COALESCE(started_at, ?), finished_at = ?',
+                        [$finalState, $storeReason, $exit, $text, $truncated ? 1 : 0, $started ?? $now, $finished ?? $now], $ctx, $jobId);
+                }
                 $finalType = (string) $j['type'];
-                if ($state === 'succeeded' || $state === 'failed' || $state === 'timed_out') {
-                    $emit = [$state === 'succeeded' ? \RivetCore\Rmm\RmmEvent::JOB_COMPLETED : \RivetCore\Rmm\RmmEvent::JOB_FAILED, ['job_id' => $jobId, 'job_type' => (string) $j['type'], 'state' => $state, 'exit_code' => $exit]];
+                if ($finalState === 'succeeded' || $finalState === 'failed' || $finalState === 'timed_out') {
+                    $emit = [$finalState === 'succeeded' ? \RivetCore\Rmm\RmmEvent::JOB_COMPLETED : \RivetCore\Rmm\RmmEvent::JOB_FAILED, ['job_id' => $jobId, 'job_type' => (string) $j['type'], 'state' => $finalState, 'exit_code' => $exit]];
                 }
             }
 
@@ -386,9 +627,39 @@ final class JobService
         if ($expired) {
             throw new ApiError(409, 'conflict', 'Job has expired.');
         }
+        if ($refusedRow !== null && $this->audit !== null) {
+            // after the commit, once per refusal (an idempotent replay returns before $refusedRow is set); no output, no parameters
+            $this->audit->record('Job Refused', sprintf('Device %d refused %s job %s (attempt %d, reason %s); nothing was executed',
+                (int) $dev['device_id'], (string) $refusedRow['type'], $jobId, $attempt, (string) $refusal), (int) ($dev['client_id'] ?? 0), (int) ($dev['asset_id'] ?? 0));
+        }
+        if ($finalType !== null && $this->outcomes !== null && $this->outcomes->audited($finalType)) {
+            // After the commit, once per final report (an idempotent replay returns before $finalType is set): the outcome of a script job, with what only the
+            // report knows. Housekeeping writes it later if this fails (ExecOutcomes::reconcile()).
+            try {
+                $row = $this->sql->one('SELECT * FROM endpoint_agent_jobs WHERE job_id = ?', [$jobId]);
+                if ($row !== null) {
+                    $reported = ($wasLate ? ['late' => true] : []) + ($refusal === null ? $actualAs : []);
+                    if ($mismatch !== null) {
+                        // the agent's own words are kept (bounded, never free text) next to the state the server recorded
+                        $said = is_string($actualIn) && preg_match('/^[A-Za-z_]{1,32}$/D', $actualIn) === 1 ? $actualIn : ($actualIn === null || $actualIn === '' ? null : '[invalid]');
+                        $this->outcomes->record($row, $reported + ['reported_state' => $state, 'reported_context' => $said], 'Job Context Mismatch',
+                            sprintf('Device %d reported %s job %s (attempt %d) as %s in the %s context although it was queued for %s (%s); recorded as failed, reason context_mismatch',
+                                (int) $dev['device_id'], $finalType, $jobId, $attempt, $state, $said ?? 'unstated', $mismatch['requested'], (string) $mismatch['why']));
+                    } else {
+                        $this->outcomes->record($row, $reported);
+                    }
+                }
+            } catch (\Throwable $e) {
+                error_log('rmm job outcome audit: ' . get_class($e));
+            }
+        } elseif ($mismatch !== null && $this->audit !== null) {
+            // no execution trail wired (a JobService built by hand): the mismatch is still never silent
+            $this->audit->record('Job Context Mismatch', sprintf('Device %d reported %s job %s as %s in another context than %s (%s); recorded as failed',
+                (int) $dev['device_id'], (string) $finalType, $jobId, $state, $mismatch['requested'], (string) $mismatch['why']), (int) ($dev['client_id'] ?? 0), (int) ($dev['asset_id'] ?? 0));
+        }
         if ($finalType !== null && $this->finishedListener !== null) {
             try {
-                ($this->finishedListener)($dev, $jobId, $finalType, $state);
+                ($this->finishedListener)($dev, $jobId, $finalType, $finalState);
             } catch (\Throwable $e) {
                 error_log('rmm job finished listener: ' . get_class($e) . ': ' . $e->getMessage());
             }
@@ -400,6 +671,30 @@ final class JobService
             }
             $this->events->emit($emit[0], $dev, $fields);
         }
+    }
+
+    /**
+     * An UPDATE of one job that also sets 1.0.0 context columns (`execution_context_actual`, `context_reason`, fixed names). Before migration 0056 those columns
+     * do not exist: the same UPDATE runs without them, so a report is never lost to a database that was not migrated yet.
+     *
+     * @param list<mixed> $params
+     * @param array<'execution_context_actual'|'context_reason',?string> $ctx
+     */
+    private function runWithContext(string $set, array $params, array $ctx, string $jobId): void
+    {
+        if ($ctx !== []) {
+            try {
+                $this->sql->run('UPDATE endpoint_agent_jobs SET ' . $set . implode('', array_map(static fn (string $c): string => ", $c = ?", array_keys($ctx))) . ' WHERE job_id = ?',
+                    [...$params, ...array_values($ctx), $jobId]);
+
+                return;
+            } catch (\Throwable $e) {
+                if (!str_contains($e->getMessage(), 'Unknown column')) {
+                    throw $e;
+                }
+            }
+        }
+        $this->sql->run('UPDATE endpoint_agent_jobs SET ' . $set . ' WHERE job_id = ?', [...$params, $jobId]);
     }
 
     private function optTime(mixed $v, string $field): ?string

@@ -108,6 +108,18 @@ final class Housekeeping
         };
     }
 
+    private ?\RivetCore\Rmm\Exec\ExecOutcomes $execOutcomes = null;
+
+    /**
+     * 1.0.0: write the execution audit trail's outcome of every script job that ended without an agent report (expired, lost, timed out, cancelled, failed at
+     * delivery) or whose first write failed ({@see \RivetCore\Rmm\Exec\ExecOutcomes::reconcile()}), right after the sweep that ends such jobs and before any
+     * job row is pruned. {@see \RivetCore\Rmm\RmmModule::housekeeping()} sets it.
+     */
+    public function setExecOutcomes(?\RivetCore\Rmm\Exec\ExecOutcomes $outcomes): void
+    {
+        $this->execOutcomes = $outcomes;
+    }
+
     /** @return array<string,int> */
     public function run(): array
     {
@@ -124,9 +136,12 @@ final class Housekeeping
         $integration = $this->settings->integrationId();
         $out['offline'] = $this->flipOffline($integration, $this->sql->utcAt(-(int) $cfg['offline_after_s']));
         $out['jobs_swept'] = $this->jobs->sweep();
+        if ($this->execOutcomes !== null) {
+            $out['exec_outcomes_audited'] = $this->execOutcomes->reconcile();
+        }
         $out['pruned_checkins'] = $this->prune('endpoint_agent_checkins', 'received_at < ?', [$this->sql->utcAt(-((int) $cfg['retention_days'] + 1) * 86400)]);
         $out['pruned_attempts'] = $this->prune('endpoint_agent_enroll_attempts', 'attempted_at < ?', [$this->sql->utcAt(-self::ATTEMPT_RETENTION_DAYS * 86400)]);
-        $out['pruned_jobs'] = $this->prune('endpoint_agent_jobs', "state IN ('succeeded','failed','timed_out','cancelled','expired') AND finished_at < ?",
+        $out['pruned_jobs'] = $this->prune('endpoint_agent_jobs', "state IN ('succeeded','failed','timed_out','cancelled','expired','refused') AND finished_at < ?",
             [$this->sql->utcAt(-(int) $cfg['job_retention_days'] * 86400)]);
         if ($this->stores !== null && $this->stores->kind() !== \RivetCore\Rmm\Store\RmmDataStoreKind::MARIADB) {
             $out['client_moves_retried'] = (new \RivetCore\Rmm\Store\ClientMoves($this->sql, $this->stores))->retryPending();   // device moves the hot store could not take when they happened

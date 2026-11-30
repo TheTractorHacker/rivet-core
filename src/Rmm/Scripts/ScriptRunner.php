@@ -168,13 +168,14 @@ final class ScriptRunner
 
     /**
      * Queue the prepared job. `$origin` is `manual`, `schedule` or `approval` (it goes into the event); `$opts` may carry schedule_id, run_id, approval_id,
-     * idem_key and expires_in_s.
+     * idem_key, expires_in_s and (1.0.0) execution_context / user_session, which go to {@see JobService::create()} unchanged (a context the device cannot run is
+     * refused there, never downgraded).
      *
      * @param array{script:array<string,mixed>,version:array<string,mixed>,schema:list<array<string,mixed>>} $loaded
      * @param array<string,mixed> $dev
      * @param array{ok:true,type:string,script:string,params:array<string,string|int|bool>,secret:array<string,string>,destructive:bool,timeout_s:int} $prepared
-     * @param array{schedule_id?:int,run_id?:int,approval_id?:int,idem_key?:string,expires_in_s?:int} $opts
-     * @return array{ok:bool,error?:string,job_id?:string,duplicate?:bool}
+     * @param array{schedule_id?:int,run_id?:int,approval_id?:int,idem_key?:string,expires_in_s?:int,execution_context?:string,user_session?:?string} $opts
+     * @return array{ok:bool,error?:string,code?:string,job_id?:string,duplicate?:bool,suspension_id?:int}
      */
     public function dispatch(array $loaded, array $dev, array $prepared, int $userId, string $origin, array $opts = []): array
     {
@@ -185,7 +186,8 @@ final class ScriptRunner
             }
         }
         $r = $this->jobs->create($dev, $prepared['type'], $prepared['script'], $prepared['params'], $prepared['timeout_s'], $prepared['destructive'], $userId,
-            ['extra' => $extra] + (isset($opts['expires_in_s']) ? ['expires_in_s' => $opts['expires_in_s']] : []));
+            ['extra' => $extra] + (isset($opts['expires_in_s']) ? ['expires_in_s' => $opts['expires_in_s']] : [])
+            + (isset($opts['execution_context']) ? ['execution_context' => $opts['execution_context'], 'user_session' => $opts['user_session'] ?? null] : []));
         if ($r['ok'] && empty($r['duplicate']) && $this->events !== null) {
             $this->events->emit(RmmEvent::SCRIPT_RUN, $dev, ['script_id' => (int) $loaded['script']['script_id'], 'script_name' => (string) $loaded['script']['name'],
                 'script_version' => (int) $loaded['version']['version'], 'job_id' => (string) ($r['job_id'] ?? ''), 'origin' => $origin]);

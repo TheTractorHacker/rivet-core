@@ -54,26 +54,36 @@ func BuildScriptCommand(script string, params []byte) (ScriptCmd, error) {
 		return ScriptCmd{}, err
 	}
 	ps := ParseParams(params)
-	return writeScript(sh, nil, "job.sh", BashPrelude(ps)+script, params, ps)
+	return writeScript("", sh, nil, "job.sh", BashPrelude(ps)+script, params, ps)
 }
 
 // BuildJobCommand prepares the interpreter invocation for a script job type
 // (shell or python).
 func BuildJobCommand(typ, script string, params []byte) (ScriptCmd, error) {
+	return BuildJobCommandIn("", typ, script, params)
+}
+
+// BuildJobCommandIn is BuildJobCommand with the script's private directory created under parent ("" = the system temporary folder). A
+// non-system execution context passes its job work directory (EXEC-B1), which only the agent can write into until the launch hands it over.
+func BuildJobCommandIn(parent, typ, script string, params []byte) (ScriptCmd, error) {
+	ps := ParseParams(params)
 	if typ != TypePython {
-		return BuildScriptCommand(script, params)
+		sh, err := shellPath()
+		if err != nil {
+			return ScriptCmd{}, err
+		}
+		return writeScript(parent, sh, nil, "job.sh", BashPrelude(ps)+script, params, ps)
 	}
 	py := pythonPath()
 	if py == "" {
 		return ScriptCmd{}, errors.New("python3 is not installed on this device")
 	}
-	ps := ParseParams(params)
 	// -I: isolated (no PYTHON* variables, no user site, the script's directory is not put on sys.path), -B: no bytecode files, -u: unbuffered output.
-	return writeScript(py, []string{"-I", "-B", "-u"}, "job.py", PythonPrelude(ps)+script, params, ps)
+	return writeScript(parent, py, []string{"-I", "-B", "-u"}, "job.py", PythonPrelude(ps)+script, params, ps)
 }
 
-func writeScript(interp string, flags []string, file, text string, params []byte, ps []Param) (ScriptCmd, error) {
-	dir, err := os.MkdirTemp("", "rivetit-job-") // 0700
+func writeScript(parent, interp string, flags []string, file, text string, params []byte, ps []Param) (ScriptCmd, error) {
+	dir, err := os.MkdirTemp(parent, "rivetit-job-") // 0700
 	if err != nil {
 		return ScriptCmd{}, fmt.Errorf("temp dir: %w", err)
 	}

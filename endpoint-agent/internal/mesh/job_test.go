@@ -107,6 +107,9 @@ func TestSpecFromParams(t *testing.T) {
 		"agent id out of range": jobParams("https://mesh.example.com", "", map[string]any{"agent_ids": `{"linux/amd64":999}`}),
 		"force wrong type":      jobParams("https://mesh.example.com", "", map[string]any{"force": "yes"}),
 		"not an object":         json.RawMessage(`[1]`),
+		"null":                  json.RawMessage(`null`),
+		"case variant of url":   json.RawMessage(`{"url":"https://mesh.example.com","URL":"https://evil.example.com","meshid":"x"}`),
+		"duplicate url":         json.RawMessage(`{"url":"https://mesh.example.com","url":"https://evil.example.com","meshid":"x"}`),
 	}
 	for name, p := range bad {
 		if _, _, err := SpecFromParams(p); err == nil {

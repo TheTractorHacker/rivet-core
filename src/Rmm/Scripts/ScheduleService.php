@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace RivetCore\Rmm\Scripts;
 
+use RivetCore\Rmm\Exec\ExecutionContext;
 use RivetCore\Rmm\Settings\RmmSettings;
 use RivetCore\Rmm\Support\Sql;
 
@@ -16,6 +17,12 @@ use RivetCore\Rmm\Support\Sql;
  * whole fleet, spreads its devices over `jitter_s`, and either skips a device whose previous run is still unfinished (`skip`) or queues behind it
  * (`queue`). A script flagged `requires_approval`, or a target larger than the `approval_bulk_threshold` limit, leaves the schedule inactive until a
  * second person approves it.
+ *
+ * 1.0.0: a schedule runs in an execution context (`execution_context`, default: the pinned version's default context; `user_session` for `current_user`),
+ * which is part of what is approved (a change is a material change). Whether it needs an approval is the caller's decision when it passes `$needsApproval`
+ * ({@see \RivetCore\Rmm\Technician\ScriptActions} applies the context's approval chain). A schedule that is waiting for its approval is NEVER approved by an
+ * edit that is not material (before 1.0.0 it was, when the script's `requires_approval` flag had been cleared in the meantime): the request it waits for must
+ * be decided, or a material change must ask again.
  *
  * Throws \InvalidArgumentException with a message that is safe to show.
  *
@@ -42,10 +49,14 @@ final class ScheduleService
     /**
      * Create (`$id` null) or change a schedule.
      *
-     * @param array<string,mixed> $in {name, library_script_id, script_version?, params?, target:{type,id}, kind, interval_s | cron, start_in_s?, jitter_s?, overlap?, expires_s?, timeout_s?, enabled?, confirm?}
+     * @param array<string,mixed> $in {name, library_script_id, script_version?, params?, target:{type,id}, kind, interval_s | cron, start_in_s?, jitter_s?, overlap?, expires_s?, timeout_s?, enabled?, confirm?,
+     *        execution_context?, user_session?}
+     * @param (\Closure(array{script:array<string,mixed>,version:array<string,mixed>,schema:list<array<string,mixed>>},array{type:string,id:int},string,int):bool)|null $needsApproval
+     *        1.0.0: given the loaded script, the target, the context and the device count, does the schedule need an approval? Null: the rule of before (the
+     *        script's `requires_approval` flag or the bulk threshold)
      * @return array{schedule:array<string,mixed>,device_count:int,needs_approval:bool,material_change:bool}
      */
-    public function save(?int $id, array $in, int $userId): array
+    public function save(?int $id, array $in, int $userId, ?\Closure $needsApproval = null): array
     {
         $cur = null;
         if ($id !== null) {
@@ -95,6 +106,18 @@ final class ScheduleService
         [$target, $terr] = $this->targets->validate($in['target'] ?? ($cur === null ? null : ['type' => $cur['target_type'], 'id' => $cur['target_id']]));
         if ($target === null) {
             throw new \InvalidArgumentException($terr ?? 'Invalid target.');
+        }
+
+        // The execution context: asked for, else the schedule's own, else the pinned version's default.
+        $contextIn = array_key_exists('execution_context', $in) ? $in['execution_context'] : ($cur === null ? null : ExecutionContext::ofRow($cur));
+        [$context, $cerr] = ExecutionContext::fromInput($contextIn, ExecutionContext::ofRow($loaded['version']));
+        if ($context === null) {
+            throw new \InvalidArgumentException((string) $cerr);
+        }
+        $sessionIn = array_key_exists('user_session', $in) ? $in['user_session'] : ($cur === null || $context !== ExecutionContext::CURRENT_USER ? null : ($cur['user_session'] ?? null));
+        [$session, $serr] = ExecutionContext::sessionFromInput($sessionIn, $context);
+        if ($serr !== null) {
+            throw new \InvalidArgumentException($serr);
         }
 
         // Timing.
@@ -159,7 +182,9 @@ final class ScheduleService
             || $cur['target_type'] !== $target['type'] || (int) $cur['target_id'] !== $target['id']
             // CORE-DS-42 (CORE-30): how often and how long it runs is part of what was approved
             || (string) $cur['kind'] !== (string) $kind || (int) $cur['interval_s'] !== (int) $interval || (string) ($cur['cron_expr'] ?? '') !== (string) $cron
-            || (int) $cur['jitter_s'] !== (int) $jitter || (string) $cur['overlap'] !== (string) $overlap || (int) $cur['expires_s'] !== (int) $expires || (int) $cur['timeout_s'] !== (int) $timeout;
+            || (int) $cur['jitter_s'] !== (int) $jitter || (string) $cur['overlap'] !== (string) $overlap || (int) $cur['expires_s'] !== (int) $expires || (int) $cur['timeout_s'] !== (int) $timeout
+            // 1.0.0: who the script runs as is part of what was approved
+            || ExecutionContext::ofRow($cur) !== $context || ($cur['user_session'] ?? null) !== $session;
         $retime = $cur === null || array_key_exists('kind', $in) || array_key_exists('interval_s', $in) || array_key_exists('cron', $in) || array_key_exists('start_in_s', $in) || (!(int) $cur['enabled'] && $enabled);
         $next = $cur === null ? null : $cur['next_run_at'];
         if ($retime || $next === null) {
@@ -175,27 +200,27 @@ final class ScheduleService
 
         $count = $this->targets->count($target['type'], $target['id'], null, ScriptLanguage::platforms((string) $script['language']));
         $threshold = $this->settings->limits()['approval_bulk_threshold'];
-        $needs = (int) $script['requires_approval'] === 1 || ($threshold > 0 && $count > $threshold);
+        $needs = $needsApproval !== null ? (bool) $needsApproval($loaded, $target, $context, $count)
+            : (int) $script['requires_approval'] === 1 || ($threshold > 0 && $count > $threshold);
         if ($cur === null || $material) {
             $approvedAt = $needs ? null : gmdate('Y-m-d H:i:s', $now);
             $approvalId = null;
         } else {
+            // Not a material change: the approval state stays exactly as it was. A schedule waiting for its approval is never approved by an edit (the
+            // requirement may only have gone away because someone cleared the script's flag): the request must be decided, or a material change asks again.
             $approvedAt = $cur['approved_at'];
             $approvalId = $cur['approval_id'];
-            if ($approvedAt === null && !$needs) {
-                $approvedAt = gmdate('Y-m-d H:i:s', $now);   // the need went away (the script no longer requires approval)
-            }
         }
 
         $t = gmdate('Y-m-d H:i:s', $now);
         if ($cur === null) {
-            $id = $this->sql->insert('INSERT INTO rmm_schedules (name, script_id, script_version, body_sha256, params_json, target_type, target_id, kind, interval_s, cron_expr, jitter_s, overlap, expires_s, timeout_s, enabled, approval_id, approved_at, next_run_at, created_by, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [$name, $scriptId, $loaded['version']['version'], $bodyHash, $params, $target['type'], $target['id'], $kind, $interval, $cron,
-                $jitter, $overlap, $expires, $timeout, $enabled ? 1 : 0, $approvalId, $approvedAt, $next, $userId, $t, $t]);
+            $id = $this->sql->insert('INSERT INTO rmm_schedules (name, script_id, script_version, body_sha256, params_json, target_type, target_id, kind, interval_s, cron_expr, jitter_s, overlap, expires_s, timeout_s, enabled, approval_id, approved_at, next_run_at, created_by, created_at, updated_at, execution_context, user_session)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [$name, $scriptId, $loaded['version']['version'], $bodyHash, $params, $target['type'], $target['id'], $kind, $interval, $cron,
+                $jitter, $overlap, $expires, $timeout, $enabled ? 1 : 0, $approvalId, $approvedAt, $next, $userId, $t, $t, $context, $session]);
         } else {
             $this->sql->run('UPDATE rmm_schedules SET name = ?, script_id = ?, script_version = ?, body_sha256 = ?, params_json = ?, target_type = ?, target_id = ?, kind = ?, interval_s = ?, cron_expr = ?, jitter_s = ?,
-                overlap = ?, expires_s = ?, timeout_s = ?, enabled = ?, approval_id = ?, approved_at = ?, next_run_at = ?, updated_at = ? WHERE schedule_id = ?', [$name, $scriptId, $loaded['version']['version'], $bodyHash, $params,
-                $target['type'], $target['id'], $kind, $interval, $cron, $jitter, $overlap, $expires, $timeout, $enabled ? 1 : 0, $approvalId, $approvedAt, $next, $t, $id]);
+                overlap = ?, expires_s = ?, timeout_s = ?, enabled = ?, approval_id = ?, approved_at = ?, next_run_at = ?, updated_at = ?, execution_context = ?, user_session = ? WHERE schedule_id = ?', [$name, $scriptId, $loaded['version']['version'], $bodyHash, $params,
+                $target['type'], $target['id'], $kind, $interval, $cron, $jitter, $overlap, $expires, $timeout, $enabled ? 1 : 0, $approvalId, $approvedAt, $next, $t, $context, $session, $id]);
         }
 
         return ['schedule' => $this->get((int) $id) ?? [], 'device_count' => $count, 'needs_approval' => $needs && $approvedAt === null, 'material_change' => $material];
@@ -298,6 +323,7 @@ final class ScheduleService
             'target' => ['type' => (string) $r['target_type'], 'id' => (int) $r['target_id']], 'kind' => (string) $r['kind'], 'interval_s' => $r['interval_s'] === null ? null : (int) $r['interval_s'],
             'cron' => (string) $r['cron_expr'], 'jitter_s' => (int) $r['jitter_s'], 'overlap' => (string) $r['overlap'], 'expires_s' => (int) $r['expires_s'], 'timeout_s' => (int) $r['timeout_s'],
             'enabled' => (int) $r['enabled'] === 1, 'approval_id' => $r['approval_id'] === null ? null : (int) $r['approval_id'], 'approved' => $r['approved_at'] !== null,
-            'next_run_at' => Sql::iso($r['next_run_at'] === null ? null : (string) $r['next_run_at']), 'last_run_at' => Sql::iso($r['last_run_at'] === null ? null : (string) $r['last_run_at'])];
+            'next_run_at' => Sql::iso($r['next_run_at'] === null ? null : (string) $r['next_run_at']), 'last_run_at' => Sql::iso($r['last_run_at'] === null ? null : (string) $r['last_run_at']),
+            'execution_context' => ExecutionContext::ofRow($r), 'user_session' => $r['user_session'] ?? null];
     }
 }

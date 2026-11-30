@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace RivetCore\Rmm\Approvals;
 
 use RivetCore\Rmm\Crypto\CanonicalJson;
+use RivetCore\Rmm\Exec\ApprovalChain;
 use RivetCore\Rmm\Settings\RmmSettings;
 use RivetCore\Rmm\Support\Sql;
 
@@ -16,6 +17,11 @@ use RivetCore\Rmm\Support\Sql;
  *
  * This class owns the state machine; deciding who may decide, running what was approved and the audit lines are the caller's
  * ({@see \RivetCore\Rmm\Technician\ScriptActions}).
+ *
+ * APPROVAL CHAIN (1.0.0, {@see ApprovalChain}). A script run can need more than one approval: a `second` one, then a `final` one. The request freezes its
+ * execution context and its chain (in `request_json`, so in the hash) and the row keeps a copy (`execution_context`, `chain`) for lists; {@see decideStep()} records
+ * ONE stage at a time under the row lock, refuses the requester and anyone who already approved an earlier stage, and moves the request to `approved` only when
+ * the last stage is approved (a rejection at any stage ends it). Every step is kept in `steps_json` (who, which stage, when, the decision).
  *
  * @api
  */
@@ -32,18 +38,25 @@ final class ApprovalService
     }
 
     /**
-     * @param 'run'|'schedule'|'patch'|'software' $kind
+     * @param 'run'|'schedule'|'patch'|'software'|'adhoc' $kind
      * @param array<string,mixed> $request what will run; frozen
+     * @param array{execution_context?:string,chain?:string} $exec 1.0.0: the copy of the request's context and chain for the row (the frozen values are the ones
+     *        inside `$request`); empty for patch and software requests, which keep the `single` chain
      * @return array<string,mixed>
      */
-    public function request(string $kind, array $request, string $summary, int $deviceCount, ?int $scriptId, ?int $scriptVersion, int $userId): array
+    public function request(string $kind, array $request, string $summary, int $deviceCount, ?int $scriptId, ?int $scriptVersion, int $userId, array $exec = []): array
     {
         $json = CanonicalJson::encode($request);
         $now = $this->sql->time();
         $expiry = (int) $this->settings->limits()['approval_expiry_h'] * 3600;
-        $id = $this->sql->insert('INSERT INTO rmm_approvals (kind, state, summary, request_json, request_sha256, device_count, script_id, script_version, requested_by, requested_at, expires_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [$kind, self::PENDING, mb_substr($summary, 0, 300), $json, hash('sha256', $json), $deviceCount, $scriptId, $scriptVersion, $userId,
-            gmdate('Y-m-d H:i:s', $now), gmdate('Y-m-d H:i:s', $now + $expiry)]);
+        $values = [$kind, self::PENDING, mb_substr($summary, 0, 300), $json, hash('sha256', $json), $deviceCount, $scriptId, $scriptVersion, $userId, gmdate('Y-m-d H:i:s', $now), gmdate('Y-m-d H:i:s', $now + $expiry)];
+        if ($exec === []) {
+            $id = $this->sql->insert('INSERT INTO rmm_approvals (kind, state, summary, request_json, request_sha256, device_count, script_id, script_version, requested_by, requested_at, expires_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', $values);
+        } else {
+            $id = $this->sql->insert('INSERT INTO rmm_approvals (kind, state, summary, request_json, request_sha256, device_count, script_id, script_version, requested_by, requested_at, expires_at,
+                execution_context, chain) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [...$values, $exec['execution_context'] ?? 'system', $exec['chain'] ?? ApprovalChain::CHAIN_SINGLE]);
+        }
 
         return $this->get($id) ?? [];
     }
@@ -134,6 +147,73 @@ final class ApprovalService
         });
     }
 
+    /**
+     * Decide ONE stage of a request's approval chain (1.0.0). `$expectedStage` is the number of approvals the caller saw (the index of the stage being decided):
+     * if another approver got there first the call is refused (`conflict`) instead of recording this person against the wrong stage. The requester, and anyone
+     * who already approved an earlier stage of the same request, is refused. A rejection ends the request at any stage; an approval of the last of
+     * `$requiredStages` approves it, an earlier one only moves it to the next stage (it stays pending).
+     *
+     * @return array{ok:bool,code?:string,error?:string,final?:bool,approval?:array<string,mixed>}
+     */
+    public function decideStep(int $approvalId, int $deciderId, bool $approve, string $note, int $expectedStage, string $stageName, int $requiredStages): array
+    {
+        return $this->sql->transaction(function () use ($approvalId, $deciderId, $approve, $note, $expectedStage, $stageName, $requiredStages): array {
+            $r = $this->sql->one('SELECT * FROM rmm_approvals WHERE approval_id = ? FOR UPDATE', [$approvalId]);
+            if ($r === null) {
+                return ['ok' => false, 'code' => 'not_found', 'error' => 'Approval not found.'];
+            }
+            if ($r['state'] !== self::PENDING) {
+                return ['ok' => false, 'code' => 'conflict', 'error' => 'That request was already ' . str_replace('_', ' ', (string) $r['state']) . '.'];
+            }
+            $now = $this->sql->utcNow();
+            if ((string) $r['expires_at'] <= $now) {
+                $this->sql->run('UPDATE rmm_approvals SET state = ?, decided_at = ? WHERE approval_id = ?', [self::EXPIRED, $now, $approvalId]);
+
+                return ['ok' => false, 'code' => 'expired', 'error' => 'That request has expired. Ask for it again.'];
+            }
+            if ((int) $r['requested_by'] === $deciderId) {
+                return ['ok' => false, 'code' => 'own_request', 'error' => 'A request must be approved by someone other than the person who made it.'];
+            }
+            $stage = (int) ($r['stage'] ?? 0);
+            if ($stage !== $expectedStage || $requiredStages < 1 || $stage >= $requiredStages) {
+                return ['ok' => false, 'code' => 'conflict', 'error' => 'That request moved on while you were looking at it. Reload it.'];
+            }
+            $steps = self::decodeSteps($r['steps_json'] ?? null);
+            foreach ($steps as $st) {
+                if ((int) $st['by'] === $deciderId) {
+                    return ['ok' => false, 'code' => 'own_stage', 'error' => 'You already approved an earlier stage of this request: the next approval must come from someone else.'];
+                }
+            }
+            $steps[] = ['stage' => $stageName, 'by' => $deciderId, 'at' => Sql::iso($now), 'decision' => $approve ? 'approve' : 'reject'];
+            $json = (string) json_encode($steps);
+            $final = !$approve || $stage + 1 >= $requiredStages;
+            if ($final) {
+                $this->sql->run('UPDATE rmm_approvals SET state = ?, decided_by = ?, decided_at = ?, decision_note = ?, stage = ?, steps_json = ? WHERE approval_id = ? AND state = ?',
+                    [$approve ? self::APPROVED : self::REJECTED, $deciderId, $now, mb_substr($note, 0, 300), $approve ? $stage + 1 : $stage, $json, $approvalId, self::PENDING]);
+            } else {
+                $this->sql->run('UPDATE rmm_approvals SET stage = ?, steps_json = ? WHERE approval_id = ? AND state = ?', [$stage + 1, $json, $approvalId, self::PENDING]);
+            }
+
+            return ['ok' => true, 'final' => $final, 'approval' => $this->get($approvalId) ?? []];
+        });
+    }
+
+    /**
+     * @return list<array{stage:string,by:int,at:?string,decision:string}>
+     */
+    private static function decodeSteps(mixed $json): array
+    {
+        $d = is_string($json) && $json !== '' ? json_decode($json, true) : [];
+        $out = [];
+        foreach (is_array($d) ? $d : [] as $st) {
+            if (is_array($st) && isset($st['by'])) {
+                $out[] = ['stage' => (string) ($st['stage'] ?? ''), 'by' => (int) $st['by'], 'at' => is_string($st['at'] ?? null) ? $st['at'] : null, 'decision' => (string) ($st['decision'] ?? '')];
+            }
+        }
+
+        return $out;
+    }
+
     /** The requester (or an administrator, the caller decides) withdraws a pending request. */
     public function cancel(int $approvalId, int $userId): bool
     {
@@ -184,10 +264,18 @@ final class ApprovalService
     {
         $res = is_string($r['result_json'] ?? null) ? json_decode($r['result_json'], true) : null;
 
+        $chain = (string) ($r['chain'] ?? ApprovalChain::CHAIN_SINGLE);
+        $stages = ApprovalChain::stagesOf($chain);
+        $stage = (int) ($r['stage'] ?? 0);
+
         return ['approval_id' => (int) $r['approval_id'], 'kind' => (string) $r['kind'], 'state' => (string) $r['state'], 'summary' => (string) $r['summary'], 'device_count' => (int) $r['device_count'],
             'script_id' => $r['script_id'] === null ? null : (int) $r['script_id'], 'script_version' => $r['script_version'] === null ? null : (int) $r['script_version'],
             'requested_by' => (int) $r['requested_by'], 'requested_at' => Sql::iso((string) $r['requested_at']), 'expires_at' => Sql::iso((string) $r['expires_at']),
             'decided_by' => $r['decided_by'] === null ? null : (int) $r['decided_by'], 'decided_at' => Sql::iso($r['decided_at'] === null ? null : (string) $r['decided_at']),
-            'decision_note' => (string) $r['decision_note'], 'result' => is_array($res) ? $res : null];
+            'decision_note' => (string) $r['decision_note'], 'result' => is_array($res) ? $res : null,
+            // 1.0.0: the execution context, the approval chain (`single` for a request made before it, and for patch and software requests), the approvals collected
+            // and who gave them, and the stage that is next while the request is pending
+            'execution_context' => (string) ($r['execution_context'] ?? 'system'), 'chain' => $chain, 'stage' => $stage, 'steps' => self::decodeSteps($r['steps_json'] ?? null),
+            'next_stage' => (string) $r['state'] === self::PENDING ? ($stages[$stage] ?? null) : null];
     }
 }

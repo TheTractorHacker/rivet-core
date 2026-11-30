@@ -2,7 +2,8 @@
 
 Status: written for the 1.0.0-rc review (2026-10, issue #41). It describes RivetCore 0.21.x plus the fixes of
 [review-2026-10.md](review-2026-10.md). Line numbers are as of that review (search for the symbol if they have moved).
-Editions use the companion [edition-checklist.md](edition-checklist.md) to verify their side.
+Editions use the companion [edition-checklist.md](edition-checklist.md) to verify their side. The RMM's script execution contexts (System, Restricted,
+Current User: the agent, approvals, suspension, the execution audit trail) have their own threat model: [../rmm/EXEC_THREAT_MODEL.md](../rmm/EXEC_THREAT_MODEL.md).
 
 RivetCore is a library. It has no HTTP surface, no sessions and no users of its own: every request, identity and
 secret reaches it through an edition (RivetIT, RivetMSP, or any other host application). The threat model is

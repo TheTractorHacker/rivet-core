@@ -71,6 +71,8 @@ type pushJob struct {
 	id, typ string
 	params  map[string]any
 	done    bool
+	// a job pushed by /_ctl?ctx_job=<type>&ctx=<context>[&script_file=<path>] (EXEC-B1 e2e): signed with its execution_context
+	script, context string
 }
 
 func (s *server) logf(f string, a ...any) {
@@ -187,6 +189,19 @@ func (s *server) ctl(w http.ResponseWriter, r *http.Request) {
 	}
 	if sc := q.Get("mesh_push"); sc != "" {
 		s.queueMeshPush(sc)
+	}
+	if typ := q.Get("ctx_job"); typ != "" {
+		script := ""
+		if f := q.Get("script_file"); f != "" {
+			b, err := os.ReadFile(f)
+			if err != nil {
+				s.logf("CTL ctx_job script_file: %v", err)
+			}
+			script = string(b)
+		}
+		p := &pushJob{id: fmt.Sprintf("ctx-push-%d", len(s.pushes)+1), typ: typ, params: map[string]any{}, script: script, context: q.Get("ctx")}
+		s.pushes = append(s.pushes, p)
+		s.logf("CTL ctx_job=%s context=%s queued as %s", typ, p.context, p.id)
 	}
 	s.mu.Unlock()
 	s.mu.Lock()
@@ -340,6 +355,19 @@ func (s *server) jobWith(id, typ, script string, params map[string]any, timeoutS
 	return raw
 }
 
+// jobCtx is jobWith plus a signed execution_context member (the server adds it only for a context other than system).
+func (s *server) jobCtx(id, typ, script string, params map[string]any, timeoutS int, context string) json.RawMessage {
+	now := time.Now().UTC()
+	f := map[string]any{"job_id": id, "device_id": 1, "attempt": 1, "type": typ, "script": script,
+		"params": params, "timeout_s": timeoutS, "max_output_bytes": 65536,
+		"issued_at": now.Format(time.RFC3339), "expires_at": now.Add(time.Hour).Format(time.RFC3339), "execution_context": context}
+	raw, _ := json.Marshal(f)
+	canon, _ := jobs.Canonical(raw)
+	f["signature"] = base64.StdEncoding.EncodeToString(ed25519.Sign(s.priv, canon))
+	raw, _ = json.Marshal(f)
+	return raw
+}
+
 func (s *server) jobsH(w http.ResponseWriter, r *http.Request) {
 	if s.gate(w, r, "jobs") {
 		return
@@ -361,6 +389,10 @@ func (s *server) jobsH(w http.ResponseWriter, r *http.Request) {
 		s.mu.Unlock()
 		list := []json.RawMessage{}
 		for _, p := range pushes {
+			if p.context != "" {
+				list = append(list, s.jobCtx(p.id, p.typ, p.script, p.params, 120, p.context))
+				continue
+			}
 			list = append(list, s.jobWith(p.id, p.typ, "", p.params, 120))
 		}
 		if q {
@@ -379,13 +411,15 @@ func (s *server) jobsH(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
 	var rep map[string]any
 	json.Unmarshal(body, &rep)
-	s.logf("JOB-REPORT job=%v state=%v exit=%v output=%q", rep["job_id"], rep["state"], rep["exit_code"], rep["output"])
+	// actual / actual_user / actual_user_id / actual_session: what the job ACTUALLY ran as (PROTOCOL.md 3.3; absent = <nil>)
+	s.logf("JOB-REPORT job=%v state=%v exit=%v output=%q reason=%v actual=%v actual_user=%v actual_user_id=%v actual_session=%v", rep["job_id"], rep["state"],
+		rep["exit_code"], rep["output"], rep["reason"], rep["actual_context"], rep["actual_user"], rep["actual_user_id"], rep["actual_session"])
 	if st, _ := rep["state"].(string); st != "running" {
 		s.mu.Lock()
 		switch id, _ := rep["job_id"].(string); {
 		case id == "e2e-job-2":
 			s.foreignDone = true
-		case strings.HasPrefix(id, "mesh-push-"):
+		case strings.HasPrefix(id, "mesh-push-") || strings.HasPrefix(id, "ctx-push-"):
 			for _, p := range s.pushes {
 				if p.id == id {
 					p.done = true
