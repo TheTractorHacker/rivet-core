@@ -4,6 +4,12 @@ All notable changes to RivetCore. Semantic versioning.
 
 
 ## [Unreleased]
+
+## 1.0.0-rc.81
+
+Mesh install after approval ignores the "managed by another RMM" switch.
+
+- **Fix: the Mesh install the installer asked for is no longer held back by "managed by another RMM".** `MeshAfterApproval` skipped a device with `device_automation_disabled = 1` (rc.38, M3), so a device enrolled from an installer with "Also install the MeshCentral agent" ticked and "managed by another RMM" set never got the agent and stayed "Mesh agent: waiting for approval" for good. The plan exists only because an administrator ticked the box, so it is an explicit request, not automation; the switch keeps scripts, patches, software deployment and the enrollment auto-install off the device. Test `testDeviceAutomationDisabledDoesNotHoldBackTheMeshInstallTheInstallerAskedFor` replaces the old hold-back test. Devices already enrolled and waiting are picked up at their next check-in.
 ## 1.0.0-rc.80
 
 RMM execution security hardening, Wave B integration (lanes B1, B2, B3 merged; docs/rmm/EXECUTION_CONTEXTS.md, docs/rmm/EXEC_THREAT_MODEL.md, docs/rmm/EXEC_EDITION_ADOPTION.md).
