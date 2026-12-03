@@ -852,10 +852,14 @@ final class RmmModule
                     $this->meshAfterApproval()->plan($dev, $tokenId);
                 }
             });
-            $this->enrollment->onApproved(function (int $deviceId): void {
+            $this->enrollment->onApproved(function (int $deviceId, int $userId): array {
+                // One approval for the device and its own pending Mesh node (a person's approval only); then the "install after approval" plan moves on.
+                $mesh = $this->meshAgents()->approveWithDevice($deviceId, $userId);
                 if (($dev = $this->devices()->find($deviceId)) !== null) {
                     $this->meshAfterApproval()->advance($dev);
                 }
+
+                return $mesh;
             });
         }
 
@@ -1607,7 +1611,8 @@ final class RmmModule
 
     public function meshAgents(): MeshAgentService
     {
-        return $this->meshAgents ??= new MeshAgentService($this->sql(), $this->settings(), $this->meshAgentSettings(), $this->devices(), $this->audit, $this->eventPublisher());
+        return $this->meshAgents ??= new MeshAgentService($this->sql(), $this->settings(), $this->meshAgentSettings(), $this->devices(), $this->audit, $this->eventPublisher(),
+            fn (int $userId, int $clientId): bool => $this->authorizer()->allowed($userId, \RivetCore\Rmm\Authz\RmmAbility::DEVICE_MANAGE, $clientId, false));
     }
 
     /** Per-client installers and deployment snippets (the administrator side). */

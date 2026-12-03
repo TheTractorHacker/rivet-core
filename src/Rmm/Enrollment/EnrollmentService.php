@@ -71,14 +71,15 @@ final class EnrollmentService
         $this->afterEnroll = $f;
     }
 
-    /** @var (\Closure(int):void)|null */
+    /** @var (\Closure(int,int):(array<string,mixed>|null))|null */
     private ?\Closure $afterApprove = null;
 
     /**
-     * Called after an administrator approved (linked) a pending device, with the device id. Cannot change the outcome: an exception is logged and dropped.
-     * Used by "install the Mesh agent after the device is approved".
+     * Called after an administrator approved (linked) a pending device, with the device id and the approving user's id. Cannot change the outcome: an exception is logged and
+     * dropped. Used by "install the Mesh agent after the device is approved" and to approve the device's own pending Mesh node with it. It may return `mesh_approved` / `mesh_note`,
+     * which {@see resolvePending()} adds to its answer.
      *
-     * @param \Closure(int):void $f
+     * @param \Closure(int,int):(array<string,mixed>|null) $f
      */
     public function onApproved(\Closure $f): void
     {
@@ -585,7 +586,7 @@ final class EnrollmentService
 
     /**
      * @param string $action link | create_asset | reject
-     * @return array{ok:bool,message:string}
+     * @return array{ok:bool,message:string,mesh_approved?:bool,mesh_note?:string} `mesh_approved` (additive) is true when the device's own Mesh node was approved together with it
      */
     public function resolvePending(int $deviceId, string $action, ?int $assetId, int $userId): array
     {
@@ -650,15 +651,19 @@ final class EnrollmentService
         }
         $this->audit->record('Approved', "Device $deviceId linked to asset $asset by user $userId ($action)", (int) $dev['client_id'], $asset);
         $this->cache?->invalidate(RmmCache::GROUP_FLEET, true);
+        $mesh = [];
         if ($this->afterApprove !== null) {
             try {
-                ($this->afterApprove)($deviceId);
+                $r = ($this->afterApprove)($deviceId, $userId);
+                if (is_array($r) && array_key_exists('mesh_approved', $r)) {
+                    $mesh = ['mesh_approved' => (bool) $r['mesh_approved']] + (($r['mesh_note'] ?? '') !== '' ? ['mesh_note' => (string) $r['mesh_note']] : []);
+                }
             } catch (\Throwable $e) {
                 error_log('endpoint agent: after-approve hook failed: ' . get_class($e));
             }
         }
 
-        return ['ok' => true, 'message' => 'Device linked to asset #' . $asset . '.'];
+        return ['ok' => true, 'message' => 'Device linked to asset #' . $asset . '.' . (($mesh['mesh_approved'] ?? false) ? ' Its Mesh node was approved with it.' : '')] + $mesh;
     }
 
     /**

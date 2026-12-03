@@ -59,6 +59,8 @@ final class MeshAgentService
         private readonly DeviceRepository $devices,
         private readonly RmmAuditInterface $audit,
         private readonly ?RmmEventPublisher $events = null,
+        /** @var (\Closure(int,int):bool)|null whether a user may map a Mesh node of devices of a client (null: nobody, so the linked approval never maps) */
+        private readonly ?\Closure $approverMay = null,
     ) {
         $this->budget = new DailyBudget($sql);
     }
@@ -381,6 +383,10 @@ final class MeshAgentService
                 $state = self::MAP_MAPPED;
                 break;
             default:   // needs_approval: the device says it owns the node, nothing proves it
+                if ($this->mapAfterInstall($dev, $node)) {
+                    $state = self::MAP_MAPPED;
+                    break;
+                }
                 $state = self::MAP_NEEDS_APPROVAL;
                 if (($prevState !== self::MAP_NEEDS_APPROVAL || $prevNode !== $node) && $this->mayRecord($dev)) {
                     $this->audit->record('Mesh Node Needs Approval', "Device $deviceId reported MeshCentral node $node. It was not mapped because nothing proves the device owns that node: an administrator must check it in MeshCentral and map it on the device page.", $client, $asset);
@@ -388,6 +394,90 @@ final class MeshAgentService
         }
         if ($state !== $prevState || $prevConflict !== $conflictWith) {
             $this->sql->run('UPDATE endpoint_agent_mesh_agents SET map_state = ?, conflict_device_id = ? WHERE device_id = ?', [$state, $conflictWith, $deviceId]);
+        }
+    }
+
+    // ---------------------------------------------------------------- one approval for the device and its own Mesh node
+
+    /**
+     * A person has just approved this device (it is `linked` now): approve the Mesh node THE DEVICE ITSELF REPORTED together with it, exactly as that person mapping it by hand
+     * would (same storage, `updated_by` the approver, audit row `Mesh Node Mapped` with a note). Only the device's own pending claim qualifies: the stored Mesh state must be
+     * `needs_approval`, the decision re-made now must still be `needs_approval` (a `conflict`, a `kept_manual` node, a node already mapped, a node of a retired device are all
+     * left exactly as they are), the approver must be a person (`$userId > 0`) who may map nodes of the device's client, and Mesh must be on. Anything else maps nothing.
+     * Idempotent. NEVER throws: a failure is audited and returned as a warning, the device approval stands.
+     *
+     * @return array{mesh_approved:bool,mesh_note:string}
+     */
+    public function approveWithDevice(int $deviceId, int $userId): array
+    {
+        $none = static fn (string $note = ''): array => ['mesh_approved' => false, 'mesh_note' => $note];
+        try {
+            $dev = $this->devices->find($deviceId);
+            $row = $this->sql->one('SELECT installed, node_id, map_state FROM endpoint_agent_mesh_agents WHERE device_id = ?', [$deviceId]);
+            if ($dev === null || $row === null || (string) $row['map_state'] !== self::MAP_NEEDS_APPROVAL || (int) $row['installed'] !== 1 || (string) $row['node_id'] === '') {
+                return $none();
+            }
+            $client = (int) $dev['client_id'];
+            $asset = (int) ($dev['asset_id'] ?? 0);
+            if ($userId < 1 || (int) $this->settings->get()['mesh_enabled'] !== 1 || (string) $dev['link_state'] !== 'linked' || $dev['revoked_at'] !== null || $dev['retired_at'] !== null) {
+                return $none();
+            }
+            if ($this->approverMay === null || !($this->approverMay)($userId, $client)) {
+                return $none('The Mesh node was not approved with the device: the approver may not map Mesh nodes. It still needs approval.');
+            }
+            $node = MeshNodeId::canonical((string) $row['node_id']);
+            if ($node === null || $this->decide($dev, $node)['action'] !== 'needs_approval') {
+                return $none('The device was approved; its Mesh node was left as it is (it is held by another device or differs from a node mapped by hand).');
+            }
+            if (!$this->devices->setMeshNode($deviceId, $node, $userId)) {
+                return $none();
+            }
+            $this->markMapped($deviceId);
+            $this->audit->record('Mesh Node Mapped', "User $userId set the MeshCentral node for device $deviceId (MeshCentral node $node, which the device reported itself, was approved together with the device)", $client, $asset);
+
+            return ['mesh_approved' => true, 'mesh_note' => 'Approved together with its Mesh node.'];
+        } catch (\Throwable $e) {
+            error_log('endpoint agent: approving the Mesh node with the device failed: ' . get_class($e));
+            try {
+                $this->audit->record('Mesh Node Approval Failed', "Device $deviceId was approved by user $userId but its reported MeshCentral node could not be approved with it; it still needs approval", 0, 0);
+            } catch (\Throwable) {
+            }
+
+            return $none('The device was approved, but its Mesh node could not be approved with it. Approve the node separately.');
+        }
+    }
+
+    /**
+     * The Mesh install was queued by the server after a PERSON approved the device (`match_reason` `approved_by_<user>`, a plan row with a live job), and the device now reports
+     * the node: map it without a second approval, but only as `needs_approval` (never over a `conflict` or a node kept by hand: the caller has already decided that) and only
+     * while the approver still may map nodes of the client. Fails closed.
+     *
+     * @param array<string,mixed> $dev
+     */
+    private function mapAfterInstall(array $dev, string $node): bool
+    {
+        try {
+            $deviceId = (int) $dev['device_id'];
+            if ((string) $dev['link_state'] !== 'linked' || $dev['revoked_at'] !== null || $dev['retired_at'] !== null || !preg_match('/^approved_by_([1-9][0-9]*)$/', (string) ($dev['match_reason'] ?? ''), $m)) {
+                return false;
+            }
+            $userId = (int) $m[1];
+            if ($this->approverMay === null || !($this->approverMay)($userId, (int) $dev['client_id'])) {
+                return false;
+            }
+            $plan = $this->sql->one('SELECT state, job_id FROM rmm_mesh_after_approval WHERE device_id = ?', [$deviceId]);
+            if ($plan === null || (string) $plan['state'] !== 'queued' || (string) $plan['job_id'] === '') {
+                return false;
+            }
+            $job = $this->sql->val('SELECT state FROM endpoint_agent_jobs WHERE job_id = ? AND device_id = ?', [(string) $plan['job_id'], $deviceId]);
+            if (!in_array((string) $job, ['queued', 'running', 'succeeded'], true) || !$this->devices->setMeshNode($deviceId, $node, $userId)) {
+                return false;
+            }
+            $this->audit->record('Mesh Node Mapped', "MeshCentral node $node mapped to device $deviceId without a second approval (user $userId approved the device and the Mesh install was queued after that approval)", (int) $dev['client_id'], (int) ($dev['asset_id'] ?? 0));
+
+            return true;
+        } catch (\Throwable) {
+            return false;
         }
     }
 }
