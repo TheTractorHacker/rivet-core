@@ -519,11 +519,11 @@ final class TechnicianActions
             return $no('The Mesh node was mapped, but the device still waits for approval: choose the asset it belongs to.');
         }
         try {
-            $r = $this->enrollment->resolvePending($id, 'create_asset', null, $who->userId);
+            $ok = $this->enrollment->resolvePending($id, 'create_asset', null, $who->userId)['ok'];
         } catch (\Throwable) {
-            $r = ['ok' => false];
+            $ok = false;
         }
-        if (!($r['ok'] ?? false)) {
+        if (!$ok) {
             $this->audit->record('Device Approval Failed', "{$who->userName} approved the MeshCentral node of pending device $id, but the device could not be approved with it", (int) $dev['client_id'], 0);
 
             return $no('The Mesh node was mapped, but the device could not be approved with it. Approve the device separately.');
