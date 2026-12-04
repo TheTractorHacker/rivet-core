@@ -458,7 +458,7 @@ final class MeshAgentService
     {
         try {
             $deviceId = (int) $dev['device_id'];
-            if ((string) $dev['link_state'] !== 'linked' || $dev['revoked_at'] !== null || $dev['retired_at'] !== null || !preg_match('/^approved_by_([1-9][0-9]*)$/', (string) ($dev['match_reason'] ?? ''), $m)) {
+            if ((string) $dev['link_state'] !== 'linked' || $dev['revoked_at'] !== null || $dev['retired_at'] !== null || !preg_match('/^approved_by_([1-9][0-9]*)$/D', (string) ($dev['match_reason'] ?? ''), $m)) {
                 return false;
             }
             $userId = (int) $m[1];
