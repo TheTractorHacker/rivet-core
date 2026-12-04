@@ -5,6 +5,9 @@ All notable changes to RivetCore. Semantic versioning.
 
 ## [Unreleased]
 
+- Public API surface: `MeshAgentService::__construct` gained a trailing optional `?\Closure $approverMay = null` (existing callers keep working) and `MeshAgentService::approveWithDevice()` was added; snapshot and `docs/api-surface.md` regenerated.
+- **Approving a device and approving its Mesh node is now one approval, in both directions.** Approving a pending device by a person who may map nodes also maps the node the device itself reported (`needs_approval`), as a manual mapping by that person with the audit row `Mesh Node Mapped` and a note; approving that reported node on a still-pending device (`POST endpoint_devices/mesh/approve`) approves the device in the same step (a new asset, only when the device has nothing to choose). A node reported after a "Mesh install after approval" the person queued is mapped at that report. A conflict, a node mapped by hand, a system or automatic approval and an approver without the right all keep the manual flow. Additive result fields: `mesh_approved` and `mesh_note` on the approve answers, `device_approved`, `mesh_approved` and `device_note` per device on the bulk Mesh approval. `EnrollmentService::onApproved()` closures now receive `(deviceId, userId)` and may return the Mesh result. No migration, no agent or wire change. Docs: docs/rmm/REMOTE_AND_LOGS.md.
+
 ## 1.0.0-rc.81
 
 Mesh install after approval ignores the "managed by another RMM" switch.

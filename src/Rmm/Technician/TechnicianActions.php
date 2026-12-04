@@ -503,7 +503,36 @@ final class TechnicianActions
         return ActionResult::ok("{$n['changed']} device(s) mapped.", 200, 'ok', ['requested' => count($ids)] + $n + ['results' => $results]);
     }
 
-    /** @return array{result:string,code:string,message:string} */
+    /**
+     * The device half of "approve the Mesh node, the device goes with it". `$dev` is the pending device row whose own reported node was just mapped by `$who`
+     * (already authorised: `rmm.device.manage` for its client, which is also what approving a device needs).
+     *
+     * @param array<string,mixed> $dev
+     * @return array{device_approved:bool,mesh_approved:bool,device_note:string}
+     */
+    private function approveDeviceWithNode(RmmPrincipal $who, array $dev): array
+    {
+        $id = (int) $dev['device_id'];
+        $no = static fn (string $note): array => ['device_approved' => false, 'mesh_approved' => true, 'device_note' => $note];
+        $candidates = json_decode((string) ($dev['match_candidates_json'] ?? ''), true);
+        if ((string) ($dev['match_reason'] ?? '') !== 'no_match' || (is_array($candidates) && $candidates !== []) || $this->authz->check($who->userId, RmmAbility::DEVICE_MANAGE, (int) $dev['client_id'], false) !== null) {
+            return $no('The Mesh node was mapped, but the device still waits for approval: choose the asset it belongs to.');
+        }
+        try {
+            $ok = $this->enrollment->resolvePending($id, 'create_asset', null, $who->userId)['ok'];
+        } catch (\Throwable) {
+            $ok = false;
+        }
+        if (!$ok) {
+            $this->audit->record('Device Approval Failed', "{$who->userName} approved the MeshCentral node of pending device $id, but the device could not be approved with it", (int) $dev['client_id'], 0);
+
+            return $no('The Mesh node was mapped, but the device could not be approved with it. Approve the device separately.');
+        }
+
+        return ['device_approved' => true, 'mesh_approved' => true, 'device_note' => 'Approved together with its Mesh node.'];
+    }
+
+    /** @return array{result:string,code:string,message:string,device_approved?:bool,mesh_approved?:bool,device_note?:string} */
     private function approveOneMeshNode(RmmPrincipal $who, int $deviceId): array
     {
         $out = ['result' => 'refused', 'code' => 'not_found', 'message' => 'Device not found.'];
@@ -541,6 +570,11 @@ final class TechnicianActions
             $this->meshAgents->markMapped($deviceId);
             $this->audit->record('Mesh Node Approved', "{$who->userName} approved MeshCentral node $node, which device $deviceId reported itself, and mapped it", (int) $dev['client_id'], (int) ($dev['asset_id'] ?? 0));
             $out = ['result' => 'changed', 'code' => 'mapped', 'message' => 'Mapped.'];
+            if ((string) $dev['link_state'] === 'pending_approval') {
+                // One approval: the device that reported this node is approved with it (same path and audit as approving it on its own). Only a device with nothing to choose
+                // (no asset candidates, not a reinstall) is created as a new asset; for any other the person still picks the asset, and the node stays mapped.
+                $out += $this->approveDeviceWithNode($who, $dev);
+            }
 
             return $r;
         });
@@ -571,7 +605,8 @@ final class TechnicianActions
             }
             $r = $this->enrollment->resolvePending($deviceId, $action, $assetId, $who->userId);
 
-            return $r['ok'] ? ActionResult::ok($r['message']) : ActionResult::fail(409, 'conflict', $r['message']);
+            // `mesh_approved` / `mesh_note` are additive: present when the device's own Mesh node was (or could not be) approved together with it
+            return $r['ok'] ? ActionResult::ok($r['message'], 200, 'ok', array_intersect_key($r, ['mesh_approved' => 1, 'mesh_note' => 1])) : ActionResult::fail(409, 'conflict', $r['message']);
         });
     }
 

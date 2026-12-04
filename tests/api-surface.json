@@ -5622,7 +5622,8 @@
                 "MAX_VERSION": 60
             },
             "methods": {
-                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Rmm\\Settings\\RmmSettings $settings, RivetCore\\Rmm\\Mesh\\MeshAgentSettings $meshSettings, RivetCore\\Rmm\\Device\\DeviceRepository $devices, RivetCore\\Rmm\\Contracts\\RmmAuditInterface $audit, ?RivetCore\\Rmm\\Support\\RmmEventPublisher $events = NULL)",
+                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Rmm\\Settings\\RmmSettings $settings, RivetCore\\Rmm\\Mesh\\MeshAgentSettings $meshSettings, RivetCore\\Rmm\\Device\\DeviceRepository $devices, RivetCore\\Rmm\\Contracts\\RmmAuditInterface $audit, ?RivetCore\\Rmm\\Support\\RmmEventPublisher $events = NULL, ?Closure $approverMay = NULL)",
+                "approveWithDevice": "approveWithDevice(int $deviceId, int $userId): array",
                 "claimDecision": "claimDecision(array $dev, string $node): array",
                 "claimFromInventory": "claimFromInventory(array $dev, string $nodeId): void",
                 "installBlock": "installBlock(): ?array",
