@@ -291,7 +291,9 @@ final class JobService
     /** Scoped to the device the caller was authorized for: a job id from another client's device cannot be cancelled through this one. */
     public function cancel(string $jobId, int $deviceId, int $userId): bool
     {
-        $n = $this->sql->run("UPDATE endpoint_agent_jobs SET state = 'cancelled', reason = 'cancelled_by_user', finished_at = ? WHERE job_id = ? AND device_id = ? AND state = 'queued'", [$this->sql->utcNow(), $jobId, $deviceId]);
+        // a queued job, or one the sweep only guessed was lost or never started (it never reported running)
+        $n = $this->sql->run("UPDATE endpoint_agent_jobs SET state = 'cancelled', reason = 'cancelled_by_user', finished_at = ? WHERE job_id = ? AND device_id = ?
+            AND (state = 'queued' OR (state = 'failed' AND reason IN ('never_started','result_lost') AND started_at IS NULL))", [$this->sql->utcNow(), $jobId, $deviceId]);
 
         return $n > 0;
     }
@@ -555,9 +557,8 @@ final class JobService
         $wasLate = false;
         $fenced = false;
         $ranAfterSuspension = false;
-        $lateSame = false;
         $mismatch = null;
-        $expired = $this->sql->transaction(function () use ($dev, $jobId, $attempt, $state, $exit, $output, $started, $finished, $cfg, $refusal, $actualIn, &$emit, &$finalType, &$finalState, &$refusedRow, &$wasLate, &$mismatch, &$fenced, &$ranAfterSuspension, &$lateSame): bool {
+        $expired = $this->sql->transaction(function () use ($dev, $jobId, $attempt, $state, $exit, $output, $started, $finished, $cfg, $refusal, $actualIn, &$emit, &$finalType, &$finalState, &$refusedRow, &$wasLate, &$mismatch, &$fenced, &$ranAfterSuspension): bool {
             $j = $this->sql->one('SELECT * FROM endpoint_agent_jobs WHERE job_id = ? AND device_id = ? FOR UPDATE', [$jobId, $dev['device_id']]);
             if ($j === null) {
                 throw new ApiError(404, 'not_found', 'Unknown job.');
@@ -570,18 +571,40 @@ final class JobService
             $now = $this->sql->utcNow();
             $late = false;
 
+            // An execution suspension holds whatever the sweep guessed: a queued job, or one the sweep only GUESSED lost, never starts while its device is suspended
+            // (or the state cannot be read): it is closed as cancelled by the suspension and the agent gets a definitive 409.
+            if (!$isFinal && $this->executionGate !== null && $this->executionGate->isExecutionType((string) $j['type']) && $j['started_at'] === null
+                && ($cur === 'queued' || ($cur === 'failed' && in_array((string) $j['reason'], ['never_started', 'result_lost'], true)))
+                && $this->executionGate->check($dev) !== null) {
+                $this->sql->run("UPDATE endpoint_agent_jobs SET state = 'cancelled', reason = ?, finished_at = ? WHERE job_id = ? AND state = ?", [\RivetCore\Rmm\Suspension\SuspensionStore::JOB_REASON, $now, $jobId, $cur]);
+                $this->extras?->wipe($jobId);
+                $fenced = true;
+
+                return true;
+            }
             $fenceReason = \RivetCore\Rmm\Suspension\SuspensionStore::JOB_REASON_DELIVERED;
             $suspendReason = \RivetCore\Rmm\Suspension\SuspensionStore::JOB_REASON;
             // A final result of a job an execution suspension fenced or cancelled although the agent ran it (an agent that did not wait for, or lost, the 409 to its
             // `running` report): it is recorded as evidence with the reason `ran_after_suspension` and audited, never dropped and never silently accepted.
-            $ranAfterSuspension = $isFinal && !in_array($state, ['cancelled', 'refused'], true) && (($cur === 'queued' && (string) $j['reason'] === $fenceReason) || ($cur === 'cancelled' && (string) $j['reason'] === $suspendReason));
+            $ranAfterSuspension = $isFinal && !in_array($state, ['cancelled', 'refused'], true) && (($cur === 'queued' && (string) $j['reason'] === $fenceReason) || ($cur === 'cancelled' && (string) $j['reason'] === $suspendReason && (int) $j['offered_count'] > 0));
             if (in_array($cur, RmmProtocol::JOB_FINAL_STATES, true)) {
                 $late = ($cur === 'failed' && $j['reason'] === 'result_lost') || ($cur === 'timed_out' && $j['reason'] === 'no_result_by_deadline')
                     // a job the sweep gave up on (expired, or offered max times without a running report) that the agent nevertheless ran: its result is kept, marked late
                     || ($cur === 'expired' && $j['reason'] === 'expired_before_run') || ($cur === 'failed' && $j['reason'] === 'never_started')
                     || $ranAfterSuspension;
                 if (!$isFinal && $late && !$ranAfterSuspension && $cur !== 'expired') {
-                    return false;   // the sweep only GUESSED this job was lost or never started: the agent may still run it, and its result is then kept (marked late)
+                    if ($j['started_at'] !== null) {
+                        return false;   // it did start (a replay of the running report of a job swept for its deadline)
+                    }
+                    // The sweep only GUESSED this job was lost or never started: the agent may still run it. A job that waits for a reboot or another destructive step
+                    // may only start soon after the guess (a result declared lost that fires hours later would run it twice). The job is REOPENED as running, so the
+                    // deadline sweep, cancel and suspension apply to it again; its result is then kept as late.
+                    if ((int) $j['destructive'] === 1 && (string) $j['finished_at'] !== '' && Sql::ts((string) $j['finished_at']) < $this->sql->time() - 600) {
+                        throw new ApiError(409, 'start_refused', 'Job was declared lost and is too old to start.');
+                    }
+                    $this->sql->run("UPDATE endpoint_agent_jobs SET state = 'running', reason = 'late_start', started_at = ?, finished_at = NULL, attempt = GREATEST(attempt, ?) WHERE job_id = ? AND state = ?", [$started ?? $now, $attempt, $jobId, $cur]);
+
+                    return false;
                 }
                 if ($isFinal && !$late && ($cur === $state || ($cur === 'failed' && $j['reason'] === 'context_mismatch'))) {
                     return false;   // an idempotent replay of the result we already hold (a context mismatch is held as failed, whatever the agent reported)
@@ -633,8 +656,8 @@ final class JobService
                     // accepted as before, its actual context unknown.
                     // (Here the state is one of ExecutionContext::ACTUAL_REPORT_STATES: not running, not refused.)
                     $ctx = [];
-                    $storeReason = $ranAfterSuspension ? 'ran_after_suspension' : ($late ? 'late_result' : null);
-                    $lateSame = $wasLate && $cur === $state;   // the sweep already wrote the outcome of this state: not counted twice
+                    $storeReason = $ranAfterSuspension ? 'ran_after_suspension' : (($late || (string) $j['reason'] === 'late_start') ? 'late_result' : null);
+                    $wasLate = $wasLate || (string) $j['reason'] === 'late_start';
                     $requested = ExecutionContext::ofRow($j, 'execution_context_requested');
                     $v = ExecutionContext::verifyActual($requested, $actualIn);
                     if ($v['actual'] !== null) {
@@ -658,7 +681,7 @@ final class JobService
             return false;
         });
         if ($expired) {
-            throw new ApiError(409, 'conflict', $fenced ? 'Job was cancelled by an execution suspension.' : 'Job has expired.');
+            throw new ApiError(409, 'start_refused', $fenced ? 'Job was cancelled by an execution suspension.' : 'Job has expired.');
         }
         if ($refusedRow !== null && $this->audit !== null) {
             // after the commit, once per refusal (an idempotent replay returns before $refusedRow is set); no output, no parameters
@@ -669,7 +692,7 @@ final class JobService
             $this->audit->record('Job Ran After Suspension', sprintf('Device %d reported a result (%s) for job %s that an execution suspension had fenced or cancelled: the agent ran it anyway; recorded as ran_after_suspension',
                 (int) $dev['device_id'], $state, $jobId), (int) ($dev['client_id'] ?? 0), (int) ($dev['asset_id'] ?? 0));
         }
-        if ($finalType !== null && !$lateSame && $this->outcomes !== null && $this->outcomes->audited($finalType)) {
+        if ($finalType !== null && $this->outcomes !== null && $this->outcomes->audited($finalType)) {
             // After the commit, once per final report (an idempotent replay returns before $finalType is set): the outcome of a script job, with what only the
             // report knows. Housekeeping writes it later if this fails (ExecOutcomes::reconcile()).
             try {
@@ -768,9 +791,9 @@ final class JobService
         $extra = $deviceId === null ? [] : [$deviceId];
         $changed += $this->sql->run("UPDATE endpoint_agent_jobs SET state = 'expired', reason = 'expired_before_run', finished_at = ? WHERE state = 'queued' AND expires_at <= ?$scope", [$now, $now, ...$extra]);
         // Destructive, offered, no running report: it may or may not have executed. Never retried.
-        $changed += $this->sql->run("UPDATE endpoint_agent_jobs SET state = 'failed', reason = 'result_lost', finished_at = ? WHERE state = 'queued' AND destructive = 1 AND offered_count >= 1 AND last_offered_at <= ?$scope", [$now, $ackBefore, ...$extra]);
-        $changed += $this->sql->run("UPDATE endpoint_agent_jobs SET state = 'failed', reason = 'never_started', finished_at = ? WHERE state = 'queued' AND destructive = 0 AND offered_count >= ? AND last_offered_at <= ?$scope",
-            [$now, (int) $cfg['job_max_attempts'], $ackBefore, ...$extra]);
+        $changed += $this->sql->run("UPDATE endpoint_agent_jobs SET state = 'failed', reason = 'result_lost', finished_at = ? WHERE state = 'queued' AND destructive = 1 AND offered_count >= 1 AND last_offered_at <= ? AND (reason IS NULL OR reason <> ?)$scope", [$now, $ackBefore, \RivetCore\Rmm\Suspension\SuspensionStore::JOB_REASON_DELIVERED, ...$extra]);
+        $changed += $this->sql->run("UPDATE endpoint_agent_jobs SET state = 'failed', reason = 'never_started', finished_at = ? WHERE state = 'queued' AND destructive = 0 AND offered_count >= ? AND last_offered_at <= ? AND (reason IS NULL OR reason <> ?)$scope",
+            [$now, (int) $cfg['job_max_attempts'], $ackBefore, \RivetCore\Rmm\Suspension\SuspensionStore::JOB_REASON_DELIVERED, ...$extra]);
         // Running past its deadline plus grace with no result.
         $rows = $this->sql->all("SELECT job_id, destructive, timeout_s, started_at FROM endpoint_agent_jobs WHERE state = 'running'$scope", $extra);
         foreach ($rows as $r) {

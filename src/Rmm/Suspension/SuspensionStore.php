@@ -167,6 +167,9 @@ final class SuspensionStore
         $in = implode(',', array_fill(0, count($types), '?'));
         $now = $this->sql->utcNow();
         $n = $this->sql->run("UPDATE endpoint_agent_jobs SET state = 'cancelled', reason = ?, finished_at = ? WHERE state = 'queued' AND offered_count = 0 AND type IN ($in)$scope", [self::JOB_REASON, $now, ...$types, ...$sp]);
+        // a job the sweep only GUESSED was lost or never started (it never reported running) is closed too: it may still be started by its agent
+        $n += $this->sql->run("UPDATE endpoint_agent_jobs SET state = 'cancelled', reason = ?, finished_at = ? WHERE state = 'failed' AND reason IN ('never_started','result_lost') AND started_at IS NULL AND type IN ($in)$scope",
+            [self::JOB_REASON, $now, ...$types, ...$sp]);
         // The jobs the agent already holds are fenced, not cancelled: they must never be offered again (a lift of the suspension would re-send them with a new
         // signature and no re-check of the requester), yet their reports are accepted.
         $fenced = $this->sql->run("UPDATE endpoint_agent_jobs SET reason = ? WHERE state = 'queued' AND offered_count > 0 AND (reason IS NULL OR reason <> ?) AND type IN ($in)$scope",

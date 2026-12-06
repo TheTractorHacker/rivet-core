@@ -299,6 +299,7 @@ final class JobsTest extends RmmTestCase
         $this->fetch($this->TA);
         $this->h->q("UPDATE endpoint_agent_jobs SET state='failed', reason='never_started', finished_at=UTC_TIMESTAMP() WHERE job_id='$jm'");
         $this->assertSame(200, $this->report($this->TA, ['job_id' => $jm, 'attempt' => 1, 'state' => 'running']), 'a swept job may still start');
+        $this->assertSame(['running', 'late_start'], [$this->state($jm), $this->reason($jm)], 'Round 5: reopened as running so the deadline sweep, cancel and suspension apply again');
         $this->assertSame(200, $this->report($this->TA, ['job_id' => $jm, 'attempt' => 1, 'state' => 'succeeded', 'exit_code' => 0, 'output' => 'late']));
         $this->assertSame(['succeeded', 'late_result'], [$this->state($jm), $this->reason($jm)]);
         // while a job that was cancelled gets the distinct code the agent obeys
@@ -306,6 +307,16 @@ final class JobsTest extends RmmTestCase
         $this->assertTrue($this->h->module->jobs()->cancel($jk, $this->A, 1));
         [$ck, , $bk] = $this->h->call('POST', 'agent_jobs', ['job_id' => $jk, 'attempt' => 1, 'state' => 'running'], $this->TA);
         $this->assertSame([409, 'start_refused'], [$ck, $bk['code'] ?? null]);
+        // Round 5: a destructive job declared lost long ago is not started late (a delayed reboot would run twice); a never-delivered cancelled job has no result to give
+        $jr5 = $this->queue($this->A);
+        $this->fetch($this->TA);
+        $this->h->q("UPDATE endpoint_agent_jobs SET state='failed', reason='result_lost', destructive=1, finished_at='" . gmdate('Y-m-d H:i:s', time() - 7200) . "' WHERE job_id='$jr5'");
+        $this->assertSame(409, $this->report($this->TA, ['job_id' => $jr5, 'attempt' => 1, 'state' => 'running']));
+        $this->assertSame(['failed', 'result_lost'], [$this->state($jr5), $this->reason($jr5)]);
+        $jn5 = $this->queue($this->A);
+        $this->h->q("UPDATE endpoint_agent_jobs SET state='cancelled', reason='execution_suspended', offered_count=0 WHERE job_id='$jn5'");
+        $this->assertSame(409, $this->report($this->TA, ['job_id' => $jn5, 'attempt' => 1, 'state' => 'succeeded', 'exit_code' => 0, 'output' => 'forged']), 'a job that was never delivered cannot report a result');
+        $this->assertSame('cancelled', $this->state($jn5));
         // Round 3: a late FAILED result for a job the sweep failed is a late result too, not a dropped replay
         $jl = $this->queue($this->A);
         $this->fetch($this->TA);

@@ -270,6 +270,33 @@ final class ExecutionSuspensionTest extends AutomationTestCase
         $this->assertSame(['failed', 'ran_after_suspension'], $this->job($b));
     }
 
+    /** Round 5 (HIGH 1): a suspension must hold whatever order the sweep guess and the suspension come in; a swept job never starts during a suspension. */
+    public function testASweptJobNeverStartsDuringASuspensionWhicheverCameFirst(): void
+    {
+        $age = function (string $id): void {
+            $this->h->q("UPDATE endpoint_agent_jobs SET offered_count = 9, last_offered_at = '2000-01-01 00:00:00' WHERE job_id = '$id'");
+        };
+        // A: delivered, then fenced by the suspension, then aged and swept
+        $a = $this->queue('a1');
+        $this->h->call('GET', 'agent_jobs', null, $this->t['a1']);
+        $this->suspend(['scope_type' => 'device', 'scope_id' => $this->d['a1']]);
+        $age($a);
+        $this->h->module->jobs()->sweep();
+        [$ca, , $ba] = $this->h->call('POST', 'agent_jobs', ['job_id' => $a, 'attempt' => 1, 'state' => 'running'], $this->t['a1']);
+        $this->assertSame([409, 'start_refused'], [$ca, $ba['code'] ?? null], 'A: the swept, fenced job must not start');
+        $this->assertSame(['cancelled', SuspensionStore::JOB_REASON], $this->job($a));
+        // B: delivered, swept as lost first, the suspension afterwards
+        $b = $this->queue('a2');
+        $this->h->call('GET', 'agent_jobs', null, $this->t['a2']);
+        $age($b);
+        $this->h->module->jobs()->sweep();
+        $this->assertSame('failed', $this->job($b)[0], 'the sweep guessed first');
+        $this->suspend(['scope_type' => 'device', 'scope_id' => $this->d['a2']]);
+        [$cb, , $bb] = $this->h->call('POST', 'agent_jobs', ['job_id' => $b, 'attempt' => 1, 'state' => 'running'], $this->t['a2']);
+        $this->assertSame([409, 'start_refused'], [$cb, $bb['code'] ?? null], 'B: the suspension must close the guessed job');
+        $this->assertSame(['cancelled', SuspensionStore::JOB_REASON], $this->job($b));
+    }
+
     public function testTheUnionOfScopesDecidesAndTheOldestSuspensionIsReported(): void
     {
         $dev = $this->suspend(['scope_type' => 'device', 'scope_id' => $this->d['a1']]);
