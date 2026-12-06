@@ -167,8 +167,16 @@ func (l *Linux) begin(ctx context.Context) (*jobs.ContextLaunch, error) {
 	if n := killAccount(acct.UID); n > 0 {
 		l.log().Warn("killed processes of the restricted account left from an earlier job", "count", n)
 	}
-	if n := removeAccountFiles(acct.UID, tempRoots); n > 0 {
+	n, complete := sweepAccountFiles(acct.UID, tempRoots, sweepBudget)
+	if n > 0 {
 		l.log().Warn("removed files of the restricted account left from an earlier job", "count", n)
+	}
+	if m := removeAccountIPC(acct.UID); m > 0 {
+		l.log().Warn("removed SysV IPC objects of the restricted account left from an earlier job", "count", m)
+	}
+	if !complete {
+		// fail closed: state of an earlier job may still be there, so no new restricted job starts until the shared folders are small enough to be swept
+		return nil, unavailable(causeWorkdir, errors.New("the shared temporary folders are too large to be swept: what an earlier restricted job left may remain"))
 	}
 	base, err := l.ensureBase(acct)
 	if err != nil {
@@ -194,8 +202,15 @@ func (l *Linux) begin(ctx context.Context) (*jobs.ContextLaunch, error) {
 			if n := killAccount(acct.UID); n > 0 {
 				l.log().Info("killed processes the restricted job left running", "count", n)
 			}
-			if n := removeAccountFiles(acct.UID, tempRoots); n > 0 {
+			n, complete := sweepAccountFiles(acct.UID, tempRoots, sweepBudget)
+			if n > 0 {
 				l.log().Info("removed what the restricted job left in the shared temporary folders", "count", n)
+			}
+			if m := removeAccountIPC(acct.UID); m > 0 {
+				l.log().Info("removed the SysV IPC objects the restricted job left", "count", m)
+			}
+			if !complete {
+				l.log().Warn("the shared temporary folders are too large to be swept completely; the next restricted job is refused until they are")
 			}
 			if err := os.RemoveAll(dir); err != nil {
 				l.log().Warn("cannot remove the restricted job's work directory", "dir", dir, "err", err)
@@ -634,10 +649,13 @@ func processesOf(uid uint32) []int {
 
 // tempRoots are the world-writable folders a restricted job can leave files in (for a later root script to trip over, or to keep data between
 // jobs). What the account owns there is removed when its job ends.
-var tempRoots = []string{"/tmp", "/var/tmp", "/dev/shm"}
+var tempRoots = []string{"/tmp", "/var/tmp", "/dev/shm", "/run/lock", "/var/crash", "/dev/mqueue"}
+
+// sweepBudget is how many entries one sweep looks at before it gives up (and says so): a /tmp holding more than this is not cleaned reliably.
+const sweepBudget = 500000
 
 // removeAccountFiles removes every entry owned by uid in roots, descending only into world-writable folders (where the account can create
-// entries) and never following a link; it returns how many entries it removed. Bounded: at most 4 levels and 20000 entries looked at.
+// entries) and never following a link; it returns how many entries it removed. Bounded: at most 4 levels and sweepBudget entries looked at.
 //
 // The walk is descriptor-relative (red team 2026-12-06): every folder is opened with O_NOFOLLOW|O_DIRECTORY from the descriptor of its already verified parent,
 // every entry is examined with fstatat(AT_SYMLINK_NOFOLLOW) against that descriptor and removed with unlinkat against it (a folder: emptied through its own
@@ -645,10 +663,17 @@ var tempRoots = []string{"/tmp", "/var/tmp", "/dev/shm"}
 // only change the NAME the descriptor is reached by, never where root removes. A folder that turns out to be another file system or a different inode than the
 // one examined is skipped.
 func removeAccountFiles(uid uint32, roots []string) int {
+	n, _ := sweepAccountFiles(uid, roots, sweepBudget)
+	return n
+}
+
+// sweepAccountFiles is removeAccountFiles with its budget, and says whether it looked at everything (false: it ran out of budget, so something of the account
+// may be left behind; the caller fails closed).
+func sweepAccountFiles(uid uint32, roots []string, limit int) (removed int, complete bool) {
 	if uid == 0 {
-		return 0
+		return 0, true
 	}
-	removed, budget := 0, 20000
+	budget := limit
 	var walk func(dirfd int, dev uint64, depth int)
 	walk = func(dirfd int, dev uint64, depth int) {
 		for _, name := range dirNames(dirfd) {
@@ -688,6 +713,54 @@ func removeAccountFiles(uid uint32, roots []string) int {
 			walk(fd, uint64(st.Dev), 0)
 		}
 		_ = unix.Close(fd)
+	}
+	return removed, budget > 0
+}
+
+// removeAccountIPC removes the SysV shared memory segments, semaphore sets and message queues owned by uid (they outlive their processes, and a later job
+// could attach to them) and returns how many it removed. IPC_RMID by id; the owner column of /proc/sysvipc/{shm,sem,msg} decides, never the creator's.
+func removeAccountIPC(uid uint32) int {
+	removed := 0
+	for _, k := range []struct {
+		file string
+		sys  uintptr
+		id   int // the column that holds the object's id (shmid, semid, msqid)
+	}{{"shm", unix.SYS_SHMCTL, 1}, {"sem", unix.SYS_SEMCTL, 1}, {"msg", unix.SYS_MSGCTL, 1}} {
+		b, err := os.ReadFile("/proc/sysvipc/" + k.file)
+		if err != nil {
+			continue
+		}
+		lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+		if len(lines) < 2 {
+			continue
+		}
+		col := -1
+		for i, h := range strings.Fields(lines[0]) {
+			if h == "uid" {
+				col = i
+			}
+		}
+		if col < 0 {
+			continue
+		}
+		for _, l := range lines[1:] {
+			f := strings.Fields(l)
+			if col >= len(f) || f[col] != strconv.FormatUint(uint64(uid), 10) {
+				continue
+			}
+			id, err := strconv.Atoi(f[k.id])
+			if err != nil {
+				continue
+			}
+			const ipcRmid = 0
+			args := [2]uintptr{ipcRmid, 0} // shmctl(id, IPC_RMID, 0), msgctl(id, IPC_RMID, 0)
+			if k.file == "sem" {
+				args = [2]uintptr{0, ipcRmid} // semctl(id, 0, IPC_RMID)
+			}
+			if _, _, e := syscall.Syscall(k.sys, uintptr(id), args[0], args[1]); e == 0 {
+				removed++
+			}
+		}
 	}
 	return removed
 }

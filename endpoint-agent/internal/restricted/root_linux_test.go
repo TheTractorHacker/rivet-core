@@ -713,3 +713,88 @@ func TestRootCleanupDoesNotFollowASwappedFolder(t *testing.T) {
 		t.Fatalf("the cleanup followed the swapped folder and removed root's file %s", lost)
 	}
 }
+
+// sysvIPCOf counts the SysV shared memory, semaphore and message-queue objects whose owner is uid.
+func sysvIPCOf(uid uint32) int {
+	n := 0
+	for _, f := range []string{"shm", "sem", "msg"} {
+		b, err := os.ReadFile("/proc/sysvipc/" + f)
+		if err != nil {
+			continue
+		}
+		lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+		if len(lines) < 2 {
+			continue
+		}
+		col := -1
+		for i, h := range strings.Fields(lines[0]) {
+			if h == "uid" {
+				col = i
+			}
+		}
+		for _, l := range lines[1:] {
+			if fs := strings.Fields(l); col >= 0 && col < len(fs) && fs[col] == strconv.FormatUint(uint64(uid), 10) {
+				n++
+			}
+		}
+	}
+	return n
+}
+
+// Red team 2026-12-06 (core-agent Low, root): what a restricted job leaves outside /tmp, /var/tmp and /dev/shm (SysV shared memory, semaphores and message
+// queues, files in /run/lock) must not survive it either: a later job (or a root script that uses those paths) would find the state.
+func TestRootRestrictedJobLeavesNoSysVIPCOrLockFiles(t *testing.T) {
+	needRoot(t)
+	if lookTool("ipcmk") == "" {
+		t.Skip("no ipcmk")
+	}
+	// removing another account's SysV objects needs CAP_SYS_ADMIN (bit 21): the agent has it as root on a real machine, a default container does not
+	if b, err := os.ReadFile("/proc/self/status"); err != nil || !regexp.MustCompile(`(?m)^CapEff:\s+[0-9a-f]*[2367abef][0-9a-f]{5}$`).Match(b) {
+		t.Skip("needs CAP_SYS_ADMIN (run the Go container with --privileged)")
+	}
+	if _, err := os.Stat("/run/lock"); err != nil {
+		t.Skip("no /run/lock")
+	}
+	l := runner(t, "rivet-rtest-ipc")
+	r := runJob(t, l, strings.Join([]string{
+		`ipcmk -M 4096 >/dev/null && ipcmk -S 1 >/dev/null && ipcmk -Q >/dev/null && echo ipc`,
+		`echo x > /run/lock/rtest-planted && echo lock`,
+	}, "\n"), nil)
+	if r.State != jobs.StateSucceeded || !strings.Contains(r.Output, "ipc") || !strings.Contains(r.Output, "lock") {
+		t.Skipf("the job could not plant its state here: %+v", r)
+	}
+	acct, _, _ := l.inspect()
+	if n := sysvIPCOf(acct.UID); n != 0 {
+		t.Errorf("%d SysV IPC objects of the restricted account survived the job", n)
+	}
+	if _, err := os.Lstat("/run/lock/rtest-planted"); err == nil {
+		t.Errorf("/run/lock/rtest-planted survived the job")
+		_ = os.Remove("/run/lock/rtest-planted")
+	}
+}
+
+// Red team 2026-12-06 (core-agent Low): a sweep that runs out of its budget says so (the caller fails closed) instead of silently stopping.
+func TestCleanupReportsAnExhaustedBudget(t *testing.T) {
+	d := t.TempDir()
+	_ = os.Chmod(d, 0o755)
+	for i := 0; i < 50; i++ {
+		if err := os.WriteFile(filepath.Join(d, "f"+strconv.Itoa(i)), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, complete := sweepAccountFiles(uint32(os.Getuid())+1, []string{d}, 10); complete {
+		t.Errorf("a sweep that stopped after 10 of 50 entries said it was complete")
+	}
+	if _, complete := sweepAccountFiles(uint32(os.Getuid())+1, []string{d}, 1000); !complete {
+		t.Errorf("a sweep that looked at everything said it was incomplete")
+	}
+	for _, want := range []string{"/tmp", "/var/tmp", "/dev/shm", "/run/lock", "/var/crash", "/dev/mqueue"} {
+		found := false
+		for _, r := range tempRoots {
+			found = found || r == want
+		}
+		if !found {
+			t.Errorf("%s is not swept", want)
+		}
+	}
+}
