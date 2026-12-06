@@ -330,4 +330,30 @@ final class MeshApprovalTogetherTest extends RemoteTestCase
         $this->assertNull($this->mapped($f));
         $this->assertSame(MeshAgentService::MAP_CONFLICT, $this->mapState($f));
     }
+
+    /** Red team 2026-12-06 (core-mesh Low): the install-after-approval plan maps ONE node, once, and only soon after the install was queued. */
+    public function testThePlanIsConsumedByTheFirstMappingAndExpires(): void
+    {
+        $enroll = $this->afterApprovalToken();
+        [$d, $t] = $this->pending('R5', $enroll);
+        $this->announce($t, self::caps());
+        $this->assertTrue($this->approveDevice($d)->ok);
+        $this->meshReport($t, self::NODE_A);
+        $this->assertSame(self::NODE_A, $this->mapped($d)['mesh_node_id']);
+        $this->assertSame('mapped', (string) $this->h->one("SELECT state FROM rmm_mesh_after_approval WHERE device_id=$d"), 'the plan is consumed');
+        // an administrator removes the node; a later report of another node is not mapped silently
+        $this->assertTrue($this->h->module->devices()->setMeshNode($d, null, 1));
+        $this->meshReport($t, self::NODE_B);
+        $this->assertNull($this->mapped($d));
+        $this->assertSame(MeshAgentService::MAP_NEEDS_APPROVAL, $this->mapState($d));
+
+        // a plan whose install was queued more than a day ago maps nothing
+        [$e, $te] = $this->pending('R6', $enroll);
+        $this->announce($te, self::caps());
+        $this->assertTrue($this->approveDevice($e)->ok);
+        $this->h->q("UPDATE rmm_mesh_after_approval SET updated_at = '2000-01-01 00:00:00' WHERE device_id=$e");
+        $this->meshReport($te, self::NODE_C);
+        $this->assertNull($this->mapped($e));
+        $this->assertSame(MeshAgentService::MAP_NEEDS_APPROVAL, $this->mapState($e));
+    }
 }

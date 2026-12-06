@@ -49,6 +49,8 @@ final class MeshAgentService
     /** @internal audit rows plus events one device may cause through its Mesh reports in a UTC day */
     public const EVENTS_PER_DAY = 12;
     private const BUDGET = 'mesh_events';
+    /** @internal how long after the Mesh install was queued a reported node may still be mapped by it (a later report waits for a person) */
+    private const AFTER_INSTALL_WINDOW_S = 86400;
 
     private readonly DailyBudget $budget;
 
@@ -465,12 +467,21 @@ final class MeshAgentService
             if ($this->approverMay === null || !($this->approverMay)($userId, (int) $dev['client_id'])) {
                 return false;
             }
-            $plan = $this->sql->one('SELECT state, job_id FROM rmm_mesh_after_approval WHERE device_id = ?', [$deviceId]);
-            if ($plan === null || (string) $plan['state'] !== 'queued' || (string) $plan['job_id'] === '') {
-                return false;
+            $plan = $this->sql->one('SELECT state, job_id, updated_at FROM rmm_mesh_after_approval WHERE device_id = ?', [$deviceId]);
+            if ($plan === null || (string) $plan['state'] !== 'queued' || (string) $plan['job_id'] === '' || (string) $plan['updated_at'] <= $this->sql->utcAt(-self::AFTER_INSTALL_WINDOW_S)) {
+                return false;   // no plan, already used, or the install was queued too long ago to tie a new node to it
             }
             $job = $this->sql->val('SELECT state FROM endpoint_agent_jobs WHERE job_id = ? AND device_id = ?', [(string) $plan['job_id'], $deviceId]);
-            if (!in_array((string) $job, ['queued', 'running', 'succeeded'], true) || !$this->devices->setMeshNode($deviceId, $node, $userId)) {
+            if (!in_array((string) $job, ['queued', 'running', 'succeeded'], true)) {
+                return false;
+            }
+            // One node, once: the plan is consumed first (atomically), so a node an administrator removes later, or a second claim, is never mapped silently again.
+            if ($this->sql->run("UPDATE rmm_mesh_after_approval SET state = 'mapped', reason = 'the reported node was mapped', updated_at = ? WHERE device_id = ? AND state = 'queued'", [$this->sql->utcNow(), $deviceId]) !== 1) {
+                return false;
+            }
+            if (!$this->devices->setMeshNode($deviceId, $node, $userId)) {
+                $this->sql->run("UPDATE rmm_mesh_after_approval SET state = 'queued', reason = '' WHERE device_id = ? AND state = 'mapped'", [$deviceId]);
+
                 return false;
             }
             $this->audit->record('Mesh Node Mapped', "MeshCentral node $node mapped to device $deviceId without a second approval (user $userId approved the device and the Mesh install was queued after that approval)", (int) $dev['client_id'], (int) ($dev['asset_id'] ?? 0));
