@@ -364,3 +364,20 @@ func TestParamsReachScriptWithoutInjection(t *testing.T) {
 		t.Fatal("injection executed")
 	}
 }
+
+// Round 2 (code review, Low): a job that is valid when it is submitted but expires while it waits behind a long one is not started.
+func TestAJobThatExpiredWhileQueuedIsNotRun(t *testing.T) {
+	k, dir := newKeys(t), t.TempDir()
+	marker := filepath.Join(dir, "ran")
+	rep := &fakeReporter{}
+	e := newExec(t, k, OpenStore(""), rep)
+	start(t, e)
+	long := baseJob("jl", "sleep 4")
+	late := baseJob("jx", "touch "+marker)
+	late["expires_at"] = time.Now().Add(2 * time.Second).UTC().Format(time.RFC3339)
+	e.Submit([]api.Job{k.signJob(t, long), k.signJob(t, late)})
+	waitIdle(t, e)
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("a job that had expired by the time its turn came was run")
+	}
+}

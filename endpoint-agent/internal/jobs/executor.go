@@ -210,6 +210,12 @@ func (e *Executor) process(j api.Job) {
 		}
 		return
 	}
+	// A job that expired while it waited behind another one is not started: Submit checked its expiry once, but the server sweeps an expired job (and
+	// refuses its reports), so running it now would execute work whose trail says it never ran (red team round 2).
+	if j.ExpiresAt.OK && !e.now().Before(j.ExpiresAt.T) {
+		e.refuse(j, ErrExpired)
+		return
+	}
 	// A non-system execution context (restricted, current_user) is established BEFORE the job is marked running, through the context's
 	// ContextRunner: when it cannot be, the job is refused with its reason and nothing runs; it is never run in the agent's own account (root /
 	// SYSTEM) instead (EXEC-B1, EXEC-B2). A non-system job of a type this platform cannot run is refused (context_unsupported) the same way.

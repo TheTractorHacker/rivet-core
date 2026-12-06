@@ -568,7 +568,9 @@ final class JobService
             $late = false;
 
             if (in_array($cur, RmmProtocol::JOB_FINAL_STATES, true)) {
-                $late = ($cur === 'failed' && $j['reason'] === 'result_lost') || ($cur === 'timed_out' && $j['reason'] === 'no_result_by_deadline');
+                $late = ($cur === 'failed' && $j['reason'] === 'result_lost') || ($cur === 'timed_out' && $j['reason'] === 'no_result_by_deadline')
+                    // a job the sweep gave up on (expired, or offered max times without a running report) that the agent nevertheless ran: its result is kept, marked late
+                    || ($cur === 'expired' && $j['reason'] === 'expired_before_run') || ($cur === 'failed' && $j['reason'] === 'never_started');
                 if ($isFinal && ($cur === $state || ($cur === 'failed' && $j['reason'] === 'context_mismatch'))) {
                     return false;   // an idempotent replay of the result we already hold (a context mismatch is held as failed, whatever the agent reported)
                 }

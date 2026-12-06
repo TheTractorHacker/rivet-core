@@ -294,6 +294,9 @@ final class JobsTest extends RmmTestCase
         $this->ago($jn, 'last_offered_at');
         $this->assertSame([], $this->fetch($this->TA)[1]['jobs']);
         $this->assertSame(['failed', 'never_started'], [$this->state($jn), $this->reason($jn)]);
+        // Round 2: the agent ran it after all; its real final result is kept, marked late (not refused 409)
+        $this->assertSame(200, $this->report($this->TA, ['job_id' => $jn, 'attempt' => 3, 'state' => 'succeeded', 'exit_code' => 0, 'output' => 'ran late']));
+        $this->assertSame(['succeeded', 'late_result'], [$this->state($jn), $this->reason($jn)]);
         // a job that reported running is never re-offered; past its deadline it is timed_out
         $jr = $this->queue($this->A);
         $this->fetch($this->TA);
@@ -345,6 +348,8 @@ final class JobsTest extends RmmTestCase
         $this->h->q("UPDATE endpoint_agent_jobs SET expires_at='" . gmdate('Y-m-d H:i:s', time() - 5) . "' WHERE job_id='$jf'");
         $this->assertSame(409, $this->report($this->TA, ['job_id' => $jf, 'attempt' => 1, 'state' => 'running']));
         $this->assertSame(['expired', 'expired_before_run'], [$this->state($jf), $this->reason($jf)]);
+        $this->assertSame(200, $this->report($this->TA, ['job_id' => $jf, 'attempt' => 1, 'state' => 'succeeded', 'exit_code' => 0, 'output' => 'ran late']), 'a final result for an expired job is kept, marked late');
+        $this->assertSame(['succeeded', 'late_result'], [$this->state($jf), $this->reason($jf)]);
         $jc = $this->queue($this->A);
         $this->assertTrue($this->h->module->jobs()->cancel($jc, $this->A, 1));
         $this->assertSame('cancelled', $this->state($jc));
