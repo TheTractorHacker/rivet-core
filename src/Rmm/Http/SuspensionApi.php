@@ -14,7 +14,7 @@ use RivetCore\Rmm\Technician\ActionResult;
  * asks the role-level ability BEFORE it reads the body (CORE-API-7), and that refusal is audited like every other.
  *
  *   GET    endpoint_devices/suspensions                     the suspensions the caller may see, newest first (include_lifted=1, scope_type, limit, offset)
- *   POST   endpoint_devices/suspensions                     {scope_type: instance|client|site|group|device, scope_id?, client_id? (sites), reason} -> 201 {suspension, cancelled_jobs}
+ *   POST   endpoint_devices/suspensions                     {scope_type: instance|client|site|group|device, scope_id?, client_id? (sites), reason} -> 201 {suspension, cancelled_jobs, delivered_jobs}
  *   GET    endpoint_devices/suspensions/{id}                one suspension
  *   POST   endpoint_devices/suspensions/{id}/resume         {reason} -> 200 {suspension}
  *   GET    endpoint_devices/{id}/suspension                 is script execution suspended for this device, and by which suspensions

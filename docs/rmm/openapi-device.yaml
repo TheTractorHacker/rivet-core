@@ -3650,8 +3650,8 @@ paths:
         Needs `rmm.exec.suspend` at the scope's client; a `group` also needs access to every client and the `instance` also `rmm.admin`. The ability is checked
         before the body is read and every refusal is audited. A client, site or device outside the caller's clients is a 404, the same as a missing one; a site
         needs its `client_id`. The queued script jobs (powershell, shell, python) of every device the scope reaches are cancelled (`execution_suspended`, counted
-        in `cancelled_jobs`), and until the suspension is lifted no script job is created for or delivered to them. Check-ins, monitoring, metrics, inventory,
-        other job types and the reports of running jobs are not affected. Audited (`rmm.exec.suspended`: actor, scope, reason, cancelled job count).
+        in `cancelled_jobs`); a job already delivered to the agent (`queued` and offered, not yet reported started) is NOT cancelled, because the agent may still run it, and is counted in `delivered_jobs` instead; its result is accepted. Until the suspension is lifted no script job is created for or delivered to them. Check-ins, monitoring, metrics, inventory,
+        other job types and the reports of running jobs are not affected. Audited (`rmm.exec.suspended`: actor, scope, reason, cancelled and delivered job counts).
       security: [{userToken: []}]
       requestBody:
         required: true
@@ -3669,7 +3669,7 @@ paths:
       responses:
         '201':
           description: Suspended
-          content: {application/json: {schema: {type: object, required: [suspension, cancelled_jobs], properties: {suspension: {$ref: '#/components/schemas/ExecutionSuspension'}, cancelled_jobs: {type: integer}}}}}
+          content: {application/json: {schema: {type: object, required: [suspension, cancelled_jobs], properties: {suspension: {$ref: '#/components/schemas/ExecutionSuspension'}, cancelled_jobs: {type: integer}, delivered_jobs: {type: integer, description: 'Script jobs already delivered to an agent and not cancelled (they may still run)'}}}}}
         '400': {description: 'The body is not a JSON object', content: {application/json: {schema: {type: object, properties: {error: {type: string}}}}}}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}

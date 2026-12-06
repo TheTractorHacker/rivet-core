@@ -150,7 +150,9 @@ final class SuspensionStore
 
     /**
      * Cancel the QUEUED jobs of the given types on every device the scope reaches (state `cancelled`, reason {@see JOB_REASON}) and wipe their sealed secret
-     * parameters. A job already running is not touched (there is no way to stop it; its result is still accepted). Returns how many jobs were cancelled.
+     * parameters. Only a job that was never handed to an agent (`offered_count = 0`) is cancelled: a job already delivered stays `queued` because the agent holds
+     * it and may start it (there is no recall channel), and its result must still be accepted; see {@see deliveredQueued()}. A job already running is not touched
+     * either (its result is still accepted). Returns how many jobs were cancelled.
      *
      * @param list<string> $types the script-execution job types
      */
@@ -159,17 +161,10 @@ final class SuspensionStore
         if ($types === []) {
             return 0;
         }
-        [$scope, $sp] = match ($scopeType) {
-            self::SCOPE_INSTANCE => ['', []],
-            self::SCOPE_CLIENT => [' AND device_id IN (SELECT d.device_id FROM endpoint_agent_devices d WHERE d.client_id = ?)', [$scopeId]],
-            self::SCOPE_SITE => [' AND device_id IN (SELECT d.device_id FROM endpoint_agent_devices d WHERE d.location_id = ? AND d.client_id = ?)', [$scopeId, $clientId]],
-            self::SCOPE_GROUP => [' AND device_id IN (SELECT d.device_id FROM endpoint_agent_devices d WHERE ' . GroupService::membershipPredicate('d') . ')', [$scopeId, $scopeId]],
-            self::SCOPE_DEVICE => [' AND device_id = ?', [$scopeId]],
-            default => throw new \InvalidArgumentException('Unknown scope type.'),
-        };
+        [$scope, $sp] = $this->scopeSql($scopeType, $scopeId, $clientId);
         $in = implode(',', array_fill(0, count($types), '?'));
         $now = $this->sql->utcNow();
-        $n = $this->sql->run("UPDATE endpoint_agent_jobs SET state = 'cancelled', reason = ?, finished_at = ? WHERE state = 'queued' AND type IN ($in)$scope", [self::JOB_REASON, $now, ...$types, ...$sp]);
+        $n = $this->sql->run("UPDATE endpoint_agent_jobs SET state = 'cancelled', reason = ?, finished_at = ? WHERE state = 'queued' AND offered_count = 0 AND type IN ($in)$scope", [self::JOB_REASON, $now, ...$types, ...$sp]);
         if ($n > 0) {
             $this->wipeSecretsOfCancelled();
         }
@@ -177,10 +172,41 @@ final class SuspensionStore
         return $n;
     }
 
-    /** Cancel one queued job of a suspended device at delivery time (a job that slipped in while the suspension was being written). True when it was cancelled. */
+    /**
+     * How many script jobs of the scope were already delivered to their agent and not yet reported started (`queued`, `offered_count > 0`): the agent may still run
+     * them after the suspension, and nothing on the server can stop that. Not cancelled; their results are accepted normally.
+     *
+     * @param list<string> $types the script-execution job types
+     */
+    public function deliveredQueued(string $scopeType, int $scopeId, int $clientId, array $types): int
+    {
+        if ($types === []) {
+            return 0;
+        }
+        [$scope, $sp] = $this->scopeSql($scopeType, $scopeId, $clientId);
+        $in = implode(',', array_fill(0, count($types), '?'));
+        $r = $this->sql->one("SELECT COUNT(*) AS n FROM endpoint_agent_jobs WHERE state = 'queued' AND offered_count > 0 AND type IN ($in)$scope", [...$types, ...$sp]);
+
+        return (int) ($r['n'] ?? 0);
+    }
+
+    /** @return array{0:string,1:list<int>} the device filter of a scope (empty = every device) and its parameters */
+    private function scopeSql(string $scopeType, int $scopeId, int $clientId): array
+    {
+        return match ($scopeType) {
+            self::SCOPE_INSTANCE => ['', []],
+            self::SCOPE_CLIENT => [' AND device_id IN (SELECT d.device_id FROM endpoint_agent_devices d WHERE d.client_id = ?)', [$scopeId]],
+            self::SCOPE_SITE => [' AND device_id IN (SELECT d.device_id FROM endpoint_agent_devices d WHERE d.location_id = ? AND d.client_id = ?)', [$scopeId, $clientId]],
+            self::SCOPE_GROUP => [' AND device_id IN (SELECT d.device_id FROM endpoint_agent_devices d WHERE ' . GroupService::membershipPredicate('d') . ')', [$scopeId, $scopeId]],
+            self::SCOPE_DEVICE => [' AND device_id = ?', [$scopeId]],
+            default => throw new \InvalidArgumentException('Unknown scope type.'),
+        };
+    }
+
+    /** Cancel one queued, never-delivered job of a suspended device at delivery time (a job that slipped in while the suspension was being written). True when it was cancelled. */
     public function cancelJob(string $jobId): bool
     {
-        $n = $this->sql->run("UPDATE endpoint_agent_jobs SET state = 'cancelled', reason = ?, finished_at = ? WHERE job_id = ? AND state = 'queued'", [self::JOB_REASON, $this->sql->utcNow(), $jobId]);
+        $n = $this->sql->run("UPDATE endpoint_agent_jobs SET state = 'cancelled', reason = ?, finished_at = ? WHERE job_id = ? AND state = 'queued' AND offered_count = 0", [self::JOB_REASON, $this->sql->utcNow(), $jobId]);
         if ($n > 0) {
             $this->sql->run('UPDATE rmm_job_extra SET secret_params_enc = NULL WHERE job_id = ? AND secret_params_enc IS NOT NULL', [$jobId]);
         }

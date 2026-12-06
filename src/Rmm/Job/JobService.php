@@ -390,8 +390,10 @@ final class JobService
                     if ($suspension !== null) {
                         // A script job that slipped in while the suspension was being written is cancelled, never sent. When the state cannot be read it is
                         // held instead (fail closed, nothing lost).
-                        if (empty($suspension['unreadable'])) {
-                            $this->sql->run("UPDATE endpoint_agent_jobs SET state = 'cancelled', reason = ?, finished_at = ? WHERE job_id = ? AND state = 'queued'",
+                        // A job the agent already holds (offered_count > 0) is neither cancelled nor sent again: the agent may run it and its result must be
+                        // accepted, not refused 409 against a state that never happened. It ends by its report or by the never_started / result_lost sweeps.
+                        if (empty($suspension['unreadable']) && (int) $j['offered_count'] === 0) {
+                            $this->sql->run("UPDATE endpoint_agent_jobs SET state = 'cancelled', reason = ?, finished_at = ? WHERE job_id = ? AND state = 'queued' AND offered_count = 0",
                                 [\RivetCore\Rmm\Suspension\SuspensionStore::JOB_REASON, $this->sql->utcNow(), $j['job_id']]);
                             $this->extras?->wipe((string) $j['job_id']);
                             $cancelled[] = (string) $j['job_id'];

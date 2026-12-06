@@ -193,7 +193,7 @@ past one it could not write; the trail is never pruned before the job and approv
    (or a stolen device token) that lies consistently is believed. The device token and the signing key remain the trust anchors.
 7. **`exec_approval_enforcement` is off by default.** Until an edition maps the abilities and turns it on, System runs follow the rc.79 rules (one other
    person only for flagged scripts and bulk runs).
-8. **Suspension does not stop a running script** (there is no kill channel) and does not stop policy script checks (lane A3 R3).
+8. **Suspension does not stop a running script, nor a script job the agent already holds** (there is no kill or recall channel; a job delivered to the agent and not yet reported started stays `queued`, is counted in `delivered_jobs` and not in `cancelled_jobs`, and its results are accepted) and does not stop policy script checks (lane A3 R3).
 9. **The agent cannot recognise secret parameters** (the signed job does not mark them); it relies on the server refusing them for current_user.
 10. Cgroup mode is verified in Docker cgroup namespaces and a real systemd container, not on every distribution; SSSD/LDAP accounts, X11/Wayland desktop
     sessions and elogind distributions are covered by unit tests only.

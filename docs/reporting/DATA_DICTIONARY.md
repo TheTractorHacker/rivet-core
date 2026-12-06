@@ -626,7 +626,7 @@ A run (`run_queued`, `run_refused`): `trigger` (`device`, `target`, `approved`),
 `script_sha256`, `saved_script_id`, `job_type`, `execution_context`, `user_session`, `self_approved`, and for a refusal `reason` (`suspended`, `target_changed`,
 `requester_grant`, `not_runnable`) and `suspension_id`. A denial (`denied`): `reason`, `ability`, `requested_by` or `approver`. Approval events: `approval_id`,
 `kind`, `stage`, `chain`, `requested_by`, `approver`, `approvers`, `execution_context`, `body_sha256`. Suspension events: `suspension_id`, `scope_type`, `scope_id`,
-`reason`, `cancelled_jobs`, `actor_user_id`. Never in any row: a script body, a parameter value, output, a token or a password.
+`reason`, `cancelled_jobs`, `delivered_jobs`, `actor_user_id`. Never in any row: a script body, a parameter value, output, a token or a password.
 
 ## Changing the contract
 

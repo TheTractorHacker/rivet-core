@@ -9246,6 +9246,7 @@
                 "activeFor": "activeFor(string $scopeType, int $scopeId): ?array",
                 "cancelJob": "cancelJob(string $jobId): bool",
                 "cancelQueued": "cancelQueued(string $scopeType, int $scopeId, int $clientId, array $types): int",
+                "deliveredQueued": "deliveredQueued(string $scopeType, int $scopeId, int $clientId, array $types): int",
                 "find": "find(int $suspensionId): ?array",
                 "forDevice": "forDevice(array $dev): array",
                 "insert": "insert(string $scopeType, int $scopeId, int $clientId, string $reason, int $userId): ?int",
