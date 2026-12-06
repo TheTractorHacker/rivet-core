@@ -57,7 +57,7 @@ type Executor struct {
 	// refused; it is never run in the system context instead.
 	Contexts map[string]ContextRunner
 
-	// StartBudget bounds how long a job's `running` report is retried before the job is given up (0: 5 minutes, never past the job's expiry).
+	// StartBudget bounds how long a job's `running` report is retried before the job is given up (0: 90 seconds, never past the job's expiry).
 	StartBudget time.Duration
 
 	mu        sync.Mutex
@@ -268,7 +268,7 @@ func (e *Executor) process(j api.Job) {
 		e.log().Error("cannot persist job state; refusing to run", "job", j.JobID, "err", err)
 		return
 	}
-	if err := e.confirmStart(ctx, rec, j); err != nil {
+	if err := e.confirmStart(ctx, &rec, j); err != nil {
 		// The server did not confirm the start with a 2xx (409: cancelled, fenced by a suspension, expired, finished; or the module is off, the job unknown, the
 		// credential revoked, or the server stayed unreachable until the job expired): the job is NOT launched. The record is closed and a final `cancelled` report
 		// is sent best effort, so the server learns the job did not run (a 409 to it is harmless).
@@ -552,13 +552,13 @@ func (e *Executor) reportOnce(ctx context.Context, r Record, attempt int) error 
 }
 
 // startBudget is how long confirmStart keeps trying to get a 2xx for the `running` report (never longer than the job's own expiry).
-const startBudget = 5 * time.Minute
+const startBudget = 90 * time.Second
 
 // confirmStart sends the `running` report and returns nil only when the server answered 2xx: that answer is the start gate. A transient failure (network, 429, 5xx
 // other than a disabled module) is retried with the executor's backoff, honouring Retry-After (at most 60 s a try), within a wall-clock budget of min(the job's
 // expiry, StartBudget). A 422 time refusal is retried at once without the start time (the server then uses its own clock). A 409, a disabled module, a missing
 // job, a revoked credential or the end of the budget return the error and the job is not launched.
-func (e *Executor) confirmStart(ctx context.Context, rec Record, j api.Job) error {
+func (e *Executor) confirmStart(ctx context.Context, rec *Record, j api.Job) error {
 	budget := e.StartBudget
 	if budget <= 0 {
 		budget = startBudget
@@ -574,7 +574,7 @@ func (e *Executor) confirmStart(ctx context.Context, rec Record, j api.Job) erro
 	var err error
 	timeFixed := false
 	for i := 0; ; i++ {
-		if err = e.reportOnce(ctx, rec, j.Attempt); err == nil {
+		if err = e.reportOnce(ctx, *rec, j.Attempt); err == nil {
 			return nil
 		}
 		wait := bo.Delay(i)
@@ -584,7 +584,7 @@ func (e *Executor) confirmStart(ctx context.Context, rec Record, j api.Job) erro
 				timeFixed, rec.StartedAt = true, "" // re-measure: the server stamps the start itself
 				continue
 			}
-			if !ae.Transient() || ae.ModuleDisabled() || ae.Revoked() {
+			if (!ae.Transient() && !ae.AuthRejected()) || ae.ModuleDisabled() || ae.Revoked() {
 				return err
 			}
 			if ae.RetryAfter > wait {
@@ -632,6 +632,7 @@ func (e *Executor) reportRecord(ctx context.Context, r Record, attempt int) {
 	if bo.Base == 0 {
 		bo = api.Backoff{Base: time.Second, Max: 30 * time.Second}
 	}
+	timeFixed := false
 	for i := 0; i < attempts; i++ {
 		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		err := e.Reporter.ReportJob(rctx, e.toReport(r, attempt))
@@ -651,6 +652,12 @@ func (e *Executor) reportRecord(ctx context.Context, r Record, attempt int) {
 			return
 		}
 		var ae *api.APIError
+		if errors.As(err, &ae) && ae.TimeRefusal() && !timeFixed {
+			// the agent's clock is far off: send the result without its start and finish times (the server stamps them) once, instead of losing the result
+			timeFixed, r.StartedAt, r.FinishedAt = true, "", ""
+			_ = e.Store.Put(r)
+			continue
+		}
 		if errors.As(err, &ae) && !ae.Transient() && !ae.AuthRejected() {
 			e.log().Warn("server rejected job report; giving up", "job", r.JobID, "err", err)
 			r.Reported, r.Output = true, ""

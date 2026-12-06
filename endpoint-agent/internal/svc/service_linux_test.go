@@ -52,7 +52,7 @@ func TestUnitFileContent(t *testing.T) {
 	u := UnitFile("/opt/rivetit-agent/rivetit-agent", []string{"run", "--state-dir", "/var/lib/rivetit-agent"})
 	for _, want := range []string{
 		"[Unit]", "After=network-online.target", "Wants=network-online.target", "StartLimitIntervalSec=0",
-		"[Service]", "User=root", "LimitNOFILE=1024:524288", "MemoryMax=1G", `ExecStart="/opt/rivetit-agent/rivetit-agent" "run" "--state-dir" "/var/lib/rivetit-agent"`,
+		"[Service]", "User=root", "LimitNOFILE=1024:524288", `ExecStart="/opt/rivetit-agent/rivetit-agent" "run" "--state-dir" "/var/lib/rivetit-agent"`,
 		"Restart=always", "RestartSec=10", "KillMode=control-group",
 		"StateDirectory=rivetit-agent", "StateDirectoryMode=0700", "LimitCORE=0",
 		"[Install]", "WantedBy=multi-user.target",
@@ -62,7 +62,7 @@ func TestUnitFileContent(t *testing.T) {
 		}
 	}
 	// A job runs arbitrary admin-signed scripts as root: these would break them and must not appear.
-	for _, bad := range []string{"ProtectSystem", "NoNewPrivileges", "PrivateTmp", "ProtectHome", "SystemCallFilter", "ReadOnlyPaths"} {
+	for _, bad := range []string{"ProtectSystem", "NoNewPrivileges", "PrivateTmp", "ProtectHome", "SystemCallFilter", "ReadOnlyPaths", "MemoryHigh", "MemoryMax"} {
 		if strings.Contains(u, bad) {
 			t.Errorf("unit sets %s, which breaks job execution as root", bad)
 		}

@@ -432,7 +432,7 @@ func TestAJobThatExpiresDuringContextSetupIsNotRun(t *testing.T) {
 func TestAJobIsLaunchedOnlyAfterTheServerConfirmsTheStart(t *testing.T) {
 	k, dir := newKeys(t), t.TempDir()
 	rep := &fakeReporter{startErr: map[string]*startFailure{
-		"jt": {err: &api.APIError{Status: 503, Code: "unavailable"}, times: 2},            // transient: retried, then runs
+		"jt": {err: &api.APIError{Status: 503, Code: "unavailable"}, times: 2},                // transient: retried, then runs
 		"jd": {err: &api.APIError{Status: 503, Code: api.CodeModuleDisabled}, times: 1000000}, // module off: never
 		"jn": {err: &api.APIError{Status: 404, Code: "not_found"}, times: 1000000},            // unknown job: never
 		"jx": {err: &api.APIError{Err: errors.New("network down")}, times: 1000000},           // unreachable: never
@@ -484,5 +484,21 @@ func TestConfirmStartRetriesATimeRefusalWithoutAStartTime(t *testing.T) {
 	waitIdle(t, e)
 	if _, err := os.Stat(marker); err != nil {
 		t.Fatalf("the job did not run after a time refusal: %v", err)
+	}
+}
+
+// Round 6 (Low 4): a far-off clock must not lose the result: the start time is dropped after the first time refusal (and stays dropped), the final report is retried once
+// without its times.
+func TestAFarOffClockDoesNotLoseTheResult(t *testing.T) {
+	k := newKeys(t)
+	rep := &fakeReporter{refuseTimes: true}
+	e := newExec(t, k, OpenStore(""), rep)
+	e.StartBudget = 2 * time.Second
+	start(t, e)
+	e.Submit([]api.Job{k.signJob(t, baseJob("jc", "echo clock"))})
+	waitIdle(t, e)
+	waitReports(t, rep, 2)
+	if got := strings.Join(rep.states("jc"), ","); got != "running,succeeded" {
+		t.Fatalf("reports: %q", got)
 	}
 }

@@ -52,7 +52,7 @@ func UnitFile(exePath string, args []string) string {
 	b.WriteString("Description=RivetIT endpoint agent\n")
 	b.WriteString("After=network-online.target\nWants=network-online.target\n")
 	b.WriteString("StartLimitIntervalSec=0\n\n")
-	b.WriteString("[Service]\nType=simple\nUser=root\nLimitNOFILE=1024:524288\nMemoryHigh=512M\nMemoryMax=1G\n")
+	b.WriteString("[Service]\nType=simple\nUser=root\nLimitNOFILE=1024:524288\n")
 	words := []string{systemdQuote(exePath)}
 	stateDir := ""
 	for i, a := range args {

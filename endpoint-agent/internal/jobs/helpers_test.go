@@ -59,9 +59,11 @@ type fakeReporter struct {
 	failN   int // fail the first N calls with a transient error
 	// failFinal fails the first N reports that are not `running` (the start is confirmed, the results are lost)
 	failFinal int
-	calls     int
-	revoked   bool
-	hook      func(api.JobReport)
+	// refuseTimes answers the 422 time refusal to every report that carries a start or finish time (the agent's clock is far off)
+	refuseTimes bool
+	calls       int
+	revoked     bool
+	hook        func(api.JobReport)
 	// refuseStart answers 409 to the `running` report of these job ids (the server fenced or expired the job)
 	refuseStart map[string]bool
 	// startErr answers this error to the `running` report of these job ids, the first N times (a lost 409, a 503, a network error)
@@ -79,6 +81,9 @@ func (f *fakeReporter) ReportJob(_ context.Context, r api.JobReport) error {
 	f.calls++
 	if f.revoked {
 		return &api.APIError{Status: 401, Code: "revoked"}
+	}
+	if f.refuseTimes && (r.StartedAt != nil || r.FinishedAt != nil) {
+		return &api.APIError{Status: 422, Code: "invalid", Message: "started_at is in the future", SkewS: new(int64)}
 	}
 	if f.failFinal > 0 && r.State != StateRunning {
 		f.failFinal--
