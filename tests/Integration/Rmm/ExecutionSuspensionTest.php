@@ -250,6 +250,26 @@ final class ExecutionSuspensionTest extends AutomationTestCase
         $this->assertSame(['cancelled', SuspensionStore::JOB_REASON], $this->job($delivered));
     }
 
+    /** Round 4 (L3): an agent that ran a fenced or suspended-cancelled job anyway (it never saw the 409) has its result recorded as evidence, audited, not dropped. */
+    public function testAResultOfAFencedOrCancelledJobIsRecordedAsRanAfterSuspension(): void
+    {
+        $a = $this->queue('a1');
+        $this->h->call('GET', 'agent_jobs', null, $this->t['a1']);
+        $s = $this->suspend(['scope_type' => 'device', 'scope_id' => $this->d['a1']]);
+        $this->assertSame(['queued', SuspensionStore::JOB_REASON_DELIVERED], $this->job($a));
+        $this->assertSame(200, $this->h->call('POST', 'agent_jobs', ['job_id' => $a, 'attempt' => 1, 'state' => 'succeeded', 'exit_code' => 0, 'output' => 'ran'], $this->t['a1'])[0]);
+        $this->assertSame(['succeeded', 'ran_after_suspension'], $this->job($a));
+        $this->assertStringContainsString('Job Ran After Suspension', json_encode($this->h->audit->records()) ?: '');
+        // the 409 was seen and lost: the job is cancelled by the suspension, the agent runs it and reports the result
+        $b = $this->queue('a2');
+        $this->h->call('GET', 'agent_jobs', null, $this->t['a2']);
+        $this->suspend(['scope_type' => 'device', 'scope_id' => $this->d['a2']]);
+        $this->assertSame(409, $this->h->call('POST', 'agent_jobs', ['job_id' => $b, 'attempt' => 1, 'state' => 'running'], $this->t['a2'])[0]);
+        $this->assertSame(['cancelled', SuspensionStore::JOB_REASON], $this->job($b));
+        $this->assertSame(200, $this->h->call('POST', 'agent_jobs', ['job_id' => $b, 'attempt' => 1, 'state' => 'failed', 'exit_code' => 1, 'output' => 'ran anyway'], $this->t['a2'])[0]);
+        $this->assertSame(['failed', 'ran_after_suspension'], $this->job($b));
+    }
+
     public function testTheUnionOfScopesDecidesAndTheOldestSuspensionIsReported(): void
     {
         $dev = $this->suspend(['scope_type' => 'device', 'scope_id' => $this->d['a1']]);

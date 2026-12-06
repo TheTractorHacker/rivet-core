@@ -294,6 +294,18 @@ final class JobsTest extends RmmTestCase
         $this->ago($jn, 'last_offered_at');
         $this->assertSame([], $this->fetch($this->TA)[1]['jobs']);
         $this->assertSame(['failed', 'never_started'], [$this->state($jn), $this->reason($jn)]);
+        // Round 4 (M1): the sweep only guessed; the agent's `running` report (its turn came after the ack window) is accepted and its result kept as late
+        $jm = $this->queue($this->A);
+        $this->fetch($this->TA);
+        $this->h->q("UPDATE endpoint_agent_jobs SET state='failed', reason='never_started', finished_at=UTC_TIMESTAMP() WHERE job_id='$jm'");
+        $this->assertSame(200, $this->report($this->TA, ['job_id' => $jm, 'attempt' => 1, 'state' => 'running']), 'a swept job may still start');
+        $this->assertSame(200, $this->report($this->TA, ['job_id' => $jm, 'attempt' => 1, 'state' => 'succeeded', 'exit_code' => 0, 'output' => 'late']));
+        $this->assertSame(['succeeded', 'late_result'], [$this->state($jm), $this->reason($jm)]);
+        // while a job that was cancelled gets the distinct code the agent obeys
+        $jk = $this->queue($this->A);
+        $this->assertTrue($this->h->module->jobs()->cancel($jk, $this->A, 1));
+        [$ck, , $bk] = $this->h->call('POST', 'agent_jobs', ['job_id' => $jk, 'attempt' => 1, 'state' => 'running'], $this->TA);
+        $this->assertSame([409, 'start_refused'], [$ck, $bk['code'] ?? null]);
         // Round 3: a late FAILED result for a job the sweep failed is a late result too, not a dropped replay
         $jl = $this->queue($this->A);
         $this->fetch($this->TA);
@@ -356,6 +368,11 @@ final class JobsTest extends RmmTestCase
         $this->assertSame(['expired', 'expired_before_run'], [$this->state($jf), $this->reason($jf)]);
         $this->assertSame(200, $this->report($this->TA, ['job_id' => $jf, 'attempt' => 1, 'state' => 'succeeded', 'exit_code' => 0, 'output' => 'ran late']), 'a final result for an expired job is kept, marked late');
         $this->assertSame(['succeeded', 'late_result'], [$this->state($jf), $this->reason($jf)]);
+        // Round 4 (L4): a FINAL report as the first report of a job that expired in the queue is a late result, not a 409
+        $jg = $this->queue($this->A);
+        $this->h->q("UPDATE endpoint_agent_jobs SET expires_at='" . gmdate('Y-m-d H:i:s', time() - 5) . "' WHERE job_id='$jg'");
+        $this->assertSame(200, $this->report($this->TA, ['job_id' => $jg, 'attempt' => 1, 'state' => 'succeeded', 'exit_code' => 0, 'output' => 'ran']));
+        $this->assertSame(['succeeded', 'late_result'], [$this->state($jg), $this->reason($jg)]);
         $jc = $this->queue($this->A);
         $this->assertTrue($this->h->module->jobs()->cancel($jc, $this->A, 1));
         $this->assertSame('cancelled', $this->state($jc));
