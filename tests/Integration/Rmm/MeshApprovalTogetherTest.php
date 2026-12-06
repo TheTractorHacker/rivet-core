@@ -294,12 +294,16 @@ final class MeshApprovalTogetherTest extends RemoteTestCase
         $this->assertCount(1, $this->h->rows("SELECT * FROM endpoint_agent_jobs WHERE device_id=$d AND type='mesh_install'"));
         $this->assertNull($this->mapped($d));
 
+        // Round 2: while the install job is still queued or running the node is not tied to it
+        $this->meshReport($t, self::NODE_A);
+        $this->assertNull($this->mapped($d));
+        $this->h->q("UPDATE endpoint_agent_jobs SET state='succeeded' WHERE device_id=$d AND type='mesh_install'");
         $this->meshReport($t, self::NODE_A);
         $this->assertSame(self::NODE_A, $this->mapped($d)['mesh_node_id']);
         $this->assertSame(1, (int) $this->mapped($d)['updated_by']);
         $this->assertSame(MeshAgentService::MAP_MAPPED, $this->mapState($d));
         $this->assertStringContainsString('without a second approval', json_encode($this->h->audit->records()));
-        $this->assertSame(0, $this->audits('Mesh Node Needs Approval'));
+        $this->assertSame(1, $this->audits('Mesh Node Needs Approval'));   // the early report (job not finished) asked for approval once; the mapping did not add another
     }
 
     public function testTheLateNodeStaysManualWhenNotApprovedByAPersonOrWhenItIsAConflict(): void
@@ -338,6 +342,7 @@ final class MeshApprovalTogetherTest extends RemoteTestCase
         [$d, $t] = $this->pending('R5', $enroll);
         $this->announce($t, self::caps());
         $this->assertTrue($this->approveDevice($d)->ok);
+        $this->h->q("UPDATE endpoint_agent_jobs SET state='succeeded' WHERE device_id=$d AND type='mesh_install'");
         $this->meshReport($t, self::NODE_A);
         $this->assertSame(self::NODE_A, $this->mapped($d)['mesh_node_id']);
         $this->assertSame('mapped', (string) $this->h->one("SELECT state FROM rmm_mesh_after_approval WHERE device_id=$d"), 'the plan is consumed');
@@ -351,6 +356,7 @@ final class MeshApprovalTogetherTest extends RemoteTestCase
         [$e, $te] = $this->pending('R6', $enroll);
         $this->announce($te, self::caps());
         $this->assertTrue($this->approveDevice($e)->ok);
+        $this->h->q("UPDATE endpoint_agent_jobs SET state='succeeded' WHERE device_id=$e AND type='mesh_install'");
         $this->h->q("UPDATE rmm_mesh_after_approval SET updated_at = '2000-01-01 00:00:00' WHERE device_id=$e");
         $this->meshReport($te, self::NODE_C);
         $this->assertNull($this->mapped($e));

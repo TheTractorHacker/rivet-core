@@ -472,7 +472,7 @@ final class MeshAgentService
                 return false;   // no plan, already used, or the install was queued too long ago to tie a new node to it
             }
             $job = $this->sql->val('SELECT state FROM endpoint_agent_jobs WHERE job_id = ? AND device_id = ?', [(string) $plan['job_id'], $deviceId]);
-            if (!in_array((string) $job, ['queued', 'running', 'succeeded'], true)) {
+            if ((string) $job !== 'succeeded') {   // the install must have finished: a node reported while it is still queued or running is not tied to it
                 return false;
             }
             // One node, once: the plan is consumed first (atomically), so a node an administrator removes later, or a second claim, is never mapped silently again.
