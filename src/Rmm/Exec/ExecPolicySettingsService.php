@@ -74,7 +74,7 @@ final class ExecPolicySettingsService
             return ActionResult::fail(422, 'invalid', 'A mode is none, second or chain (or null to inherit); allow_admin_self_approval and exec_approval_enforcement are instance settings.');
         }
         $old = $this->store->row($clientId);
-        $new = ['restricted_approval' => $clientId === 0 ? ($restricted ?? ApprovalChain::MODE_NONE) : $restricted, 'current_user_approval' => $clientId === 0 ? ($currentUser ?? ApprovalChain::MODE_NONE) : $currentUser,
+        $new = ['restricted_approval' => $clientId === 0 ? ($restricted ?? $old['restricted_approval'] ?? ApprovalChain::MODE_NONE) : $restricted, 'current_user_approval' => $clientId === 0 ? ($currentUser ?? $old['current_user_approval'] ?? ApprovalChain::MODE_NONE) : $currentUser,
             'allow_admin_self_approval' => $clientId === 0 ? ($allowAdminSelfApproval ?? ($old['allow_admin_self_approval'] ?? false)) : false,
             'exec_approval_enforcement' => $clientId === 0 ? ($execApprovalEnforcement ?? ($old['exec_approval_enforcement'] ?? false)) : false];
         $was = ['restricted_approval' => $old['restricted_approval'] ?? null, 'current_user_approval' => $old['current_user_approval'] ?? null, 'allow_admin_self_approval' => $old['allow_admin_self_approval'] ?? false,

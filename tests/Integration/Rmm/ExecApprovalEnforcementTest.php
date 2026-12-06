@@ -330,6 +330,25 @@ final class ExecApprovalEnforcementTest extends AutomationTestCase
         $this->assertSame(['1', '1', '1'], array_map(static fn (array $e): string => (string) $e['actor_user_id'], $this->events('rmm.exec.policy_changed')));
     }
 
+    /** Red team 2026-12-06 (core-exec Medium): a PUT that only flips a switch used to reset the instance Restricted/Current User modes to none. */
+    public function testAPutThatOnlyFlipsASwitchKeepsTheInstanceModes(): void
+    {
+        [$c] = $this->h->tech('PUT', ['exec_policy'], $this->admin, ['restricted_approval' => 'chain', 'current_user_approval' => 'second']);
+        $this->assertSame(200, $c);
+        foreach ([['exec_approval_enforcement' => true], ['allow_admin_self_approval' => true], ['exec_approval_enforcement' => false]] as $body) {
+            [$c, $j] = $this->h->tech('PUT', ['exec_policy'], $this->admin, $body);
+            $this->assertSame(200, $c);
+            $this->assertSame(['chain', 'second'], [$j['new']['restricted_approval'], $j['new']['current_user_approval']], json_encode($body) . ': the reply says what is stored');
+            $row = $this->h->module->execPolicyStore()->row(0);
+            $this->assertSame(['chain', 'second'], [$row['restricted_approval'], $row['current_user_approval']], json_encode($body) . ': the stored modes are untouched');
+        }
+        // The reverse: a mode-only change keeps the switches (already so), and `none` stays the explicit way down.
+        [$c] = $this->h->tech('PATCH', ['exec_policy'], $this->admin, ['restricted_approval' => 'none']);
+        $this->assertSame(200, $c);
+        $row = $this->h->module->execPolicyStore()->row(0);
+        $this->assertSame(['none', 'second', true], [$row['restricted_approval'], $row['current_user_approval'], $row['allow_admin_self_approval']]);
+    }
+
     // ------------------------------------------------------------------ fail closed, and a table made by a pre-release 0056
 
     public function testAnUnreadablePolicyEnforcesAndATableWithoutTheColumnReadsAsOff(): void
