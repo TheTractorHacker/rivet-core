@@ -575,7 +575,11 @@ final class JobService
             // (or the state cannot be read): it is closed as cancelled by the suspension and the agent gets a definitive 409.
             if (!$isFinal && $this->executionGate !== null && $this->executionGate->isExecutionType((string) $j['type']) && $j['started_at'] === null
                 && ($cur === 'queued' || ($cur === 'failed' && in_array((string) $j['reason'], ['never_started', 'result_lost'], true)))
-                && $this->executionGate->check($dev) !== null) {
+                && ($gate = $this->executionGate->check($dev)) !== null) {
+                if (!empty($gate['unreadable'])) {
+                    // refusing is right, closing is not: no suspension is known to exist, so the row is left as it is (the agent closes its side as refused)
+                    throw new ApiError(409, 'start_refused', 'The execution suspension state could not be read; the job was not started.');
+                }
                 $this->sql->run("UPDATE endpoint_agent_jobs SET state = 'cancelled', reason = ?, finished_at = ? WHERE job_id = ? AND state = ?", [\RivetCore\Rmm\Suspension\SuspensionStore::JOB_REASON, $now, $jobId, $cur]);
                 $this->extras?->wipe($jobId);
                 $fenced = true;
@@ -586,11 +590,13 @@ final class JobService
             $suspendReason = \RivetCore\Rmm\Suspension\SuspensionStore::JOB_REASON;
             // A final result of a job an execution suspension fenced or cancelled although the agent ran it (an agent that did not wait for, or lost, the 409 to its
             // `running` report): it is recorded as evidence with the reason `ran_after_suspension` and audited, never dropped and never silently accepted.
-            $ranAfterSuspension = $isFinal && !in_array($state, ['cancelled', 'refused'], true) && (($cur === 'queued' && (string) $j['reason'] === $fenceReason) || ($cur === 'cancelled' && (string) $j['reason'] === $suspendReason && (int) $j['offered_count'] > 0));
+            $ranAfterSuspension = $isFinal && !in_array($state, ['cancelled', 'refused'], true) && (($cur === 'queued' && (string) $j['reason'] === $fenceReason) || (($cur === 'cancelled' && (string) $j['reason'] === $suspendReason) && (int) $j['offered_count'] > 0)
+                || ($cur === 'expired' && (string) $j['reason'] === 'expired_while_fenced' && (int) $j['offered_count'] > 0));
             if (in_array($cur, RmmProtocol::JOB_FINAL_STATES, true)) {
                 $late = ($cur === 'failed' && $j['reason'] === 'result_lost') || ($cur === 'timed_out' && $j['reason'] === 'no_result_by_deadline')
                     // a job the sweep gave up on (expired, or offered max times without a running report) that the agent nevertheless ran: its result is kept, marked late
                     || ($cur === 'expired' && $j['reason'] === 'expired_before_run') || ($cur === 'failed' && $j['reason'] === 'never_started')
+                    || ($cur === 'expired' && $j['reason'] === 'expired_while_fenced')
                     || $ranAfterSuspension;
                 if (!$isFinal && $late && !$ranAfterSuspension && $cur !== 'expired') {
                     if ($j['started_at'] !== null) {
@@ -599,6 +605,9 @@ final class JobService
                     // The sweep only GUESSED this job was lost or never started: the agent may still run it. A job that waits for a reboot or another destructive step
                     // may only start soon after the guess (a result declared lost that fires hours later would run it twice). The job is REOPENED as running, so the
                     // deadline sweep, cancel and suspension apply to it again; its result is then kept as late.
+                    if (Sql::ts((string) $j['expires_at']) <= $this->sql->time()) {
+                        throw new ApiError(409, 'start_refused', 'Job has expired.');   // expiry is a decision: nothing is reopened past it
+                    }
                     if ((int) $j['destructive'] === 1 && (string) $j['finished_at'] !== '' && Sql::ts((string) $j['finished_at']) < $this->sql->time() - 600) {
                         throw new ApiError(409, 'start_refused', 'Job was declared lost and is too old to start.');
                     }
@@ -615,7 +624,7 @@ final class JobService
                 }
                 $wasLate = true;
                 // The agent finally reports what happened to a job whose result was lost: the real outcome wins.
-            } elseif ($cur === 'queued' && $state === 'running' && (string) $j['reason'] === $fenceReason) {
+            } elseif ($cur === 'queued' && $state === 'running' && (string) $j['reason'] === $fenceReason && Sql::ts((string) $j['expires_at']) > $this->sql->time()) {
                 // A job an execution suspension fenced while the agent held it: the agent must not start it. The answer is a definitive 409 and the job ends as
                 // cancelled by the suspension, as if it had never been delivered.
                 $this->sql->run("UPDATE endpoint_agent_jobs SET state = 'cancelled', reason = ?, finished_at = ? WHERE job_id = ? AND state = 'queued'", [$suspendReason, $now, $jobId]);
@@ -623,7 +632,7 @@ final class JobService
 
                 return true;
             } elseif ($cur === 'queued' && Sql::ts((string) $j['expires_at']) <= $this->sql->time()) {
-                $this->sql->run("UPDATE endpoint_agent_jobs SET state = 'expired', reason = 'expired_before_run', finished_at = ? WHERE job_id = ?", [$now, $jobId]);
+                $this->sql->run("UPDATE endpoint_agent_jobs SET state = 'expired', reason = IF(reason = ?, 'expired_while_fenced', 'expired_before_run'), finished_at = ? WHERE job_id = ?", [$fenceReason, $now, $jobId]);
                 if (!$isFinal) {
                     return true;
                 }
@@ -789,9 +798,12 @@ final class JobService
         $ackBefore = gmdate('Y-m-d H:i:s', $this->sql->time() - (int) $cfg['job_ack_timeout_s']);
         $scope = $deviceId === null ? '' : ' AND device_id = ?';
         $extra = $deviceId === null ? [] : [$deviceId];
-        $changed += $this->sql->run("UPDATE endpoint_agent_jobs SET state = 'expired', reason = 'expired_before_run', finished_at = ? WHERE state = 'queued' AND expires_at <= ?$scope", [$now, $now, ...$extra]);
+        // a fenced job keeps its own reason, so a later result is still recognised as one that ran during a suspension
+        $changed += $this->sql->run("UPDATE endpoint_agent_jobs SET state = 'expired', reason = IF(reason = ?, 'expired_while_fenced', 'expired_before_run'), finished_at = ? WHERE state = 'queued' AND expires_at <= ?$scope",
+            [\RivetCore\Rmm\Suspension\SuspensionStore::JOB_REASON_DELIVERED, $now, $now, ...$extra]);
         // Destructive, offered, no running report: it may or may not have executed. Never retried.
-        $changed += $this->sql->run("UPDATE endpoint_agent_jobs SET state = 'failed', reason = 'result_lost', finished_at = ? WHERE state = 'queued' AND destructive = 1 AND offered_count >= 1 AND last_offered_at <= ? AND (reason IS NULL OR reason <> ?)$scope", [$now, $ackBefore, \RivetCore\Rmm\Suspension\SuspensionStore::JOB_REASON_DELIVERED, ...$extra]);
+        $changed += $this->sql->run("UPDATE endpoint_agent_jobs SET state = 'failed', reason = 'result_lost', finished_at = ? WHERE state = 'queued' AND destructive = 1 AND offered_count >= 1 AND last_offered_at <= ? AND (reason IS NULL OR reason <> ?)
+            AND device_id NOT IN (SELECT device_id FROM (SELECT DISTINCT device_id FROM endpoint_agent_jobs WHERE state = 'running') running_now)$scope", [$now, $ackBefore, \RivetCore\Rmm\Suspension\SuspensionStore::JOB_REASON_DELIVERED, ...$extra]);
         $changed += $this->sql->run("UPDATE endpoint_agent_jobs SET state = 'failed', reason = 'never_started', finished_at = ? WHERE state = 'queued' AND destructive = 0 AND offered_count >= ? AND last_offered_at <= ? AND (reason IS NULL OR reason <> ?)$scope",
             [$now, (int) $cfg['job_max_attempts'], $ackBefore, \RivetCore\Rmm\Suspension\SuspensionStore::JOB_REASON_DELIVERED, ...$extra]);
         // Running past its deadline plus grace with no result.
