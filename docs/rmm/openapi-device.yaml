@@ -4875,7 +4875,7 @@ components:
         stage: {type: integer, description: '1.0.0. Approvals collected'}
         next_stage: {type: [string, 'null'], enum: [second, final, null], description: '1.0.0. While pending: the approval it waits for'}
         steps: {type: array, items: {type: object, properties: {stage: {type: string}, by: {type: integer}, at: {type: [string, 'null'], format: date-time}, decision: {type: string, enum: [approve, reject]}}}}
-        request: {type: object, description: '1.0.0, adhoc only, for a caller with rmm.job.approve or rmm.job.run_saved on its client: the frozen script text, its SHA-256, job type, parameters, target and session'}
+        request: {type: object, description: '1.0.0, adhoc only, for the requester or a caller with rmm.job.approve or rmm.job.run_script on its client: the frozen script text, its SHA-256, job type, parameters, target and session'}
     ScheduleInput:
       type: object
       properties:

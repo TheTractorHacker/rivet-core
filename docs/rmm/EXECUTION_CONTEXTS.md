@@ -171,7 +171,7 @@ exec_approval_enforcement?}` (openapi-device.yaml).
   publishes a new version. The default never decides who may run what.
 * **Free-form and edition-saved scripts** (`TechnicianActions::submitJob`, REST `POST {d}/jobs` with `script` or `script_id`): the same permission and the same
   chain. When approvals are needed the TEXT is frozen in an `adhoc` approval request (with its SHA-256, the job type, the parameters, the device, the context);
-  approvers read it through `GET approvals/{id}` (`request`, shown to holders of `rmm.job.approve` or `rmm.job.run_saved` on the device's client); what runs is
+  approvers read it through `GET approvals/{id}` (`request`, shown to the requester and to holders of `rmm.job.approve` or `rmm.job.run_script` on the device's client; `rmm.job.run_saved` alone does not read it); what runs is
   exactly that text, whatever the edition's script table says later. The job is checked as `JobService::check()` would before the request is made.
 * **Schedules**: `execution_context` (default: the schedule's own, else the pinned version's) and `user_session` are part of what is approved (a change is a
   material change). The creator needs the context's ability for every client the target reaches (none for System while the switch is off); the chain decides
