@@ -217,8 +217,8 @@ func (l *Linux) begin(ctx context.Context) (*jobs.ContextLaunch, error) {
 			if !complete {
 				l.log().Warn("the shared temporary folders are too large to be swept completely; the next restricted job is refused until they are")
 			}
-			if err := os.RemoveAll(dir); err != nil {
-				l.log().Warn("cannot remove the restricted job's work directory", "dir", dir, "err", err)
+			if err := removeJobDirs(filepath.Dir(dir), filepath.Base(dir)); err != nil {
+				l.log().Warn("cannot remove the restricted job's work directory; the next restricted job is refused until it is gone", "dir", dir, "err", err)
 			}
 			<-sem
 		},
@@ -433,14 +433,39 @@ func (l *Linux) ensureBase(acct account) (string, error) {
 		return "", err
 	}
 	// what an earlier job left (the agent stopped mid-job): its processes are dead already (killAccount)
-	if ents, err := os.ReadDir(base); err == nil {
-		for _, e := range ents {
-			if strings.HasPrefix(e.Name(), "job-") {
-				_ = os.RemoveAll(filepath.Join(base, e.Name()))
-			}
-		}
+	if err := removeJobDirs(base, ""); err != nil {
+		return "", fmt.Errorf("a work directory of an earlier job cannot be removed: %w", err)
 	}
 	return base, nil
+}
+
+// removeJobDirs removes the job work directory `only` of base, or (only == "") every `job-*` folder of it, descriptor-relative and flattening, whatever its
+// depth (os.RemoveAll holds a descriptor per level and fails on a deep tree). It returns the first error: a leftover job folder holds the previous job's data.
+func removeJobDirs(base, only string) error {
+	fd, err := unix.Open(base, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	defer unix.Close(fd)
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return err
+	}
+	var first error
+	if !forEachName(fd, time.Now().Add(sweepTime), func(names []string) bool {
+		for _, n := range names {
+			if (only != "" && n != only) || (only == "" && !strings.HasPrefix(n, "job-")) {
+				continue
+			}
+			if err := removeAt(fd, n, uint64(st.Dev), anyOwner, 0, time.Now().Add(sweepTime)); err != nil && first == nil {
+				first = err
+			}
+		}
+		return true
+	}) && first == nil {
+		first = errors.New("the base directory could not be read completely")
+	}
+	return first
 }
 
 func newJobDir(base string) (string, error) {
@@ -729,41 +754,51 @@ func sweepAccountFiles(uid uint32, roots []string, deadline time.Time) (removed 
 	}
 	var walk func(dirfd int, dev uint64, depth int)
 	walk = func(dirfd int, dev uint64, depth int) {
-		names, trunc := dirNames(dirfd)
-		if trunc {
-			complete = false // more entries than were listed: whatever of the account is in the rest is not cleaned
-		}
-		for _, name := range names {
-			if stopped {
-				return
-			}
-			if timedOut() {
-				complete, stopped = false, true
-				return
-			}
-			var st unix.Stat_t
-			if unix.Fstatat(dirfd, name, &st, unix.AT_SYMLINK_NOFOLLOW) != nil {
-				continue
-			}
-			if st.Uid == uid {
-				if err := removeAt(dirfd, name, uint64(st.Dev), uid, st.Ino, deadline); err == nil {
-					removed++
-				} else {
-					complete = false
+		// The folder is read in batches and every batch is processed before the next is read: a folder of any size is examined within the deadline, never listed
+		// whole. Any error reading it (or the deadline) means entries of the account may remain: incomplete.
+		if !forEachName(dirfd, deadline, func(names []string) bool {
+			for _, name := range names {
+				if stopped {
+					return false
 				}
-				continue
-			}
-			if st.Mode&unix.S_IFMT == unix.S_IFDIR && st.Mode&0o002 != 0 && depth < 4 && uint64(st.Dev) == dev {
-				fd, err := unix.Openat(dirfd, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-				if err != nil {
+				if timedOut() {
+					complete, stopped = false, true
+					return false
+				}
+				var st unix.Stat_t
+				if unix.Fstatat(dirfd, name, &st, unix.AT_SYMLINK_NOFOLLOW) != nil {
 					continue
 				}
-				var in unix.Stat_t
-				if unix.Fstat(fd, &in) == nil && in.Ino == st.Ino && in.Dev == st.Dev {
-					walk(fd, dev, depth+1)
+				if st.Uid == uid {
+					if err := removeAt(dirfd, name, uint64(st.Dev), uid, st.Ino, deadline); err == nil {
+						removed++
+					} else {
+						complete = false
+						if err == unix.ETIMEDOUT {
+							stopped = true
+							return false
+						}
+					}
+					continue
 				}
-				_ = unix.Close(fd)
+				if st.Mode&unix.S_IFMT == unix.S_IFDIR && st.Mode&0o002 != 0 && depth < 4 && uint64(st.Dev) == dev {
+					fd, err := unix.Openat(dirfd, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+					if err != nil {
+						if err != unix.ENOENT && err != unix.ENOTDIR && err != unix.ELOOP {
+							complete = false // could not look inside a world-writable folder: something of the account may be there
+						}
+						continue
+					}
+					var in unix.Stat_t
+					if unix.Fstat(fd, &in) == nil && in.Ino == st.Ino && in.Dev == st.Dev {
+						walk(fd, dev, depth+1)
+					}
+					_ = unix.Close(fd)
+				}
 			}
+			return true
+		}) {
+			complete = false
 		}
 	}
 	for _, r := range roots {
@@ -780,30 +815,64 @@ func sweepAccountFiles(uid uint32, roots []string, deadline time.Time) (removed 
 	return removed, complete
 }
 
-// dirNames lists the names in the directory dirfd (a duplicate descriptor is read, so dirfd's own offset is untouched).
-func dirNames(dirfd int) (names []string, truncated bool) {
+// forEachName reads the directory dirfd in batches (a duplicate descriptor, so dirfd's own offset is untouched) and passes each batch to fn before reading the
+// next; fn returns false to stop. It returns false when the folder could not be opened or read to its end, or the deadline passed between batches.
+func forEachName(dirfd int, deadline time.Time, fn func(names []string) bool) bool {
 	fd, err := unix.Openat(dirfd, ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return nil, false
+		return false
 	}
 	f := os.NewFile(uintptr(fd), "dir")
 	defer f.Close()
-	// read in batches and stop at maxDirEntries: a folder with more entries than that is not listed completely (the sweep is then bounded in memory; entries
-	// past the cap are picked up by the next sweep, which starts from a smaller folder once these are removed)
+	for {
+		batch, err := f.Readdirnames(1024)
+		if len(batch) > 0 && !fn(batch) {
+			return false
+		}
+		if errors.Is(err, io.EOF) {
+			return true
+		}
+		if err != nil {
+			return false
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+	}
+}
+
+// dirNames lists up to limit names of the directory dirfd (removeAt needs a whole folder to empty it). truncated is true when the folder has more names than
+// limit OR could not be opened or read to its end: in both cases the caller must treat the cleanup as incomplete.
+func dirNames(dirfd int, limit int) (names []string, truncated bool) {
+	fd, err := unix.Openat(dirfd, ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, true
+	}
+	f := os.NewFile(uintptr(fd), "dir")
+	defer f.Close()
 	for {
 		batch, err := f.Readdirnames(4096)
 		names = append(names, batch...)
-		if err != nil || len(batch) == 0 {
+		if errors.Is(err, io.EOF) {
 			return names, false
 		}
-		if len(names) >= maxDirEntries {
+		if err != nil {
+			return names, true
+		}
+		if len(names) >= limit {
 			return names, true
 		}
 	}
 }
 
-// maxDirEntries (a variable so a test can lower it) bounds how many names one folder listing holds in memory.
+// maxDirEntries (a variable so a test can lower it) bounds how many names removeAt holds for one folder.
 var maxDirEntries = 1 << 20
+
+// maxHeldNames bounds the names ALL open levels of one removal hold in memory together.
+const maxHeldNames = 4 << 20
+
+// anyOwner makes removeAt skip the owner check of the top folder (the job's own work directory is root's until it is sealed).
+const anyOwner = ^uint32(0)
 
 // maxRemoveDepth bounds the descriptors an iterative removal holds open (one per level). A deeper tree is FLATTENED: the subtree at that depth is renamed
 // (renameat, O(1)) into the folder being removed, so any depth is reached with at most this many descriptors.
@@ -827,7 +896,7 @@ func removeAt(dirfd int, name string, dev uint64, uid uint32, ino uint64, deadli
 		return err
 	}
 	var st unix.Stat_t
-	if err := unix.Fstat(fd, &st); err != nil || uint64(st.Dev) != dev || st.Uid != uid || (ino != 0 && st.Ino != ino) {
+	if err := unix.Fstat(fd, &st); err != nil || uint64(st.Dev) != dev || (uid != anyOwner && st.Uid != uid) || (ino != 0 && st.Ino != ino) {
 		_ = unix.Close(fd)
 		return unix.EXDEV
 	}
@@ -838,7 +907,9 @@ func removeAt(dirfd int, name string, dev uint64, uid uint32, ino uint64, deadli
 		parent int
 		name   string
 	}
-	topNames, topTrunc := dirNames(fd)
+	held := 0
+	topNames, topTrunc := dirNames(fd, min(maxDirEntries, maxHeldNames))
+	held += len(topNames)
 	stack := []frame{{fd: fd, names: topNames, parent: dirfd, name: name}}
 	var first error
 	note := func(err error) {
@@ -894,7 +965,8 @@ func removeAt(dirfd int, name string, dev uint64, uid uint32, ino uint64, deadli
 				note(unix.EXDEV)
 				continue
 			}
-			cn, ctrunc := dirNames(cfd)
+			cn, ctrunc := dirNames(cfd, min(maxDirEntries, maxHeldNames-held))
+			held += len(cn)
 			if ctrunc {
 				note(unix.EFBIG)
 			}
@@ -902,6 +974,7 @@ func removeAt(dirfd int, name string, dev uint64, uid uint32, ino uint64, deadli
 			continue
 		}
 		f := stack[top]
+		held -= len(f.names)
 		_ = unix.Close(f.fd)
 		if err := unix.Unlinkat(f.parent, f.name, unix.AT_REMOVEDIR); err != nil && err != unix.ENOENT {
 			note(err)

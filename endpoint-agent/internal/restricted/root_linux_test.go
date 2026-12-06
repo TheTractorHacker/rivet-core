@@ -997,8 +997,9 @@ func TestRootAZombieLeaderWithALiveThreadIsStillAProcessOfTheAccount(t *testing.
 	}
 }
 
-// Round 3 (security review): a folder with more entries than the listing cap is not silently half-cleaned: the sweep reports incomplete (and still cleans what it listed).
-func TestCleanupReportsAFolderBeyondTheListingCap(t *testing.T) {
+// Round 4 (M2): entries of OTHER users are read in batches and never count against a listing cap: a million empty files of a local user must not make the sweep
+// incomplete (the cap, lowered to 10 here, only bounds removeAt's memory for a folder of the ACCOUNT's, which then IS reported incomplete).
+func TestCleanupReadsAHugeForeignFolderInBatchesAndReportsAnOversizedOwnedOne(t *testing.T) {
 	old := maxDirEntries
 	maxDirEntries = 10
 	t.Cleanup(func() { maxDirEntries = old })
@@ -1009,19 +1010,65 @@ func TestCleanupReportsAFolderBeyondTheListingCap(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	other := uint32(os.Getuid()) + 1 // the account: owns none of them
+	if n, complete := sweepAccountFiles(other, []string{d}, time.Now().Add(time.Minute)); !complete || n != 0 {
+		t.Fatalf("5000 entries of another user (cap 10): complete %v, removed %d; they must not make the sweep incomplete", complete, n)
+	}
+	// an owned folder with more entries than the cap cannot be emptied within the cap: incomplete, never silently half-cleaned
 	uid := uint32(os.Getuid())
 	if uid == 0 {
 		uid = 40914
-		ents, _ := os.ReadDir(d)
-		for _, e := range ents {
-			_ = os.Lchown(filepath.Join(d, e.Name()), int(uid), int(uid))
+	}
+	own := filepath.Join(d, "own")
+	if err := os.Mkdir(own, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 50; i++ {
+		_ = os.WriteFile(filepath.Join(own, "x"+strconv.Itoa(i)), nil, 0o600)
+	}
+	if os.Getuid() == 0 {
+		_ = os.Lchown(own, int(uid), int(uid))
+	}
+	if _, complete := sweepAccountFiles(uid, []string{d}, time.Now().Add(time.Minute)); complete {
+		t.Fatalf("an owned folder over the cap was reported complete")
+	}
+}
+
+// Round 4 (L6): a job work directory deeper than the descriptor limit is removed (os.RemoveAll holds a descriptor per level and fails).
+func TestJobDirsOfAnyDepthAreRemoved(t *testing.T) {
+	var old unix.Rlimit
+	if err := unix.Getrlimit(unix.RLIMIT_NOFILE, &old); err == nil {
+		low := unix.Rlimit{Cur: 200, Max: old.Max}
+		if unix.Setrlimit(unix.RLIMIT_NOFILE, &low) == nil {
+			defer unix.Setrlimit(unix.RLIMIT_NOFILE, &old)
 		}
 	}
-	n, complete := sweepAccountFiles(uid, []string{d}, time.Now().Add(time.Minute))
-	if complete {
-		t.Fatalf("a folder of 5000 entries with a cap of 10 was reported complete (%d removed)", n)
+	base := t.TempDir()
+	fd, err := unix.Open(base, unix.O_RDONLY|unix.O_DIRECTORY, 0)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if n == 0 {
-		t.Errorf("what was listed was not cleaned")
+	if err := unix.Mkdirat(fd, "job-deep", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cur, _ := unix.Openat(fd, "job-deep", unix.O_RDONLY|unix.O_DIRECTORY, 0)
+	for i := 0; i < 3000; i++ {
+		if err := unix.Mkdirat(cur, "d", 0o700); err != nil {
+			t.Fatal(err)
+		}
+		next, err := unix.Openat(cur, "d", unix.O_RDONLY|unix.O_DIRECTORY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = unix.Close(cur)
+		cur = next
+	}
+	_ = unix.Close(cur)
+	_ = unix.Close(fd)
+	if err := removeJobDirs(base, "job-deep"); err != nil {
+		t.Fatalf("removeJobDirs: %v", err)
+	}
+	if ents, _ := os.ReadDir(base); len(ents) != 0 {
+		t.Fatalf("left: %v", ents)
 	}
 }
