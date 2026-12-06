@@ -729,7 +729,11 @@ func sweepAccountFiles(uid uint32, roots []string, deadline time.Time) (removed 
 	}
 	var walk func(dirfd int, dev uint64, depth int)
 	walk = func(dirfd int, dev uint64, depth int) {
-		for _, name := range dirNames(dirfd) {
+		names, trunc := dirNames(dirfd)
+		if trunc {
+			complete = false // more entries than were listed: whatever of the account is in the rest is not cleaned
+		}
+		for _, name := range names {
 			if stopped {
 				return
 			}
@@ -777,28 +781,29 @@ func sweepAccountFiles(uid uint32, roots []string, deadline time.Time) (removed 
 }
 
 // dirNames lists the names in the directory dirfd (a duplicate descriptor is read, so dirfd's own offset is untouched).
-func dirNames(dirfd int) []string {
+func dirNames(dirfd int) (names []string, truncated bool) {
 	fd, err := unix.Openat(dirfd, ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return nil
+		return nil, false
 	}
 	f := os.NewFile(uintptr(fd), "dir")
 	defer f.Close()
 	// read in batches and stop at maxDirEntries: a folder with more entries than that is not listed completely (the sweep is then bounded in memory; entries
 	// past the cap are picked up by the next sweep, which starts from a smaller folder once these are removed)
-	var names []string
-	for len(names) < maxDirEntries {
+	for {
 		batch, err := f.Readdirnames(4096)
 		names = append(names, batch...)
 		if err != nil || len(batch) == 0 {
-			break
+			return names, false
+		}
+		if len(names) >= maxDirEntries {
+			return names, true
 		}
 	}
-	return names
 }
 
-// maxDirEntries bounds how many names one folder listing holds in memory.
-const maxDirEntries = 1 << 20
+// maxDirEntries (a variable so a test can lower it) bounds how many names one folder listing holds in memory.
+var maxDirEntries = 1 << 20
 
 // maxRemoveDepth bounds the descriptors an iterative removal holds open (one per level). A deeper tree is FLATTENED: the subtree at that depth is renamed
 // (renameat, O(1)) into the folder being removed, so any depth is reached with at most this many descriptors.
@@ -833,12 +838,16 @@ func removeAt(dirfd int, name string, dev uint64, uid uint32, ino uint64, deadli
 		parent int
 		name   string
 	}
-	stack := []frame{{fd: fd, names: dirNames(fd), parent: dirfd, name: name}}
+	topNames, topTrunc := dirNames(fd)
+	stack := []frame{{fd: fd, names: topNames, parent: dirfd, name: name}}
 	var first error
 	note := func(err error) {
 		if first == nil {
 			first = err
 		}
+	}
+	if topTrunc {
+		note(unix.EFBIG)
 	}
 	for len(stack) > 0 {
 		top := len(stack) - 1
@@ -885,7 +894,11 @@ func removeAt(dirfd int, name string, dev uint64, uid uint32, ino uint64, deadli
 				note(unix.EXDEV)
 				continue
 			}
-			stack = append(stack, frame{fd: cfd, names: dirNames(cfd), parent: f.fd, name: child})
+			cn, ctrunc := dirNames(cfd)
+			if ctrunc {
+				note(unix.EFBIG)
+			}
+			stack = append(stack, frame{fd: cfd, names: cn, parent: f.fd, name: child})
 			continue
 		}
 		f := stack[top]

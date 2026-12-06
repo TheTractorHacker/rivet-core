@@ -996,3 +996,32 @@ func TestRootAZombieLeaderWithALiveThreadIsStillAProcessOfTheAccount(t *testing.
 		t.Fatalf("%v survived killAccount", left)
 	}
 }
+
+// Round 3 (security review): a folder with more entries than the listing cap is not silently half-cleaned: the sweep reports incomplete (and still cleans what it listed).
+func TestCleanupReportsAFolderBeyondTheListingCap(t *testing.T) {
+	old := maxDirEntries
+	maxDirEntries = 10
+	t.Cleanup(func() { maxDirEntries = old })
+	d := t.TempDir()
+	_ = os.Chmod(d, 0o755)
+	for i := 0; i < 5000; i++ {
+		if err := os.WriteFile(filepath.Join(d, "f"+strconv.Itoa(i)), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	uid := uint32(os.Getuid())
+	if uid == 0 {
+		uid = 40914
+		ents, _ := os.ReadDir(d)
+		for _, e := range ents {
+			_ = os.Lchown(filepath.Join(d, e.Name()), int(uid), int(uid))
+		}
+	}
+	n, complete := sweepAccountFiles(uid, []string{d}, time.Now().Add(time.Minute))
+	if complete {
+		t.Fatalf("a folder of 5000 entries with a cap of 10 was reported complete (%d removed)", n)
+	}
+	if n == 0 {
+		t.Errorf("what was listed was not cleaned")
+	}
+}
