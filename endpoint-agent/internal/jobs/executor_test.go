@@ -381,3 +381,47 @@ func TestAJobThatExpiredWhileQueuedIsNotRun(t *testing.T) {
 		t.Fatal("a job that had expired by the time its turn came was run")
 	}
 }
+
+// Round 3 (code review, Low): the server's 409 to the `running` report (the job was fenced by a suspension or expired) means the job is NOT launched.
+func TestAJobTheServerRefusesToStartIsNotLaunched(t *testing.T) {
+	k, dir := newKeys(t), t.TempDir()
+	marker := filepath.Join(dir, "ran")
+	rep := &fakeReporter{refuseStart: map[string]bool{"jf": true}}
+	e := newExec(t, k, OpenStore(""), rep)
+	start(t, e)
+	e.Submit([]api.Job{k.signJob(t, baseJob("jf", "touch "+marker)), k.signJob(t, baseJob("jok", "echo ok"))})
+	waitIdle(t, e)
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("a job the server refused to start was launched")
+	}
+	if got := strings.Join(rep.states("jok"), ","); got != "running,succeeded" {
+		t.Fatalf("the other job: %s", got)
+	}
+	if rec, ok := e.Store.Get("jf"); !ok || rec.State == StateRunning {
+		t.Fatalf("the refused job is not closed in the store: %+v", rec)
+	}
+}
+
+// Round 3 (code review, Low): the expiry is re-checked right before the job is marked running, after the context was established (which can wait ~35 s).
+func TestAJobThatExpiresDuringContextSetupIsNotRun(t *testing.T) {
+	k := newKeys(t)
+	rep := &fakeReporter{}
+	e := newExec(t, k, OpenStore(""), rep)
+	e.Verifier.Contexts = []string{ContextRestricted}
+	fc := &fakeContext{dir: t.TempDir(), env: []string{"PATH=/usr/bin:/bin"}, onBegin: func(api.Job) { time.Sleep(2500 * time.Millisecond) }}
+	e.Contexts = map[string]ContextRunner{ContextRestricted: fc}
+	start(t, e)
+	j := baseJob("jc", "echo hi")
+	j["execution_context"] = "restricted"
+	j["expires_at"] = time.Now().Add(1 * time.Second).UTC().Format(time.RFC3339)
+	e.Submit([]api.Job{k.signJob(t, j)})
+	waitIdle(t, e)
+	for _, r := range rep.snapshot() {
+		if r.State == StateRunning || r.State == StateSucceeded {
+			t.Fatalf("an expired job ran: %+v", r)
+		}
+	}
+	if _, _, ended, _ := fc.counts(); ended != 1 {
+		t.Fatalf("the launch was ended %d times, want 1", ended)
+	}
+}

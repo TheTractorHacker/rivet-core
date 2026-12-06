@@ -60,6 +60,8 @@ type fakeReporter struct {
 	calls   int
 	revoked bool
 	hook    func(api.JobReport)
+	// refuseStart answers 409 to the `running` report of these job ids (the server fenced or expired the job)
+	refuseStart map[string]bool
 }
 
 func (f *fakeReporter) ReportJob(_ context.Context, r api.JobReport) error {
@@ -72,6 +74,9 @@ func (f *fakeReporter) ReportJob(_ context.Context, r api.JobReport) error {
 	if f.failN > 0 {
 		f.failN--
 		return &api.APIError{Err: errors.New("net down")}
+	}
+	if r.State == StateRunning && f.refuseStart[r.JobID] {
+		return &api.APIError{Status: 409, Code: "conflict", Message: "Job is no longer allowed to start."}
 	}
 	f.reports = append(f.reports, r)
 	if f.hook != nil {

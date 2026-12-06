@@ -244,6 +244,12 @@ func (e *Executor) process(j api.Job) {
 		}
 		defer endLaunch()
 	}
+	// The context can take long to establish (it may wait behind the previous restricted job): re-check the expiry NOW, before the job is marked running. The
+	// deferred endLaunch closes the launch.
+	if j.ExpiresAt.OK && !e.now().Before(j.ExpiresAt.T) {
+		e.refuse(j, ErrExpired)
+		return
+	}
 	started := e.now()
 	rec := Record{JobID: j.JobID, Attempt: j.Attempt, Type: j.Type, State: StateRunning, StartedAt: ts(started)}
 	if launch != nil {
@@ -259,7 +265,17 @@ func (e *Executor) process(j api.Job) {
 		e.log().Error("cannot persist job state; refusing to run", "job", j.JobID, "err", err)
 		return
 	}
-	e.reportOnce(ctx, rec, j.Attempt)
+	if err := e.reportOnce(ctx, rec, j.Attempt); isConflict(err) {
+		// The server answered 409 to the `running` report: the job was cancelled, fenced by an execution suspension, expired or is already decided. It is NOT launched;
+		// the record is closed so the job is never retried here.
+		rec.State, rec.Reason, rec.Reported = StateCancelled, "start_refused_by_server", true
+		rec.FinishedAt = ts(e.now())
+		if perr := e.Store.Put(rec); perr != nil {
+			e.log().Error("persist refused start", "job", j.JobID, "err", perr)
+		}
+		e.log().Warn("the server refused the start of a job (409 to its running report); not launched", "job", j.JobID)
+		return
+	}
 
 	timeout, maxOut := Limits(j)
 	var state, reason, output string
@@ -513,12 +529,20 @@ func fitReport(rep api.JobReport) api.JobReport {
 }
 
 // reportOnce sends the non-terminal `running` transition, best effort.
-func (e *Executor) reportOnce(ctx context.Context, r Record, attempt int) {
+func (e *Executor) reportOnce(ctx context.Context, r Record, attempt int) error {
 	rctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	if err := e.Reporter.ReportJob(rctx, e.toReport(r, attempt)); err != nil {
+	err := e.Reporter.ReportJob(rctx, e.toReport(r, attempt))
+	if err != nil {
 		e.noteReportErr(err)
 	}
+	return err
+}
+
+// isConflict reports whether err is the server's definitive 409.
+func isConflict(err error) bool {
+	var ae *api.APIError
+	return errors.As(err, &ae) && ae.Status == 409
 }
 
 func (e *Executor) noteReportErr(err error) bool {
