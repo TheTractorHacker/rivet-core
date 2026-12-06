@@ -210,7 +210,7 @@ final class ExecutionSuspensionTest extends AutomationTestCase
         $r = $this->actions()->suspend($this->admin, ['scope_type' => 'client', 'scope_id' => $this->h->clientA, 'reason' => 'incident 42']);
         $this->assertSame(201, $r->http, $r->message);
         $this->assertSame([2, 1], [$r->data['cancelled_jobs'], $r->data['delivered_jobs']], 'the undelivered jobs are cancelled, the delivered one is counted apart');
-        $this->assertSame(['queued', null], $this->job($delivered), 'it is not recorded as cancelled: the agent may start it');
+        $this->assertSame(['queued', SuspensionStore::JOB_REASON_DELIVERED], $this->job($delivered), 'it is not recorded as cancelled (the agent may start it) but fenced');
         $this->assertSame(['cancelled', SuspensionStore::JOB_REASON], $this->job($fresh));
         $this->assertStringContainsString('1 already delivered to an agent and may still run', json_encode($this->h->audit->records()) ?: '');
         $ev = $this->events('rmm.exec.suspended');
@@ -230,7 +230,25 @@ final class ExecutionSuspensionTest extends AutomationTestCase
         $this->h->q("UPDATE endpoint_agent_jobs SET last_offered_at = '2000-01-01 00:00:00' WHERE job_id = '$delivered'");   // ack window over: it is a re-offer candidate
         [$c, , $j] = $this->h->call('GET', 'agent_jobs', null, $this->t['a1']);
         $this->assertSame([200, []], [$c, $j['jobs']], 'not sent again');
-        $this->assertSame(['queued', null], $this->job($delivered), 'and not cancelled');
+        $this->assertSame(['queued', SuspensionStore::JOB_REASON_DELIVERED], $this->job($delivered), 'and not cancelled');
+    }
+
+    /** Round 2 (code review, Medium): lifting the suspension must not re-send a job the agent already held, with a new signature and no requester re-check. */
+    public function testAFencedDeliveredJobIsNeverSentAgainAfterTheSuspensionIsLifted(): void
+    {
+        $delivered = $this->queue('a1');
+        $this->h->call('GET', 'agent_jobs', null, $this->t['a1']);
+        $s = $this->suspend(['scope_type' => 'device', 'scope_id' => $this->d['a1']]);
+        $this->assertSame(['queued', SuspensionStore::JOB_REASON_DELIVERED], $this->job($delivered));
+        $this->assertTrue($this->actions()->resume($this->admin, (int) $s['suspension_id'], ['reason' => 'contained'])->ok);
+        $this->h->q("UPDATE endpoint_agent_jobs SET last_offered_at = '2000-01-01 00:00:00' WHERE job_id = '$delivered'");
+        [, , $j] = $this->h->call('GET', 'agent_jobs', null, $this->t['a1']);
+        $this->assertSame([], $j['jobs'], 'not re-sent after the lift');
+        [, , $ck] = $this->h->checkin($this->t['a1']);
+        $this->assertSame(0, $ck['jobs_pending'], 'and not counted as pending');
+        // if the agent did run it, both reports are accepted and the trail says so
+        $this->assertSame(200, $this->h->call('POST', 'agent_jobs', ['job_id' => $delivered, 'attempt' => 1, 'state' => 'running'], $this->t['a1'])[0]);
+        $this->assertSame('ran_after_suspension', $this->job($delivered)[1]);
     }
 
     public function testTheUnionOfScopesDecidesAndTheOldestSuspensionIsReported(): void

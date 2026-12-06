@@ -313,9 +313,9 @@ final class JobService
         $cfg = $this->settings->get();
         $ackBefore = gmdate('Y-m-d H:i:s', $this->sql->time() - (int) $cfg['job_ack_timeout_s']);
 
-        $where = "device_id = ? AND state = 'queued' AND expires_at > ? AND
+        $where = "device_id = ? AND state = 'queued' AND expires_at > ? AND (reason IS NULL OR reason <> ?) AND
             (offered_count = 0 OR (destructive = 0 AND offered_count < ? AND last_offered_at <= ?))";
-        $params = [$deviceId, $this->sql->utcNow(), (int) $cfg['job_max_attempts'], $ackBefore];
+        $params = [$deviceId, $this->sql->utcNow(), \RivetCore\Rmm\Suspension\SuspensionStore::JOB_REASON_DELIVERED, (int) $cfg['job_max_attempts'], $ackBefore];
         $n = (int) $this->sql->val("SELECT COUNT(*) FROM endpoint_agent_jobs WHERE $where", $params);
         if ($n === 0 || $this->deviceState === null) {
             return $n;
@@ -358,8 +358,8 @@ final class JobService
         $offered = $this->sql->transaction(function () use ($dev, $cfg, $sec, &$suspension, &$cancelled): array {
             $out = [];
             $ackBefore = gmdate('Y-m-d H:i:s', $this->sql->time() - (int) $cfg['job_ack_timeout_s']);
-            $rows = $this->sql->all("SELECT * FROM endpoint_agent_jobs WHERE device_id = ? AND state = 'queued' AND expires_at > ? ORDER BY created_at, job_id LIMIT " . RmmProtocol::JOBS_OFFER_LIMIT . ' FOR UPDATE',
-                [$dev['device_id'], $this->sql->utcNow()]);
+            $rows = $this->sql->all("SELECT * FROM endpoint_agent_jobs WHERE device_id = ? AND state = 'queued' AND expires_at > ? AND (reason IS NULL OR reason <> ?) ORDER BY created_at, job_id LIMIT " . RmmProtocol::JOBS_OFFER_LIMIT . ' FOR UPDATE',
+                [$dev['device_id'], $this->sql->utcNow(), \RivetCore\Rmm\Suspension\SuspensionStore::JOB_REASON_DELIVERED]);
             $caps = null;
             $checked = false;
             foreach ($rows as $j) {
@@ -392,6 +392,11 @@ final class JobService
                         // held instead (fail closed, nothing lost).
                         // A job the agent already holds (offered_count > 0) is neither cancelled nor sent again: the agent may run it and its result must be
                         // accepted, not refused 409 against a state that never happened. It ends by its report or by the never_started / result_lost sweeps.
+                        if (empty($suspension['unreadable']) && (int) $j['offered_count'] > 0) {
+                            // already delivered: fenced (never offered again, not even after a lift), still reportable
+                            $this->sql->run("UPDATE endpoint_agent_jobs SET reason = ? WHERE job_id = ? AND state = 'queued' AND offered_count > 0", [\RivetCore\Rmm\Suspension\SuspensionStore::JOB_REASON_DELIVERED, $j['job_id']]);
+                            $this->extras?->wipe((string) $j['job_id']);
+                        }
                         if (empty($suspension['unreadable']) && (int) $j['offered_count'] === 0) {
                             $this->sql->run("UPDATE endpoint_agent_jobs SET state = 'cancelled', reason = ?, finished_at = ? WHERE job_id = ? AND state = 'queued' AND offered_count = 0",
                                 [\RivetCore\Rmm\Suspension\SuspensionStore::JOB_REASON, $this->sql->utcNow(), $j['job_id']]);
@@ -579,7 +584,7 @@ final class JobService
             }
 
             if ($state === 'running') {
-                $this->sql->run("UPDATE endpoint_agent_jobs SET state = 'running', started_at = COALESCE(started_at, ?), attempt = GREATEST(attempt, ?) WHERE job_id = ?",
+                $this->sql->run("UPDATE endpoint_agent_jobs SET state = 'running', reason = IF(reason = 'suspended_after_delivery', 'ran_after_suspension', reason), started_at = COALESCE(started_at, ?), attempt = GREATEST(attempt, ?) WHERE job_id = ?",
                     [$started ?? $now, $attempt, $jobId]);
             } else {
                 if ($this->extras !== null && JobExtras::hasSecrets($j)) {

@@ -30,6 +30,8 @@ final class SuspensionStore
     public const FLEET_WIDE = [self::SCOPE_INSTANCE, self::SCOPE_GROUP];
     /** `endpoint_agent_jobs.reason` of a queued script job a suspension cancelled. */
     public const JOB_REASON = 'execution_suspended';
+    /** A job already delivered to its agent when a suspension reached it: still `queued` (the agent may run it, its result is accepted) but never sent again, also after the suspension is lifted. */
+    public const JOB_REASON_DELIVERED = 'suspended_after_delivery';
     /** Longest reason (suspend or resume), in characters. */
     public const REASON_MAX = 500;
 
@@ -165,7 +167,11 @@ final class SuspensionStore
         $in = implode(',', array_fill(0, count($types), '?'));
         $now = $this->sql->utcNow();
         $n = $this->sql->run("UPDATE endpoint_agent_jobs SET state = 'cancelled', reason = ?, finished_at = ? WHERE state = 'queued' AND offered_count = 0 AND type IN ($in)$scope", [self::JOB_REASON, $now, ...$types, ...$sp]);
-        if ($n > 0) {
+        // The jobs the agent already holds are fenced, not cancelled: they must never be offered again (a lift of the suspension would re-send them with a new
+        // signature and no re-check of the requester), yet their reports are accepted.
+        $fenced = $this->sql->run("UPDATE endpoint_agent_jobs SET reason = ? WHERE state = 'queued' AND offered_count > 0 AND (reason IS NULL OR reason <> ?) AND type IN ($in)$scope",
+            [self::JOB_REASON_DELIVERED, self::JOB_REASON_DELIVERED, ...$types, ...$sp]);
+        if ($n > 0 || $fenced > 0) {
             $this->wipeSecretsOfCancelled();
         }
 
@@ -217,7 +223,7 @@ final class SuspensionStore
     private function wipeSecretsOfCancelled(): void
     {
         $this->sql->run("UPDATE rmm_job_extra e JOIN endpoint_agent_jobs j ON j.job_id = e.job_id SET e.secret_params_enc = NULL
-            WHERE e.secret_params_enc IS NOT NULL AND j.state = 'cancelled' AND j.reason = ?", [self::JOB_REASON]);
+            WHERE e.secret_params_enc IS NOT NULL AND ((j.state = 'cancelled' AND j.reason = ?) OR (j.state = 'queued' AND j.reason = ?))", [self::JOB_REASON, self::JOB_REASON_DELIVERED]);
     }
 
     private static function key(string $scopeType, int $scopeId): string
