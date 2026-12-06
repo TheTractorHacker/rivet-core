@@ -95,7 +95,7 @@ func platformIdentityFor(s session.Session) (*Identity, error) {
 // raw disks. no_new_privs stops setuid programs, not this, so a current_user job for such an account would give its requester root without the System approval
 // chain; the account is refused like one in gid 0 (policy, root_equivalent_group). Resolved by NAME through NSS, so a renumbered group is still caught.
 var rootEquivalentGroupNames = map[string]bool{
-	"docker": true, "dockerroot": true, "lxd": true, "incus": true, "incus-admin": true, "libvirt": true, "libvirtd": true, "disk": true,
+	"docker": true, "dockerroot": true, "lxd": true, "incus": true, "incus-admin": true, "libvirt": true, "libvirtd": true, "disk": true, "microk8s": true,
 }
 
 // rootDaemonSockets are the control sockets of those daemons: whatever group owns one (mode giving that group write access, owner root) is root-equivalent
@@ -131,7 +131,9 @@ func rootEquivalentGroup(groups []uint32) bool {
 		}
 	}
 	for _, g := range groups {
-		if sockGroups[g] || rootEquivalentGroupNames[groupName(g)] {
+		name := groupName(g)
+		// a gid whose name cannot be resolved cannot be judged: refused, never allowed (fail closed)
+		if sockGroups[g] || name == "" || rootEquivalentGroupNames[name] {
 			return true
 		}
 	}

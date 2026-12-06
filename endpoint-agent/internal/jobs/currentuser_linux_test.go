@@ -372,3 +372,16 @@ func TestCurrentUserLaunchPathUnprivileged(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 }
+
+// Round 2 (code review, Low): microk8s is root-equivalent, and a gid with no resolvable name is refused rather than allowed (no root needed).
+func TestRootEquivalentGroupFailsClosedAndKnowsMicrok8s(t *testing.T) {
+	if !rootEquivalentGroupNames["microk8s"] {
+		t.Errorf("microk8s is not in the deny-list")
+	}
+	if !rootEquivalentGroup([]uint32{61999}) {
+		t.Errorf("a gid without a name was allowed")
+	}
+	if rootEquivalentGroup(nil) {
+		t.Errorf("no groups at all must not be refused")
+	}
+}

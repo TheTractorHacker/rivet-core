@@ -630,9 +630,10 @@ func grantObject(h windows.Handle, sid *windows.SID, mask uint32) error {
 	if err != nil {
 		return err
 	}
+	// SET_ACCESS, not GRANT_ACCESS: it replaces the account's earlier ACE (the WINSTA_ALL_ACCESS one of an agent upgraded without a reboot) instead of merging with it
 	acl, err := windows.ACLFromEntries([]windows.EXPLICIT_ACCESS{{
 		AccessPermissions: windows.ACCESS_MASK(mask),
-		AccessMode:        windows.GRANT_ACCESS,
+		AccessMode:        windows.SET_ACCESS,
 		Inheritance:       windows.NO_INHERITANCE,
 		Trustee:           windows.TRUSTEE{TrusteeForm: windows.TRUSTEE_IS_SID, TrusteeType: windows.TRUSTEE_IS_USER, TrusteeValue: windows.TrusteeValueFromSID(sid)},
 	}}, dacl)
