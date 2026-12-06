@@ -349,6 +349,21 @@ final class ExecApprovalEnforcementTest extends AutomationTestCase
         $this->assertSame(['none', 'second', true], [$row['restricted_approval'], $row['current_user_approval'], $row['allow_admin_self_approval']]);
     }
 
+    /** Red team 2026-12-06 (core-exec Low): a client row can raise the instance default, never lower it. */
+    public function testAClientRowCannotLowerTheInstanceDefault(): void
+    {
+        [$c] = $this->h->tech('PUT', ['exec_policy'], $this->admin, ['restricted_approval' => 'chain', 'current_user_approval' => 'second']);
+        $this->assertSame(200, $c);
+        $r = $this->h->module->execPolicySettings()->set($this->limitedAdmin, $this->h->clientB, 'none', 'none');
+        $this->assertSame(200, $r->http, 'the write is allowed (a row below the default is harmless)');
+        $this->assertSame('chain', $this->h->module->execPolicy()->mode('restricted', [$this->h->clientB]));
+        $this->assertSame('second', $this->h->module->execPolicy()->mode('current_user', [$this->h->clientB]));
+        // Raising still works.
+        $this->h->module->execPolicySettings()->set($this->limitedAdmin, $this->h->clientB, null, 'chain');
+        $this->assertSame('chain', $this->h->module->execPolicy()->mode('current_user', [$this->h->clientB]));
+        $this->assertSame('chain', $this->h->module->execPolicy()->mode('restricted', [$this->h->clientB]));
+    }
+
     // ------------------------------------------------------------------ fail closed, and a table made by a pre-release 0056
 
     public function testAnUnreadablePolicyEnforcesAndATableWithoutTheColumnReadsAsOff(): void

@@ -156,7 +156,7 @@ User can be raised up to the full chain, per client.
 ## 6. Per-client policy
 
 Table `rmm_exec_policy` (migration 0056): client 0 is the instance default (seeded `none` / `none`, self-approval off, `exec_approval_enforcement` off), a row
-per client overrides the modes (a NULL mode inherits). Change it only through `RmmModule::execPolicySettings()` (`ExecPolicySettingsService`): `rmm.admin`; the
+per client raises the modes (a NULL mode inherits; a row below the instance default has no effect, the stricter of the two applies). Change it only through `RmmModule::execPolicySettings()` (`ExecPolicySettingsService`): `rmm.admin`; the
 instance row and the two instance switches need an administrator whose access is not limited to some clients; a client's row an administrator who can access
 that client; one audit event with the old and the new values BEFORE the change (no event, no change); a refused change is audited. A policy that cannot be read
 counts as `chain` and enforcement on (fail closed).
