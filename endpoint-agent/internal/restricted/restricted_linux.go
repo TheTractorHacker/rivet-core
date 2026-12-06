@@ -602,12 +602,29 @@ func killAccount(uid uint32) int {
 		_ = syscall.Kill(pid, syscall.SIGKILL)
 	}
 	if len(seen) > 0 {
+		// The sweep above only reaches what it has seen, and a same-uid tracer can resume a stopped tracee with signal 0, so the tracee keeps forking and its newest
+		// children are never in `seen` (red team 2026-12-06). SIGKILL by uid from a process running as the account cannot be suppressed and has no window.
+		killAllAs(uid)
+	}
+	if len(seen) > 0 {
 		deadline := time.Now().Add(2 * time.Second)
 		for time.Now().Before(deadline) && len(processesOf(uid)) > 0 {
 			time.Sleep(20 * time.Millisecond)
 		}
 	}
 	return len(seen)
+}
+
+// killAllAs sends SIGKILL to every process the account can signal (its own: kill(-1, SIGKILL) from a process running as the uid, which excludes the caller),
+// again and again until none is left or three seconds are over. The kernel walks the whole task list in one call, so a process that forks meanwhile is caught by
+// the next one; a tracer cannot hold a SIGKILL back.
+func killAllAs(uid uint32) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	c := exec.CommandContext(ctx, "/bin/sh", "-c", "while kill -s KILL -- -1 2>/dev/null; do :; done")
+	c.Env = []string{"PATH=" + childenv.UnixPath}
+	c.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uid, Gid: uid}}
+	_ = c.Run()
 }
 
 // processesOf lists the live (not zombie) processes with uid among their uids.

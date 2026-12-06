@@ -20,10 +20,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -38,6 +40,9 @@ var testHelper string
 
 func TestMain(m *testing.M) {
 	MaybeHelper() // the copy below is executed as the launch helper
+	if role := os.Getenv("RIVET_RT_ROLE"); role != "" {
+		runPtraceRole(role) // the processes of TestRootKillAccountBeatsPtraceSignalSuppression; never returns
+	}
 	os.Exit(func() int {
 		if os.Geteuid() == 0 {
 			dir, err := os.MkdirTemp("/opt", "rivet-b1-test-")
@@ -796,5 +801,69 @@ func TestCleanupReportsAnExhaustedBudget(t *testing.T) {
 		if !found {
 			t.Errorf("%s is not swept", want)
 		}
+	}
+}
+
+// runPtraceRole: "tracer" starts a "forker" under PTRACE_TRACEME and resumes it with signal 0 whenever it stops on SIGSTOP (a same-uid tracer suppressing the
+// signal the sweep sends); "forker" starts a new long-lived child every millisecond.
+func runPtraceRole(role string) {
+	switch role {
+	case "forker":
+		for {
+			c := exec.Command("/bin/sleep", "600")
+			_ = c.Start()
+			time.Sleep(time.Millisecond)
+		}
+	case "tracer":
+		runtime.LockOSThread()
+		self, _ := os.Executable()
+		c := exec.Command(self)
+		c.Env = []string{"RIVET_RT_ROLE=forker"}
+		c.SysProcAttr = &syscall.SysProcAttr{Ptrace: true}
+		if c.Start() != nil {
+			os.Exit(1)
+		}
+		pid := c.Process.Pid
+		for {
+			var ws syscall.WaitStatus
+			if _, err := syscall.Wait4(pid, &ws, 0, nil); err != nil || ws.Exited() || ws.Signaled() {
+				os.Exit(0)
+			}
+			sig := 0
+			if ws.Stopped() && ws.StopSignal() != syscall.SIGSTOP && ws.StopSignal() != syscall.SIGTRAP {
+				sig = int(ws.StopSignal())
+			}
+			_ = syscall.PtraceCont(pid, sig)
+		}
+	}
+	os.Exit(0)
+}
+
+// Red team 2026-12-06 (core-agent Low, root): killAccount's SIGSTOP sweep can be beaten by a same-uid tracer that resumes its tracee with signal 0, and the
+// tracee keeps forking, so children created after the last scan were never seen and outlived the job. The account's processes are now also killed by uid in one
+// stroke from a process running as that uid (kill(-1, SIGKILL), repeated until none is left), which a tracer cannot suppress.
+func TestRootKillAccountBeatsPtraceSignalSuppression(t *testing.T) {
+	needRoot(t)
+	l := runner(t, "rivet-rtest-pt")
+	acct, err := l.ensureAccount(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := exec.Command(testHelper)
+	c.Env = []string{"RIVET_RT_ROLE=tracer"}
+	c.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: acct.UID, Gid: acct.GID}}
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = c.Wait() }()
+	defer killAccount(acct.UID)
+	time.Sleep(500 * time.Millisecond)
+	if n := len(processesOf(acct.UID)); n < 5 {
+		t.Skipf("the tracer and forker did not start here (%d processes); ptrace may be restricted", n)
+	}
+	killAccount(acct.UID)
+	time.Sleep(300 * time.Millisecond)
+	if left := processesOf(acct.UID); len(left) != 0 {
+		t.Fatalf("%d processes of the account survived killAccount: %v", len(left), left)
 	}
 }
