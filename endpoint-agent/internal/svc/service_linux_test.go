@@ -52,7 +52,7 @@ func TestUnitFileContent(t *testing.T) {
 	u := UnitFile("/opt/rivetit-agent/rivetit-agent", []string{"run", "--state-dir", "/var/lib/rivetit-agent"})
 	for _, want := range []string{
 		"[Unit]", "After=network-online.target", "Wants=network-online.target", "StartLimitIntervalSec=0",
-		"[Service]", "User=root", `ExecStart="/opt/rivetit-agent/rivetit-agent" "run" "--state-dir" "/var/lib/rivetit-agent"`,
+		"[Service]", "User=root", "LimitNOFILE=65536", `ExecStart="/opt/rivetit-agent/rivetit-agent" "run" "--state-dir" "/var/lib/rivetit-agent"`,
 		"Restart=always", "RestartSec=10", "KillMode=control-group",
 		"StateDirectory=rivetit-agent", "StateDirectoryMode=0700", "LimitCORE=0",
 		"[Install]", "WantedBy=multi-user.target",

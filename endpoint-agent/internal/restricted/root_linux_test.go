@@ -885,6 +885,14 @@ func TestRootKillAccountBeatsPtraceSignalSuppression(t *testing.T) {
 // Round 2 (code review, Low): a deeply nested payload of the account is removed too (no depth limit below 4096 levels), and an entry that cannot be removed
 // makes the sweep report incomplete.
 func TestCleanupRemovesADeepTreeIteratively(t *testing.T) {
+	// descriptors are bounded: with a low limit a one-descriptor-per-level removal of 6000 levels would fail with EMFILE
+	var old unix.Rlimit
+	if err := unix.Getrlimit(unix.RLIMIT_NOFILE, &old); err == nil {
+		low := unix.Rlimit{Cur: 200, Max: old.Max}
+		if unix.Setrlimit(unix.RLIMIT_NOFILE, &low) == nil {
+			defer unix.Setrlimit(unix.RLIMIT_NOFILE, &old)
+		}
+	}
 	root := t.TempDir()
 	_ = os.Chmod(root, 0o755)
 	fd, err := unix.Open(root, unix.O_RDONLY|unix.O_DIRECTORY, 0)
@@ -892,7 +900,7 @@ func TestCleanupRemovesADeepTreeIteratively(t *testing.T) {
 		t.Fatal(err)
 	}
 	cur := fd
-	for i := 0; i < 300; i++ {
+	for i := 0; i < 6000; i++ {
 		if err := unix.Mkdirat(cur, "d", 0o700); err != nil {
 			t.Fatal(err)
 		}

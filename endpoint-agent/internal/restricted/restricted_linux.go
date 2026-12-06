@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -169,7 +170,7 @@ func (l *Linux) begin(ctx context.Context) (*jobs.ContextLaunch, error) {
 	}
 	if left := len(processesOf(acct.UID)); left > 0 {
 		// fail closed: a survivor of an earlier job could read this job's environment and parameters
-		return nil, unavailable(causeWorkdir, fmt.Errorf("%d process(es) of the restricted account could not be killed", left))
+		return nil, unavailable(causeProcessLeft, fmt.Errorf("%d process(es) of the restricted account could not be killed", left))
 	}
 	n, complete := sweepAccountFiles(acct.UID, tempRoots, time.Now().Add(sweepTime))
 	if n > 0 {
@@ -180,7 +181,7 @@ func (l *Linux) begin(ctx context.Context) (*jobs.ContextLaunch, error) {
 	}
 	if !complete {
 		// fail closed: state of an earlier job may still be there, so no new restricted job starts until the shared folders are small enough to be swept
-		return nil, unavailable(causeWorkdir, errors.New("the shared temporary folders are too large to be swept: what an earlier restricted job left may remain"))
+		return nil, unavailable(causeCleanup, errors.New("the shared temporary folders are too large to be swept: what an earlier restricted job left may remain"))
 	}
 	base, err := l.ensureBase(acct)
 	if err != nil {
@@ -695,8 +696,9 @@ func processesOf(uid uint32) []int {
 // jobs). What the account owns there is removed when its job ends.
 var tempRoots = []string{"/tmp", "/var/tmp", "/dev/shm", "/run/lock", "/var/crash", "/dev/mqueue"}
 
-// sweepTime is how long one sweep may take before it gives up and says so. Entries of other users do not count against anything (so a local user filling
-// /tmp cannot make the sweep incomplete by volume alone); only failing to remove an entry of the account, or running out of time, does.
+// sweepTime is how long one sweep may take before it gives up and says so. There is no cap on the NUMBER of entries, but every entry looked at costs time and
+// the time counts: a local user who fills the shared folders with tens of millions of entries can still make the sweep run out of time (and so refuse restricted
+// jobs). Only failing to remove an entry of the account, or running out of time, makes a sweep incomplete.
 const sweepTime = 30 * time.Second
 
 // removeAccountFiles removes every entry owned by uid in roots, descending only into world-writable folders (where the account can create
@@ -719,6 +721,7 @@ func sweepAccountFiles(uid uint32, roots []string, deadline time.Time) (removed 
 		return 0, true
 	}
 	complete = true
+	stopped := false // out of time: the walk ends; a failed removal does not end it (the rest is still cleaned)
 	looked := 0
 	timedOut := func() bool {
 		looked++
@@ -727,11 +730,11 @@ func sweepAccountFiles(uid uint32, roots []string, deadline time.Time) (removed 
 	var walk func(dirfd int, dev uint64, depth int)
 	walk = func(dirfd int, dev uint64, depth int) {
 		for _, name := range dirNames(dirfd) {
-			if !complete {
+			if stopped {
 				return
 			}
 			if timedOut() {
-				complete = false
+				complete, stopped = false, true
 				return
 			}
 			var st unix.Stat_t
@@ -781,12 +784,28 @@ func dirNames(dirfd int) []string {
 	}
 	f := os.NewFile(uintptr(fd), "dir")
 	defer f.Close()
-	names, _ := f.Readdirnames(-1)
+	// read in batches and stop at maxDirEntries: a folder with more entries than that is not listed completely (the sweep is then bounded in memory; entries
+	// past the cap are picked up by the next sweep, which starts from a smaller folder once these are removed)
+	var names []string
+	for len(names) < maxDirEntries {
+		batch, err := f.Readdirnames(4096)
+		names = append(names, batch...)
+		if err != nil || len(batch) == 0 {
+			break
+		}
+	}
 	return names
 }
 
-// maxRemoveDepth bounds the descriptors an iterative removal holds open (one per level).
-const maxRemoveDepth = 4096
+// maxDirEntries bounds how many names one folder listing holds in memory.
+const maxDirEntries = 1 << 20
+
+// maxRemoveDepth bounds the descriptors an iterative removal holds open (one per level). A deeper tree is FLATTENED: the subtree at that depth is renamed
+// (renameat, O(1)) into the folder being removed, so any depth is reached with at most this many descriptors.
+const maxRemoveDepth = 32
+
+// flatSeq numbers the names flattened subtrees get.
+var flatSeq atomic.Uint64
 
 // removeAt removes the entry name of the directory dirfd without resolving any path and without recursion: a file, link or device with unlinkat, a folder by
 // emptying it through its own descriptor (an explicit stack, one open descriptor per level, up to maxRemoveDepth levels). The folder must still be the inode and
@@ -839,7 +858,20 @@ func removeAt(dirfd int, name string, dev uint64, uid uint32, ino uint64, deadli
 				continue
 			}
 			if len(stack) >= maxRemoveDepth {
-				note(unix.ELOOP)
+				// flatten: move this subtree up to the top of the removal (same file system, the folder is the account's own) and visit it from there
+				moved := false
+				for n := 0; n < 1000 && !moved; n++ {
+					flat := "rivet-flat-" + strconv.FormatUint(flatSeq.Add(1), 10)
+					if err := unix.Renameat2(f.fd, child, stack[0].fd, flat, unix.RENAME_NOREPLACE); err == nil {
+						stack[0].names = append(stack[0].names, flat)
+						moved = true
+					} else if err != unix.EEXIST {
+						break
+					}
+				}
+				if !moved {
+					note(unix.ELOOP)
+				}
 				continue
 			}
 			cfd, err := unix.Openat(f.fd, child, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
