@@ -39,6 +39,8 @@ import (
 // keeps its binary in a 0700 directory.
 var testHelper string
 
+func init() { runtime.LockOSThread() } // the main goroutine stays on the main thread (zombieleader role)
+
 func TestMain(m *testing.M) {
 	MaybeHelper() // the copy below is executed as the launch helper
 	if role := os.Getenv("RIVET_RT_ROLE"); role != "" {
@@ -811,6 +813,15 @@ func TestCleanupReportsAnExhaustedDeadlineNotForeignVolume(t *testing.T) {
 // signal the sweep sends); "forker" starts a new long-lived child every millisecond.
 func runPtraceRole(role string) {
 	switch role {
+	case "zombieleader":
+		// the main thread (this goroutine is locked to it, see init) exits alone: the process becomes a zombie leader with live threads
+		go func() {
+			for {
+				time.Sleep(time.Hour)
+			}
+		}()
+		time.Sleep(100 * time.Millisecond)
+		syscall.RawSyscall(syscall.SYS_EXIT, 0, 0, 0)
 	case "forker":
 		for {
 			c := exec.Command("/bin/sleep", "600")
@@ -945,4 +956,35 @@ func TestRootIPCObjectsOfTheCreatorAreRemovedAfterAnOwnerChange(t *testing.T) {
 		t.Errorf("removed %d objects, want the 1 the account created", n)
 	}
 	syscall.Syscall(unix.SYS_SHMCTL, uintptr(id), 0, 0) // clean up if it survived
+}
+
+// Round 3 (code review, Medium, root): a process whose main thread exited (State Z) while another thread runs is still a live process of the account. processesOf
+// used to skip it, so killRootSide never signalled it and begin() saw an empty account.
+func TestRootAZombieLeaderWithALiveThreadIsStillAProcessOfTheAccount(t *testing.T) {
+	needRoot(t)
+	l := runner(t, "rivet-rtest-zl")
+	acct, err := l.ensureAccount(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := exec.Command(testHelper)
+	c.Env = []string{"RIVET_RT_ROLE=zombieleader"}
+	c.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: acct.UID, Gid: acct.GID}}
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = c.Wait() }()
+	defer killRootSide(acct.UID)
+	time.Sleep(600 * time.Millisecond)
+	st, _ := os.ReadFile("/proc/" + strconv.Itoa(c.Process.Pid) + "/status")
+	if !regexp.MustCompile(`(?m)^State:\s+Z`).Match(st) || !regexp.MustCompile(`(?m)^Threads:\s+([2-9]|\d\d)`).Match(st) {
+		t.Skipf("could not produce a zombie leader with live threads here:\n%s", st)
+	}
+	if len(processesOf(acct.UID)) == 0 {
+		t.Fatalf("a zombie leader with live threads was not listed as a process of the account")
+	}
+	killAccount(acct.UID)
+	if left := processesOf(acct.UID); len(left) != 0 {
+		t.Fatalf("%v survived killAccount", left)
+	}
 }

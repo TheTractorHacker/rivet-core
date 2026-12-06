@@ -661,10 +661,15 @@ func processesOf(uid uint32) []int {
 			continue
 		}
 		var state string
+		threads := 1
 		mine := false
 		for _, line := range strings.Split(string(b), "\n") {
 			if v, ok := strings.CutPrefix(line, "State:"); ok {
 				state = strings.TrimSpace(v)
+			} else if v, ok := strings.CutPrefix(line, "Threads:"); ok {
+				if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
+					threads = n
+				}
 			} else if v, ok := strings.CutPrefix(line, "Uid:"); ok {
 				for _, f := range strings.Fields(v) {
 					if f == want {
@@ -673,7 +678,13 @@ func processesOf(uid uint32) []int {
 				}
 			}
 		}
-		if mine && !strings.HasPrefix(state, "Z") && !strings.HasPrefix(state, "X") {
+		// A thread-group leader that exited (SYS_exit on the main thread) shows State Z while its other threads keep running as the account: it is alive as long
+		// as the group has more than one thread. kill(tgid, SIGKILL) reaches every thread.
+		dead := strings.HasPrefix(state, "Z") || strings.HasPrefix(state, "X")
+		if dead && threads > 1 {
+			dead = false
+		}
+		if mine && !dead {
 			out = append(out, pid)
 		}
 	}
