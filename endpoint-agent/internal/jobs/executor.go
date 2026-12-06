@@ -213,7 +213,7 @@ func (e *Executor) process(j api.Job) {
 	// A job that expired while it waited behind another one is not started: Submit checked its expiry once, but the server sweeps an expired job (and
 	// refuses its reports), so running it now would execute work whose trail says it never ran (red team round 2).
 	if j.ExpiresAt.OK && !e.now().Before(j.ExpiresAt.T) {
-		e.refuse(j, ErrExpired)
+		e.refuseAtRun(ctx, j, contextErr(RefusePolicy, "expired", ErrExpired)) // recorded and reported (refuse() would drop it as already active)
 		return
 	}
 	// A non-system execution context (restricted, current_user) is established BEFORE the job is marked running, through the context's
@@ -247,7 +247,7 @@ func (e *Executor) process(j api.Job) {
 	// The context can take long to establish (it may wait behind the previous restricted job): re-check the expiry NOW, before the job is marked running. The
 	// deferred endLaunch closes the launch.
 	if j.ExpiresAt.OK && !e.now().Before(j.ExpiresAt.T) {
-		e.refuse(j, ErrExpired)
+		e.refuseAtRun(ctx, j, contextErr(RefusePolicy, "expired", ErrExpired))
 		return
 	}
 	started := e.now()
@@ -265,15 +265,23 @@ func (e *Executor) process(j api.Job) {
 		e.log().Error("cannot persist job state; refusing to run", "job", j.JobID, "err", err)
 		return
 	}
-	if err := e.reportOnce(ctx, rec, j.Attempt); isConflict(err) {
-		// The server answered 409 to the `running` report: the job was cancelled, fenced by an execution suspension, expired or is already decided. It is NOT launched;
-		// the record is closed so the job is never retried here.
-		rec.State, rec.Reason, rec.Reported = StateCancelled, "start_refused_by_server", true
+	if err := e.confirmStart(ctx, rec, j); err != nil {
+		// The server did not confirm the start with a 2xx (409: cancelled, fenced by a suspension, expired, finished; or the module is off, the job unknown, the
+		// credential revoked, or the server stayed unreachable until the job expired): the job is NOT launched. The record is closed and a final `cancelled` report
+		// is sent best effort, so the server learns the job did not run (a 409 to it is harmless).
+		rec.State, rec.Reason = StateCancelled, "start_refused_by_server"
+		if !isConflict(err) {
+			rec.Reason = "start_not_confirmed"
+		}
 		rec.FinishedAt = ts(e.now())
 		if perr := e.Store.Put(rec); perr != nil {
 			e.log().Error("persist refused start", "job", j.JobID, "err", perr)
+			return
 		}
-		e.log().Warn("the server refused the start of a job (409 to its running report); not launched", "job", j.JobID)
+		e.log().Warn("the start of a job was not confirmed by the server; not launched", "job", j.JobID, "reason", rec.Reason, "err", err)
+		if ctx.Err() == nil {
+			e.reportRecord(ctx, rec, j.Attempt)
+		}
 		return
 	}
 
@@ -535,6 +543,43 @@ func (e *Executor) reportOnce(ctx context.Context, r Record, attempt int) error 
 	err := e.Reporter.ReportJob(rctx, e.toReport(r, attempt))
 	if err != nil {
 		e.noteReportErr(err)
+	}
+	return err
+}
+
+// confirmStart sends the `running` report and returns nil only when the server answered 2xx: that answer is the start gate. A transient failure (network,
+// 429, 5xx other than a disabled module) is retried with the executor's backoff while the job has not expired; a 409, a disabled module, a missing job, a revoked
+// credential or the end of the retries return the error and the job is not launched.
+func (e *Executor) confirmStart(ctx context.Context, rec Record, j api.Job) error {
+	attempts := e.Attempts
+	if attempts <= 0 {
+		attempts = 5
+	}
+	bo := e.Backoff
+	if bo.Base == 0 {
+		bo = api.Backoff{Base: time.Second, Max: 30 * time.Second}
+	}
+	var err error
+	for i := 0; i < attempts; i++ {
+		if err = e.reportOnce(ctx, rec, j.Attempt); err == nil {
+			return nil
+		}
+		var ae *api.APIError
+		if errors.As(err, &ae) {
+			if !ae.Transient() || ae.ModuleDisabled() || ae.Revoked() {
+				return err
+			}
+		} else if errors.Is(err, context.Canceled) {
+			return err
+		}
+		if j.ExpiresAt.OK && !e.now().Before(j.ExpiresAt.T) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(bo.Delay(i)):
+		}
 	}
 	return err
 }

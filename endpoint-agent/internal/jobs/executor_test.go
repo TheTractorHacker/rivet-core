@@ -6,6 +6,7 @@ package jobs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -135,7 +136,7 @@ func TestLostAckNoReexecution(t *testing.T) {
 	jp := filepath.Join(dir, "jobs.json")
 	marker := filepath.Join(dir, "count")
 	job := k.signJob(t, baseJob("j1", "echo x >> "+marker))
-	rep := &fakeReporter{failN: 1000} // network down for every report
+	rep := &fakeReporter{failFinal: 1000} // the start is confirmed, then the network is down for every result
 	e := newExec(t, k, OpenStore(jp), rep)
 	e.Attempts = 2
 	start(t, e)
@@ -423,5 +424,46 @@ func TestAJobThatExpiresDuringContextSetupIsNotRun(t *testing.T) {
 	}
 	if _, _, ended, _ := fc.counts(); ended != 1 {
 		t.Fatalf("the launch was ended %d times, want 1", ended)
+	}
+}
+
+// Round 4 (L3): the job is launched only after a 2xx to its `running` report. Transient failures are retried; a disabled module, a missing job and a server that stays
+// unreachable never launch it.
+func TestAJobIsLaunchedOnlyAfterTheServerConfirmsTheStart(t *testing.T) {
+	k, dir := newKeys(t), t.TempDir()
+	rep := &fakeReporter{startErr: map[string]*startFailure{
+		"jt": {err: &api.APIError{Status: 503, Code: "unavailable"}, times: 2},            // transient: retried, then runs
+		"jd": {err: &api.APIError{Status: 503, Code: api.CodeModuleDisabled}, times: 100}, // module off: never
+		"jn": {err: &api.APIError{Status: 404, Code: "not_found"}, times: 100},            // unknown job: never
+		"jx": {err: &api.APIError{Err: errors.New("network down")}, times: 100},           // unreachable: never
+	}}
+	e := newExec(t, k, OpenStore(""), rep)
+	e.Attempts = 3
+	start(t, e)
+	var jobs []api.Job
+	for _, id := range []string{"jt", "jd", "jn", "jx"} {
+		jobs = append(jobs, k.signJob(t, baseJob(id, "touch "+filepath.Join(dir, id))))
+	}
+	e.Submit(jobs)
+	waitIdle(t, e)
+	for id, want := range map[string]bool{"jt": true, "jd": false, "jn": false, "jx": false} {
+		_, err := os.Stat(filepath.Join(dir, id))
+		if (err == nil) != want {
+			t.Errorf("%s: ran=%v, want %v", id, err == nil, want)
+		}
+	}
+}
+
+// Round 4 (M1): a refusal of the start is reported to the server as a final `cancelled`, not only closed locally.
+func TestARefusedStartIsReportedAsCancelled(t *testing.T) {
+	k := newKeys(t)
+	rep := &fakeReporter{refuseStart: map[string]bool{"jf": true}}
+	e := newExec(t, k, OpenStore(""), rep)
+	start(t, e)
+	e.Submit([]api.Job{k.signJob(t, baseJob("jf", "echo x"))})
+	waitIdle(t, e)
+	waitReports(t, rep, 1)
+	if got := strings.Join(rep.states("jf"), ","); got != "cancelled" {
+		t.Fatalf("reports of the refused job: %q, want one final cancelled", got)
 	}
 }
