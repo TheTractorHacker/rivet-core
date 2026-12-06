@@ -28,6 +28,7 @@ import (
 	"syscall"
 	"testing"
 	"time"
+	"unsafe"
 
 	"rivetit-agent/internal/api"
 	"rivetit-agent/internal/jobs"
@@ -778,20 +779,22 @@ func TestRootRestrictedJobLeavesNoSysVIPCOrLockFiles(t *testing.T) {
 	}
 }
 
-// Red team 2026-12-06 (core-agent Low): a sweep that runs out of its budget says so (the caller fails closed) instead of silently stopping.
-func TestCleanupReportsAnExhaustedBudget(t *testing.T) {
+// Red team 2026-12-06 / round 2 (core-agent Low): a sweep that runs out of time says so (the caller fails closed), but entries of OTHER users never make it
+// incomplete: a local user filling /tmp must not be able to disable every restricted job.
+func TestCleanupReportsAnExhaustedDeadlineNotForeignVolume(t *testing.T) {
 	d := t.TempDir()
 	_ = os.Chmod(d, 0o755)
-	for i := 0; i < 50; i++ {
+	for i := 0; i < 800; i++ {
 		if err := os.WriteFile(filepath.Join(d, "f"+strconv.Itoa(i)), nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, complete := sweepAccountFiles(uint32(os.Getuid())+1, []string{d}, 10); complete {
-		t.Errorf("a sweep that stopped after 10 of 50 entries said it was complete")
+	other := uint32(os.Getuid()) + 1 // the account: owns none of them
+	if _, complete := sweepAccountFiles(other, []string{d}, time.Now().Add(-time.Second)); complete {
+		t.Errorf("a sweep past its deadline said it was complete")
 	}
-	if _, complete := sweepAccountFiles(uint32(os.Getuid())+1, []string{d}, 1000); !complete {
-		t.Errorf("a sweep that looked at everything said it was incomplete")
+	if n, complete := sweepAccountFiles(other, []string{d}, time.Now().Add(time.Minute)); !complete || n != 0 {
+		t.Errorf("800 entries of other users made the sweep incomplete (%d, %v)", n, complete)
 	}
 	for _, want := range []string{"/tmp", "/var/tmp", "/dev/shm", "/run/lock", "/var/crash", "/dev/mqueue"} {
 		found := false
@@ -866,4 +869,80 @@ func TestRootKillAccountBeatsPtraceSignalSuppression(t *testing.T) {
 	if left := processesOf(acct.UID); len(left) != 0 {
 		t.Fatalf("%d processes of the account survived killAccount: %v", len(left), left)
 	}
+}
+
+// Round 2 (code review, Low): a deeply nested payload of the account is removed too (no depth limit below 4096 levels), and an entry that cannot be removed
+// makes the sweep report incomplete.
+func TestCleanupRemovesADeepTreeIteratively(t *testing.T) {
+	root := t.TempDir()
+	_ = os.Chmod(root, 0o755)
+	fd, err := unix.Open(root, unix.O_RDONLY|unix.O_DIRECTORY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cur := fd
+	for i := 0; i < 300; i++ {
+		if err := unix.Mkdirat(cur, "d", 0o700); err != nil {
+			t.Fatal(err)
+		}
+		next, err := unix.Openat(cur, "d", unix.O_RDONLY|unix.O_DIRECTORY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cur != fd {
+			_ = unix.Close(cur)
+		}
+		cur = next
+	}
+	_ = unix.Close(cur)
+	_ = unix.Close(fd)
+	uid := uint32(os.Getuid())
+	if uid == 0 {
+		uid = 40913 // the account: owns the top folder only; root's own files below it are removed with it
+		if err := os.Lchown(filepath.Join(root, "d"), int(uid), int(uid)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	n, complete := sweepAccountFiles(uid, []string{root}, time.Now().Add(time.Minute))
+	if n != 1 || !complete {
+		t.Fatalf("removed %d, complete %v", n, complete)
+	}
+	if ents, _ := os.ReadDir(root); len(ents) != 0 {
+		t.Fatalf("the deep tree survived: %v", ents)
+	}
+}
+
+// Round 2 (code review, Low, root + CAP_SYS_ADMIN): a SysV object the account CREATED but handed to another uid with IPC_SET (or owns now) is removed too.
+func TestRootIPCObjectsOfTheCreatorAreRemovedAfterAnOwnerChange(t *testing.T) {
+	needRoot(t)
+	if lookTool("ipcmk") == "" {
+		t.Skip("no ipcmk")
+	}
+	if b, err := os.ReadFile("/proc/self/status"); err != nil || !regexp.MustCompile(`(?m)^CapEff:\s+[0-9a-f]*[2367abef][0-9a-f]{5}$`).Match(b) {
+		t.Skip("needs CAP_SYS_ADMIN (run the Go container with --privileged)")
+	}
+	l := runner(t, "rivet-rtest-ipc2")
+	acct, err := l.ensureAccount(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := exec.Command(lookTool("ipcmk"), "-M", "4096")
+	c.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: acct.UID, Gid: acct.GID}}
+	out, err := c.CombinedOutput()
+	if err != nil {
+		t.Skipf("ipcmk: %v %s", err, out)
+	}
+	id, _ := strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(string(out)), "Shared memory id:")))
+	var ds [512]byte
+	if _, _, e := syscall.Syscall(unix.SYS_SHMCTL, uintptr(id), 2, uintptr(unsafe.Pointer(&ds[0]))); e != 0 { // IPC_STAT
+		t.Skipf("shmctl STAT: %v", e)
+	}
+	ds[4], ds[5], ds[6], ds[7] = 0xff, 0xff, 0x00, 0x00                                                       // uid := 65535 (the owner field of ipc_perm)
+	if _, _, e := syscall.Syscall(unix.SYS_SHMCTL, uintptr(id), 1, uintptr(unsafe.Pointer(&ds[0]))); e != 0 { // IPC_SET
+		t.Skipf("shmctl SET: %v", e)
+	}
+	if n := removeAccountIPC(acct.UID); n != 1 {
+		t.Errorf("removed %d objects, want the 1 the account created", n)
+	}
+	syscall.Syscall(unix.SYS_SHMCTL, uintptr(id), 0, 0) // clean up if it survived
 }

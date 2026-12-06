@@ -167,7 +167,11 @@ func (l *Linux) begin(ctx context.Context) (*jobs.ContextLaunch, error) {
 	if n := killAccount(acct.UID); n > 0 {
 		l.log().Warn("killed processes of the restricted account left from an earlier job", "count", n)
 	}
-	n, complete := sweepAccountFiles(acct.UID, tempRoots, sweepBudget)
+	if left := len(processesOf(acct.UID)); left > 0 {
+		// fail closed: a survivor of an earlier job could read this job's environment and parameters
+		return nil, unavailable(causeWorkdir, fmt.Errorf("%d process(es) of the restricted account could not be killed", left))
+	}
+	n, complete := sweepAccountFiles(acct.UID, tempRoots, time.Now().Add(sweepTime))
 	if n > 0 {
 		l.log().Warn("removed files of the restricted account left from an earlier job", "count", n)
 	}
@@ -202,7 +206,7 @@ func (l *Linux) begin(ctx context.Context) (*jobs.ContextLaunch, error) {
 			if n := killAccount(acct.UID); n > 0 {
 				l.log().Info("killed processes the restricted job left running", "count", n)
 			}
-			n, complete := sweepAccountFiles(acct.UID, tempRoots, sweepBudget)
+			n, complete := sweepAccountFiles(acct.UID, tempRoots, time.Now().Add(sweepTime))
 			if n > 0 {
 				l.log().Info("removed what the restricted job left in the shared temporary folders", "count", n)
 			}
@@ -603,8 +607,8 @@ func killAccount(uid uint32) int {
 	}
 	if len(seen) > 0 {
 		// The sweep above only reaches what it has seen, and a same-uid tracer can resume a stopped tracee with signal 0, so the tracee keeps forking and its newest
-		// children are never in `seen` (red team 2026-12-06). SIGKILL by uid from a process running as the account cannot be suppressed and has no window.
-		killAllAs(uid)
+		// children are never in `seen` (red team 2026-12-06). SIGKILL by uid, repeated from the agent itself, cannot be suppressed and has no window.
+		killRootSide(uid)
 	}
 	if len(seen) > 0 {
 		deadline := time.Now().Add(2 * time.Second)
@@ -615,16 +619,28 @@ func killAccount(uid uint32) int {
 	return len(seen)
 }
 
-// killAllAs sends SIGKILL to every process the account can signal (its own: kill(-1, SIGKILL) from a process running as the uid, which excludes the caller),
-// again and again until none is left or three seconds are over. The kernel walks the whole task list in one call, so a process that forks meanwhile is caught by
-// the next one; a tracer cannot hold a SIGKILL back.
-func killAllAs(uid uint32) {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	c := exec.CommandContext(ctx, "/bin/sh", "-c", "while kill -s KILL -- -1 2>/dev/null; do :; done")
-	c.Env = []string{"PATH=" + childenv.UnixPath}
-	c.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uid, Gid: uid}}
-	_ = c.Run()
+// killRootSide sends SIGKILL, from the agent (root), to every process of the account again and again until none is left or three seconds are over. SIGKILL
+// cannot be suppressed by a tracer or caught, a process cannot stop the sender (no helper runs as the account, which a survivor could SIGSTOP), and a process
+// that forks meanwhile is listed by the next pass. It returns whether the account has no process left.
+func killRootSide(uid uint32) bool {
+	self := os.Getpid()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		left := 0
+		for _, pid := range processesOf(uid) {
+			if pid > 1 && pid != self {
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+				left++
+			}
+		}
+		if left == 0 {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 }
 
 // processesOf lists the live (not zombie) processes with uid among their uids.
@@ -668,11 +684,12 @@ func processesOf(uid uint32) []int {
 // jobs). What the account owns there is removed when its job ends.
 var tempRoots = []string{"/tmp", "/var/tmp", "/dev/shm", "/run/lock", "/var/crash", "/dev/mqueue"}
 
-// sweepBudget is how many entries one sweep looks at before it gives up (and says so): a /tmp holding more than this is not cleaned reliably.
-const sweepBudget = 500000
+// sweepTime is how long one sweep may take before it gives up and says so. Entries of other users do not count against anything (so a local user filling
+// /tmp cannot make the sweep incomplete by volume alone); only failing to remove an entry of the account, or running out of time, does.
+const sweepTime = 30 * time.Second
 
 // removeAccountFiles removes every entry owned by uid in roots, descending only into world-writable folders (where the account can create
-// entries) and never following a link; it returns how many entries it removed. Bounded: at most 4 levels and sweepBudget entries looked at.
+// entries) and never following a link; it returns how many entries it removed. At most 4 levels deep below the roots.
 //
 // The walk is descriptor-relative (red team 2026-12-06): every folder is opened with O_NOFOLLOW|O_DIRECTORY from the descriptor of its already verified parent,
 // every entry is examined with fstatat(AT_SYMLINK_NOFOLLOW) against that descriptor and removed with unlinkat against it (a folder: emptied through its own
@@ -680,21 +697,30 @@ const sweepBudget = 500000
 // only change the NAME the descriptor is reached by, never where root removes. A folder that turns out to be another file system or a different inode than the
 // one examined is skipped.
 func removeAccountFiles(uid uint32, roots []string) int {
-	n, _ := sweepAccountFiles(uid, roots, sweepBudget)
+	n, _ := sweepAccountFiles(uid, roots, time.Now().Add(sweepTime))
 	return n
 }
 
-// sweepAccountFiles is removeAccountFiles with its budget, and says whether it looked at everything (false: it ran out of budget, so something of the account
-// may be left behind; the caller fails closed).
-func sweepAccountFiles(uid uint32, roots []string, limit int) (removed int, complete bool) {
+// sweepAccountFiles is removeAccountFiles with its deadline, and says whether everything of the account was removed: false when an entry of the account could
+// not be removed (too deep, another file system, an error) or the time ran out, so something may be left behind and the caller fails closed.
+func sweepAccountFiles(uid uint32, roots []string, deadline time.Time) (removed int, complete bool) {
 	if uid == 0 {
 		return 0, true
 	}
-	budget := limit
+	complete = true
+	looked := 0
+	timedOut := func() bool {
+		looked++
+		return (looked == 1 || looked&255 == 0) && time.Now().After(deadline)
+	}
 	var walk func(dirfd int, dev uint64, depth int)
 	walk = func(dirfd int, dev uint64, depth int) {
 		for _, name := range dirNames(dirfd) {
-			if budget--; budget <= 0 {
+			if !complete {
+				return
+			}
+			if timedOut() {
+				complete = false
 				return
 			}
 			var st unix.Stat_t
@@ -702,8 +728,10 @@ func sweepAccountFiles(uid uint32, roots []string, limit int) (removed int, comp
 				continue
 			}
 			if st.Uid == uid {
-				if removeAt(dirfd, name, uint64(st.Dev), 0, &budget) == nil {
+				if err := removeAt(dirfd, name, uint64(st.Dev), uid, st.Ino, deadline); err == nil {
 					removed++
+				} else {
+					complete = false
 				}
 				continue
 			}
@@ -731,7 +759,100 @@ func sweepAccountFiles(uid uint32, roots []string, limit int) (removed int, comp
 		}
 		_ = unix.Close(fd)
 	}
-	return removed, budget > 0
+	return removed, complete
+}
+
+// dirNames lists the names in the directory dirfd (a duplicate descriptor is read, so dirfd's own offset is untouched).
+func dirNames(dirfd int) []string {
+	fd, err := unix.Openat(dirfd, ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil
+	}
+	f := os.NewFile(uintptr(fd), "dir")
+	defer f.Close()
+	names, _ := f.Readdirnames(-1)
+	return names
+}
+
+// maxRemoveDepth bounds the descriptors an iterative removal holds open (one per level).
+const maxRemoveDepth = 4096
+
+// removeAt removes the entry name of the directory dirfd without resolving any path and without recursion: a file, link or device with unlinkat, a folder by
+// emptying it through its own descriptor (an explicit stack, one open descriptor per level, up to maxRemoveDepth levels). The folder must still be the inode and
+// owner that were examined (ino, uid) and every folder below must be on the same file system (dev), else nothing there is touched. It returns the first error
+// met (the caller counts that as an incomplete cleanup) after removing what it could.
+func removeAt(dirfd int, name string, dev uint64, uid uint32, ino uint64, deadline time.Time) error {
+	if err := unix.Unlinkat(dirfd, name, 0); err == nil || err == unix.ENOENT {
+		return nil
+	} else if err != unix.EISDIR && err != unix.EPERM {
+		return err
+	}
+	fd, err := unix.Openat(dirfd, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil || uint64(st.Dev) != dev || st.Uid != uid || (ino != 0 && st.Ino != ino) {
+		_ = unix.Close(fd)
+		return unix.EXDEV
+	}
+	type frame struct {
+		fd     int
+		names  []string
+		i      int
+		parent int
+		name   string
+	}
+	stack := []frame{{fd: fd, names: dirNames(fd), parent: dirfd, name: name}}
+	var first error
+	note := func(err error) {
+		if first == nil {
+			first = err
+		}
+	}
+	for len(stack) > 0 {
+		top := len(stack) - 1
+		if time.Now().After(deadline) {
+			for _, f := range stack {
+				_ = unix.Close(f.fd)
+			}
+			return unix.ETIMEDOUT
+		}
+		if f := &stack[top]; f.i < len(f.names) {
+			child := f.names[f.i]
+			f.i++
+			if err := unix.Unlinkat(f.fd, child, 0); err == nil || err == unix.ENOENT {
+				continue
+			} else if err != unix.EISDIR && err != unix.EPERM {
+				note(err)
+				continue
+			}
+			if len(stack) >= maxRemoveDepth {
+				note(unix.ELOOP)
+				continue
+			}
+			cfd, err := unix.Openat(f.fd, child, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+			if err != nil {
+				note(err)
+				continue
+			}
+			var cst unix.Stat_t
+			if unix.Fstat(cfd, &cst) != nil || uint64(cst.Dev) != dev {
+				_ = unix.Close(cfd)
+				note(unix.EXDEV)
+				continue
+			}
+			stack = append(stack, frame{fd: cfd, names: dirNames(cfd), parent: f.fd, name: child})
+			continue
+		}
+		f := stack[top]
+		_ = unix.Close(f.fd)
+		if err := unix.Unlinkat(f.parent, f.name, unix.AT_REMOVEDIR); err != nil && err != unix.ENOENT {
+			note(err)
+		}
+		stack = stack[:top]
+	}
+	return first
 }
 
 // removeAccountIPC removes the SysV shared memory segments, semaphore sets and message queues owned by uid (they outlive their processes, and a later job
@@ -751,18 +872,24 @@ func removeAccountIPC(uid uint32) int {
 		if len(lines) < 2 {
 			continue
 		}
-		col := -1
+		// the owner column (uid) AND the creator column (cuid): the creator may hand the object to another uid with IPC_SET, and an object the account
+		// created or owns is its state either way
+		cols := []int{}
 		for i, h := range strings.Fields(lines[0]) {
-			if h == "uid" {
-				col = i
+			if h == "uid" || h == "cuid" {
+				cols = append(cols, i)
 			}
 		}
-		if col < 0 {
+		if len(cols) == 0 {
 			continue
 		}
 		for _, l := range lines[1:] {
 			f := strings.Fields(l)
-			if col >= len(f) || f[col] != strconv.FormatUint(uint64(uid), 10) {
+			mine := false
+			for _, c := range cols {
+				mine = mine || (c < len(f) && f[c] == strconv.FormatUint(uint64(uid), 10))
+			}
+			if !mine {
 				continue
 			}
 			id, err := strconv.Atoi(f[k.id])
@@ -780,48 +907,4 @@ func removeAccountIPC(uid uint32) int {
 		}
 	}
 	return removed
-}
-
-// dirNames lists the names in the directory dirfd (a duplicate descriptor is read, so dirfd's own offset is untouched).
-func dirNames(dirfd int) []string {
-	fd, err := unix.Openat(dirfd, ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return nil
-	}
-	f := os.NewFile(uintptr(fd), "dir")
-	defer f.Close()
-	names, _ := f.Readdirnames(-1)
-	return names
-}
-
-// removeAt removes the entry name of the directory dirfd without resolving any path: a file, link or device with unlinkat, a folder after emptying it
-// through its own descriptor. A folder on another file system than dev (a mount somebody placed there) is left alone, and so is anything deeper than 64
-// levels or beyond the entry budget.
-func removeAt(dirfd int, name string, dev uint64, depth int, budget *int) error {
-	if err := unix.Unlinkat(dirfd, name, 0); err == nil {
-		return nil
-	} else if err != unix.EISDIR && err != unix.EPERM && err != unix.ENOTDIR {
-		return err
-	}
-	if depth > 64 {
-		return unix.ELOOP
-	}
-	fd, err := unix.Openat(dirfd, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return err
-	}
-	var st unix.Stat_t
-	if err := unix.Fstat(fd, &st); err != nil || uint64(st.Dev) != dev {
-		_ = unix.Close(fd)
-		return unix.EXDEV
-	}
-	for _, child := range dirNames(fd) {
-		if *budget--; *budget <= 0 {
-			break
-		}
-		_ = removeAt(fd, child, dev, depth+1, budget)
-	}
-	_ = unix.Close(fd)
-
-	return unix.Unlinkat(dirfd, name, unix.AT_REMOVEDIR)
 }
