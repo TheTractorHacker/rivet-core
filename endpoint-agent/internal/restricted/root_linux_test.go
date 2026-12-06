@@ -13,6 +13,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"golang.org/x/sys/unix"
 	"io"
 	"log/slog"
 	"os"
@@ -622,5 +623,93 @@ func TestRootRestrictedJobOutputAndLogsAreRedacted(t *testing.T) {
 	}
 	if lg := logs.String(); strings.Contains(lg, secret) || strings.Contains(lg, "devtok_RESTRICTED") || strings.Contains(lg, "API_KEY") {
 		t.Fatalf("job data in the agent log:\n%s", lg)
+	}
+}
+
+// Red team 2026-12-06 (core-agent Medium, root): the cleanup after a restricted job must not follow a folder a local user swaps for a link between its check and
+// its removal. The racer exchanges /tmp/rt-m (a world-writable folder of another local user holding an entry of the restricted account) with /tmp/rt-link (a link to a
+// folder holding a root-owned file of the same name) as fast as it can while removeAccountFiles runs in a loop. The old code (Lstat, then os.RemoveAll on the same
+// full path) deleted the root-owned file within about a second; the descriptor-relative walk never does.
+func TestRootCleanupDoesNotFollowASwappedFolder(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs root (run the Go container with -u 0)")
+	}
+	const restricted, mallory = 40911, 40912
+	base := t.TempDir()
+	_ = os.Chmod(base, 0o755)
+	root := filepath.Join(base, "tmp")
+	target := filepath.Join(root, "target")
+	m, link := filepath.Join(root, "m"), filepath.Join(root, "mlink")
+	for _, d := range []string{root, target, m} {
+		if err := os.MkdirAll(d, 0o777); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.Chmod(d, 0o777)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chown(m, mallory, mallory)
+	const entries = 300
+	name := func(i int) string { return "N" + strconv.Itoa(i) }
+	var mu sync.Mutex // held by the racer around each exchange; the test holds it while it (re)plants
+	plant := func() {
+		if fi, err := os.Lstat(m); err != nil || fi.Mode()&os.ModeSymlink != 0 {
+			_ = unix.Renameat2(unix.AT_FDCWD, m, unix.AT_FDCWD, link, unix.RENAME_EXCHANGE) // put the folders back under their own names
+		}
+		for i := 0; i < entries; i++ {
+			tp := filepath.Join(target, name(i))
+			if _, err := os.Lstat(tp); err != nil {
+				if err := os.WriteFile(tp, []byte("root's file"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_ = os.Chown(tp, 0, 0)
+			p := filepath.Join(m, name(i))
+			if _, err := os.Lstat(p); err != nil {
+				if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				_ = os.Chown(p, restricted, restricted)
+			}
+		}
+	}
+	lostFile := func() string {
+		for i := 0; i < entries; i++ {
+			if _, err := os.Lstat(filepath.Join(target, name(i))); err != nil {
+				return filepath.Join(target, name(i))
+			}
+		}
+		return ""
+	}
+	plant()
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			mu.Lock()
+			_ = unix.Renameat2(unix.AT_FDCWD, m, unix.AT_FDCWD, link, unix.RENAME_EXCHANGE)
+			mu.Unlock()
+		}
+	}()
+	deadline := time.Now().Add(6 * time.Second)
+	lost := ""
+	for time.Now().Before(deadline) && lost == "" {
+		removeAccountFiles(restricted, []string{root})
+		mu.Lock()
+		lost = lostFile()
+		plant()
+		mu.Unlock()
+	}
+	close(stop)
+	<-done
+	if lost != "" {
+		t.Fatalf("the cleanup followed the swapped folder and removed root's file %s", lost)
 	}
 }

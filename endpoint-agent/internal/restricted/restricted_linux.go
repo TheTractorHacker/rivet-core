@@ -638,45 +638,100 @@ var tempRoots = []string{"/tmp", "/var/tmp", "/dev/shm"}
 
 // removeAccountFiles removes every entry owned by uid in roots, descending only into world-writable folders (where the account can create
 // entries) and never following a link; it returns how many entries it removed. Bounded: at most 4 levels and 20000 entries looked at.
+//
+// The walk is descriptor-relative (red team 2026-12-06): every folder is opened with O_NOFOLLOW|O_DIRECTORY from the descriptor of its already verified parent,
+// every entry is examined with fstatat(AT_SYMLINK_NOFOLLOW) against that descriptor and removed with unlinkat against it (a folder: emptied through its own
+// descriptor, then unlinkat(AT_REMOVEDIR)). No path is resolved twice, so a local user who swaps a folder for a link while root walks (rename-exchange) can
+// only change the NAME the descriptor is reached by, never where root removes. A folder that turns out to be another file system or a different inode than the
+// one examined is skipped.
 func removeAccountFiles(uid uint32, roots []string) int {
 	if uid == 0 {
 		return 0
 	}
 	removed, budget := 0, 20000
-	var walk func(dir string, depth int)
-	walk = func(dir string, depth int) {
-		ents, err := os.ReadDir(dir)
-		if err != nil {
-			return
-		}
-		for _, e := range ents {
+	var walk func(dirfd int, dev uint64, depth int)
+	walk = func(dirfd int, dev uint64, depth int) {
+		for _, name := range dirNames(dirfd) {
 			if budget--; budget <= 0 {
 				return
 			}
-			p := filepath.Join(dir, e.Name())
-			fi, err := os.Lstat(p)
-			if err != nil {
-				continue
-			}
-			st, ok := fi.Sys().(*syscall.Stat_t)
-			if !ok {
+			var st unix.Stat_t
+			if unix.Fstatat(dirfd, name, &st, unix.AT_SYMLINK_NOFOLLOW) != nil {
 				continue
 			}
 			if st.Uid == uid {
-				if os.RemoveAll(p) == nil {
+				if removeAt(dirfd, name, uint64(st.Dev), 0, &budget) == nil {
 					removed++
 				}
 				continue
 			}
-			if fi.IsDir() && fi.Mode()&os.ModeSymlink == 0 && fi.Mode().Perm()&0o002 != 0 && depth < 4 {
-				walk(p, depth+1)
+			if st.Mode&unix.S_IFMT == unix.S_IFDIR && st.Mode&0o002 != 0 && depth < 4 && uint64(st.Dev) == dev {
+				fd, err := unix.Openat(dirfd, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+				if err != nil {
+					continue
+				}
+				var in unix.Stat_t
+				if unix.Fstat(fd, &in) == nil && in.Ino == st.Ino && in.Dev == st.Dev {
+					walk(fd, dev, depth+1)
+				}
+				_ = unix.Close(fd)
 			}
 		}
 	}
 	for _, r := range roots {
-		if fi, err := os.Lstat(r); err == nil && fi.IsDir() {
-			walk(r, 0)
+		fd, err := unix.Open(r, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		if err != nil {
+			continue
 		}
+		var st unix.Stat_t
+		if unix.Fstat(fd, &st) == nil {
+			walk(fd, uint64(st.Dev), 0)
+		}
+		_ = unix.Close(fd)
 	}
 	return removed
+}
+
+// dirNames lists the names in the directory dirfd (a duplicate descriptor is read, so dirfd's own offset is untouched).
+func dirNames(dirfd int) []string {
+	fd, err := unix.Openat(dirfd, ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil
+	}
+	f := os.NewFile(uintptr(fd), "dir")
+	defer f.Close()
+	names, _ := f.Readdirnames(-1)
+	return names
+}
+
+// removeAt removes the entry name of the directory dirfd without resolving any path: a file, link or device with unlinkat, a folder after emptying it
+// through its own descriptor. A folder on another file system than dev (a mount somebody placed there) is left alone, and so is anything deeper than 64
+// levels or beyond the entry budget.
+func removeAt(dirfd int, name string, dev uint64, depth int, budget *int) error {
+	if err := unix.Unlinkat(dirfd, name, 0); err == nil {
+		return nil
+	} else if err != unix.EISDIR && err != unix.EPERM && err != unix.ENOTDIR {
+		return err
+	}
+	if depth > 64 {
+		return unix.ELOOP
+	}
+	fd, err := unix.Openat(dirfd, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil || uint64(st.Dev) != dev {
+		_ = unix.Close(fd)
+		return unix.EXDEV
+	}
+	for _, child := range dirNames(fd) {
+		if *budget--; *budget <= 0 {
+			break
+		}
+		_ = removeAt(fd, child, dev, depth+1, budget)
+	}
+	_ = unix.Close(fd)
+
+	return unix.Unlinkat(dirfd, name, unix.AT_REMOVEDIR)
 }
