@@ -57,6 +57,9 @@ type Executor struct {
 	// refused; it is never run in the system context instead.
 	Contexts map[string]ContextRunner
 
+	// StartBudget bounds how long a job's `running` report is retried before the job is given up (0: 5 minutes, never past the job's expiry).
+	StartBudget time.Duration
+
 	mu        sync.Mutex
 	active    map[string]bool
 	rejected  map[string]bool
@@ -269,10 +272,11 @@ func (e *Executor) process(j api.Job) {
 		// The server did not confirm the start with a 2xx (409: cancelled, fenced by a suspension, expired, finished; or the module is off, the job unknown, the
 		// credential revoked, or the server stayed unreachable until the job expired): the job is NOT launched. The record is closed and a final `cancelled` report
 		// is sent best effort, so the server learns the job did not run (a 409 to it is harmless).
-		rec.State, rec.Reason = StateCancelled, "start_refused_by_server"
-		if !isConflict(err) {
-			rec.Reason = "start_not_confirmed"
-		}
+		// Reported as REFUSED (nothing ran) with a fixed reason: no start time, no actual context or account (a cancelled job that "started" would be stored as
+		// started-then-cancelled and would hide the suspension reason the server holds).
+		rec.State, rec.Reason = StateRefused, ReasonStartNotConfirmed
+		rec.Output = "the server did not confirm the start of this job; it was not launched"
+		rec.StartedAt, rec.Context, rec.ContextUser, rec.ContextUserID, rec.ContextSession = "", "", "", "", ""
 		rec.FinishedAt = ts(e.now())
 		if perr := e.Store.Put(rec); perr != nil {
 			e.log().Error("persist refused start", "job", j.JobID, "err", perr)
@@ -547,41 +551,57 @@ func (e *Executor) reportOnce(ctx context.Context, r Record, attempt int) error 
 	return err
 }
 
-// confirmStart sends the `running` report and returns nil only when the server answered 2xx: that answer is the start gate. A transient failure (network,
-// 429, 5xx other than a disabled module) is retried with the executor's backoff while the job has not expired; a 409, a disabled module, a missing job, a revoked
-// credential or the end of the retries return the error and the job is not launched.
+// startBudget is how long confirmStart keeps trying to get a 2xx for the `running` report (never longer than the job's own expiry).
+const startBudget = 5 * time.Minute
+
+// confirmStart sends the `running` report and returns nil only when the server answered 2xx: that answer is the start gate. A transient failure (network, 429, 5xx
+// other than a disabled module) is retried with the executor's backoff, honouring Retry-After (at most 60 s a try), within a wall-clock budget of min(the job's
+// expiry, StartBudget). A 422 time refusal is retried at once without the start time (the server then uses its own clock). A 409, a disabled module, a missing
+// job, a revoked credential or the end of the budget return the error and the job is not launched.
 func (e *Executor) confirmStart(ctx context.Context, rec Record, j api.Job) error {
-	attempts := e.Attempts
-	if attempts <= 0 {
-		attempts = 5
+	budget := e.StartBudget
+	if budget <= 0 {
+		budget = startBudget
+	}
+	deadline := e.now().Add(budget)
+	if j.ExpiresAt.OK && j.ExpiresAt.T.Before(deadline) {
+		deadline = j.ExpiresAt.T
 	}
 	bo := e.Backoff
 	if bo.Base == 0 {
 		bo = api.Backoff{Base: time.Second, Max: 30 * time.Second}
 	}
 	var err error
-	for i := 0; i < attempts; i++ {
+	timeFixed := false
+	for i := 0; ; i++ {
 		if err = e.reportOnce(ctx, rec, j.Attempt); err == nil {
 			return nil
 		}
+		wait := bo.Delay(i)
 		var ae *api.APIError
 		if errors.As(err, &ae) {
+			if ae.TimeRefusal() && !timeFixed {
+				timeFixed, rec.StartedAt = true, "" // re-measure: the server stamps the start itself
+				continue
+			}
 			if !ae.Transient() || ae.ModuleDisabled() || ae.Revoked() {
 				return err
+			}
+			if ae.RetryAfter > wait {
+				wait = min(ae.RetryAfter, time.Minute)
 			}
 		} else if errors.Is(err, context.Canceled) {
 			return err
 		}
-		if j.ExpiresAt.OK && !e.now().Before(j.ExpiresAt.T) {
+		if !e.now().Add(wait).Before(deadline) {
 			return err
 		}
 		select {
 		case <-ctx.Done():
 			return err
-		case <-time.After(bo.Delay(i)):
+		case <-time.After(wait):
 		}
 	}
-	return err
 }
 
 // isConflict reports whether err is the server's definitive 409.

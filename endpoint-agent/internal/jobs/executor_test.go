@@ -433,12 +433,12 @@ func TestAJobIsLaunchedOnlyAfterTheServerConfirmsTheStart(t *testing.T) {
 	k, dir := newKeys(t), t.TempDir()
 	rep := &fakeReporter{startErr: map[string]*startFailure{
 		"jt": {err: &api.APIError{Status: 503, Code: "unavailable"}, times: 2},            // transient: retried, then runs
-		"jd": {err: &api.APIError{Status: 503, Code: api.CodeModuleDisabled}, times: 100}, // module off: never
-		"jn": {err: &api.APIError{Status: 404, Code: "not_found"}, times: 100},            // unknown job: never
-		"jx": {err: &api.APIError{Err: errors.New("network down")}, times: 100},           // unreachable: never
+		"jd": {err: &api.APIError{Status: 503, Code: api.CodeModuleDisabled}, times: 1000000}, // module off: never
+		"jn": {err: &api.APIError{Status: 404, Code: "not_found"}, times: 1000000},            // unknown job: never
+		"jx": {err: &api.APIError{Err: errors.New("network down")}, times: 1000000},           // unreachable: never
 	}}
 	e := newExec(t, k, OpenStore(""), rep)
-	e.Attempts = 3
+	e.StartBudget = 400 * time.Millisecond
 	start(t, e)
 	var jobs []api.Job
 	for _, id := range []string{"jt", "jd", "jn", "jx"} {
@@ -463,7 +463,26 @@ func TestARefusedStartIsReportedAsCancelled(t *testing.T) {
 	e.Submit([]api.Job{k.signJob(t, baseJob("jf", "echo x"))})
 	waitIdle(t, e)
 	waitReports(t, rep, 1)
-	if got := strings.Join(rep.states("jf"), ","); got != "cancelled" {
-		t.Fatalf("reports of the refused job: %q, want one final cancelled", got)
+	if got := strings.Join(rep.states("jf"), ","); got != StateRefused {
+		t.Fatalf("reports of the refused job: %q, want one final refused", got)
+	}
+	r := rep.reports[len(rep.reports)-1]
+	if r.Reason != ReasonStartNotConfirmed || r.StartedAt != nil || r.ActualContext != "" || r.ExitCode != nil {
+		t.Fatalf("the refusal carries a start or a context: %+v", r)
+	}
+}
+
+// Round 5 (L6): a 422 time refusal is retried once without the start time, and Retry-After is honoured within the budget.
+func TestConfirmStartRetriesATimeRefusalWithoutAStartTime(t *testing.T) {
+	k, dir := newKeys(t), t.TempDir()
+	marker := filepath.Join(dir, "ran")
+	rep := &fakeReporter{startErr: map[string]*startFailure{"jt": {err: &api.APIError{Status: 422, Code: "invalid", Message: "started_at is in the future", SkewS: new(int64)}, times: 1}}}
+	e := newExec(t, k, OpenStore(""), rep)
+	e.StartBudget = 2 * time.Second
+	start(t, e)
+	e.Submit([]api.Job{k.signJob(t, baseJob("jt", "touch "+marker))})
+	waitIdle(t, e)
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("the job did not run after a time refusal: %v", err)
 	}
 }
