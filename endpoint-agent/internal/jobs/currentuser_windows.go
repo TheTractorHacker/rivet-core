@@ -102,6 +102,16 @@ func platformIdentityFor(s session.Session) (*Identity, error) {
 	if tok.IsElevated() {
 		return nil, contextErr(RefusePolicy, "elevated_token", nil)
 	}
+	// Red team 2026-12-06: with UAC an administrator's session holds a FILTERED token whose linked token is the full administrator token, and at the default UAC
+	// level the filtered token reaches High integrity (and SYSTEM) through auto-elevation, so a current_user job for it is a path to SYSTEM without the System
+	// approval chain. A standard user has no linked token (the call fails); an account whose linked token is elevated is refused. Windows-unverified.
+	if linked, lerr := tok.GetLinkedToken(); lerr == nil {
+		elevated := linked.IsElevated()
+		_ = linked.Close()
+		if elevated {
+			return nil, contextErr(RefusePolicy, "admin_account", nil)
+		}
+	}
 	var tsid, n uint32
 	if err := windows.GetTokenInformation(tok, windows.TokenSessionId, (*byte)(unsafe.Pointer(&tsid)), uint32(unsafe.Sizeof(tsid)), &n); err != nil || tsid != sessionID {
 		return nil, contextErr(RefuseIdentityFailed, "token_session", fmt.Errorf("token session %d, want %d (%v)", tsid, sessionID, err))

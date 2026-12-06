@@ -81,11 +81,61 @@ func platformIdentityFor(s session.Session) (*Identity, error) {
 			return nil, contextErr(RefusePolicy, "root_group", nil)
 		}
 	}
+	if rootEquivalentGroup(groups) {
+		return nil, contextErr(RefusePolicy, "root_equivalent_group", nil)
+	}
 	env, dir := userEnv(s, acct)
 	return &Identity{
 		User: acct.name, UserID: strconv.Itoa(acct.uid), Env: env, Dir: dir,
 		plat: platformIdentity{uid: uint32(acct.uid), gid: uint32(acct.gid), groups: groups},
 	}, nil
+}
+
+// rootEquivalentGroupNames are groups whose members hold root without being root: they drive a root daemon (docker, lxd, incus, libvirt) or read and write the
+// raw disks. no_new_privs stops setuid programs, not this, so a current_user job for such an account would give its requester root without the System approval
+// chain; the account is refused like one in gid 0 (policy, root_equivalent_group). Resolved by NAME through NSS, so a renumbered group is still caught.
+var rootEquivalentGroupNames = map[string]bool{
+	"docker": true, "dockerroot": true, "lxd": true, "incus": true, "incus-admin": true, "libvirt": true, "libvirtd": true, "disk": true,
+}
+
+// rootDaemonSockets are the control sockets of those daemons: whatever group owns one (mode giving that group write access, owner root) is root-equivalent
+// too, so a site that renamed its docker group is still covered. Tests replace the list.
+var rootDaemonSockets = []string{
+	"/var/run/docker.sock", "/run/podman/podman.sock", "/run/libvirt/libvirt-sock", "/var/lib/lxd/unix.socket", "/var/snap/lxd/common/lxd/unix.socket",
+	"/var/lib/incus/unix.socket", "/run/incus/unix.socket",
+}
+
+// groupName is the name of a gid: /etc/group first, then NSS through getent ("" when unknown).
+func groupName(gid uint32) string {
+	if g, err := user.LookupGroupId(strconv.FormatUint(uint64(gid), 10)); err == nil {
+		return g.Name
+	}
+	if out, err := runTool("getent", "group", strconv.FormatUint(uint64(gid), 10)); err == nil {
+		if name, _, ok := strings.Cut(strings.TrimSpace(string(out)), ":"); ok {
+			return name
+		}
+	}
+	return ""
+}
+
+// rootEquivalentGroup reports whether any of the gids is a root-equivalent group (see rootEquivalentGroupNames and rootDaemonSockets).
+func rootEquivalentGroup(groups []uint32) bool {
+	sockGroups := map[uint32]bool{}
+	for _, p := range rootDaemonSockets {
+		fi, err := os.Stat(p)
+		if err != nil || fi.Mode()&os.ModeSocket == 0 || fi.Mode().Perm()&0o020 == 0 {
+			continue
+		}
+		if st, ok := fi.Sys().(*syscall.Stat_t); ok && st.Uid == 0 && st.Gid != 0 {
+			sockGroups[st.Gid] = true
+		}
+	}
+	for _, g := range groups {
+		if sockGroups[g] || rootEquivalentGroupNames[groupName(g)] {
+			return true
+		}
+	}
+	return false
 }
 
 // lookupAccount finds the passwd entry of uid: /etc/passwd first (os/user without cgo), then NSS through getent (SSSD, LDAP, winbind users).
