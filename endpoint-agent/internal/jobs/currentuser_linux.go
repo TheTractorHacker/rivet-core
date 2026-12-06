@@ -81,8 +81,12 @@ func platformIdentityFor(s session.Session) (*Identity, error) {
 			return nil, contextErr(RefusePolicy, "root_group", nil)
 		}
 	}
-	if rootEquivalentGroup(groups) {
+	switch rootEquivalentGroup(groups) {
+	case "root_equivalent_group":
 		return nil, contextErr(RefusePolicy, "root_equivalent_group", nil)
+	case "group_name_unresolved":
+		// its own cause: an NSS (AD, SSSD) outage or a gid without a name is not a root-equivalent group, but it cannot be judged either
+		return nil, contextErr(RefuseIdentityFailed, "group_name_unresolved", nil)
 	}
 	env, dir := userEnv(s, acct)
 	return &Identity{
@@ -118,8 +122,10 @@ func groupName(gid uint32) string {
 	return ""
 }
 
-// rootEquivalentGroup reports whether any of the gids is a root-equivalent group (see rootEquivalentGroupNames and rootDaemonSockets).
-func rootEquivalentGroup(groups []uint32) bool {
+// rootEquivalentGroup returns "root_equivalent_group" when any gid is a root-equivalent group (see rootEquivalentGroupNames and rootDaemonSockets),
+// "group_name_unresolved" when none is but a gid has no resolvable name (the socket-owner check still applied to it), else "".
+func rootEquivalentGroup(groups []uint32) string {
+	unresolved := false
 	sockGroups := map[uint32]bool{}
 	for _, p := range rootDaemonSockets {
 		fi, err := os.Stat(p)
@@ -132,12 +138,17 @@ func rootEquivalentGroup(groups []uint32) bool {
 	}
 	for _, g := range groups {
 		name := groupName(g)
-		// a gid whose name cannot be resolved cannot be judged: refused, never allowed (fail closed)
-		if sockGroups[g] || name == "" || rootEquivalentGroupNames[name] {
-			return true
+		if sockGroups[g] || rootEquivalentGroupNames[name] {
+			return "root_equivalent_group"
+		}
+		if name == "" {
+			unresolved = true // cannot be judged by name: refused with its own cause, never allowed
 		}
 	}
-	return false
+	if unresolved {
+		return "group_name_unresolved"
+	}
+	return ""
 }
 
 // lookupAccount finds the passwd entry of uid: /etc/passwd first (os/user without cgo), then NSS through getent (SSSD, LDAP, winbind users).

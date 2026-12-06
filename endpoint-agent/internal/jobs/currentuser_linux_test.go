@@ -378,10 +378,10 @@ func TestRootEquivalentGroupFailsClosedAndKnowsMicrok8s(t *testing.T) {
 	if !rootEquivalentGroupNames["microk8s"] {
 		t.Errorf("microk8s is not in the deny-list")
 	}
-	if !rootEquivalentGroup([]uint32{61999}) {
-		t.Errorf("a gid without a name was allowed")
+	if got := rootEquivalentGroup([]uint32{61999}); got != "group_name_unresolved" {
+		t.Errorf("a gid without a name: %q, want its own cause group_name_unresolved (not root_equivalent_group)", got)
 	}
-	if rootEquivalentGroup(nil) {
+	if rootEquivalentGroup(nil) != "" {
 		t.Errorf("no groups at all must not be refused")
 	}
 }
