@@ -414,6 +414,20 @@ final class ExecutionSuspensionTest extends AutomationTestCase
         $this->assertSame([201, 'suspended'], [$r->http, $r->code], 'the dedicated permission alone is enough for a client');
     }
 
+    /** Red team 2026-12-06 (core-exec Low): a client-limited holder of rmm.exec.suspend cannot lift a suspension an unrestricted administrator placed on their client. */
+    public function testAClientLimitedAdministratorCannotLiftAnUnrestrictedAdministratorsSuspension(): void
+    {
+        $byFleet = $this->suspend(['scope_type' => 'client', 'scope_id' => $this->h->clientA]);
+        $r = $this->actions()->resume($this->adminA, (int) $byFleet['suspension_id'], ['reason' => 'trust me']);
+        $this->assertSame([403, 'forbidden'], [$r->http, $r->code]);
+        $this->assertTrue($this->h->module->suspensions()->find((int) $byFleet['suspension_id'])['active']);
+        $this->assertSame('resume', $this->events(SuspensionActions::EVENT_DENIED)[0]['metadata']['operation'], 'the refusal is audited');
+        // one the client administrator placed himself, he can lift; the fleet administrator can lift both
+        $own = $this->suspend(['scope_type' => 'device', 'scope_id' => $this->d['a2']], $this->adminA);
+        $this->assertTrue($this->actions()->resume($this->adminA, (int) $own['suspension_id'], ['reason' => 'ok'])->ok);
+        $this->assertTrue($this->actions()->resume($this->admin, (int) $byFleet['suspension_id'], ['reason' => 'contained'])->ok);
+    }
+
     public function testAClientAdministratorCannotSuspendSeeOrResumeAnotherClientsScope(): void
     {
         $sb = $this->suspend(['scope_type' => 'client', 'scope_id' => $this->h->clientB], $this->adminB);

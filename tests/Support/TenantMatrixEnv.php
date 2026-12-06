@@ -352,6 +352,9 @@ final class TenantMatrixEnv
         $dev = $this->linked('SUSP-' . (++$this->seq), $client)[0];
         $r = $this->h->module->suspensionActions()->suspend($this->admin, ['scope_type' => 'device', 'scope_id' => $dev, 'reason' => 'matrix']);
         self::must($r->ok, 'suspension ' . $r->message);
+        // Placed by the client-limited technician: a client-limited caller cannot lift a suspension an unrestricted administrator placed (red team 2026-12-06), and
+        // the matrix's positive control must be a suspension its own principal may lift.
+        $this->h->q('UPDATE rmm_exec_suspensions SET created_by = ' . (int) $this->tech->userId . ' WHERE suspension_id = ' . (int) $r->data['suspension']['suspension_id']);
 
         return (int) $r->data['suspension']['suspension_id'];
     }

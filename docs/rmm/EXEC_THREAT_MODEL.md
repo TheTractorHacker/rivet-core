@@ -197,3 +197,6 @@ past one it could not write; the trail is never pruned before the job and approv
 9. **The agent cannot recognise secret parameters** (the signed job does not mark them); it relies on the server refusing them for current_user.
 10. Cgroup mode is verified in Docker cgroup namespaces and a real systemd container, not on every distribution; SSSD/LDAP accounts, X11/Wayland desktop
     sessions and elogind distributions are covered by unit tests only.
+11. **A group suspension follows live tag membership.** A holder of `rmm.device.manage` on a device's client can remove the device's tag and so leave a
+    group suspension (the suspension still shows as active; instance, client, site and device suspensions are not affected). Freezing the member list at
+    suspend time needs a schema change and is not done (red team 2026-12-06, deferred); suspend by client, site or device when a tag is not trusted.
