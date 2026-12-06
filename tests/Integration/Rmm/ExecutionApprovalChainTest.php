@@ -302,6 +302,9 @@ final class ExecutionApprovalChainTest extends AutomationTestCase
         [$c2, $j2] = $this->h->tech('POST', ['approvals', (string) $id, 'approve'], $this->approver, []);
         $this->assertSame([200, 'pending_approval', 'final'], [$c2, $j2['state'], $j2['next_stage']]);
         $this->assertTrue($this->actions()->decide($this->admin, $id, true)->ok);
+        // Round 2: once decided the frozen text is no longer served
+        [, $done] = $this->h->tech('GET', ['approvals', (string) $id], $this->approver);
+        $this->assertArrayNotHasKey('request', $done['approval'] ?? [], 'only while the request is pending');
         $job = $this->jobs($this->win)[0];
         $this->assertSame(['Get-Date', 'powershell', 'system', 10], [$job['script'], $job['type'], $job['execution_context_requested'], (int) $job['created_by']]);
 

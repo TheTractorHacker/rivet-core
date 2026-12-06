@@ -444,6 +444,9 @@ final class ExecutionSuspensionTest extends AutomationTestCase
         $own = $this->suspend(['scope_type' => 'device', 'scope_id' => $this->d['a2']], $this->adminA);
         $this->assertTrue($this->actions()->resume($this->adminA, (int) $own['suspension_id'], ['reason' => 'ok'])->ok);
         $this->assertTrue($this->actions()->resume($this->admin, (int) $byFleet['suspension_id'], ['reason' => 'contained'])->ok);
+        // Round 2: a suspension with no known creator (system, id 0) counts as unrestricted too
+        $sys = $this->h->module->suspensions()->insert('client', $this->h->clientA, $this->h->clientA, 'automation', 0);
+        $this->assertSame(403, $this->actions()->resume($this->adminA, (int) $sys, ['reason' => 'x'])->http);
     }
 
     public function testAClientAdministratorCannotSuspendSeeOrResumeAnotherClientsScope(): void

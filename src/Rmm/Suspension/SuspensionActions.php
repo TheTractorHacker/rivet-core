@@ -361,7 +361,7 @@ final class SuspensionActions
 
         // A suspension an unrestricted administrator placed is not lifted by a caller limited to some clients (who could be the very account the suspension
         // contains). The creator's scope is read now, not at suspend time: nothing is stored.
-        if ($operation === 'resume' && $this->authz->visibleClientIds($who->userId) !== null && $this->authz->visibleClientIds((int) $s['created_by']) === null) {
+        if ($operation === 'resume' && $this->authz->visibleClientIds($who->userId) !== null && ((int) $s['created_by'] <= 0 || $this->authz->visibleClientIds((int) $s['created_by']) === null)) {   // a system or unknown creator counts as unrestricted
             return [0, 0, $this->deny($who, $operation, $type, $scopeId, $client, 'This suspension was placed by an administrator whose access is not limited to some clients; only such an administrator can lift it.', 403, 'forbidden')];
         }
 

@@ -631,7 +631,7 @@ final class TechnicianApi
             if ($sub === null && $method === 'GET') {
                 // 1.0.0: a free-form or edition-saved run froze its TEXT: whoever may approve it, may run free-form scripts on its client, or asked for it reads exactly
                 // what would run. rmm.job.run_saved alone does not (it can neither run nor approve free-form text, and the text may hold pasted credentials).
-                if ($a['kind'] === 'adhoc' && ($frozen = $svc->requestOf($rid)) !== null) {
+                if ($a['kind'] === 'adhoc' && ($a['state'] ?? '') === 'pending_approval' && ($frozen = $svc->requestOf($rid)) !== null) {
                     $c = (int) (($frozen['client_ids'] ?? [0])[0] ?? 0);
                     if ((int) ($a['requested_by'] ?? 0) === $uid || $this->authz->allowed($uid, RmmAbility::JOB_APPROVE, $c) || $this->authz->allowed($uid, RmmAbility::JOB_RUN_SCRIPT, $c)) {
                         $a['request'] = ['source' => $frozen['source'] ?? null, 'job_type' => $frozen['job_type'] ?? null, 'script' => $frozen['script'] ?? null, 'body_sha256' => $frozen['body_sha256'] ?? null,
