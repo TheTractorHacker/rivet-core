@@ -228,7 +228,9 @@ final class TechnicianApi
                     return self::json(422, ['error' => 'client_id is a number, allow_admin_self_approval and exec_approval_enforcement true or false.', 'code' => 'invalid']);
                 }
 
-                return self::action($this->execPolicy->set($who, $client, $mode($in['restricted_approval'] ?? null), $mode($in['current_user_approval'] ?? null), $self, $enforce),
+                $keep = array_keys(array_filter(['restricted' => !array_key_exists('restricted_approval', $in), 'current_user' => !array_key_exists('current_user_approval', $in)]));
+
+                return self::action($this->execPolicy->set($who, $client, $mode($in['restricted_approval'] ?? null), $mode($in['current_user_approval'] ?? null), $self, $enforce, $keep),
                     static fn (ActionResult $r): array => ['client_id' => $r->data['client_id'] ?? null, 'old' => $r->data['old'] ?? null, 'new' => $r->data['new'] ?? null]);
             }
             if ($seg !== [] && $this->inventory !== null && in_array($seg[0], ['tags', 'groups', 'software'], true)) {

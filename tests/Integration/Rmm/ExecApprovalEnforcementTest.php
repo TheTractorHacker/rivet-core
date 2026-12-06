@@ -364,6 +364,24 @@ final class ExecApprovalEnforcementTest extends AutomationTestCase
         $this->assertSame('chain', $this->h->module->execPolicy()->mode('restricted', [$this->h->clientB]));
     }
 
+    /** Round 2 (code review, Low): a PATCH of one mode of a client row keeps the other, and one with neither keeps the row. */
+    public function testAClientRowKeepsTheModeThatWasNotSent(): void
+    {
+        $b = $this->h->clientB;
+        [$c] = $this->h->tech('PUT', ['exec_policy'], $this->admin, ['client_id' => $b, 'restricted_approval' => 'chain', 'current_user_approval' => 'second']);
+        $this->assertSame(200, $c);
+        [$c] = $this->h->tech('PATCH', ['exec_policy'], $this->admin, ['client_id' => $b, 'restricted_approval' => 'second']);
+        $this->assertSame(200, $c);
+        $row = $this->h->module->execPolicyStore()->row($b);
+        $this->assertSame(['second', 'second'], [$row['restricted_approval'], $row['current_user_approval']], 'current_user was not sent: kept');
+        [$c] = $this->h->tech('PATCH', ['exec_policy'], $this->admin, ['client_id' => $b]);
+        $this->assertSame(200, $c);
+        $this->assertNotNull($this->h->module->execPolicyStore()->row($b), 'neither sent: the row stays');
+        [$c] = $this->h->tech('PATCH', ['exec_policy'], $this->admin, ['client_id' => $b, 'restricted_approval' => null, 'current_user_approval' => null]);
+        $this->assertSame(200, $c);
+        $this->assertNull($this->h->module->execPolicyStore()->row($b), 'both sent as null: the row is removed (inherit)');
+    }
+
     // ------------------------------------------------------------------ fail closed, and a table made by a pre-release 0056
 
     public function testAnUnreadablePolicyEnforcesAndATableWithoutTheColumnReadsAsOff(): void

@@ -4768,7 +4768,7 @@
             "methods": {
                 "__construct": "__construct(RivetCore\\Rmm\\Authz\\RmmAuthorizer $authz, RivetCore\\Rmm\\Exec\\ExecPolicyStore $store, RivetCore\\Rmm\\Exec\\ExecAudit $audit)",
                 "get": "get(RivetCore\\Rmm\\Authz\\RmmPrincipal $who): RivetCore\\Rmm\\Technician\\ActionResult",
-                "set": "set(RivetCore\\Rmm\\Authz\\RmmPrincipal $who, int $clientId, ?string $restricted, ?string $currentUser, ?bool $allowAdminSelfApproval = NULL, ?bool $execApprovalEnforcement = NULL): RivetCore\\Rmm\\Technician\\ActionResult"
+                "set": "set(RivetCore\\Rmm\\Authz\\RmmPrincipal $who, int $clientId, ?string $restricted, ?string $currentUser, ?bool $allowAdminSelfApproval = NULL, ?bool $execApprovalEnforcement = NULL, array $keep = []): RivetCore\\Rmm\\Technician\\ActionResult"
             }
         },
         "RivetCore\\Rmm\\Exec\\ExecPolicyStore": {
@@ -9227,6 +9227,7 @@
                     "group"
                 ],
                 "JOB_REASON": "execution_suspended",
+                "JOB_REASON_DELIVERED": "suspended_after_delivery",
                 "REASON_MAX": 500,
                 "SCOPES": [
                     "instance",
