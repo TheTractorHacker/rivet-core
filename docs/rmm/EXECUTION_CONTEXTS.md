@@ -59,7 +59,7 @@ cannot be re-pointed to another context.
   characters dropped, at most 128 characters each).
 * A report without the members (every agent before 1.0.0, which runs System jobs only) is accepted exactly as before; its actual context stays unknown (null).
 * A refusal (`refused`, A1) stores its reason code as `context_reason` too (`context_unavailable`, `context_unsupported`, `session_unavailable`, `identity_failed`,
-  `policy`).
+  `policy`; `start_not_confirmed` is a refusal of a job whose start the server did not confirm, and is not a context reason).
 
 ## 4. Permissions (abilities)
 
