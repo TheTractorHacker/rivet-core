@@ -841,9 +841,9 @@ func forEachName(dirfd int, deadline time.Time, fn func(names []string) bool) bo
 	}
 }
 
-// dirNames lists up to limit names of the directory dirfd (removeAt needs a whole folder to empty it). truncated is true when the folder has more names than
-// limit OR could not be opened or read to its end: in both cases the caller must treat the cleanup as incomplete.
-func dirNames(dirfd int, limit int) (names []string, truncated bool) {
+// dirNames lists up to limit names of the directory dirfd. more is true when the folder may have more names than were returned (or could not be read to its end):
+// the caller reads again after removing what it got.
+func dirNames(dirfd int, limit int) (names []string, more bool) {
 	fd, err := unix.Openat(dirfd, ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return nil, true
@@ -865,11 +865,8 @@ func dirNames(dirfd int, limit int) (names []string, truncated bool) {
 	}
 }
 
-// maxDirEntries (a variable so a test can lower it) bounds how many names removeAt holds for one folder.
-var maxDirEntries = 1 << 20
-
-// maxHeldNames bounds the names ALL open levels of one removal hold in memory together.
-const maxHeldNames = 4 << 20
+// removeBatch is how many names removeAt reads and removes at a time (a variable so a test can lower it): memory stays bounded for a folder of any size.
+var removeBatch = 1024
 
 // anyOwner makes removeAt skip the owner check of the top folder (the job's own work directory is root's until it is sealed).
 const anyOwner = ^uint32(0)
@@ -901,24 +898,22 @@ func removeAt(dirfd int, name string, dev uint64, uid uint32, ino uint64, deadli
 		return unix.EXDEV
 	}
 	type frame struct {
-		fd     int
-		names  []string
-		i      int
-		parent int
-		name   string
+		fd         int
+		names      []string
+		i          int
+		more       bool // the folder had more names than the batch: read again when this batch is done
+		progressed bool // something of this folder was removed since the batch was read
+		parent     int
+		name       string
 	}
-	held := 0
-	topNames, topTrunc := dirNames(fd, min(maxDirEntries, maxHeldNames))
-	held += len(topNames)
-	stack := []frame{{fd: fd, names: topNames, parent: dirfd, name: name}}
+	// The folder is emptied in batches of removeBatch names, re-reading it until it is empty, so memory is bounded whatever the folder's size.
+	topNames, topMore := dirNames(fd, removeBatch)
+	stack := []frame{{fd: fd, names: topNames, more: topMore, parent: dirfd, name: name}}
 	var first error
 	note := func(err error) {
 		if first == nil {
 			first = err
 		}
-	}
-	if topTrunc {
-		note(unix.EFBIG)
 	}
 	for len(stack) > 0 {
 		top := len(stack) - 1
@@ -932,6 +927,7 @@ func removeAt(dirfd int, name string, dev uint64, uid uint32, ino uint64, deadli
 			child := f.names[f.i]
 			f.i++
 			if err := unix.Unlinkat(f.fd, child, 0); err == nil || err == unix.ENOENT {
+				f.progressed = true
 				continue
 			} else if err != unix.EISDIR && err != unix.EPERM {
 				note(err)
@@ -944,6 +940,7 @@ func removeAt(dirfd int, name string, dev uint64, uid uint32, ino uint64, deadli
 					flat := "rivet-flat-" + strconv.FormatUint(flatSeq.Add(1), 10)
 					if err := unix.Renameat2(f.fd, child, stack[0].fd, flat, unix.RENAME_NOREPLACE); err == nil {
 						stack[0].names = append(stack[0].names, flat)
+						stack[0].progressed, f.progressed = true, true
 						moved = true
 					} else if err != unix.EEXIST {
 						break
@@ -965,19 +962,26 @@ func removeAt(dirfd int, name string, dev uint64, uid uint32, ino uint64, deadli
 				note(unix.EXDEV)
 				continue
 			}
-			cn, ctrunc := dirNames(cfd, min(maxDirEntries, maxHeldNames-held))
-			held += len(cn)
-			if ctrunc {
+			cn, cmore := dirNames(cfd, removeBatch)
+			stack = append(stack, frame{fd: cfd, names: cn, more: cmore, parent: f.fd, name: child})
+			continue
+		} else if f.more {
+			if !f.progressed {
+				// the same names came back and none could be removed: no progress is possible
 				note(unix.EFBIG)
+				f.more = false
+				continue
 			}
-			stack = append(stack, frame{fd: cfd, names: cn, parent: f.fd, name: child})
+			f.names, f.more = dirNames(f.fd, removeBatch)
+			f.i, f.progressed = 0, false
 			continue
 		}
 		f := stack[top]
-		held -= len(f.names)
 		_ = unix.Close(f.fd)
 		if err := unix.Unlinkat(f.parent, f.name, unix.AT_REMOVEDIR); err != nil && err != unix.ENOENT {
 			note(err)
+		} else if top > 0 {
+			stack[top-1].progressed = true
 		}
 		stack = stack[:top]
 	}

@@ -999,10 +999,10 @@ func TestRootAZombieLeaderWithALiveThreadIsStillAProcessOfTheAccount(t *testing.
 
 // Round 4 (M2): entries of OTHER users are read in batches and never count against a listing cap: a million empty files of a local user must not make the sweep
 // incomplete (the cap, lowered to 10 here, only bounds removeAt's memory for a folder of the ACCOUNT's, which then IS reported incomplete).
-func TestCleanupReadsAHugeForeignFolderInBatchesAndReportsAnOversizedOwnedOne(t *testing.T) {
-	old := maxDirEntries
-	maxDirEntries = 10
-	t.Cleanup(func() { maxDirEntries = old })
+func TestCleanupReadsAHugeForeignFolderInBatchesAndEmptiesAnOwnedOneInBatches(t *testing.T) {
+	old := removeBatch
+	removeBatch = 10
+	t.Cleanup(func() { removeBatch = old })
 	d := t.TempDir()
 	_ = os.Chmod(d, 0o755)
 	for i := 0; i < 5000; i++ {
@@ -1014,7 +1014,7 @@ func TestCleanupReadsAHugeForeignFolderInBatchesAndReportsAnOversizedOwnedOne(t 
 	if n, complete := sweepAccountFiles(other, []string{d}, time.Now().Add(time.Minute)); !complete || n != 0 {
 		t.Fatalf("5000 entries of another user (cap 10): complete %v, removed %d; they must not make the sweep incomplete", complete, n)
 	}
-	// an owned folder with more entries than the cap cannot be emptied within the cap: incomplete, never silently half-cleaned
+	// Round 5: an owned folder with more entries than the batch is emptied in several batches: complete, nothing left, bounded memory
 	uid := uint32(os.Getuid())
 	if uid == 0 {
 		uid = 40914
@@ -1029,8 +1029,11 @@ func TestCleanupReadsAHugeForeignFolderInBatchesAndReportsAnOversizedOwnedOne(t 
 	if os.Getuid() == 0 {
 		_ = os.Lchown(own, int(uid), int(uid))
 	}
-	if _, complete := sweepAccountFiles(uid, []string{d}, time.Now().Add(time.Minute)); complete {
-		t.Fatalf("an owned folder over the cap was reported complete")
+	if n, complete := sweepAccountFiles(uid, []string{d}, time.Now().Add(time.Minute)); !complete || n != 1 {
+		t.Fatalf("an owned folder of 50 entries (batch 10): complete %v, removed %d", complete, n)
+	}
+	if _, err := os.Lstat(own); err == nil {
+		t.Fatalf("the owned folder survived")
 	}
 }
 
