@@ -3650,7 +3650,7 @@ paths:
         Needs `rmm.exec.suspend` at the scope's client; a `group` also needs access to every client and the `instance` also `rmm.admin`. The ability is checked
         before the body is read and every refusal is audited. A client, site or device outside the caller's clients is a 404, the same as a missing one; a site
         needs its `client_id`. The queued script jobs (powershell, shell, python) of every device the scope reaches are cancelled (`execution_suspended`, counted
-        in `cancelled_jobs`); a job already delivered to the agent (`queued` and offered, not yet reported started) is NOT cancelled, because the agent may still run it, and is counted in `delivered_jobs` instead; its result is accepted. Until the suspension is lifted no script job is created for or delivered to them. Check-ins, monitoring, metrics, inventory,
+        in `cancelled_jobs`); a job already delivered to the agent (`queued` and offered, not yet reported started) is NOT cancelled, because the agent may still run it, and is counted in `delivered_jobs` instead; when the agent reports it `running` the server answers 409 and the job ends cancelled (`execution_suspended`), and the agent does not launch it. Until the suspension is lifted no script job is created for or delivered to them. Check-ins, monitoring, metrics, inventory,
         other job types and the reports of running jobs are not affected. Audited (`rmm.exec.suspended`: actor, scope, reason, cancelled and delivered job counts).
       security: [{userToken: []}]
       requestBody:

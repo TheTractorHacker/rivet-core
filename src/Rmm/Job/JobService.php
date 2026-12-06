@@ -553,8 +553,9 @@ final class JobService
         $finalState = $state;
         $refusedRow = null;
         $wasLate = false;
+        $fenced = false;
         $mismatch = null;
-        $expired = $this->sql->transaction(function () use ($dev, $jobId, $attempt, $state, $exit, $output, $started, $finished, $cfg, $refusal, $actualIn, &$emit, &$finalType, &$finalState, &$refusedRow, &$wasLate, &$mismatch): bool {
+        $expired = $this->sql->transaction(function () use ($dev, $jobId, $attempt, $state, $exit, $output, $started, $finished, $cfg, $refusal, $actualIn, &$emit, &$finalType, &$finalState, &$refusedRow, &$wasLate, &$mismatch, &$fenced): bool {
             $j = $this->sql->one('SELECT * FROM endpoint_agent_jobs WHERE job_id = ? AND device_id = ? FOR UPDATE', [$jobId, $dev['device_id']]);
             if ($j === null) {
                 throw new ApiError(404, 'not_found', 'Unknown job.');
@@ -571,7 +572,7 @@ final class JobService
                 $late = ($cur === 'failed' && $j['reason'] === 'result_lost') || ($cur === 'timed_out' && $j['reason'] === 'no_result_by_deadline')
                     // a job the sweep gave up on (expired, or offered max times without a running report) that the agent nevertheless ran: its result is kept, marked late
                     || ($cur === 'expired' && $j['reason'] === 'expired_before_run') || ($cur === 'failed' && $j['reason'] === 'never_started');
-                if ($isFinal && ($cur === $state || ($cur === 'failed' && $j['reason'] === 'context_mismatch'))) {
+                if ($isFinal && !$late && ($cur === $state || ($cur === 'failed' && $j['reason'] === 'context_mismatch'))) {
                     return false;   // an idempotent replay of the result we already hold (a context mismatch is held as failed, whatever the agent reported)
                 }
                 if (!($isFinal && $late)) {
@@ -579,6 +580,13 @@ final class JobService
                 }
                 $wasLate = true;
                 // The agent finally reports what happened to a job whose result was lost: the real outcome wins.
+            } elseif ($cur === 'queued' && $state === 'running' && (string) $j['reason'] === \RivetCore\Rmm\Suspension\SuspensionStore::JOB_REASON_DELIVERED) {
+                // A job an execution suspension fenced while the agent held it: the agent must not start it. The answer is a definitive 409 and the job ends as
+                // cancelled by the suspension, as if it had never been delivered.
+                $this->sql->run("UPDATE endpoint_agent_jobs SET state = 'cancelled', reason = ?, finished_at = ? WHERE job_id = ? AND state = 'queued'", [\RivetCore\Rmm\Suspension\SuspensionStore::JOB_REASON, $now, $jobId]);
+                $fenced = true;
+
+                return true;
             } elseif ($cur === 'queued' && Sql::ts((string) $j['expires_at']) <= $this->sql->time()) {
                 $this->sql->run("UPDATE endpoint_agent_jobs SET state = 'expired', reason = 'expired_before_run', finished_at = ? WHERE job_id = ?", [$now, $jobId]);
 
@@ -586,7 +594,7 @@ final class JobService
             }
 
             if ($state === 'running') {
-                $this->sql->run("UPDATE endpoint_agent_jobs SET state = 'running', reason = IF(reason = 'suspended_after_delivery', 'ran_after_suspension', reason), started_at = COALESCE(started_at, ?), attempt = GREATEST(attempt, ?) WHERE job_id = ?",
+                $this->sql->run("UPDATE endpoint_agent_jobs SET state = 'running', started_at = COALESCE(started_at, ?), attempt = GREATEST(attempt, ?) WHERE job_id = ?",
                     [$started ?? $now, $attempt, $jobId]);
             } else {
                 if ($this->extras !== null && JobExtras::hasSecrets($j)) {
@@ -634,7 +642,7 @@ final class JobService
             return false;
         });
         if ($expired) {
-            throw new ApiError(409, 'conflict', 'Job has expired.');
+            throw new ApiError(409, 'conflict', $fenced ? 'Job was cancelled by an execution suspension.' : 'Job has expired.');
         }
         if ($refusedRow !== null && $this->audit !== null) {
             // after the commit, once per refusal (an idempotent replay returns before $refusedRow is set); no output, no parameters

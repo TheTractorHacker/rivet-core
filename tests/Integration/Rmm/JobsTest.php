@@ -294,6 +294,12 @@ final class JobsTest extends RmmTestCase
         $this->ago($jn, 'last_offered_at');
         $this->assertSame([], $this->fetch($this->TA)[1]['jobs']);
         $this->assertSame(['failed', 'never_started'], [$this->state($jn), $this->reason($jn)]);
+        // Round 3: a late FAILED result for a job the sweep failed is a late result too, not a dropped replay
+        $jl = $this->queue($this->A);
+        $this->fetch($this->TA);
+        $this->h->q("UPDATE endpoint_agent_jobs SET state='failed', reason='never_started', finished_at=UTC_TIMESTAMP() WHERE job_id='$jl'");
+        $this->assertSame(200, $this->report($this->TA, ['job_id' => $jl, 'attempt' => 1, 'state' => 'failed', 'exit_code' => 3, 'output' => 'it ran and failed']));
+        $this->assertSame(['failed', 'late_result'], [$this->state($jl), $this->reason($jl)]);
         // Round 2: the agent ran it after all; its real final result is kept, marked late (not refused 409)
         $this->assertSame(200, $this->report($this->TA, ['job_id' => $jn, 'attempt' => 3, 'state' => 'succeeded', 'exit_code' => 0, 'output' => 'ran late']));
         $this->assertSame(['succeeded', 'late_result'], [$this->state($jn), $this->reason($jn)]);

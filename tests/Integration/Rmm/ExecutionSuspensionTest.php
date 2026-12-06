@@ -215,10 +215,9 @@ final class ExecutionSuspensionTest extends AutomationTestCase
         $this->assertStringContainsString('1 already delivered to an agent and may still run', json_encode($this->h->audit->records()) ?: '');
         $ev = $this->events('rmm.exec.suspended');
         $this->assertSame([2, 1], [$ev[0]['metadata']['cancelled_jobs'], $ev[0]['metadata']['delivered_jobs']]);
-        // The agent starts it and reports: both reports are accepted (before: 409 "Job is already cancelled", the output lost).
-        $this->assertSame(200, $this->h->call('POST', 'agent_jobs', ['job_id' => $delivered, 'attempt' => 1, 'state' => 'running'], $this->t['a1'])[0]);
-        $this->assertSame(200, $this->h->call('POST', 'agent_jobs', ['job_id' => $delivered, 'attempt' => 1, 'state' => 'succeeded', 'exit_code' => 0, 'output' => 'done'], $this->t['a1'])[0]);
-        $this->assertSame('succeeded', $this->job($delivered)[0]);
+        // Round 3: the agent's `running` report is the start gate: a definitive 409, the job ends cancelled by the suspension and the agent does not launch it.
+        $this->assertSame(409, $this->h->call('POST', 'agent_jobs', ['job_id' => $delivered, 'attempt' => 1, 'state' => 'running'], $this->t['a1'])[0]);
+        $this->assertSame(['cancelled', SuspensionStore::JOB_REASON], $this->job($delivered));
     }
 
     /** The agent that polls again while suspended is not handed the held job and it is not cancelled behind its back. */
@@ -246,9 +245,9 @@ final class ExecutionSuspensionTest extends AutomationTestCase
         $this->assertSame([], $j['jobs'], 'not re-sent after the lift');
         [, , $ck] = $this->h->checkin($this->t['a1']);
         $this->assertSame(0, $ck['jobs_pending'], 'and not counted as pending');
-        // if the agent did run it, both reports are accepted and the trail says so
-        $this->assertSame(200, $this->h->call('POST', 'agent_jobs', ['job_id' => $delivered, 'attempt' => 1, 'state' => 'running'], $this->t['a1'])[0]);
-        $this->assertSame('ran_after_suspension', $this->job($delivered)[1]);
+        // the agent's start gate still answers 409 after the lift: the job is cancelled, never run
+        $this->assertSame(409, $this->h->call('POST', 'agent_jobs', ['job_id' => $delivered, 'attempt' => 1, 'state' => 'running'], $this->t['a1'])[0]);
+        $this->assertSame(['cancelled', SuspensionStore::JOB_REASON], $this->job($delivered));
     }
 
     public function testTheUnionOfScopesDecidesAndTheOldestSuspensionIsReported(): void
