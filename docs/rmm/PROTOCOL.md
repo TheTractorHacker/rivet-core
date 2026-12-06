@@ -445,7 +445,7 @@ These are the values of `RivetCore\Rmm\RmmProtocol`; `tests/Unit/Rmm/FrozenConst
 | `JOB_FINAL_STATES` | `["succeeded","failed","timed_out","cancelled","expired","refused"]` |
 | `JOB_REPORTABLE_STATES` | `["running","succeeded","failed","timed_out","cancelled","refused"]` |
 | `JOB_REASONS` | `["result_lost","never_started","no_result_by_deadline","device_retired"]` |
-| `JOB_REFUSAL_REASONS` | `["context_unavailable","context_unsupported","session_unavailable","identity_failed","policy"]` |
+| `JOB_REFUSAL_REASONS` | `["context_unavailable","context_unsupported","session_unavailable","identity_failed","policy","start_not_confirmed"]` |
 
 **Check-in caps**
 
