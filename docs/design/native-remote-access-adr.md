@@ -94,7 +94,7 @@ Negative:
 - Start latency of roughly 1 to 10 s because the agent learns of a job at check-in or within the 5 s long poll [repo: PROTOCOL.md section 3.3]. No always-on push channel in v1.
 - Tile video over a data channel is bandwidth-heavy compared with VP8/H.264; acceptable as the first step, not the end state.
 - Per-organization editable policy adds an admin surface that must itself be audited and protected (threat 15 in the threat model).
-- Windows hardware H.264 (decision 4c) has an unresolved patent/licensing question; see the licence inventory. It is gated on a legal opinion.
+- Windows hardware H.264 (decision 4c) has an unresolved patent/licensing question; see the licence inventory. Maintainer decision 2026-12-07: do not wait for a legal opinion. It ships behind a feature flag that is off by default, uses only the encoder the operating system provides (no H.264 code of ours is bundled), and the residual patent risk is accepted by the maintainer. This is not legal advice; revisit if a vendor or licensing party objects.
 
 Neutral: Mesh code moves behind the interface; both editions need a provider selector, status text, and the policy editor.
 

@@ -91,12 +91,12 @@ Nothing in the compiled Go set is incompatible. Specifically:
 
 - All 30 verified packages are MIT, BSD-2/3, ISC or Apache-2.0. Apache-2.0 code (purego) can sit in a GPL-3.0 work; it could not in a GPL-2.0-only work, which RivetCore is not.
 - The only licences flagged for avoidance are policy, not incompatibility: x264 (GPL, brings H.264 patent exposure) and any bundled or self-built H.264 encoder; Breeze `ee/` code (commercial); cgo-based screen libraries (break the no-cgo rule).
-- **Unresolved, needs a person:** the patent/licensing position of Windows Media Foundation H.264 (decision 4c), and the coturn and libvpx licence files (UNVERIFIED above).
+- **Accepted risk (maintainer, 2026-12-07):** the patent/licensing position of Windows Media Foundation H.264 (decision 4c) is not blocking. **Still unverified:** the coturn and libvpx licence files (UNVERIFIED above).
 
 ## 4. Actions before adoption
 
 1. P2: re-run `go-licenses` against the real agent module after the first Pion import, and again at every Pion bump; make `go-licenses check --allowed_licenses=MIT,BSD-2-Clause,BSD-3-Clause,ISC,Apache-2.0` a CI step on the agent.
 2. P2: read coturn's LICENSE and the image's package licences; record the digest and result here.
 3. Before decision 4b work: read libvpx LICENSE and PATENTS for the pinned version; add the helper and its notices to the release procedure.
-4. Before decision 4c work: legal opinion on Windows MF H.264.
+4. Decision 4c (Windows MF H.264): the maintainer decided on 2026-12-07 not to wait for a legal opinion. Ships behind an off-by-default flag, OS-provided encoder only; residual risk accepted by the maintainer. Not legal advice.
 5. Before the Console ships native video: check the Electron build's codec set and ship its Chromium licence file.
