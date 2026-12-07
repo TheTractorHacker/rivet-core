@@ -8,7 +8,7 @@ Labels. **VERIFIED (tool)**: reported by `go-licenses` on a real dependency grap
 
 Method. A throwaway module outside the repo (`/home/sysadmin/scratch-native-p0`, not committed), Go 1.27.4 in a `golang:1.27.4` container (the version in endpoint-agent/go.mod), `go mod tidy`, then `go-licenses` v1.6.0 installed with `go install github.com/google/go-licenses@latest`. It imports the Pion modules we would use plus the candidate websocket, PTY, ConPTY, X11 and no-cgo-loader libraries, then ran `go-licenses report .` and `go-licenses check .` for GOOS=linux and GOOS=windows. `CGO_ENABLED=0 go build` succeeded for both targets with these imports. The containers were run with `--rm` and are gone.
 
-Result: 31 third-party packages on Linux, 31 on Windows (the sets differ only in creack/pty and jezek/xgb on Linux, and UserExistsError/conpty on Windows). Every one resolved to an OSI permissive licence. `go-licenses check` with an allow-list of MIT, BSD-2-Clause, BSD-3-Clause, ISC and Apache-2.0 flagged only the throwaway module "spike" itself (no licence file, expected). There were warnings that `golang.org/x/sys` and `golang.org/x/crypto` contain assembly the tool cannot inspect for further dependencies; these are Go's own BSD-3-Clause files.
+Result: 30 third-party packages on Linux, 29 on Windows (the sets differ only in creack/pty and jezek/xgb on Linux, and UserExistsError/conpty on Windows). Every one resolved to an OSI permissive licence. `go-licenses check` with an allow-list of MIT, BSD-2-Clause, BSD-3-Clause, ISC and Apache-2.0 flagged only the throwaway module "spike" itself (no licence file, expected). There were warnings that `golang.org/x/sys` and `golang.org/x/crypto` contain assembly the tool cannot inspect for further dependencies; these are Go's own BSD-3-Clause files.
 
 go-licenses output, sorted, columns module, licence (the Windows set; the Linux set is identical except as noted above):
 
@@ -89,7 +89,7 @@ The Console already ships Electron, so no new licence enters the product for the
 
 Nothing in the compiled Go set is incompatible. Specifically:
 
-- All 31 verified packages are MIT, BSD-2/3, ISC or Apache-2.0. Apache-2.0 code (purego) can sit in a GPL-3.0 work; it could not in a GPL-2.0-only work, which RivetCore is not.
+- All 30 verified packages are MIT, BSD-2/3, ISC or Apache-2.0. Apache-2.0 code (purego) can sit in a GPL-3.0 work; it could not in a GPL-2.0-only work, which RivetCore is not.
 - The only licences flagged for avoidance are policy, not incompatibility: x264 (GPL, brings H.264 patent exposure) and any bundled or self-built H.264 encoder; Breeze `ee/` code (commercial); cgo-based screen libraries (break the no-cgo rule).
 - **Unresolved, needs a person:** the patent/licensing position of Windows Media Foundation H.264 (decision 4c), and the coturn and libvpx licence files (UNVERIFIED above).
 
