@@ -808,7 +808,7 @@ New limit `console_session_retention_days` (30 to 3650, default 365) in the remo
 
 | Status | Body | When |
 |---|---|---|
-| 200 | `{ok, session_id, node, kind, technician{username, display}, mesh{server, domain, cookie, userid}, notice, expires_in: 180, report{url, token, paths}, bg_authorization: null}` (`bg_authorization` is a reserved key of contract v1.2, always null; clients ignore it) | success |
+| 200 | `{ok, session_id, node, kind, technician{username, display}, mesh{server, domain, cookie, userid}, provider: "mesh" (additive; see docs/rmm/REMOTE_PROVIDERS.md), notice, expires_in: 180, report{url, token, paths}, bg_authorization: null}` (`bg_authorization` is a reserved key of contract v1.2, always null; clients ignore it) | success |
 | 400 | `{"ok":false,"error":"invalid_or_expired"}` | **identical bytes** for: unknown, expired, used, malformed code or body; the technician revoked, out of scope, lost an ability, a switch off (`remote_console`, `remote_tools` for terminal and files, the module), the device retired, revoked or re-mapped since the launch |
 | 403 | `{"ok":false,"error":"approval_required","message":"..."}` | a valid code whose client policy is `approve` (Core cannot arrange approval yet; only possible when the policy changed after the launch, see below); never for an invalid code |
 | 405, 415 | `{"ok":false,"error":"method_not_allowed" / "unsupported_media_type"}` | not POST; not `application/json` |

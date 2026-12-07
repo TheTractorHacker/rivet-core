@@ -192,6 +192,9 @@ final class RmmModule
     private ?\RivetCore\Rmm\Remote\ConsoleSettings $consoleSettings = null;
     private ?\RivetCore\Rmm\Remote\ConsoleStore $consoleStore = null;
     private ?\RivetCore\Rmm\Remote\ConsoleSessionService $consoleSessions = null;
+    private ?\RivetCore\Rmm\Remote\Provider\RemoteProviderResolver $remoteProviders = null;
+    private ?\RivetCore\Rmm\Remote\Provider\DbRemoteProviderStore $remoteProviderStore = null;
+    private ?\RivetCore\Rmm\Remote\Provider\RemoteProviderSettingsService $remoteProviderSettings = null;
     private ?RmmAdmin $admin = null;
     private ?DeviceState $deviceState = null;
     private ?SoftwareService $software = null;
@@ -1625,7 +1628,7 @@ final class RmmModule
     public function technician(): TechnicianActions
     {
         return $this->technician ??= new TechnicianActions($this->sql(), $this->devices(), $this->deviceService(), $this->enrollment(), $this->jobs(), $this->updates(),
-            $this->mesh(), $this->authorizer(), $this->bridge, $this->audit, $this->clientLabel(), $this->scriptActions(), $this->settings(), $this->consoleSessions(), $this->meshMapping(), $this->meshAgents(), $this->execPolicy());
+            $this->mesh(), $this->authorizer(), $this->bridge, $this->audit, $this->clientLabel(), $this->scriptActions(), $this->settings(), $this->consoleSessions(), $this->meshMapping(), $this->meshAgents(), $this->execPolicy(), $this->remoteProviders());
     }
 
     /** The per-client remote-session policy store: the Core table (migration 0050) unless the edition passes its own `remote_session_policy` option. */
@@ -1638,6 +1641,35 @@ final class RmmModule
     public function remoteSessionPolicy(): \RivetCore\Rmm\Remote\RemoteSessionPolicy
     {
         return new \RivetCore\Rmm\Remote\RemoteSessionPolicy($this->remoteSessionPolicyStore());
+    }
+
+    /** Database access of the per-client remote access provider choice (migration 0058). */
+    public function remoteProviderStore(): \RivetCore\Rmm\Remote\Provider\DbRemoteProviderStore
+    {
+        return $this->remoteProviderStore ??= new \RivetCore\Rmm\Remote\Provider\DbRemoteProviderStore($this->sql());
+    }
+
+    /** The remote access providers this install knows: `mesh` always; an edition may register more on the returned registry before the first launch. */
+    public function remoteProviders(): \RivetCore\Rmm\Remote\Provider\RemoteProviderResolver
+    {
+        if ($this->remoteProviders === null) {
+            $registry = new \RivetCore\Rmm\Remote\Provider\RemoteProviderRegistry();
+            $registry->register(new \RivetCore\Rmm\Remote\Provider\MeshRemoteProvider($this->mesh(), $this->meshAgents()));
+            $this->remoteProviders = new \RivetCore\Rmm\Remote\Provider\RemoteProviderResolver(
+                $registry,
+                fn (int $clientId): ?string => $this->remoteProviderStore()->clientProvider($clientId),
+                fn (): bool => $this->settings()->featureOn(\RivetCore\Rmm\Remote\Provider\RemoteProviderResolver::FEATURE),
+                $this->audit,
+            );
+        }
+
+        return $this->remoteProviders;
+    }
+
+    /** Changing a client's remote access provider: administrator check, known provider only, audit row first. */
+    public function remoteProviderSettings(): \RivetCore\Rmm\Remote\Provider\RemoteProviderSettingsService
+    {
+        return $this->remoteProviderSettings ??= new \RivetCore\Rmm\Remote\Provider\RemoteProviderSettingsService($this->authorizer(), $this->remoteProviderStore(), $this->remoteProviders()->registry(), $this->audit, $this->settings());
     }
 
     /** The Rivet Console settings (migration 0051): public URL, minimum version, file-path logging, cookie `once` claim. Changed through {@see remoteActions()}. */
@@ -1667,7 +1699,7 @@ final class RmmModule
     public function consoleApi(\Closure $rateLimit, ?bool $allowInsecureHttp = null): \RivetCore\Rmm\Http\ConsoleApi
     {
         return new \RivetCore\Rmm\Http\ConsoleApi(
-            new \RivetCore\Rmm\Remote\ConsoleRedeemService($this->consoleStore(), $this->consoleSettings(), $this->authorizer(), $this->settings(), $this->devices(), $this->mesh(), $this->remoteSessionPolicy(), $this->audit, $rateLimit, $this->eventPublisher()),
+            new \RivetCore\Rmm\Remote\ConsoleRedeemService($this->consoleStore(), $this->consoleSettings(), $this->authorizer(), $this->settings(), $this->devices(), $this->mesh(), $this->remoteSessionPolicy(), $this->audit, $rateLimit, $this->eventPublisher(), $this->remoteProviders()),
             new \RivetCore\Rmm\Remote\ConsoleEventsService($this->consoleStore(), $this->consoleSettings(), $this->audit, $rateLimit, $this->eventPublisher()),
             $allowInsecureHttp ?? ($this->options['allow_insecure_http'] ?? false),
         );

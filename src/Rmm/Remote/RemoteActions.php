@@ -730,7 +730,7 @@ final class RemoteActions
 
         return ['features' => [RemoteProtocol::FEATURE_REMOTE_TOOLS => $f[RemoteProtocol::FEATURE_REMOTE_TOOLS], RemoteProtocol::FEATURE_FILE_TRANSFER => $f[RemoteProtocol::FEATURE_FILE_TRANSFER],
             RemoteProtocol::FEATURE_LOGS => $f[RemoteProtocol::FEATURE_LOGS],
-            RemoteProtocol::FEATURE_REMOTE_CONSOLE => $f[RemoteProtocol::FEATURE_REMOTE_CONSOLE]], 'transfer_storage_error' => $this->transfers->unavailable()] + $this->remote->summary()
+            RemoteProtocol::FEATURE_REMOTE_CONSOLE => $f[RemoteProtocol::FEATURE_REMOTE_CONSOLE], RemoteProtocol::FEATURE_REMOTE_PROVIDERS => $f[RemoteProtocol::FEATURE_REMOTE_PROVIDERS]], 'transfer_storage_error' => $this->transfers->unavailable()] + $this->remote->summary()
             + ($this->console?->view() ?? ['console_public_url' => '', 'min_console_version' => '', 'console_log_file_paths' => false, 'console_cookie_once' => true]);
     }
 
@@ -772,7 +772,7 @@ final class RemoteActions
      * enforces nothing), `console_log_file_paths` and `console_cookie_once` (booleans). They are validated before anything is written, audited as `Remote Settings Changed` (no
      * secret is involved) and read back by {@see settings()}. Only administrators can change them; the audit row cannot be turned off.
      *
-     * @param array<string,mixed> $in features {remote_tools, filetransfer, logs, remote_console}, console_public_url, min_console_version, console_log_file_paths, console_cookie_once, transfer_allow, logs_collect, limits, accept_filetransfer_risk, accept_logs_storage, accept_background_risk,
+     * @param array<string,mixed> $in features {remote_tools, filetransfer, logs, remote_console, remote_providers}, console_public_url, min_console_version, console_log_file_paths, console_cookie_once, transfer_allow, logs_collect, limits, accept_filetransfer_risk, accept_logs_storage, accept_background_risk,
      *        compliance_baseline_if_unset (true with the first enable: store the compliance log-preset baseline if no preset choice was ever saved)
      */
     public function updateSettings(RmmPrincipal $who, array $in): ActionResult
@@ -796,8 +796,8 @@ final class RemoteActions
         }
         $changed = [];
         foreach ($wanted as $k => $v) {
-            if (!in_array($k, [RemoteProtocol::FEATURE_REMOTE_TOOLS, RemoteProtocol::FEATURE_FILE_TRANSFER, RemoteProtocol::FEATURE_LOGS, RemoteProtocol::FEATURE_REMOTE_CONSOLE], true) || !is_bool($v)) {
-                return ActionResult::fail(422, 'invalid', 'features takes remote_tools, filetransfer, logs and remote_console, each true or false.');
+            if (!in_array($k, [RemoteProtocol::FEATURE_REMOTE_TOOLS, RemoteProtocol::FEATURE_FILE_TRANSFER, RemoteProtocol::FEATURE_LOGS, RemoteProtocol::FEATURE_REMOTE_CONSOLE, RemoteProtocol::FEATURE_REMOTE_PROVIDERS], true) || !is_bool($v)) {
+                return ActionResult::fail(422, 'invalid', 'features takes remote_tools, filetransfer, logs, remote_console and remote_providers, each true or false.');
             }
             if ($features[$k] !== $v) {
                 $changed[$k] = $v;
