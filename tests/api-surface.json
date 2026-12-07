@@ -5747,6 +5747,7 @@
                 "consoleCredentials": "consoleCredentials(int $userId, string $username, bool $once): array",
                 "consoleServerAllowed": "consoleServerAllowed(): bool",
                 "domain": "domain(): string",
+                "isConfigured": "isConfigured(): bool",
                 "launch": "launch(array $dev, string $username, int $userId, bool $force = false, string $view = 'desktop'): array",
                 "nodeFor": "nodeFor(int $deviceId): ?string",
                 "normalizeUrl": "normalizeUrl(string $url): ?string",
@@ -6669,7 +6670,7 @@
                 "WINDOW_S": 60
             },
             "methods": {
-                "__construct": "__construct(RivetCore\\Rmm\\Remote\\ConsoleStore $store, RivetCore\\Rmm\\Remote\\ConsoleSettings $settings, RivetCore\\Rmm\\Authz\\RmmAuthorizer $authz, RivetCore\\Rmm\\Settings\\RmmSettings $rmmSettings, RivetCore\\Rmm\\Device\\DeviceRepository $devices, RivetCore\\Rmm\\Mesh\\MeshService $mesh, RivetCore\\Rmm\\Remote\\RemoteSessionPolicy $policy, RivetCore\\Rmm\\Contracts\\RmmAuditInterface $audit, Closure $rateLimit, ?RivetCore\\Rmm\\Support\\RmmEventPublisher $events = NULL)",
+                "__construct": "__construct(RivetCore\\Rmm\\Remote\\ConsoleStore $store, RivetCore\\Rmm\\Remote\\ConsoleSettings $settings, RivetCore\\Rmm\\Authz\\RmmAuthorizer $authz, RivetCore\\Rmm\\Settings\\RmmSettings $rmmSettings, RivetCore\\Rmm\\Device\\DeviceRepository $devices, RivetCore\\Rmm\\Mesh\\MeshService $mesh, RivetCore\\Rmm\\Remote\\RemoteSessionPolicy $policy, RivetCore\\Rmm\\Contracts\\RmmAuditInterface $audit, Closure $rateLimit, ?RivetCore\\Rmm\\Support\\RmmEventPublisher $events = NULL, ?RivetCore\\Rmm\\Remote\\Provider\\RemoteProviderResolver $providers = NULL)",
                 "redeem": "redeem(string $code, ?array $client, string $ip): array"
             }
         },
@@ -6788,6 +6789,111 @@
                 "validRoot": "static validRoot(string $root, string $os): bool"
             }
         },
+        "RivetCore\\Rmm\\Remote\\Provider\\DbRemoteProviderStore": {
+            "kind": "final class",
+            "methods": {
+                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql)",
+                "clientProvider": "clientProvider(int $clientId): ?string",
+                "setClientProvider": "setClientProvider(int $clientId, ?string $provider, int $userId): bool"
+            }
+        },
+        "RivetCore\\Rmm\\Remote\\Provider\\MeshRemoteProvider": {
+            "kind": "final class",
+            "implements": [
+                "RivetCore\\Rmm\\Remote\\Provider\\RemoteAccessProvider"
+            ],
+            "constants": {
+                "ID": "mesh"
+            },
+            "methods": {
+                "__construct": "__construct(RivetCore\\Rmm\\Mesh\\MeshService $mesh, ?RivetCore\\Rmm\\Mesh\\MeshAgentService $agents = NULL)",
+                "capabilities": "capabilities(array $dev): array",
+                "end": "end(string $sessionId): array",
+                "evidence": "evidence(string $sessionId): array",
+                "id": "id(): string",
+                "install": "install(array $dev): array",
+                "launch": "launch(array $dev, string $username, int $userId, bool $force = false, string $view = 'desktop'): array",
+                "ready": "ready(array $dev): array",
+                "redeem": "redeem(int $userId, string $userName, bool $once): array"
+            }
+        },
+        "RivetCore\\Rmm\\Remote\\Provider\\RemoteAccessProvider": {
+            "kind": "interface",
+            "methods": {
+                "capabilities": "capabilities(array $dev): array",
+                "end": "end(string $sessionId): array",
+                "evidence": "evidence(string $sessionId): array",
+                "id": "id(): string",
+                "install": "install(array $dev): array",
+                "launch": "launch(array $dev, string $username, int $userId, bool $force = false, string $view = 'desktop'): array",
+                "ready": "ready(array $dev): array",
+                "redeem": "redeem(int $userId, string $userName, bool $once): array"
+            }
+        },
+        "RivetCore\\Rmm\\Remote\\Provider\\RemoteProviderRegistry": {
+            "kind": "final class",
+            "constants": {
+                "RESERVED": [
+                    "ok",
+                    "session_id",
+                    "node",
+                    "kind",
+                    "technician",
+                    "provider",
+                    "notice",
+                    "expires_in",
+                    "report",
+                    "bg_authorization",
+                    "error",
+                    "message"
+                ],
+                "TOKEN_RE": "/^[a-z][a-z0-9_]{0,31}$/D"
+            },
+            "methods": {
+                "get": "get(string $id): ?RivetCore\\Rmm\\Remote\\Provider\\RemoteAccessProvider",
+                "has": "has(string $id): bool",
+                "ids": "ids(): array",
+                "register": "register(RivetCore\\Rmm\\Remote\\Provider\\RemoteAccessProvider $provider): void"
+            }
+        },
+        "RivetCore\\Rmm\\Remote\\Provider\\RemoteProviderResolver": {
+            "kind": "final class",
+            "constants": {
+                "DEFAULT_PROVIDER": "mesh",
+                "FEATURE": "remote_providers"
+            },
+            "methods": {
+                "__construct": "__construct(RivetCore\\Rmm\\Remote\\Provider\\RemoteProviderRegistry $registry, ?Closure $lookup = NULL, ?Closure $nonMeshEnabled = NULL, ?RivetCore\\Rmm\\Contracts\\RmmAuditInterface $audit = NULL)",
+                "configuredId": "configuredId(int $clientId): string",
+                "meshOnly": "static meshOnly(RivetCore\\Rmm\\Mesh\\MeshService $mesh): RivetCore\\Rmm\\Remote\\Provider\\RemoteProviderResolver",
+                "registry": "registry(): RivetCore\\Rmm\\Remote\\Provider\\RemoteProviderRegistry",
+                "resolve": "resolve(int $clientId, int $assetId = 0, string $action = 'remote session'): RivetCore\\Rmm\\Remote\\Provider\\RemoteAccessProvider"
+            }
+        },
+        "RivetCore\\Rmm\\Remote\\Provider\\RemoteProviderSettingsService": {
+            "kind": "final class",
+            "methods": {
+                "__construct": "__construct(RivetCore\\Rmm\\Authz\\RmmAuthorizer $authz, RivetCore\\Rmm\\Remote\\Provider\\DbRemoteProviderStore $store, RivetCore\\Rmm\\Remote\\Provider\\RemoteProviderRegistry $registry, RivetCore\\Rmm\\Contracts\\RmmAuditInterface $audit, ?RivetCore\\Rmm\\Settings\\RmmSettings $settings = NULL)",
+                "setClientProvider": "setClientProvider(RivetCore\\Rmm\\Authz\\RmmPrincipal $who, int $clientId, ?string $provider): RivetCore\\Rmm\\Technician\\ActionResult"
+            }
+        },
+        "RivetCore\\Rmm\\Remote\\Provider\\RemoteProviderUnavailable": {
+            "kind": "final class",
+            "extends": "RuntimeException",
+            "implements": [
+                "Stringable",
+                "Throwable"
+            ],
+            "constants": {
+                "CODE": "provider_unavailable"
+            },
+            "methods": {
+                "__construct": "__construct(string $providerId, string $message)"
+            },
+            "properties": {
+                "providerId": "readonly string"
+            }
+        },
         "RivetCore\\Rmm\\Remote\\RemoteActions": {
             "kind": "final class",
             "constants": {
@@ -6862,6 +6968,7 @@
                 "FEATURE_FILE_TRANSFER": "filetransfer",
                 "FEATURE_LOGS": "logs",
                 "FEATURE_REMOTE_CONSOLE": "remote_console",
+                "FEATURE_REMOTE_PROVIDERS": "remote_providers",
                 "FEATURE_REMOTE_TOOLS": "remote_tools",
                 "JOB_FILE_GET": "file_get",
                 "JOB_FILE_PUT": "file_put",
@@ -7251,6 +7358,9 @@
                 "registerHandlers": "registerHandlers(RivetCore\\Jobs\\JobWorker $worker): void",
                 "remoteActions": "remoteActions(): RivetCore\\Rmm\\Remote\\RemoteActions",
                 "remoteApi": "remoteApi(): RivetCore\\Rmm\\Http\\RemoteApi",
+                "remoteProviderSettings": "remoteProviderSettings(): RivetCore\\Rmm\\Remote\\Provider\\RemoteProviderSettingsService",
+                "remoteProviderStore": "remoteProviderStore(): RivetCore\\Rmm\\Remote\\Provider\\DbRemoteProviderStore",
+                "remoteProviders": "remoteProviders(): RivetCore\\Rmm\\Remote\\Provider\\RemoteProviderResolver",
                 "remoteSessionPolicy": "remoteSessionPolicy(): RivetCore\\Rmm\\Remote\\RemoteSessionPolicy",
                 "remoteSessionPolicySettings": "remoteSessionPolicySettings(): RivetCore\\Rmm\\Remote\\RemoteSessionPolicySettingsService",
                 "remoteSessionPolicyStore": "remoteSessionPolicyStore(): RivetCore\\Rmm\\Contracts\\RemoteSessionPolicyStoreInterface",
@@ -7833,7 +7943,8 @@
                     "alerting",
                     "remote_tools",
                     "filetransfer",
-                    "remote_console"
+                    "remote_console",
+                    "remote_providers"
                 ],
                 "INGEST_MODES": [
                     "sync",
@@ -9407,7 +9518,7 @@
                 "MESH_APPROVE_MAX": 200
             },
             "methods": {
-                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Rmm\\Device\\DeviceRepository $devices, RivetCore\\Rmm\\Device\\DeviceService $deviceService, RivetCore\\Rmm\\Enrollment\\EnrollmentService $enrollment, RivetCore\\Rmm\\Job\\JobService $jobs, RivetCore\\Rmm\\Update\\UpdateService $updates, RivetCore\\Rmm\\Mesh\\MeshService $mesh, RivetCore\\Rmm\\Authz\\RmmAuthorizer $authz, RivetCore\\Rmm\\Contracts\\RmmBridgeInterface $bridge, RivetCore\\Rmm\\Contracts\\RmmAuditInterface $audit, string $clientLabel = 'client', ?RivetCore\\Rmm\\Technician\\ScriptActions $library = NULL, ?RivetCore\\Rmm\\Settings\\RmmSettings $settings = NULL, ?RivetCore\\Rmm\\Remote\\ConsoleSessionService $consoleSessions = NULL, ?RivetCore\\Rmm\\Mesh\\MeshMapping $meshMapping = NULL, ?RivetCore\\Rmm\\Mesh\\MeshAgentService $meshAgents = NULL, ?RivetCore\\Rmm\\Exec\\ExecPolicy $exec = NULL)",
+                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Rmm\\Device\\DeviceRepository $devices, RivetCore\\Rmm\\Device\\DeviceService $deviceService, RivetCore\\Rmm\\Enrollment\\EnrollmentService $enrollment, RivetCore\\Rmm\\Job\\JobService $jobs, RivetCore\\Rmm\\Update\\UpdateService $updates, RivetCore\\Rmm\\Mesh\\MeshService $mesh, RivetCore\\Rmm\\Authz\\RmmAuthorizer $authz, RivetCore\\Rmm\\Contracts\\RmmBridgeInterface $bridge, RivetCore\\Rmm\\Contracts\\RmmAuditInterface $audit, string $clientLabel = 'client', ?RivetCore\\Rmm\\Technician\\ScriptActions $library = NULL, ?RivetCore\\Rmm\\Settings\\RmmSettings $settings = NULL, ?RivetCore\\Rmm\\Remote\\ConsoleSessionService $consoleSessions = NULL, ?RivetCore\\Rmm\\Mesh\\MeshMapping $meshMapping = NULL, ?RivetCore\\Rmm\\Mesh\\MeshAgentService $meshAgents = NULL, ?RivetCore\\Rmm\\Exec\\ExecPolicy $exec = NULL, ?RivetCore\\Rmm\\Remote\\Provider\\RemoteProviderResolver $providers = NULL)",
                 "allowReenroll": "allowReenroll(RivetCore\\Rmm\\Authz\\RmmPrincipal $who, int $deviceId): RivetCore\\Rmm\\Technician\\ActionResult",
                 "approveMeshNodes": "approveMeshNodes(RivetCore\\Rmm\\Authz\\RmmPrincipal $who, array $deviceIds): RivetCore\\Rmm\\Technician\\ActionResult",
                 "cancelJob": "cancelJob(RivetCore\\Rmm\\Authz\\RmmPrincipal $who, int $deviceId, string $jobId): RivetCore\\Rmm\\Technician\\ActionResult",
@@ -10698,9 +10809,11 @@
         "RivetCore\\Rmm\\Migration\\Migration0055HardeningRepair",
         "RivetCore\\Rmm\\Migration\\Migration0056ExecutionContext",
         "RivetCore\\Rmm\\Migration\\Migration0057ExecSuspensions",
+        "RivetCore\\Rmm\\Migration\\Migration0058RemoteProvider",
         "RivetCore\\Rmm\\Migration\\MsiTemplateSchema",
         "RivetCore\\Rmm\\Migration\\PatchSchema",
         "RivetCore\\Rmm\\Migration\\RemotePolicySchema",
+        "RivetCore\\Rmm\\Migration\\RemoteProviderSchema",
         "RivetCore\\Rmm\\Migration\\RemoteSchema",
         "RivetCore\\Rmm\\Migration\\RmmSchema",
         "RivetCore\\Rmm\\Migration\\ScaleSchema",
@@ -10845,7 +10958,8 @@
         "0054_rmm_signed_contracts",
         "0055_rmm_hardening_repair",
         "0056_rmm_execution_context",
-        "0057_rmm_exec_suspensions"
+        "0057_rmm_exec_suspensions",
+        "0058_rmm_client_remote_provider"
     ],
     "tables": {
         "audit_chain_checkpoint": {

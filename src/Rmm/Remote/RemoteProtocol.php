@@ -47,6 +47,8 @@ final class RemoteProtocol
     public const FEATURE_LOGS = 'logs';
     /** The optional Rivet Console desktop app (default off): when on, a launch also returns a `rivetconsole://` deep link; off is stock MeshCentral launch. */
     public const FEATURE_REMOTE_CONSOLE = 'remote_console';
+    /** Default off: lets a client's remote access provider be anything but MeshCentral (see docs/rmm/REMOTE_PROVIDERS.md). */
+    public const FEATURE_REMOTE_PROVIDERS = 'remote_providers';
 
     // ---- service and process manager
     public const SERVICE_ACTIONS = ['start', 'stop', 'restart', 'enable', 'disable', 'manual'];

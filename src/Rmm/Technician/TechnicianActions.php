@@ -53,7 +53,15 @@ final class TechnicianActions
         private readonly ?\RivetCore\Rmm\Mesh\MeshMapping $meshMapping = null,
         private readonly ?\RivetCore\Rmm\Mesh\MeshAgentService $meshAgents = null,
         private readonly ?\RivetCore\Rmm\Exec\ExecPolicy $exec = null,
+        private readonly ?\RivetCore\Rmm\Remote\Provider\RemoteProviderResolver $providers = null,
     ) {
+    }
+
+    private ?\RivetCore\Rmm\Remote\Provider\RemoteProviderResolver $providersFallback = null;
+
+    private function providerResolver(): \RivetCore\Rmm\Remote\Provider\RemoteProviderResolver
+    {
+        return $this->providers ?? ($this->providersFallback ??= \RivetCore\Rmm\Remote\Provider\RemoteProviderResolver::meshOnly($this->mesh));
     }
 
     private ?\RivetCore\Rmm\Exec\ExecPolicy $execFallback = null;
@@ -348,6 +356,16 @@ final class TechnicianActions
                 return ActionResult::fail(422, 'invalid', 'The console kind must be desktop, terminal, terminal-ps or files, and fit the view.');
             }
         }
+        try {
+            $provider = $this->providerResolver()->resolve($client, $asset, "remote session on device $deviceId");
+        } catch (\RivetCore\Rmm\Remote\Provider\RemoteProviderUnavailable $e) {
+            return ActionResult::fail(409, \RivetCore\Rmm\Remote\Provider\RemoteProviderUnavailable::CODE, $e->getMessage());
+        }
+        if ($kind !== null && $provider->id() !== \RivetCore\Rmm\Remote\Provider\MeshRemoteProvider::ID) {
+            $this->audit->record('Remote Failed', "{$who->userName} Rivet Console launch on device $deviceId did not start: provider {$provider->id()} has no console link", $client, $asset);
+
+            return ActionResult::fail(409, 'unsupported', 'The Rivet Console is only available with the MeshCentral provider.');
+        }
         if ($kind !== null && ($this->consoleSessions === null || $this->consoleSessions->origin() === null)) {
             $this->audit->record('Remote Failed', "{$who->userName} Rivet Console launch on device $deviceId did not start: not_configured", $client, $asset);
 
@@ -363,7 +381,7 @@ final class TechnicianActions
 
             return ActionResult::fail(403, 'approval_required', ConsoleSessionService::APPROVAL_MESSAGE);
         }
-        $r = $this->mesh->launch($dev, $who->userName, $who->userId, $force, $view);
+        $r = $provider->launch($dev, $who->userName, $who->userId, $force, $view);
         if (!$r['ok']) {
             $this->audit->record('Remote Failed', "{$who->userName} remote session on device $deviceId did not start: {$r['code']}", $client, $asset);
             $http = ['unmapped' => 404, 'device_offline' => 409, 'not_configured' => 409, 'device_retired' => 409, 'mesh_unavailable' => 503][$r['code']] ?? 409;
