@@ -581,7 +581,9 @@ func (e *Executor) confirmStart(ctx context.Context, rec *Record, j api.Job) err
 		var ae *api.APIError
 		if errors.As(err, &ae) {
 			if ae.TimeRefusal() && !timeFixed {
-				timeFixed, rec.StartedAt = true, "" // re-measure: the server stamps the start itself
+				// re-measure: the server stamps the start itself; the clearing is kept in the record, so the final report does not carry the bad time either
+				timeFixed, rec.StartedAt = true, ""
+				_ = e.Store.Put(*rec)
 				continue
 			}
 			if (!ae.Transient() && !ae.AuthRejected()) || ae.ModuleDisabled() || ae.Revoked() {
