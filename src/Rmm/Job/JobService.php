@@ -288,7 +288,11 @@ final class JobService
         return ['ok' => true, 'script' => $script, 'params' => $params, 'timeout' => $timeout, 'destructive' => $destructive, 'context' => $context, 'session' => $session];
     }
 
-    /** Can a job the sweep only guessed lost still be started by its agent: never started, not expired and, if destructive, guessed within the last 600 s. */
+    /**
+     * Can a job the sweep only guessed lost still be started by its agent: never started, not expired and, if destructive, guessed within the last 600 s.
+     *
+     * @param array<string,mixed> $j the job row
+     */
     private static function reopenable(array $j, int $now): bool
     {
         return $j['started_at'] === null && Sql::ts((string) $j['expires_at']) > $now
