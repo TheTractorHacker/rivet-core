@@ -122,8 +122,15 @@ final class JobStateTableTest extends AutomationTestCase
             'R12 cancelled by user' => [['state' => 'cancelled', 'reason' => 'cancelled_by_user', 'offered' => 1, 'finished_ago' => 30], '', 'run', [409, 'cancelled', 'cancelled_by_user']],
             'R13 cancelled by suspension' => [$cx, '', 'run', [409, 'cancelled', 'execution_suspended']],
             'R14 succeeded' => [['state' => 'succeeded', 'offered' => 1, 'started' => true, 'finished_ago' => 30], '', 'run', [409, 'succeeded', null]],
-            'R15 timed_out replay' => [['state' => 'timed_out', 'reason' => 'no_result_by_deadline', 'offered' => 1, 'started' => true, 'finished_ago' => 30], '', 'run', [200, 'timed_out', 'no_result_by_deadline']],
-            'R16 queued offered, unreadable' => [$q, 'U', 'run', [409, 'queued', null]],
+            'R15 timed_out, repeated running' => [['state' => 'timed_out', 'reason' => 'no_result_by_deadline', 'offered' => 1, 'started' => true, 'finished_ago' => 30], '', 'run', [409, 'timed_out', 'no_result_by_deadline']],
+            'R16 queued offered, unreadable' => [$q, 'U', 'run', [503, 'queued', null]],
+            'R17 repeated running, suspended' => [['state' => 'running', 'offered' => 1, 'started' => true], 'S', 'run', [409, 'cancelled', 'execution_suspended']],
+            'R18 repeated running' => [['state' => 'running', 'offered' => 1, 'started' => true], '', 'run', [200, 'running', null]],
+            'R19 result_lost that did start' => [['started' => true] + $lost, '', 'run', [409, 'failed', 'result_lost']],
+            'R1b the server stamps the start' => [$q, '', 'runold', [200, 'running', null]],
+            'R4S queued expired, suspended' => [$q + ['expires_in' => -10], 'S', 'run', [409, 'expired', 'expired_before_run']],
+            'R5S fenced expired, suspended' => [$fenced + ['expires_in' => -10], 'S', 'run', [409, 'expired', 'expired_while_fenced']],
+            'R8S never_started expired, suspended' => [$guess + ['expires_in' => -10], 'S', 'run', [409, 'failed', 'never_started']],
             'F1 running' => [['state' => 'running', 'offered' => 1, 'started' => true], '', 'final', [200, 'succeeded', null, 1]],
             'F2 running late_start' => [['state' => 'running', 'reason' => 'late_start', 'offered' => 1, 'started' => true], '', 'final', [200, 'succeeded', 'late_result', 1]],
             'F3 fenced' => [$fenced, '', 'final', [200, 'succeeded', 'ran_after_suspension', 1]],
@@ -136,12 +143,21 @@ final class JobStateTableTest extends AutomationTestCase
             'F10 expired while fenced' => [['state' => 'expired', 'reason' => 'expired_while_fenced', 'offered' => 1, 'finished_ago' => 30], '', 'final', [200, 'succeeded', 'ran_after_suspension', 1]],
             'F11 queued past expiry' => [$q + ['expires_in' => -10], '', 'final', [200, 'succeeded', 'late_result', 1]],
             'F12 succeeded replay' => [['state' => 'succeeded', 'offered' => 1, 'started' => true, 'finished_ago' => 30], '', 'final', [200, 'succeeded', null, 0]],
+            'F13 follow-up refused after a 409 (expired)' => [['state' => 'expired', 'reason' => 'expired_before_run', 'offered' => 1, 'finished_ago' => 30], '', 'refused', [200, 'expired', 'expired_before_run', 0]],
+            'F14 follow-up refused after a 409 (result_lost)' => [$lost, '', 'refused', [200, 'failed', 'result_lost', 0]],
+            'F15 fenced job refused locally' => [$fenced, '', 'refused', [200, 'refused', 'start_not_confirmed', 1]],
             'W1 never_started guess' => [['offered' => 9], '', 'sweep', [null, 'failed', 'never_started']],
             'W2 result_lost guess' => [$q + ['destructive' => 1], '', 'sweep', [null, 'failed', 'result_lost']],
             'W3 result_lost held while the device runs another job' => [$q + ['destructive' => 1], 'B', 'sweep', [null, 'queued', null]],
             'W4 fenced is not swept' => [['offered' => 9] + $fenced, '', 'sweep', [null, 'queued', 'suspended_after_delivery']],
             'W5 expiry' => [$q + ['expires_in' => -10], '', 'sweep', [null, 'expired', 'expired_before_run']],
             'W6 expiry of a fenced job' => [$fenced + ['expires_in' => -10], '', 'sweep', [null, 'expired', 'expired_while_fenced']],
+            'W7 destructive held after other activity' => [$q + ['destructive' => 1], 'F', 'sweep', [null, 'queued', null]],
+            'W8 destructive guessed after an hour of quiet' => [$q + ['destructive' => 1], 'G', 'sweep', [null, 'failed', 'result_lost']],
+            'S6 suspend, old result_lost' => [['finished_ago' => 7200] + $lost, '', 'suspend', [null, 'failed', 'result_lost']],
+            'S7 suspend, recent result_lost' => [$lost, '', 'suspend', [null, 'cancelled', 'execution_suspended']],
+            'C4 cancel old result_lost' => [['finished_ago' => 7200] + $lost, '', 'cancel', [false, 'failed', 'result_lost']],
+            'C5 cancel expired guess' => [$guess + ['expires_in' => -10], '', 'cancel', [false, 'failed', 'never_started']],
             'S1 suspend, never offered' => [['offered' => 0], '', 'suspend', [null, 'cancelled', 'execution_suspended']],
             'S2 suspend, offered' => [$q, '', 'suspend', [null, 'queued', 'suspended_after_delivery']],
             'S3 suspend, guessed' => [$guess, '', 'suspend', [null, 'cancelled', 'execution_suspended']],
@@ -170,6 +186,12 @@ final class JobStateTableTest extends AutomationTestCase
             $other = $this->queue();
             $this->setRow($other, ['state' => 'running', 'offered' => 1, 'started' => true]);
         }
+        if ($condition === 'F' || $condition === 'G') {
+            // another job of the device that ended a moment ago (F) or an hour ago (G): the device is between two jobs
+            $other = $this->queue();
+            $this->setRow($other, ['state' => 'succeeded', 'offered' => 1, 'started' => true, 'finished_ago' => $condition === 'F' ? 30 : 3600]);
+            $this->h->q("UPDATE endpoint_agent_jobs SET started_at = '" . gmdate('Y-m-d H:i:s', time() - ($condition === 'F' ? 60 : 3700)) . "' WHERE job_id = '$other'");
+        }
         $post = fn (array $b): array => $this->h->call('POST', 'agent_jobs', ['job_id' => $id, 'attempt' => 1] + $b, $this->tok);
         $http = null;
         $ret = null;
@@ -180,6 +202,14 @@ final class JobStateTableTest extends AutomationTestCase
             switch ($event) {
                 case 'run':
                     $http = $post(['state' => 'running'])[0];
+                    break;
+                case 'runold':
+                    $http = $post(['state' => 'running', 'started_at' => gmdate('Y-m-d\TH:i:s\Z', time() - 7200)])[0];
+                    $startedAt = (string) $this->h->one("SELECT started_at FROM endpoint_agent_jobs WHERE job_id = '$id'");
+                    $this->assertGreaterThan(time() - 120, strtotime($startedAt . ' UTC'), 'the start is stamped by the server');
+                    break;
+                case 'refused':
+                    $http = $post(['state' => 'refused', 'reason' => 'start_not_confirmed', 'output' => 'refused by the agent'])[0];
                     break;
                 case 'final':
                     $http = $post(['state' => 'succeeded', 'exit_code' => 0, 'output' => 'ok'])[0];
@@ -206,7 +236,7 @@ final class JobStateTableTest extends AutomationTestCase
                 $this->h->q('RENAME TABLE rmm_exec_suspensions_away TO rmm_exec_suspensions');
             }
         }
-        if (in_array($event, ['run', 'final'], true)) {
+        if (in_array($event, ['run', 'runold', 'final', 'refused'], true)) {
             $this->assertSame($expect[0], $http, 'answer');
         }
         if ($event === 'cancel') {
