@@ -57,8 +57,13 @@ final class RemoteProviderResolver
         }
         try {
             $id = ($this->lookup)($clientId);
-        } catch (\Throwable) {
-            return self::DEFAULT_PROVIDER;   // the table may not exist yet (migration 0058 not applied): that is the old behaviour
+        } catch (\Throwable $e) {
+            // Only a missing table (migration 0058 not applied yet) means "the old behaviour". Any other failure must not
+            // silently send a client that is stored as another provider to Mesh: refuse, and the caller audits it.
+            if (preg_match("/(doesn't exist|no such table|\\b1146\\b|42S02)/i", $e->getMessage() . ' ' . (string) $e->getCode()) === 1) {
+                return self::DEFAULT_PROVIDER;
+            }
+            throw new RemoteProviderUnavailable('unreadable', 'The remote access provider setting for this client could not be read. Try again, or ask an administrator.');
         }
 
         return is_string($id) && $id !== '' ? $id : self::DEFAULT_PROVIDER;
@@ -69,7 +74,12 @@ final class RemoteProviderResolver
      */
     public function resolve(int $clientId, int $assetId = 0, string $action = 'remote session'): RemoteAccessProvider
     {
-        $id = $this->configuredId($clientId);
+        try {
+            $id = $this->configuredId($clientId);
+        } catch (RemoteProviderUnavailable $e) {
+            $this->refuse($clientId, $assetId, $action, 'unreadable', 'the provider setting could not be read');
+            throw $e;
+        }
         $provider = $this->registry->get($id);
         if ($provider === null) {
             $this->refuse($clientId, $assetId, $action, $id, 'unknown provider');

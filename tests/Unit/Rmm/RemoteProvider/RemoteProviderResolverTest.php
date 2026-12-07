@@ -102,11 +102,23 @@ final class RemoteProviderResolverTest extends TestCase
         $r->resolve(5);
     }
 
-    public function testAnUnreadableChoiceReadsAsTheDefault(): void
+    public function testAMissingTableReadsAsTheDefault(): void
     {
         $audit = new InMemoryRmmAudit();
-        $p = $this->resolver([], true, $audit, static function (int $c): ?string { throw new \RuntimeException('no table'); })->resolve(5);
+        $p = $this->resolver([], true, $audit, static function (int $c): ?string { throw new \RuntimeException("Table 'rmm_client_remote_provider' doesn't exist", 1146); })->resolve(5);
         $this->assertSame('mesh', $p->id());
+    }
+
+    public function testAnyOtherReadFailureFailsClosedAndIsAudited(): void
+    {
+        $audit = new InMemoryRmmAudit();
+        $r = $this->resolver([], true, $audit, static function (int $c): ?string { throw new \RuntimeException('Lock wait timeout exceeded'); });
+        try {
+            $r->resolve(5);
+            $this->fail('A failed read of the provider setting must not fall back to Mesh.');
+        } catch (RemoteProviderUnavailable) {
+            $this->assertSame('Remote Provider Denied', $audit->records()[0]['action']);
+        }
     }
 
     public function testNoClosuresMeansMeshOnly(): void
