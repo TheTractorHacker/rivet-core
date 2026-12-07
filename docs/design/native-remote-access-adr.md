@@ -49,6 +49,7 @@ P0 docs (this change). P1 provider seam and Mesh wrapped as a provider, no behav
 
 Namespace `RivetCore\Rmm\Remote`. Seven methods, each corresponding to a thing the Mesh implementation does today. Signatures are PHP-style and indicative; the exact types are fixed in P1. Semantics are the contract.
 
+<!-- skip: interface sketch, not runnable -->
 ```php
 interface RemoteProviderInterface
 {
