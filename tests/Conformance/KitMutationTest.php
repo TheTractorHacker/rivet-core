@@ -243,6 +243,17 @@ final class KitMutationTest extends TestCase
             [PackageSourcePolicyKitTest::class, 'client_elevates', ['testTheClientIdNeverLoosensTheRules']],
             [PackageSourcePolicyKitTest::class, 'allows_unlisted_nonascii', ['testOnlyTheWholeHostMatches', 'testGarbageIsAnsweredWithABoolAndNeverThrows']],
             [PackageSourcePolicyKitTest::class, 'returns_int', ['testTheConfiguredAddressIsAllowed']],
+            // Document merge context provider
+            [MergeContextProviderKitTest::class, 'no_scopes', ['testScopesAreAValidUniqueList']],
+            [MergeContextProviderKitTest::class, 'bad_scope_name', ['testScopesAreAValidUniqueList']],
+            [MergeContextProviderKitTest::class, 'object', ['testTheDataIsPlainAndHoldsNoSecret']],
+            [MergeContextProviderKitTest::class, 'secret', ['testTheDataIsPlainAndHoldsNoSecret']],
+            [MergeContextProviderKitTest::class, 'throws_unknown', ['testAnUnknownRecordIsNullNotAnException']],
+            [MergeContextProviderKitTest::class, 'empty_unknown', ['testAnUnknownRecordIsNullNotAnException']],
+            [MergeContextProviderKitTest::class, 'partial', ['testOneMissingRecordMakesTheWholeAnswerNullEvenWhenAnotherExists']],
+            [MergeContextProviderKitTest::class, 'ignores_actor', ['testAnActorWhoMayNotSeeTheRecordGetsTheSameAnswerAsForAMissingOne']],
+            [MergeContextProviderKitTest::class, 'unlisted_scope', ['testASeededRecordComesBackUnderItsScope']],
+            [MergeContextProviderKitTest::class, 'unstable', ['testTheSameCallGivesTheSameAnswer']],
             // Change watch policy (change monitoring)
             [ChangeWatchPolicyKitTest::class, 'case_sensitive_hives', ['testCredentialHivesAreRefusedInEverySpellingAndUnderEveryControlSet']],
             [ChangeWatchPolicyKitTest::class, 'long_hive_name', ['testCredentialHivesAreRefusedInEverySpellingAndUnderEveryControlSet']],

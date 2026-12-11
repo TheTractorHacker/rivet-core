@@ -1854,6 +1854,212 @@
                 "insertId": "readonly ?int"
             }
         },
+        "RivetCore\\Documents\\DbDocumentTemplateStore": {
+            "kind": "final class",
+            "implements": [
+                "RivetCore\\Documents\\DocumentTemplateStoreInterface"
+            ],
+            "constants": {
+                "EVENT_ARCHIVED": "document.template_archived",
+                "EVENT_PUBLISHED": "document.template_published"
+            },
+            "methods": {
+                "__construct": "__construct(RivetCore\\Database\\DatabaseInterface $database, RivetCore\\Contracts\\ClockInterface $clock, ?RivetCore\\Audit\\AuditService $audit = NULL)",
+                "archiveTemplate": "archiveTemplate(int $templateId, ?int $actorUserId = NULL): RivetCore\\Documents\\DocumentTemplate",
+                "archiveVersion": "archiveVersion(int $versionId, ?int $actorUserId = NULL): RivetCore\\Documents\\DocumentTemplateVersion",
+                "createDraft": "createDraft(int $templateId, string $body, array $meta = [], ?int $actorUserId = NULL, string $note = '', ?int $basedOnVersionId = NULL, string $source = 'custom'): RivetCore\\Documents\\DocumentTemplateVersion",
+                "createTemplate": "createTemplate(string $key, string $title, string $docType = 'document', int $clientId = 0, ?int $actorUserId = NULL): RivetCore\\Documents\\DocumentTemplate",
+                "draft": "draft(int $templateId): ?RivetCore\\Documents\\DocumentTemplateVersion",
+                "findTemplate": "findTemplate(string $key, int $clientId = 0): ?RivetCore\\Documents\\DocumentTemplate",
+                "publish": "publish(int $versionId, ?int $actorUserId = NULL): RivetCore\\Documents\\DocumentTemplateVersion",
+                "publishedVersion": "publishedVersion(int $templateId): ?RivetCore\\Documents\\DocumentTemplateVersion",
+                "template": "template(int $templateId): ?RivetCore\\Documents\\DocumentTemplate",
+                "templates": "templates(?int $clientId = NULL, bool $includeArchived = false): array",
+                "updateDraft": "updateDraft(int $versionId, string $body, array $meta = [], ?int $actorUserId = NULL, ?string $note = NULL): RivetCore\\Documents\\DocumentTemplateVersion",
+                "verify": "verify(int $versionId): bool",
+                "version": "version(int $versionId): ?RivetCore\\Documents\\DocumentTemplateVersion",
+                "versions": "versions(int $templateId): array"
+            }
+        },
+        "RivetCore\\Documents\\DocumentContentHash": {
+            "kind": "final class",
+            "methods": {
+                "canonicalMeta": "static canonicalMeta(array $meta): string",
+                "compute": "static compute(string $body, array $meta = []): string"
+            }
+        },
+        "RivetCore\\Documents\\DocumentTemplate": {
+            "kind": "final class readonly",
+            "methods": {
+                "__construct": "__construct(int $id, string $key, int $clientId, string $docType, string $title, ?int $createdBy, string $createdAt, ?string $archivedAt)",
+                "isArchived": "isArchived(): bool"
+            },
+            "properties": {
+                "archivedAt": "readonly ?string",
+                "clientId": "readonly int",
+                "createdAt": "readonly string",
+                "createdBy": "readonly ?int",
+                "docType": "readonly string",
+                "id": "readonly int",
+                "key": "readonly string",
+                "title": "readonly string"
+            }
+        },
+        "RivetCore\\Documents\\DocumentTemplateStoreInterface": {
+            "kind": "interface",
+            "constants": {
+                "KEY_RE": "/^[a-z0-9][a-z0-9._-]{0,99}$/D",
+                "SOURCE_BUILTIN": "builtin",
+                "SOURCE_CUSTOM": "custom",
+                "STATE_ARCHIVED": "archived",
+                "STATE_DRAFT": "draft",
+                "STATE_PUBLISHED": "published"
+            },
+            "methods": {
+                "archiveTemplate": "archiveTemplate(int $templateId, ?int $actorUserId = NULL): RivetCore\\Documents\\DocumentTemplate",
+                "archiveVersion": "archiveVersion(int $versionId, ?int $actorUserId = NULL): RivetCore\\Documents\\DocumentTemplateVersion",
+                "createDraft": "createDraft(int $templateId, string $body, array $meta = [], ?int $actorUserId = NULL, string $note = '', ?int $basedOnVersionId = NULL, string $source = 'custom'): RivetCore\\Documents\\DocumentTemplateVersion",
+                "createTemplate": "createTemplate(string $key, string $title, string $docType = 'document', int $clientId = 0, ?int $actorUserId = NULL): RivetCore\\Documents\\DocumentTemplate",
+                "draft": "draft(int $templateId): ?RivetCore\\Documents\\DocumentTemplateVersion",
+                "findTemplate": "findTemplate(string $key, int $clientId = 0): ?RivetCore\\Documents\\DocumentTemplate",
+                "publish": "publish(int $versionId, ?int $actorUserId = NULL): RivetCore\\Documents\\DocumentTemplateVersion",
+                "publishedVersion": "publishedVersion(int $templateId): ?RivetCore\\Documents\\DocumentTemplateVersion",
+                "template": "template(int $templateId): ?RivetCore\\Documents\\DocumentTemplate",
+                "templates": "templates(?int $clientId = NULL, bool $includeArchived = false): array",
+                "updateDraft": "updateDraft(int $versionId, string $body, array $meta = [], ?int $actorUserId = NULL, ?string $note = NULL): RivetCore\\Documents\\DocumentTemplateVersion",
+                "verify": "verify(int $versionId): bool",
+                "version": "version(int $versionId): ?RivetCore\\Documents\\DocumentTemplateVersion",
+                "versions": "versions(int $templateId): array"
+            }
+        },
+        "RivetCore\\Documents\\DocumentTemplateVersion": {
+            "kind": "final class readonly",
+            "methods": {
+                "__construct": "__construct(int $id, int $templateId, int $versionNo, string $state, string $source, string $body, array $meta, string $contentHash, ?int $basedOnVersionId, ?string $changeNote, ?int $authorUserId, string $createdAt, ?string $publishedAt, ?int $publishedBy, ?string $archivedAt)",
+                "isDraft": "isDraft(): bool",
+                "isPublished": "isPublished(): bool"
+            },
+            "properties": {
+                "archivedAt": "readonly ?string",
+                "authorUserId": "readonly ?int",
+                "basedOnVersionId": "readonly ?int",
+                "body": "readonly string",
+                "changeNote": "readonly ?string",
+                "contentHash": "readonly string",
+                "createdAt": "readonly string",
+                "id": "readonly int",
+                "meta": "readonly array",
+                "publishedAt": "readonly ?string",
+                "publishedBy": "readonly ?int",
+                "source": "readonly string",
+                "state": "readonly string",
+                "templateId": "readonly int",
+                "versionNo": "readonly int"
+            }
+        },
+        "RivetCore\\Documents\\Merge": {
+            "kind": "final class",
+            "constants": {
+                "FILTERS": [
+                    "default",
+                    "upper",
+                    "lower",
+                    "trim",
+                    "truncate",
+                    "number",
+                    "date"
+                ],
+                "PARTIAL_KEY_RE": "/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/D"
+            },
+            "methods": {
+                "partialKeys": "static partialKeys(string $template, ?RivetCore\\Documents\\MergeOptions $options = NULL): array",
+                "paths": "static paths(string $template, ?RivetCore\\Documents\\MergeOptions $options = NULL): array",
+                "render": "static render(string $template, array $context, ?RivetCore\\Documents\\MergeOptions $options = NULL): RivetCore\\Documents\\MergeResult",
+                "validate": "static validate(string $template, ?RivetCore\\Documents\\MergeOptions $options = NULL): array"
+            }
+        },
+        "RivetCore\\Documents\\MergeContextProviderInterface": {
+            "kind": "interface",
+            "methods": {
+                "context": "context(array $refs, ?int $actorUserId): ?array",
+                "scopes": "scopes(): array"
+            }
+        },
+        "RivetCore\\Documents\\MergeException": {
+            "kind": "final class",
+            "extends": "InvalidArgumentException",
+            "implements": [
+                "Stringable",
+                "Throwable"
+            ],
+            "methods": []
+        },
+        "RivetCore\\Documents\\MergeOptions": {
+            "kind": "final class readonly",
+            "constants": {
+                "MAX_PARTIAL_DEPTH_CEILING": 10
+            },
+            "methods": {
+                "__construct": "__construct(bool $escapeHtml = true, array $partials = [], ?string $missingMarker = NULL, int $maxTemplateBytes = 262144, int $maxOutputBytes = 2097152, int $maxTags = 2000, int $maxSteps = 50000, int $maxPartialDepth = 5, int $maxBlockDepth = 10, int $maxIterations = 500)"
+            },
+            "properties": {
+                "escapeHtml": "readonly bool",
+                "maxBlockDepth": "readonly int",
+                "maxIterations": "readonly int",
+                "maxOutputBytes": "readonly int",
+                "maxPartialDepth": "readonly int",
+                "maxSteps": "readonly int",
+                "maxTags": "readonly int",
+                "maxTemplateBytes": "readonly int",
+                "missingMarker": "readonly ?string",
+                "partials": "readonly array"
+            }
+        },
+        "RivetCore\\Documents\\MergeResult": {
+            "kind": "final class readonly",
+            "methods": {
+                "__construct": "__construct(string $output, array $missing = [])",
+                "isComplete": "isComplete(): bool"
+            },
+            "properties": {
+                "missing": "readonly array",
+                "output": "readonly string"
+            }
+        },
+        "RivetCore\\Documents\\RenderedDocument": {
+            "kind": "final class readonly",
+            "methods": {
+                "__construct": "__construct(string $output, array $missing, array $missingRequired, int $templateId, int $versionId, int $versionNo, string $contentHash, array $partials)",
+                "isComplete": "isComplete(): bool"
+            },
+            "properties": {
+                "contentHash": "readonly string",
+                "missing": "readonly array",
+                "missingRequired": "readonly array",
+                "output": "readonly string",
+                "partials": "readonly array",
+                "templateId": "readonly int",
+                "versionId": "readonly int",
+                "versionNo": "readonly int"
+            }
+        },
+        "RivetCore\\Documents\\TemplateRenderer": {
+            "kind": "final class",
+            "methods": {
+                "__construct": "__construct(RivetCore\\Documents\\DocumentTemplateStoreInterface $store)",
+                "render": "render(string $key, array $context, int $clientId = 0, ?RivetCore\\Documents\\MergeOptions $options = NULL): RivetCore\\Documents\\RenderedDocument",
+                "renderFor": "renderFor(string $key, RivetCore\\Documents\\MergeContextProviderInterface $provider, array $refs, ?int $actorUserId, int $clientId = 0, ?RivetCore\\Documents\\MergeOptions $options = NULL): RivetCore\\Documents\\RenderedDocument"
+            }
+        },
+        "RivetCore\\Documents\\VersionStateException": {
+            "kind": "final class",
+            "extends": "DomainException",
+            "implements": [
+                "Stringable",
+                "Throwable"
+            ],
+            "methods": []
+        },
         "RivetCore\\Health\\ReadinessChecker": {
             "kind": "final class",
             "methods": {
@@ -9872,6 +10078,32 @@
                 "testUpdateAndDeleteAffectedRows": "testUpdateAndDeleteAffectedRows(): void"
             }
         },
+        "RivetCore\\Testing\\DocumentTemplateStoreConformanceTestCase": {
+            "kind": "abstract class",
+            "extends": "PHPUnit\\Framework\\TestCase",
+            "implements": [
+                "Countable",
+                "PHPUnit\\Framework\\Reorderable",
+                "PHPUnit\\Framework\\SelfDescribing",
+                "PHPUnit\\Framework\\Test"
+            ],
+            "methods": {
+                "testABodyThatDoesNotParseIsRefusedEverywhere": "testABodyThatDoesNotParseIsRefusedEverywhere(): void",
+                "testADraftCanBeEditedAndTheHashFollowsIt": "testADraftCanBeEditedAndTheHashFollowsIt(): void",
+                "testANewTemplateHasNoVersions": "testANewTemplateHasNoVersions(): void",
+                "testATamperedVersionIsNoticedAndNotPublished": "testATamperedVersionIsNoticedAndNotPublished(): void",
+                "testAnArchivedTemplateTakesNoNewVersionButStaysReadable": "testAnArchivedTemplateTakesNoNewVersionButStaysReadable(): void",
+                "testAnArchivedVersionCannotComeBack": "testAnArchivedVersionCannotComeBack(): void",
+                "testBasedOnCanBeSetExplicitlyAndMustExist": "testBasedOnCanBeSetExplicitlyAndMustExist(): void",
+                "testDiscardingADraftLeavesThePublishedVersionAndVersionNumbersAreNotReused": "testDiscardingADraftLeavesThePublishedVersionAndVersionNumbersAreNotReused(): void",
+                "testDraftsNumberFromOneAndThereIsOneDraftAtATime": "testDraftsNumberFromOneAndThereIsOneDraftAtATime(): void",
+                "testKeysAreValidatedAndUniquePerScope": "testKeysAreValidatedAndUniquePerScope(): void",
+                "testPublishedContentNeverChanges": "testPublishedContentNeverChanges(): void",
+                "testPublishingArchivesThePreviousVersionAndLeavesExactlyOne": "testPublishingArchivesThePreviousVersionAndLeavesExactlyOne(): void",
+                "testRetiringThePublishedVersionLeavesNothingPublished": "testRetiringThePublishedVersionLeavesNothingPublished(): void",
+                "testUnknownIdsAreNullOrRefused": "testUnknownIdsAreNullOrRefused(): void"
+            }
+        },
         "RivetCore\\Testing\\EnvelopeConformanceTestCase": {
             "kind": "abstract class",
             "extends": "PHPUnit\\Framework\\TestCase",
@@ -9930,6 +10162,42 @@
                 "testWrittenPointsReadBackAsSeries": "testWrittenPointsReadBackAsSeries(): void"
             }
         },
+        "RivetCore\\Testing\\InMemoryDocumentTemplateStore": {
+            "kind": "final class",
+            "implements": [
+                "RivetCore\\Documents\\DocumentTemplateStoreInterface"
+            ],
+            "methods": {
+                "__construct": "__construct(?RivetCore\\Contracts\\ClockInterface $clock = NULL)",
+                "archiveTemplate": "archiveTemplate(int $templateId, ?int $actorUserId = NULL): RivetCore\\Documents\\DocumentTemplate",
+                "archiveVersion": "archiveVersion(int $versionId, ?int $actorUserId = NULL): RivetCore\\Documents\\DocumentTemplateVersion",
+                "createDraft": "createDraft(int $templateId, string $body, array $meta = [], ?int $actorUserId = NULL, string $note = '', ?int $basedOnVersionId = NULL, string $source = 'custom'): RivetCore\\Documents\\DocumentTemplateVersion",
+                "createTemplate": "createTemplate(string $key, string $title, string $docType = 'document', int $clientId = 0, ?int $actorUserId = NULL): RivetCore\\Documents\\DocumentTemplate",
+                "draft": "draft(int $templateId): ?RivetCore\\Documents\\DocumentTemplateVersion",
+                "findTemplate": "findTemplate(string $key, int $clientId = 0): ?RivetCore\\Documents\\DocumentTemplate",
+                "publish": "publish(int $versionId, ?int $actorUserId = NULL): RivetCore\\Documents\\DocumentTemplateVersion",
+                "publishedVersion": "publishedVersion(int $templateId): ?RivetCore\\Documents\\DocumentTemplateVersion",
+                "tamper": "tamper(int $versionId, string $body): void",
+                "template": "template(int $templateId): ?RivetCore\\Documents\\DocumentTemplate",
+                "templates": "templates(?int $clientId = NULL, bool $includeArchived = false): array",
+                "updateDraft": "updateDraft(int $versionId, string $body, array $meta = [], ?int $actorUserId = NULL, ?string $note = NULL): RivetCore\\Documents\\DocumentTemplateVersion",
+                "verify": "verify(int $versionId): bool",
+                "version": "version(int $versionId): ?RivetCore\\Documents\\DocumentTemplateVersion",
+                "versions": "versions(int $templateId): array"
+            }
+        },
+        "RivetCore\\Testing\\InMemoryMergeContextProvider": {
+            "kind": "final class",
+            "implements": [
+                "RivetCore\\Documents\\MergeContextProviderInterface"
+            ],
+            "methods": {
+                "__construct": "__construct(array $scopes = array)",
+                "add": "add(string $scope, string|int $id, array $data, ?array $allowedActors = NULL): void",
+                "context": "context(array $refs, ?int $actorUserId): ?array",
+                "scopes": "scopes(): array"
+            }
+        },
         "RivetCore\\Testing\\InMemoryRewrapSource": {
             "kind": "class",
             "implements": [
@@ -9973,6 +10241,28 @@
                 "testRoundTripKeepsEveryField": "testRoundTripKeepsEveryField(): void",
                 "testTheLongestEngineKeysRoundTrip": "testTheLongestEngineKeysRoundTrip(): void",
                 "testUnknownKeyIsNull": "testUnknownKeyIsNull(): void"
+            }
+        },
+        "RivetCore\\Testing\\MergeContextProviderConformanceTestCase": {
+            "kind": "abstract class",
+            "extends": "PHPUnit\\Framework\\TestCase",
+            "implements": [
+                "Countable",
+                "PHPUnit\\Framework\\Reorderable",
+                "PHPUnit\\Framework\\SelfDescribing",
+                "PHPUnit\\Framework\\Test"
+            ],
+            "methods": {
+                "testASeededRecordComesBackUnderItsScope": "testASeededRecordComesBackUnderItsScope(): void",
+                "testAnActorWhoMayNotSeeTheRecordGetsTheSameAnswerAsForAMissingOne": "testAnActorWhoMayNotSeeTheRecordGetsTheSameAnswerAsForAMissingOne(): void",
+                "testAnUnknownRecordIsNullNotAnException": "testAnUnknownRecordIsNullNotAnException(): void",
+                "testNoRefsGivesAnEmptyArray": "testNoRefsGivesAnEmptyArray(): void",
+                "testOneMissingRecordMakesTheWholeAnswerNullEvenWhenAnotherExists": "testOneMissingRecordMakesTheWholeAnswerNullEvenWhenAnotherExists(): void",
+                "testScopesAreAValidUniqueList": "testScopesAreAValidUniqueList(): void",
+                "testTheAnswerCanBeMerged": "testTheAnswerCanBeMerged(): void",
+                "testTheDataIsPlainAndHoldsNoSecret": "testTheDataIsPlainAndHoldsNoSecret(): void",
+                "testTheSameCallGivesTheSameAnswer": "testTheSameCallGivesTheSameAnswer(): void",
+                "testUnknownScopesInTheRefsAreIgnored": "testUnknownScopesInTheRefsAreIgnored(): void"
             }
         },
         "RivetCore\\Testing\\PackageSourcePolicyConformanceTestCase": {
@@ -10752,6 +11042,9 @@
         "RivetCore\\Compliance\\Migration\\Migration0046FrameworkProfiles",
         "RivetCore\\Compliance\\Profile\\ProfileText",
         "RivetCore\\Crypto\\LegacyCbc",
+        "RivetCore\\Documents\\Migration\\DocumentsSchema",
+        "RivetCore\\Documents\\Migration\\Migration0059DocumentTemplates",
+        "RivetCore\\Documents\\TemplateRules",
         "RivetCore\\ITSM\\Migration\\Migration0004ProblemsAndChanges",
         "RivetCore\\Jobs\\DatabaseCapabilityException",
         "RivetCore\\Jobs\\Migration\\Migration0002IntegrationJobs",
@@ -10959,7 +11252,8 @@
         "0055_rmm_hardening_repair",
         "0056_rmm_execution_context",
         "0057_rmm_exec_suspensions",
-        "0058_rmm_client_remote_provider"
+        "0058_rmm_client_remote_provider",
+        "0059_document_templates"
     ],
     "tables": {
         "audit_chain_checkpoint": {
@@ -11058,6 +11352,34 @@
             "shared_snapshot_id": "int(11) null",
             "subject_id": "int(11) not null",
             "updated_at": "datetime not null"
+        },
+        "doc_template_versions": {
+            "archived_at": "datetime null",
+            "author_user_id": "int(11) null",
+            "based_on_version_id": "bigint(20) unsigned null",
+            "body": "mediumtext not null",
+            "change_note": "varchar(255) null",
+            "content_hash": "char(64) not null",
+            "created_at": "datetime not null",
+            "id": "bigint(20) unsigned not null",
+            "meta_json": "text null",
+            "published_at": "datetime null",
+            "published_by": "int(11) null",
+            "source": "varchar(10) not null",
+            "state": "varchar(10) not null",
+            "template_id": "bigint(20) unsigned not null",
+            "updated_at": "datetime not null",
+            "version_no": "int(10) unsigned not null"
+        },
+        "doc_templates": {
+            "archived_at": "datetime null",
+            "client_id": "int(11) not null",
+            "created_at": "datetime not null",
+            "created_by": "int(11) null",
+            "doc_type": "varchar(40) not null",
+            "id": "bigint(20) unsigned not null",
+            "template_key": "varchar(100) not null",
+            "title": "varchar(200) not null"
         },
         "integration_jobs": {
             "attempts": "int(11) not null",
@@ -11191,6 +11513,8 @@
             "cron.job_refused",
             "cron.job_started",
             "cron.schedule_changed",
+            "document.template_archived",
+            "document.template_published",
             "employee.hired",
             "employee.terminated",
             "integration.google.test",

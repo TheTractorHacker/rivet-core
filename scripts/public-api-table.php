@@ -38,6 +38,23 @@ $provisional = [
     'Compliance\\SubjectCompliance' => 'MSP-only consumer so far',
     'Compliance\\ResponsibilityStore' => 'one consumer so far',
     'Compliance\\ClientChecklist' => 'one consumer so far',
+    'Documents\\Merge' => 'new (Documents module, phase 1); no edition adopter yet',
+    'Documents\\MergeOptions' => 'new (Documents module, phase 1)',
+    'Documents\\MergeResult' => 'new (Documents module, phase 1)',
+    'Documents\\MergeException' => 'new (Documents module, phase 1)',
+    'Documents\\MergeContextProviderInterface' => 'new (Documents module, phase 1); first edition adapter will test it',
+    'Documents\\DocumentTemplateStoreInterface' => 'new (Documents module, phase 1)',
+    'Documents\\DbDocumentTemplateStore' => 'new (Documents module, phase 1)',
+    'Documents\\DocumentTemplate' => 'new (Documents module, phase 1)',
+    'Documents\\DocumentTemplateVersion' => 'new (Documents module, phase 1)',
+    'Documents\\DocumentContentHash' => 'new (Documents module, phase 1)',
+    'Documents\\RenderedDocument' => 'new (Documents module, phase 1)',
+    'Documents\\TemplateRenderer' => 'new (Documents module, phase 1)',
+    'Documents\\VersionStateException' => 'new (Documents module, phase 1)',
+    'Testing\\DocumentTemplateStoreConformanceTestCase' => 'new (Documents module, phase 1)',
+    'Testing\\InMemoryDocumentTemplateStore' => 'new (Documents module, phase 1)',
+    'Testing\\InMemoryMergeContextProvider' => 'new (Documents module, phase 1)',
+    'Testing\\MergeContextProviderConformanceTestCase' => 'new (Documents module, phase 1)',
 ];
 $module = static fn (string $t): string => explode('\\', $t)[2] ?? '';
 $rows = [];

@@ -446,6 +446,8 @@ final class EventCatalog
             ['audit', 'compliance.review_recorded', 'Compliance review recorded', 'A periodic control review was recorded.', 'info', 'audit', 'attestation,controls', null],
             ['audit', 'compliance.settings_changed', 'Compliance settings changed', 'Compliance module settings were changed.', 'info', 'audit', 'config', null],
             ['audit', 'compliance.snapshot_taken', 'Compliance snapshot taken', 'A point-in-time compliance snapshot was stored.', 'info', 'audit', 'evidence,history', null],
+            ['audit', 'document.template_published', 'Document template published', 'A version of a document template was published; the previous published version was archived.', 'info', 'audit', 'sow,template,version,contract', null],
+            ['audit', 'document.template_archived', 'Document template archived', 'A document template, or one of its versions, was archived.', 'info', 'audit', 'sow,template,version,retire', null],
             ['audit', 'training.ledger_break', 'Training ledger break', 'The tamper-evident training ledger failed verification.', 'critical', 'audit', 'integrity,tamper,hash chain', null],
 
             ['system', 'redis.cleared', 'Redis cache cleared', 'The Redis cache was flushed.', 'info', 'audit', 'cache', null],

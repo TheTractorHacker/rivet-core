@@ -34,7 +34,7 @@ final class ExecutionContextMigrationTest extends RmmTestCase
     {
         $ids = array_map(static fn ($m): string => $m->id(), CoreMigrations::all());
         // 0057 (the execution suspensions, same programme) and 0058 (the remote access provider) follow it.
-        $this->assertSame(['0055_rmm_hardening_repair', '0056_rmm_execution_context', '0057_rmm_exec_suspensions', '0058_rmm_client_remote_provider'], array_slice($ids, -4));
+        $this->assertSame(['0055_rmm_hardening_repair', '0056_rmm_execution_context', '0057_rmm_exec_suspensions', '0058_rmm_client_remote_provider', '0059_document_templates'], array_slice($ids, -5));
     }
 
     public function testLegacyRowsBecomeSystemAndTheMigrationIsIdempotent(): void

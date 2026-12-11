@@ -79,7 +79,7 @@ final class ExecutionSuspensionUnitTest extends TestCase
         $this->assertDoesNotMatchRegularExpression('/\b(ALTER|DROP|UPDATE|DELETE|TRUNCATE)\b/i', $first[0]);
         $this->assertStringContainsString('UNIQUE KEY `uniq_active_scope` (`active_scope`)', $first[0], 'one active suspension per scope');
         $ids = array_map(static fn ($x): string => $x->id(), CoreMigrations::all());
-        $this->assertSame(['0057_rmm_exec_suspensions', '0058_rmm_client_remote_provider'], array_slice($ids, -2));   // 0058 (the remote access provider) follows it
+        $this->assertSame(['0057_rmm_exec_suspensions', '0058_rmm_client_remote_provider', '0059_document_templates'], array_slice($ids, -3));   // 0058 (the remote access provider) and 0059 (document templates) follow it
         $this->assertCount(1, array_keys($ids, '0057_rmm_exec_suspensions', true));
     }
 
