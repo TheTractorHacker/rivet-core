@@ -26,7 +26,7 @@ final class ConsoleRedeemTest extends ConsoleTestCase
         $r = $this->redeemCode($code);
         $this->assertSame(200, $r->status, (string) $r->body);
         $b = $this->json($r);
-        $this->assertSame(['ok', 'session_id', 'node', 'kind', 'technician', 'mesh', 'notice', 'expires_in', 'report', 'bg_authorization'], array_keys($b));
+        $this->assertSame(['ok', 'session_id', 'node', 'kind', 'technician', 'mesh', 'provider', 'notice', 'expires_in', 'report', 'bg_authorization'], array_keys($b));
         $this->assertTrue($b['ok']);
         $this->assertSame($sid, $b['session_id'], 'the same id as the launch and its Remote Session audit row');
         $this->assertSame('node//' . str_repeat('B', 24) . $this->devA, $b['node']);

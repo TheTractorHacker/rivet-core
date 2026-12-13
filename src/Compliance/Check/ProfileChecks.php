@@ -34,6 +34,7 @@ final class ProfileChecks
     /**
      * @param \Closure(): string $dataStoreKind the active RMM data store (`mariadb` or `postgres`)
      * @param (\Closure(): int)|null $auditDays days the edition keeps audit events (0 = no limit); null leaves out the audit retention check
+     * @param (\Closure(): \RivetCore\Audit\AuditChainResult)|null $auditChain verifies the audit hash chain (`fn () => $verifier->verify()`); lets tamper evidence on audit events pass
      */
     public function __construct(
         private RequirementsProviderInterface $profiles,
@@ -47,6 +48,7 @@ final class ProfileChecks
         private ?ChangeSettings $change = null,
         private ?\Closure $auditDays = null,
         private string $settingsPath = '',
+        private ?\Closure $auditChain = null,
     ) {
     }
 
@@ -82,7 +84,7 @@ final class ProfileChecks
             new BackupOffsiteCheck($p, $this->facts, $this->clock, $this->settingsPath),
             new BackupRetentionCheck($p, $this->facts, $this->clock, $this->settingsPath),
             new RestoreTestRecencyCheck($p, $this->restoreTests, $this->facts, $this->clock, $this->dataStoreKind, $this->settingsPath),
-            new IntegrityChainCheck($p, $this->clock, $this->settingsPath),
+            new IntegrityChainCheck($p, $this->clock, $this->settingsPath, $this->auditChain),
         ];
         if ($this->stores !== null && $this->settings !== null && $this->remote !== null && $this->change !== null) {
             $checks[] = new DataStoreRetentionCheck($p, $this->clock, $this->stores, $this->settings, $this->remote, $this->change, $this->settingsPath);
