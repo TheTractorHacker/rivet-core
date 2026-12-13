@@ -167,6 +167,67 @@ final class ReportingFeedTest extends TestCase
         $this->assertGreaterThan(0, $this->feed->page($all, 'rpt_audit_events', [])['row_count']);
     }
 
+    public function testClientIdOnAViewWithoutOneIs422NotA503(): void
+    {
+        $all = $this->principal(null);
+        $this->assertSame('422 invalid', $this->code(fn () => $this->feed->page($all, 'rpt_audit_events', ['client_id' => '7'])));
+        $this->assertSame('422 invalid', $this->code(fn () => $this->feed->page($all, 'rpt_audit_events', ['client_id' => '7', 'limit' => '1'])));
+        $this->assertGreaterThan(0, $this->feed->page($all, 'rpt_audit_events', [])['row_count']);
+    }
+
+    public function testEveryKeysetSortColumnIsNotNullSoTheCursorCannotSkipRows(): void
+    {
+        $schema = (string) $this->db->fetchOne('SELECT DATABASE() d')['d'];
+        $ref = new \ReflectionClassConstant(ReportingFeed::class, 'SORT_KEYS');
+        foreach ($ref->getValue() as $view => $cols) {
+            foreach ($cols as $c) {
+                $row = $this->db->fetchOne('SELECT IS_NULLABLE n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND COLUMN_NAME = ?', [$schema, $view, $c]);
+                if ($row === null) {
+                    continue;   // a sort column the MariaDB view does not carry (PostgreSQL-only shape)
+                }
+                $this->assertSame('NO', $row['n'], "$view.$c is nullable: a NULL key would be written to the cursor as an empty string");
+            }
+        }
+    }
+
+    public function testOneRowPagesWalkEmptyStringInstanceRows(): void
+    {
+        $p = $this->principal([7]);
+        $full = $this->feed->page($p, 'rpt_device_health_hourly', ['limit' => '1000'])['rows'];
+        $this->assertContains('', array_column($full, 'instance'));
+        $seen = [];
+        $cursor = null;
+        $n = 0;
+        do {
+            $r = $this->feed->page($p, 'rpt_device_health_hourly', ['limit' => '1'] + ($cursor === null ? [] : ['cursor' => $cursor]));
+            array_push($seen, ...$r['rows']);
+            $cursor = $r['next_cursor'];
+        } while ($cursor !== null && $n++ < 100);
+        $this->assertSame($full, $seen);
+    }
+
+    public function testAClientScopedActorCannotRotateOrRevokeATokenReachingOtherClients(): void
+    {
+        $wide = $this->tokens->create('w', null, null, $this->exp(), 1);
+        $both = $this->tokens->create('b', [7, 9], null, $this->exp(), 1);
+        $mine = $this->tokens->create('m', [7], null, $this->exp(), 1);
+        foreach ([$wide, $both] as $t) {
+            foreach (['rotate', 'revoke'] as $op) {
+                try {
+                    $this->tokens->$op($t['token_id'], 2, [7]);
+                    $this->fail("$op must be refused");
+                } catch (\InvalidArgumentException) {
+                    $this->addToAssertionCount(1);
+                }
+            }
+            $this->tokens->authenticate('Bearer ' . $t['token']);   // still valid: nothing changed
+        }
+        $new = $this->tokens->rotate($mine['token_id'], 2, [7]);
+        $this->assertSame([7], $this->tokens->authenticate('Bearer ' . $new['token'])->clients);
+        $this->assertTrue($this->tokens->revoke($mine['token_id'], 2, [7, 9]));
+        $this->assertSame('401 revoked', $this->code(fn () => $this->tokens->authenticate('Bearer ' . $new['token'])));
+    }
+
     public function testACorruptScopeReadsNothing(): void
     {
         $c = $this->tokens->create('c', [7], null, $this->exp(), 1);

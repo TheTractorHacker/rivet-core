@@ -106,6 +106,9 @@ final class ReportingFeed
             throw new ApiError(403, 'forbidden', 'This token has no clients in scope.');
         }
         if (isset($query['client_id'])) {
+            if (!$view->clientScoped) {
+                throw new ApiError(422, 'invalid', 'This view has no client_id to filter on.');
+            }
             $asked = $this->idList($query['client_id'], 'client_id');
             if ($clients !== null && array_diff($asked, $clients) !== []) {
                 throw new ApiError(403, 'forbidden', 'This token cannot read that client.');
