@@ -27,9 +27,10 @@ final class StorageScanReader
 
     /**
      * @param array<string,mixed> $dev the device row
+     * @param bool $paths false leaves the directory and file listings out (the caller may not see paths); volumes, usage and trend are always included
      * @return array<string,mixed>
      */
-    public function tab(array $dev): array
+    public function tab(array $dev, bool $paths = true): array
     {
         $deviceId = (int) $dev['device_id'];
         $client = $this->scans->clientSettings((int) $dev['client_id']);
@@ -57,6 +58,10 @@ final class StorageScanReader
                 }
             }
             $scan = $latest === null ? null : self::volumeScan($latest['doc'], $prev['doc'] ?? null, $mount);
+            if ($scan !== null && !$paths) {
+                $scan['dirs'] = [];
+                $scan['files'] = [];
+            }
             $volumes[] = ['mount' => $mount, 'label' => $v['label'] ?? $mount, 'fs_type' => $v['fs_type'] ?? null, 'used_pct' => $pct, 'free_bytes' => $v['free_bytes'] ?? null,
                 'total_bytes' => $v['total_bytes'] ?? null, 'level' => $v['level'] ?? null, 'pseudo' => (bool) ($v['pseudo'] ?? false),
                 'warning' => $pct !== null && $pct >= $client['warn_pct'], 'trend' => $trend, 'scan' => $scan];
@@ -76,6 +81,7 @@ final class StorageScanReader
             'last_scan' => $latest === null ? null : ['job_id' => $latest['job_id'], 'scanned_at' => $latest['scanned_at'], 'complete' => $latest['complete'], 'truncated' => $latest['truncated']],
             'previous_scan_at' => $prev['scanned_at'] ?? null,
             'empty' => $latest === null,
+            'paths_visible' => $paths,
             'volumes' => $volumes,
         ];
     }

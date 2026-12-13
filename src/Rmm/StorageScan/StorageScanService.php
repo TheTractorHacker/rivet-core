@@ -9,6 +9,7 @@ use RivetCore\Rmm\Crypto\Redactor;
 use RivetCore\Rmm\Device\DeviceRepository;
 use RivetCore\Rmm\Device\DeviceState;
 use RivetCore\Rmm\Job\JobService;
+use RivetCore\Rmm\Remote\PathPolicy;
 use RivetCore\Rmm\Settings\RmmSettings;
 use RivetCore\Rmm\Support\Sql;
 
@@ -261,19 +262,19 @@ final class StorageScanService
         $scannedAt = gmdate('Y-m-d H:i:s', $at === false ? time() : $at);
         $vols = [];
         foreach (array_slice(array_values($in['volumes']), 0, 64) as $v) {
-            if (!is_array($v) || !is_string($v['mount'] ?? null) || ($mount = self::path($v['mount'])) === null) {
+            if (!is_array($v) || !is_string($v['mount'] ?? null) || ($mount = self::path($v['mount'], $win = self::isWindowsPath($v['mount']))) === null) {
                 continue;
             }
             $status = in_array($v['status'] ?? null, StorageScanProtocol::VOLUME_STATUSES, true) ? (string) $v['status'] : 'skipped';
             $dirs = [];
             foreach (array_slice(is_array($v['dirs'] ?? null) ? array_values($v['dirs']) : [], 0, StorageScanProtocol::TOP_MAX) as $d) {
-                if (is_array($d) && is_string($d['path'] ?? null) && ($p = self::path($d['path'])) !== null) {
+                if (is_array($d) && is_string($d['path'] ?? null) && ($p = self::path($d['path'], $win)) !== null) {
                     $dirs[] = ['path' => $p, 'bytes' => self::int($d['bytes'] ?? 0), 'files' => self::int($d['files'] ?? 0)];
                 }
             }
             $files = [];
             foreach (array_slice(is_array($v['files'] ?? null) ? array_values($v['files']) : [], 0, StorageScanProtocol::TOP_MAX) as $f) {
-                if (is_array($f) && is_string($f['path'] ?? null) && ($p = self::path($f['path'])) !== null) {
+                if (is_array($f) && is_string($f['path'] ?? null) && ($p = self::path($f['path'], $win)) !== null) {
                     $files[] = ['path' => $p, 'bytes' => self::int($f['bytes'] ?? 0)];
                 }
             }
@@ -296,10 +297,21 @@ final class StorageScanService
         return is_string($v) ? substr(preg_replace('/[\x00-\x1f\x7f]/', '', $v) ?? '', 0, $max) : '';
     }
 
-    /** A path as the tab shows it: valid UTF-8, no control characters, at most 1000 bytes, secrets redacted. */
-    private static function path(string $p): ?string
+    private static function isWindowsPath(string $mount): bool
+    {
+        return preg_match('/^[A-Za-z]:/', $mount) === 1;
+    }
+
+    /**
+     * A path as the tab shows it: valid UTF-8, no control characters, at most 1000 bytes, secrets redacted, and not on the deny list. The agent never reports a protected
+     * path, but core does not rely on that: an old, rogue or tampered agent cannot get a credential file or key folder into a stored scan (the row is dropped).
+     */
+    private static function path(string $p, bool $windows): ?string
     {
         if ($p === '' || strlen($p) > StorageScanProtocol::PATH_MAX || preg_match('//u', $p) !== 1 || preg_match('/[\x00-\x1f\x7f]/', $p) === 1) {
+            return null;
+        }
+        if (PathPolicy::isDenied($p, $windows ? 'windows' : 'linux')) {
             return null;
         }
 

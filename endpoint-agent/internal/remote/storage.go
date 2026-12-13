@@ -8,6 +8,8 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -29,8 +31,12 @@ const (
 	storageMaxMounts      = 16
 	// storageMaxEntries bounds the work of one volume: a tree this big is reported as partial instead of grinding on.
 	storageMaxEntries = 20_000_000
-	// storageMaxDirRecords bounds the memory of the directory table (depth 4 of a huge tree).
+	// storageMaxDirRecords bounds the memory of the directory table (depth 4 of a huge tree). Past it the table is pruned to the largest rows (see addDir), so the
+	// biggest directories are never the ones lost.
 	storageMaxDirRecords = 200_000
+	// storageWatchdogGrace is how long past budget_s a volume walk may still be running before the watchdog abandons it (one ReadDir/Lstat on a stalled device
+	// cannot be interrupted, so the cooperative budget check never runs).
+	storageWatchdogGrace = 15 * time.Second
 	// storageDefaultDuty is the share of wall time the walker may spend working; it sleeps for the rest so a scan never competes with the user's disk.
 	storageDefaultDuty = 0.5
 )
@@ -60,6 +66,11 @@ type Storage struct {
 	Sleep func(time.Duration)
 	// MaxEntries overrides storageMaxEntries (tests).
 	MaxEntries int
+	// LowerPriority lowers the CPU and IO priority of the walking OS thread and reports whether it did; nil means the platform default (lowerThreadPriority).
+	LowerPriority func() bool
+	// WatchdogAfter overrides the watchdog deadline (budget_s + storageWatchdogGrace) (tests); OnDir is called before each directory is opened (tests, to simulate a stalled device).
+	WatchdogAfter time.Duration
+	OnDir         func(path string)
 }
 
 type storageParams struct {
@@ -258,17 +269,44 @@ func (s Storage) scanVolume(ctx context.Context, v Volume, o storageOpts, deadli
 	if duty <= 0 || duty > 1 {
 		duty = storageDefaultDuty
 	}
+	lower := s.LowerPriority
+	if lower == nil {
+		lower = lowerThreadPriority
+	}
 	sc := &scanner{
 		ctx: ctx, policy: s.Policy, dev: dev, depth: o.depth, wantFiles: o.topFiles, maxEntries: int64(max), duty: duty, deadline: deadline,
-		now: s.now, sleep: s.Sleep, last: time.Now(), hard: map[inodeKey]struct{}{},
+		now: s.now, sleep: s.Sleep, last: time.Now(), hard: map[inodeKey]struct{}{}, onDir: s.OnDir,
+	}
+	wd := time.Duration(o.budgetS)*time.Second + storageWatchdogGrace
+	if s.WatchdogAfter > 0 {
+		wd = s.WatchdogAfter
 	}
 	start := time.Now()
-	total, _ := sc.walk(v.Mount, 0)
+	done := make(chan struct{})
+	go func() {
+		// The walk gets its own OS thread and lowers that thread's CPU and IO priority (nice 19 + best-effort IO class 7 on Linux, background mode on Windows).
+		// The goroutine exits while still locked to the thread, which makes the runtime retire the thread: the lowered priority never leaks to other work.
+		runtime.LockOSThread()
+		sc.lowPrio = lower()
+		defer close(done)
+		sc.walk(v.Mount, 0)
+	}()
+	watchdog := time.NewTimer(wd)
+	defer watchdog.Stop()
+	select {
+	case <-done:
+	case <-ctx.Done():
+		sc.abandon("cancelled")
+	case <-watchdog.C:
+		sc.abandon("stalled") // a read that never returns (hung FUSE or removable device) must not hold the job past its budget
+	}
 	vo.ElapsedMS = time.Since(start).Milliseconds()
-	vo.ScannedBytes = total
-	vo.Entries = sc.entries
-	vo.SkippedDenied = sc.deniedN
-	vo.SkippedMounts = sc.mountsN
+	sc.mu.Lock()
+	defer sc.mu.Unlock()
+	vo.ScannedBytes = sc.bytesN.Load()
+	vo.Entries = sc.entries.Load()
+	vo.SkippedDenied = sc.deniedN.Load()
+	vo.SkippedMounts = sc.mountsN.Load()
 	if sc.stopped != "" {
 		vo.Status, vo.Reason = "partial", sc.stopped
 	}
@@ -321,28 +359,78 @@ type scanner struct {
 	sleep      func(time.Duration)
 	last       time.Time
 
-	entries, deniedN, mountsN int64
+	onDir   func(string)
+	lowPrio bool
+
+	// The walk runs in its own goroutine and can be abandoned by the watchdog while it is stuck in a read, so everything the result is built from is either
+	// atomic or guarded by mu, and abandoned stops the walker from touching it afterwards.
+	mu                        sync.Mutex
+	abandoned                 atomic.Bool
+	entries, deniedN, mountsN atomic.Int64
+	bytesN                    atomic.Int64
 	dirs                      []dirRow
 	files                     []fileRow
 	hard                      map[inodeKey]struct{}
 	stopped                   string
 }
 
+// abandon freezes the result: the walker, if it ever wakes up, stops without recording anything.
+func (s *scanner) abandon(reason string) {
+	s.mu.Lock()
+	s.abandoned.Store(true)
+	if s.stopped == "" {
+		s.stopped = reason
+	}
+	s.mu.Unlock()
+}
+
+func (s *scanner) halted() bool {
+	if s.abandoned.Load() {
+		return true
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.stopped != ""
+}
+
+func (s *scanner) stop(reason string) {
+	s.mu.Lock()
+	if s.stopped == "" {
+		s.stopped = reason
+	}
+	s.mu.Unlock()
+}
+
+// addDir records a directory row. When the table is full it is pruned to its largest half, so the rows that survive a huge tree are the biggest ones (a
+// directory is never smaller than anything inside it, and the ancestors are recorded after their children): the top-N is exact, nothing needs flagging.
+func (s *scanner) addDir(d dirRow) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.abandoned.Load() {
+		return
+	}
+	s.dirs = append(s.dirs, d)
+	if len(s.dirs) >= storageMaxDirRecords {
+		sort.SliceStable(s.dirs, func(i, j int) bool { return s.dirs[i].Bytes > s.dirs[j].Bytes })
+		s.dirs = s.dirs[:storageMaxDirRecords/2]
+	}
+}
+
 // tick runs every few hundred entries: checks the budgets and sleeps off the duty cycle.
 func (s *scanner) tick() {
-	if s.stopped != "" {
+	if s.halted() {
 		return
 	}
 	if s.ctx.Err() != nil {
-		s.stopped = "cancelled"
+		s.stop("cancelled")
 		return
 	}
 	if !s.now().Before(s.deadline) {
-		s.stopped = "time"
+		s.stop("time")
 		return
 	}
-	if s.entries > s.maxEntries {
-		s.stopped = "entries"
+	if s.entries.Load() > s.maxEntries {
+		s.stop("entries")
 		return
 	}
 	if s.duty < 1 {
@@ -365,20 +453,22 @@ func (s *scanner) tick() {
 // walk returns the size and file count of the tree at path. It never leaves the file system of the volume root, never follows a link, never opens a file
 // and never descends into a path the policy denies.
 func (s *scanner) walk(path string, level int) (int64, int64) {
+	if s.onDir != nil {
+		s.onDir(path)
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return 0, 0
 	}
 	defer f.Close()
 	var size, nfiles int64
-	for s.stopped == "" {
+	for !s.halted() {
 		ents, err := f.ReadDir(512)
 		for _, e := range ents {
-			s.entries++
-			if s.entries&0x1ff == 0 {
+			if s.entries.Add(1)&0x1ff == 0 {
 				s.tick()
 			}
-			if s.stopped != "" {
+			if s.halted() {
 				break
 			}
 			info, ierr := e.Info() // lstat: a link is reported as a link
@@ -390,18 +480,18 @@ func (s *scanner) walk(path string, level int) (int64, int64) {
 			switch {
 			case mode.IsDir():
 				if d, ok := deviceOf(info); ok && d != s.dev {
-					s.mountsN++
+					s.mountsN.Add(1)
 					continue
 				}
 				if s.policy.Denied(child) {
-					s.deniedN++
+					s.deniedN.Add(1)
 					continue
 				}
 				cs, cf := s.walk(child, level+1)
 				size += cs
 				nfiles += cf
-				if level+1 <= s.depth && len(s.dirs) < storageMaxDirRecords {
-					s.dirs = append(s.dirs, dirRow{Path: child, Bytes: cs, Files: cf})
+				if level+1 <= s.depth {
+					s.addDir(dirRow{Path: child, Bytes: cs, Files: cf})
 				}
 			case mode.IsRegular():
 				n := diskUsage(info)
@@ -409,12 +499,13 @@ func (s *scanner) walk(path string, level int) (int64, int64) {
 					if _, dup := s.hard[key]; dup {
 						continue
 					}
-					if len(s.hard) < 1_000_000 {
+					if len(s.hard) < 1_000_000 { // only this goroutine touches hard
 						s.hard[key] = struct{}{}
 					}
 				}
 				size += n
 				nfiles++
+				s.bytesN.Add(n)
 				s.addFile(child, n)
 			}
 		}
@@ -428,6 +519,11 @@ func (s *scanner) walk(path string, level int) (int64, int64) {
 // addFile keeps a bounded candidate list of the largest files (pruned to a multiple of N when it grows).
 func (s *scanner) addFile(path string, n int64) {
 	if s.wantFiles == 0 || n <= 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.abandoned.Load() {
 		return
 	}
 	s.files = append(s.files, fileRow{Path: path, Bytes: n})

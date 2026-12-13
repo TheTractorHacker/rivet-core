@@ -111,17 +111,17 @@ final class Housekeeping
     private ?\RivetCore\Rmm\StorageScan\StorageScanService $storageScans = null;
     private ?\RivetCore\Rmm\Exec\ExecOutcomes $execOutcomes = null;
 
-    /**
-     * 1.0.0: write the execution audit trail's outcome of every script job that ended without an agent report (expired, lost, timed out, cancelled, failed at
-     * delivery) or whose first write failed ({@see \RivetCore\Rmm\Exec\ExecOutcomes::reconcile()}), right after the sweep that ends such jobs and before any
-     * job row is pruned. {@see \RivetCore\Rmm\RmmModule::housekeeping()} sets it.
-     */
-    /** The storage scan service (RMM Storage tab): its weekly schedule and its pruning run from {@see run()}. */
+    /** The storage scan service (RMM Storage tab): its weekly schedule and its pruning run from {@see run()}. Without it (an edition that builds Housekeeping itself instead of through RmmModule::housekeeping()) no scan is ever scheduled; a test pins that RmmModule wires it. */
     public function setStorageScans(?\RivetCore\Rmm\StorageScan\StorageScanService $scans): void
     {
         $this->storageScans = $scans;
     }
 
+    /**
+     * 1.0.0: write the execution audit trail's outcome of every script job that ended without an agent report (expired, lost, timed out, cancelled, failed at
+     * delivery) or whose first write failed ({@see \RivetCore\Rmm\Exec\ExecOutcomes::reconcile()}), right after the sweep that ends such jobs and before any
+     * job row is pruned. {@see \RivetCore\Rmm\RmmModule::housekeeping()} sets it.
+     */
     public function setExecOutcomes(?\RivetCore\Rmm\Exec\ExecOutcomes $outcomes): void
     {
         $this->execOutcomes = $outcomes;
@@ -248,7 +248,7 @@ final class Housekeeping
                 }
                 $out['storage_scans_pruned'] = $this->storageScans->prune();
             } catch (\Throwable $e) {
-                error_log('rmm housekeeping (storage scan): ' . get_class($e) . ': ' . $e->getMessage());   // e.g. migration 0059 not applied yet
+                error_log('rmm housekeeping (storage scan): ' . get_class($e) . ': ' . $e->getMessage());   // e.g. migration 0060 not applied yet
             }
         }
         // Verified Mesh node mapping (rc.67): off unless an administrator turned it on; one Mesh connection per run, at most MAX_DEVICES_PER_RUN devices, never inside a launch.

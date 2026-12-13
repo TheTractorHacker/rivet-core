@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace RivetCore\Rmm\Migration;
 
 /**
- * The tables of the RMM storage scan (Storage tab), created by migration 0059. CREATE TABLE IF NOT EXISTS with an explicit engine, charset and collation; nothing existing is
+ * The tables of the RMM storage scan (Storage tab), created by migration 0060. CREATE TABLE IF NOT EXISTS with an explicit engine, charset and collation; nothing existing is
  * altered and nothing is inserted. Do not edit a released statement, add a new migration instead. The tables cost nothing until the `storage_scan` sub-switch is on.
  *
  * @internal

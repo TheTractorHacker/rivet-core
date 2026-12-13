@@ -275,3 +275,80 @@ func TestStorageScanMillionFiles(t *testing.T) {
 		t.Fatalf("over the budget: %s", took)
 	}
 }
+
+func TestStorageScanKeepsTopDirsPastTheRecordCap(t *testing.T) {
+	// A tree with more directory rows than the table holds: many small deep directories are recorded first (post-order), the big top-level ancestors last. The
+	// table is pruned to the largest rows, so the biggest directories survive and the top-N is exact.
+	sc := &scanner{}
+	for i := 0; i < storageMaxDirRecords*3; i++ {
+		sc.addDir(dirRow{Path: "/small/" + time.Duration(i).String(), Bytes: int64(1 + i%1000), Files: 1})
+	}
+	sc.addDir(dirRow{Path: "/big/a", Bytes: 5_000_000, Files: 9})
+	sc.addDir(dirRow{Path: "/big", Bytes: 9_000_000, Files: 12})
+	if len(sc.dirs) > storageMaxDirRecords {
+		t.Fatalf("table over its cap: %d", len(sc.dirs))
+	}
+	best := map[string]bool{}
+	for _, d := range sc.dirs {
+		best[d.Path] = true
+	}
+	if !best["/big"] || !best["/big/a"] {
+		t.Fatalf("the largest directories were dropped (%d rows kept)", len(sc.dirs))
+	}
+}
+
+func TestStorageScanWatchdogAbandonsAStalledRead(t *testing.T) {
+	root := t.TempDir()
+	writeN(t, filepath.Join(root, "ok", "a"), 1000)
+	writeN(t, filepath.Join(root, "stuck", "b"), 1000)
+	release := make(chan struct{})
+	defer close(release)
+	out := scanTree(t, root, `{"budget_s":5}`, func(s *Storage) {
+		s.WatchdogAfter = 300 * time.Millisecond
+		s.OnDir = func(p string) {
+			if strings.HasSuffix(p, "/stuck") {
+				<-release // a read that never returns
+			}
+		}
+	})
+	v := out.Volumes[0]
+	if v.Status != "partial" || v.Reason != "stalled" || out.Complete {
+		t.Fatalf("a stalled volume must be abandoned as partial: %+v", v)
+	}
+}
+
+func TestStorageScanLowersPriorityOfTheWalk(t *testing.T) {
+	root := t.TempDir()
+	writeN(t, filepath.Join(root, "f"), 10)
+	called := 0
+	scanTree(t, root, `{}`, func(s *Storage) { s.LowerPriority = func() bool { called++; return true } })
+	if called != 1 {
+		t.Fatalf("the walk must lower its priority exactly once per volume, got %d", called)
+	}
+}
+
+func TestStorageScanWatchdogKeepsWhatWasFound(t *testing.T) {
+	root := t.TempDir()
+	writeN(t, filepath.Join(root, "a", "x"), 4096)
+	writeN(t, filepath.Join(root, "z", "y"), 4096)
+	release := make(chan struct{})
+	defer close(release)
+	out := scanTree(t, root, `{}`, func(s *Storage) {
+		s.WatchdogAfter = 300 * time.Millisecond
+		s.OnDir = func(p string) {
+			if strings.HasSuffix(p, "/z") {
+				<-release
+			}
+		}
+	})
+	v := out.Volumes[0]
+	found := false
+	for _, d := range v.Dirs {
+		if strings.HasSuffix(d.Path, "/a") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("rows found before the stall must still be reported: %+v", v)
+	}
+}

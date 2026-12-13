@@ -14,7 +14,7 @@ final class RemoteProviderMigrationTest extends RmmTestCase
     public function testItIsRegisteredLastWithItsIdOnceAndTheFeatureDefaultsOff(): void
     {
         $ids = array_map(static fn ($m): string => $m->id(), CoreMigrations::all());
-        $this->assertSame('0059_rmm_storage_scan', end($ids), 'a later migration may follow 0058');
+        $this->assertSame('0060_rmm_storage_scan', end($ids), 'a later migration may follow 0058');
         $this->assertSame('0058_rmm_client_remote_provider', $ids[count($ids) - 2]);
         $this->assertCount(1, array_keys($ids, '0058_rmm_client_remote_provider', true));
         $this->assertFalse($this->h->module->settings()->featureOn('remote_providers'));

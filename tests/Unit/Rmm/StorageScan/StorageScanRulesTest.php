@@ -95,6 +95,22 @@ final class StorageScanRulesTest extends TestCase
         $this->assertNull(StorageScanService::sanitize(['v' => 1, 'ok' => true]));
     }
 
+    public function testSanitizeDropsDeniedPathsOnBothPlatforms(): void
+    {
+        $linux = ['v' => 1, 'ok' => true, 'volumes' => [['mount' => '/', 'status' => 'ok',
+            'dirs' => [['path' => '/home/u/.ssh', 'bytes' => 5, 'files' => 1], ['path' => '/var', 'bytes' => 9, 'files' => 2], ['path' => '/proc/1', 'bytes' => 1, 'files' => 1]],
+            'files' => [['path' => '/home/u/.ssh/id_rsa', 'bytes' => 5], ['path' => '/etc/shadow', 'bytes' => 5], ['path' => '/srv/x/tls.key', 'bytes' => 5], ['path' => '/var/log/a.log', 'bytes' => 7]]]]];
+        $v = StorageScanService::sanitize($linux)['doc']['volumes'][0];
+        $this->assertSame(['/var'], array_column($v['dirs'], 'path'));
+        $this->assertSame(['/var/log/a.log'], array_column($v['files'], 'path'));
+        $win = ['v' => 1, 'ok' => true, 'volumes' => [['mount' => 'C:\\', 'status' => 'ok',
+            'dirs' => [['path' => 'C:\\Windows\\System32\\config', 'bytes' => 5, 'files' => 1], ['path' => 'C:\\Users', 'bytes' => 9, 'files' => 2]],
+            'files' => [['path' => 'C:\\Users\\u\\.ssh\\id_ed25519', 'bytes' => 5], ['path' => 'C:\\Windows\\NTDS\\ntds.dit', 'bytes' => 5], ['path' => 'C:\\Users\\u\\big.iso', 'bytes' => 7]]]]];
+        $v = StorageScanService::sanitize($win)['doc']['volumes'][0];
+        $this->assertSame(['C:\\Users'], array_column($v['dirs'], 'path'));
+        $this->assertSame(['C:\\Users\\u\\big.iso'], array_column($v['files'], 'path'));
+    }
+
     public function testTrendProjectsDaysUntilFull(): void
     {
         $pts = [];

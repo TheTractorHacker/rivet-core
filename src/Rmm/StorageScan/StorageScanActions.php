@@ -17,7 +17,8 @@ use RivetCore\Rmm\Technician\ActionResult;
  * What a technician does with the Storage tab: read it, ask for a scan now, and (administrators) set a client's scan policy. Shared by the REST API and an edition's pages.
  *
  * ORDER OF DECISIONS (a denial reveals nothing): the role cannot view devices -> 403; the device is missing OR outside the caller's client scope -> the same 404; the caller
- * lacks `rmm.remote.manage` (a scan lists paths) -> 403, audited; the `storage_scan` sub-switch is off -> 409 `feature_disabled`; the client switched scans off -> 409
+ * lacks `rmm.remote.manage` (a scan lists paths): asking for a scan -> 403, audited, while the tab itself is still served WITHOUT the directory and file listings (volumes, usage
+ * and trend carry no paths); the `storage_scan` sub-switch is off -> 409 `feature_disabled`; the client switched scans off -> 409
  * `client_disabled`; then the request is validated against the strict allow-list of {@see RemoteJobTypes::storageScan()}. Every scan is audited.
  *
  * @api
@@ -37,7 +38,7 @@ final class StorageScanActions
     /**
      * @return array{0:?array<string,mixed>,1:?ActionResult}
      */
-    private function gate(RmmPrincipal $who, int $deviceId, string $what): array
+    private function gate(RmmPrincipal $who, int $deviceId, string $what, bool $needManage): array
     {
         $role = $this->authz->check($who->userId, RmmAbility::DEVICE_VIEW, 0);
         if ($role !== null) {
@@ -48,7 +49,7 @@ final class StorageScanActions
         if ($dev === null || !$this->authz->clientOk($who->userId, $client) || $this->authz->check($who->userId, RmmAbility::DEVICE_VIEW, $client) !== null) {
             return [null, ActionResult::fail(404, 'not_found', 'Device not found.')];
         }
-        $denied = $this->authz->check($who->userId, RmmAbility::REMOTE_MANAGE, $client);
+        $denied = $needManage ? $this->authz->check($who->userId, RmmAbility::REMOTE_MANAGE, $client) : null;
         if ($denied !== null) {
             $this->audit->record('Storage Scan Denied', "User {$who->userId} denied $what on device $deviceId: $denied", $client, (int) ($dev['asset_id'] ?? 0));
 
@@ -64,15 +65,18 @@ final class StorageScanActions
         return [$dev, null];
     }
 
-    /** The Storage tab of a device. Empty (`empty: true`) until the first scan arrives. */
+    /** The Storage tab of a device. Empty (`empty: true`) until the first scan arrives. `paths_visible: false` when the caller lacks `rmm.remote.manage` (no directory or file lists). */
     public function tab(RmmPrincipal $who, int $deviceId): ActionResult
     {
-        [$dev, $err] = $this->gate($who, $deviceId, 'storage tab');
+        [$dev, $err] = $this->gate($who, $deviceId, 'storage tab', false);
         if ($err !== null || $dev === null) {
             return $err ?? ActionResult::fail(404, 'not_found', 'Device not found.');
         }
 
-        return ActionResult::ok('ok', 200, 'ok', $this->reader->tab($dev));
+        // The listings of directories and files are paths: only a caller who may use the remote tools sees them. Volumes, usage and trend are for everyone who sees the device.
+        $paths = $this->authz->check($who->userId, RmmAbility::REMOTE_MANAGE, (int) $dev['client_id']) === null;
+
+        return ActionResult::ok('ok', 200, 'ok', $this->reader->tab($dev, $paths));
     }
 
     /**
@@ -82,7 +86,7 @@ final class StorageScanActions
      */
     public function scan(RmmPrincipal $who, int $deviceId, array $params = []): ActionResult
     {
-        [$dev, $err] = $this->gate($who, $deviceId, 'storage scan');
+        [$dev, $err] = $this->gate($who, $deviceId, 'storage scan', true);
         if ($err !== null || $dev === null) {
             return $err ?? ActionResult::fail(404, 'not_found', 'Device not found.');
         }

@@ -114,6 +114,23 @@ final class DeviceService
         return true;
     }
 
+    private ?\RivetCore\Rmm\StorageScan\StorageScanService $storageScans = null;
+
+    /** The storage scan service, so that retiring a device also deletes its stored path listings. {@see \RivetCore\Rmm\RmmModule::deviceService()} sets it. */
+    public function setStorageScans(?\RivetCore\Rmm\StorageScan\StorageScanService $scans): void
+    {
+        $this->storageScans = $scans;
+    }
+
+    private function forgetStorageScans(int $deviceId): void
+    {
+        try {
+            $this->storageScans?->forget($deviceId);
+        } catch (\Throwable $e) {
+            error_log('rmm device retire (storage scans): ' . get_class($e) . ': ' . $e->getMessage());   // e.g. migration 0060 not applied yet: never blocks a retirement
+        }
+    }
+
     /**
      * Retirement: the credential is revoked, queued jobs are cancelled, monitoring stops (the RMM link is removed and open alerts
      * resolved). The asset is kept. A remote-access agent installed separately (MeshCentral) is NOT touched.
@@ -129,6 +146,7 @@ final class DeviceService
         $this->jobs->cancelAllQueued($deviceId, 'device_retired');
         $this->checks->resolveAllOpen($deviceId, 'device retired');
         $this->linker->drop($deviceId);
+        $this->forgetStorageScans($deviceId);
         $this->audit->record('Device Retired', "Device $deviceId retired by user $userId", (int) $dev['client_id'], (int) $dev['asset_id']);
         $this->cache?->invalidate(RmmCache::GROUP_FLEET, true);
 

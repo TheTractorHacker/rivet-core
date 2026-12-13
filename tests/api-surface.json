@@ -4481,6 +4481,7 @@
                 "setAutomationDisabled": "setAutomationDisabled(int $deviceId, bool $disabled, ?int $userId = NULL): bool",
                 "setAutomationDisabledBulk": "setAutomationDisabledBulk(array $deviceIds, bool $disabled, ?int $userId = NULL): array",
                 "setRing": "setRing(int $deviceId, string $ring): bool",
+                "setStorageScans": "setStorageScans(?RivetCore\\Rmm\\StorageScan\\StorageScanService $scans): void",
                 "transfer": "transfer(int $deviceId, int $clientId, int $locationId, int $userId): bool"
             }
         },
@@ -6791,6 +6792,7 @@
             "methods": {
                 "check": "static check(string $path, string $os, array $roots): ?string",
                 "explain": "static explain(string $code): string",
+                "isDenied": "static isDenied(string $path, string $os): bool",
                 "validRoot": "static validRoot(string $root, string $os): bool"
             }
         },
@@ -8571,7 +8573,7 @@
             "kind": "final class",
             "methods": {
                 "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Rmm\\StorageScan\\StorageScanService $scans, ?RivetCore\\Rmm\\Contracts\\RmmMetricReaderInterface $metrics = NULL, ?RivetCore\\Rmm\\Device\\DeviceState $deviceState = NULL)",
-                "tab": "tab(array $dev): array"
+                "tab": "tab(array $dev, bool $paths = true): array"
             }
         },
         "RivetCore\\Rmm\\StorageScan\\StorageScanService": {
@@ -10893,7 +10895,7 @@
         "RivetCore\\Rmm\\Migration\\Migration0056ExecutionContext",
         "RivetCore\\Rmm\\Migration\\Migration0057ExecSuspensions",
         "RivetCore\\Rmm\\Migration\\Migration0058RemoteProvider",
-        "RivetCore\\Rmm\\Migration\\Migration0059StorageScan",
+        "RivetCore\\Rmm\\Migration\\Migration0060StorageScan",
         "RivetCore\\Rmm\\Migration\\MsiTemplateSchema",
         "RivetCore\\Rmm\\Migration\\PatchSchema",
         "RivetCore\\Rmm\\Migration\\RemotePolicySchema",
@@ -11045,7 +11047,7 @@
         "0056_rmm_execution_context",
         "0057_rmm_exec_suspensions",
         "0058_rmm_client_remote_provider",
-        "0059_rmm_storage_scan"
+        "0060_rmm_storage_scan"
     ],
     "tables": {
         "audit_chain_checkpoint": {

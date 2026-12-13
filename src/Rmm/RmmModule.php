@@ -772,7 +772,6 @@ final class RmmModule
         return $this->logActions ??= new LogActions($this->devices(), $this->authorizer(), $this->logService(), $this->logRules(), $this->audit);
     }
 
-    /** The remote-tools and log routes (mounted by {@see technicianApi()}). */
     /** The storage scan (Storage tab): queue scans, keep the last two results per device, run the weekly schedule. Off until the `storage_scan` sub-switch is on. */
     public function storageScans(): \RivetCore\Rmm\StorageScan\StorageScanService
     {
@@ -786,6 +785,7 @@ final class RmmModule
             new \RivetCore\Rmm\StorageScan\StorageScanReader($this->sql(), $this->storageScans(), $this->metricReader(), $this->deviceState()), $this->audit);
     }
 
+    /** The remote-tools, log and storage routes (mounted by {@see technicianApi()}). */
     public function remoteApi(): \RivetCore\Rmm\Http\RemoteApi
     {
         if ($this->remoteApi === null) {
@@ -898,7 +898,10 @@ final class RmmModule
 
     public function deviceService(): DeviceService
     {
-        return new DeviceService($this->sql(), $this->devices(), $this->settings(), $this->jobs(), $this->checks(), $this->linker(), $this->bridge, $this->assets, $this->tenancy, $this->audit, $this->enrollment(), $this->cache(), $this->dataStores());
+        $service = new DeviceService($this->sql(), $this->devices(), $this->settings(), $this->jobs(), $this->checks(), $this->linker(), $this->bridge, $this->assets, $this->tenancy, $this->audit, $this->enrollment(), $this->cache(), $this->dataStores());
+        $service->setStorageScans($this->storageScans());   // a retired device keeps no path listings
+
+        return $service;
     }
 
     public function checkin(): CheckinService

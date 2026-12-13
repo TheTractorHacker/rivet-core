@@ -67,13 +67,73 @@ final class StorageScanTest extends RemoteTestCase
         foreach ([$this->viewer, $this->runner] as $who) {
             [$c] = $this->api('POST', [(string) $dev, 'storage', 'scan'], $who);
             $this->assertSame(403, $c, 'a scan lists paths: rmm.remote.manage is required');
-            [$c] = $this->api('GET', [(string) $dev, 'storage'], $who);
-            $this->assertSame(403, $c);
+            [$c, $tab] = $this->api('GET', [(string) $dev, 'storage'], $who);
+            $this->assertSame(200, $c, 'volumes, usage and trend carry no paths: the view permission is enough');
+            $this->assertFalse($tab['paths_visible']);
         }
         [$c] = $this->api('GET', [(string) $dev, 'storage'], $this->scoped);
         $this->assertSame(404, $c, 'another client\'s device is the same 404 as a missing one');
         [$c] = $this->api('GET', ['999999', 'storage'], $this->tech);
         $this->assertSame(404, $c);
+    }
+
+    public function testAViewerSeesVolumesAndTrendButNeverTheDirectoryAndFileListings(): void
+    {
+        $this->switchOn(['storage_scan']);
+        [$dev, $token] = $this->scannable();
+        $this->api('POST', [(string) $dev, 'storage', 'scan'], $this->tech);
+        $this->deviceScans($token, self::doc(50 * self::GB));
+        [, $full] = $this->api('GET', [(string) $dev, 'storage'], $this->tech);
+        $this->assertTrue($full['paths_visible']);
+        [$c, $tab] = $this->api('GET', [(string) $dev, 'storage'], $this->viewer);
+        $this->assertSame(200, $c);
+        $this->assertContains('/', array_column($tab['volumes'], 'mount'));
+        $root = array_values(array_filter($tab['volumes'], static fn (array $v): bool => $v['mount'] === '/'))[0];
+        $this->assertTrue($root['warning']);
+        $this->assertSame('ok', $root['scan']['status'], 'the scan summary is visible');
+        $this->assertSame([], $root['scan']['dirs']);
+        $this->assertSame([], $root['scan']['files']);
+        $this->assertStringNotContainsString('big.log', json_encode($tab, JSON_THROW_ON_ERROR));
+        $this->assertStringNotContainsString('/var', json_encode($tab['volumes'][0]['scan']['dirs'] ?? [], JSON_THROW_ON_ERROR));
+    }
+
+    public function testADeniedPathInAReportedScanIsNeverStored(): void
+    {
+        $this->switchOn(['storage_scan']);
+        [$dev, $token] = $this->scannable();
+        $this->api('POST', [(string) $dev, 'storage', 'scan'], $this->tech);
+        $doc = self::doc(1 * self::GB);
+        $doc['volumes'][0]['dirs'][] = ['path' => '/home/u/.ssh', 'bytes' => 3 * self::GB, 'files' => 3];
+        $doc['volumes'][0]['files'][] = ['path' => '/home/u/.ssh/id_rsa', 'bytes' => 9 * self::GB];
+        $doc['volumes'][0]['files'][] = ['path' => '/srv/certs/server.pem', 'bytes' => 8 * self::GB];
+        $this->deviceScans($token, $doc);
+        $stored = (string) $this->h->one("SELECT result_json FROM rmm_storage_scans WHERE device_id = $dev");
+        $this->assertStringNotContainsString('.ssh', $stored);
+        $this->assertStringNotContainsString('id_rsa', $stored);
+        $this->assertStringNotContainsString('server.pem', $stored);
+        $this->assertStringContainsString('/var/log/big.log', $stored, 'ordinary paths are still kept');
+    }
+
+    public function testRetiringADeviceDeletesItsStoredScans(): void
+    {
+        $this->switchOn(['storage_scan']);
+        [$dev, $token] = $this->scannable();
+        $this->api('POST', [(string) $dev, 'storage', 'scan'], $this->tech);
+        $this->deviceScans($token, self::doc(1 * self::GB));
+        $this->assertSame(1, (int) $this->h->one("SELECT COUNT(*) FROM rmm_storage_scans WHERE device_id = $dev"));
+        $this->assertTrue($this->h->module->deviceService()->retire($dev, 1));
+        $this->assertSame(0, (int) $this->h->one("SELECT COUNT(*) FROM rmm_storage_scans WHERE device_id = $dev"), 'a retired device keeps no path listings');
+    }
+
+    public function testTheModuleWiresTheStorageScanIntoTheApiAndTheHousekeeping(): void
+    {
+        // An edition that builds RemoteApi or Housekeeping by hand gets a silent 404 / no schedule: pin that the module does the wiring.
+        $api = $this->h->module->remoteApi();
+        $prop = new \ReflectionProperty($api, 'storage');
+        $this->assertNotNull($prop->getValue($api));
+        $hk = $this->h->module->housekeeping();
+        $prop = new \ReflectionProperty($hk, 'storageScans');
+        $this->assertNotNull($prop->getValue($hk));
     }
 
     public function testScanNowQueuesOneStrictJobAndAnswersAlreadyQueued(): void

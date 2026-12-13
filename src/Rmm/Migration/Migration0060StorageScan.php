@@ -13,11 +13,11 @@ use RivetCore\Migration\MigrationInterface;
  *
  * @internal
  */
-final class Migration0059StorageScan implements MigrationInterface
+final class Migration0060StorageScan implements MigrationInterface
 {
     public function id(): string
     {
-        return '0059_rmm_storage_scan';
+        return '0060_rmm_storage_scan';
     }
 
     public function up(DatabaseInterface $database): void

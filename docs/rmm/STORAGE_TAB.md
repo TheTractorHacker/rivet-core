@@ -4,7 +4,7 @@ Answers "why is this disk full?" without a remote shell. A technician opens the 
 
 Not to be confused with [STORAGE.md](STORAGE.md), which is about how the RMM stores its own metric history.
 
-Everything here is **off until the `storage_scan` sub-switch is turned on** (RMM settings, features). Migration 0059 only adds three empty tables.
+Everything here is **off until the `storage_scan` sub-switch is turned on** (RMM settings, features). Migration 0060 only adds three empty tables (0059 belongs to another change that merges separately).
 
 ## What the agent already collected (and what is new)
 
@@ -37,6 +37,9 @@ Result (`v: 1`): `scanned_at`, `depth`, `complete`, `truncated`, and per volume 
 * **Network volumes are skipped** (`nfs`, `cifs`, `smb*`, `sshfs`, `9p`, `ceph`, `glusterfs`, `rclone` ...): somebody else's disk, and a walk over it can hang.
 * **Links are never followed**, a hard-linked file is counted once, and on Linux the size is the allocated blocks (a sparse file does not look like it fills the disk).
 * **Budget.** A time limit (default 10 minutes, at most 30), an entry limit (20 million per volume) and a duty cycle: the walker works about half the time and sleeps the rest, so it does not compete with the user's disk. When a budget runs out the result is `partial` with the reason, never an error and never silent.
+* **Low priority (CPU and IO).** The walk runs on its own OS thread, lowered to the idle end of the scale: Linux `setpriority` nice 19 plus `ioprio_set` best-effort class, level 7 (amd64 and arm64; CPU only on other architectures); Windows `SetThreadPriority(THREAD_MODE_BACKGROUND_BEGIN)` (CPU, IO and memory priority; **Windows-unverified**). The thread is retired when the walk ends (the goroutine exits locked to it), so nothing else in the agent inherits the lowered priority. Other platforms rely on the duty cycle alone.
+* **Stalled reads.** A read on a hung device cannot be interrupted, so each volume has a watchdog at `budget_s` plus 15 seconds: the volume is abandoned as `partial` with reason `stalled`, what was found so far is kept, and the scan goes on with the next volume.
+* **Huge trees.** The directory table is bounded (200,000 rows) and, when full, pruned to its largest rows, so the biggest directories (recorded last, as ancestors) are never the ones dropped; the top N stays exact.
 * **Nothing is read.** Directory entries and sizes only: no file contents, no file names beyond the largest N.
 * **Path policy (CORE-AGENT-6).** The agent's `PathPolicy` deny list (`/etc/shadow`, `.ssh`, `.gnupg`, secret-named files, the agent's own state and program folders, the Windows `config` hives and so on) is applied: a denied directory is not entered and never named (counted in `skipped_denied`), and a denied file is never listed even when it is among the largest. A path that is too long, not valid UTF-8 or has control characters is not reported either.
 * **Output cap.** The result is trimmed (smaller lists, `truncated: true`) until it fits the job output cap.
@@ -45,10 +48,10 @@ Windows is **Windows-unverified**: the Windows files are cross-compiled and vett
 
 ## Server
 
-* `rmm_storage_scans`: the last two scans per device (a third deletes the oldest), the sanitised result as JSON. The sanitiser rebuilds the document from an allow-list (known keys, bounded lists, clean numbers), drops any path with a control character, invalid UTF-8 or over 1000 bytes, and runs every path through the redaction used for job output (`password=...` in a path name is masked).
+* `rmm_storage_scans`: the last two scans per device (a third deletes the oldest), the sanitised result as JSON. The sanitiser rebuilds the document from an allow-list (known keys, bounded lists, clean numbers), drops any path with a control character, invalid UTF-8 or over 1000 bytes, **drops any path on the deny list (`PathPolicy::isDenied`: `.ssh`, key and credential files, the agent's folders ...) even if the agent reported it**, and runs every path through the redaction used for job output (`password=...` in a path name is masked).
 * `rmm_storage_scan_state`: when a scan was last asked for (manual or scheduled); drives the schedule and keeps an agent that cannot scan from being retried every run.
 * `rmm_client_storage_scan`: per client `scan_enabled` (default on), `interval_days` (default 7, 0 = on demand only, at most 90) and `warn_pct` (default 90, 50 to 99).
-* **Gates, in order:** the role cannot view devices (403), the device is missing or outside the caller's clients (the same 404), the caller lacks `rmm.remote.manage` (403, audited), the `storage_scan` switch is off (409 `feature_disabled`), the client switched scans off (409 `client_disabled`). The job output is a "tool job" output: only `rmm.remote.manage` can read it through the generic job views.
+* **Gates, in order:** the role cannot view devices (403), the device is missing or outside the caller's clients (the same 404), asking for a scan without `rmm.remote.manage` is a 403 (audited; the tab is still served without the directory and file lists, `paths_visible: false`), the `storage_scan` switch is off (409 `feature_disabled`), the client switched scans off (409 `client_disabled`). The job output is a "tool job" output: only `rmm.remote.manage` can read it through the generic job views.
 * **Audit.** Every manual scan (`Storage Scan Queued`), every scheduled scan (`Storage Scan Scheduled`), every stored result, every denial and every client policy change is audited.
 * **Schedule.** `Housekeeping::run()` calls `StorageScanService::runDue()` while the switch is on and the instance is not under load: devices that are linked, active, allowed by their client and have not been asked within the client's interval and that announced `remote:storage` get one job each, at most 25 per run, oldest first. Stored results of devices that no longer exist are pruned.
 
@@ -56,7 +59,7 @@ Windows is **Windows-unverified**: the Windows files are cross-compiled and vett
 
 | Route | Needs | Does |
 |---|---|---|
-| `GET endpoint_devices/{id}/storage` | `rmm.remote.manage` | the tab (below) |
+| `GET endpoint_devices/{id}/storage` | device view; `rmm.remote.manage` for the path lists | the tab (below) |
 | `POST endpoint_devices/{id}/storage/scan` | `rmm.remote.manage` | scan now: `{depth?, top_dirs?, top_files?, mounts?, budget_s?}` -> 202 `{job_id}`, or 200 `{skipped: "already_queued", job_id}` |
 | `GET endpoint_devices/storage/clients/{client_id}` | `rmm.admin` | `{scan_enabled, interval_days, warn_pct, stored}` |
 | `PUT endpoint_devices/storage/clients/{client_id}` | `rmm.admin` | any of `scan_enabled`, `interval_days`, `warn_pct`; audited |
@@ -75,3 +78,6 @@ Core has no pages. RivetIT and RivetMSP add a **Storage** tab that calls `$rmm->
 * **Per-client setting is an opt-out** (default allowed, the global `storage_scan` switch is the opt-in) - an opt-in per client would make the feature unusable on a fleet until every client was edited - the cost if wrong is that an administrator who wants a stricter default sets `scan_enabled: false` for clients before turning the switch on.
 * **Sizes are disk usage on Linux** (allocated blocks) and file sizes on Windows - the question is "where did the space go" - hard-linked files are counted once on Linux only.
 * **No alert is raised from the scan.** The existing `disk` check keeps owning alerting; the tab only flags `warning`.
+
+
+Retiring a device deletes its stored scans.
