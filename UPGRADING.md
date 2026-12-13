@@ -289,6 +289,14 @@ No migration and no API removal. Things an edition may notice, none needs a code
 
 Optional, additive, no migration. `$rmm->dataStoreInfo()->report()` returns the RMM data store in use and, for PostgreSQL, its version, storage mode, schema state and size (never throws; no PostgreSQL connection on a MariaDB install); `DataStoreInfo::summaryLine($info)` is the one line for a tile. To show it, paste the snippet from [docs/rmm/POSTGRES.md](docs/rmm/POSTGRES.md) section 18 into `update.php` and the server status page and escape the output. Pass a cache (`cache` module option) if you want the live check kept for 30 seconds; the check is already bounded by 2 second timeouts and the data store's circuit breaker. No public signature or constant value changed; new: `DataStoreInfo`, `RmmModule::dataStoreInfo()`.
 
+## Adopting the reporting feed (Unreleased after 1.0.0-rc.82; migration 0059; optional)
+
+Phase 3 of [#91](https://github.com/TheTractorHacker/rivet-core/issues/91). **An edition that changes nothing keeps running exactly as before**: the migration only adds two tables and nothing calls them until the edition routes the feed.
+
+1. **Run Core migration 0059** (`0059_reporting_feed_tokens`) through your normal DB-update step; mirror `RivetCore\Reporting\Feed\FeedSchema::tables()` in `db.sql` and add `0059_reporting_feed_tokens` to the `rivet_core_migrations` row list.
+2. **Route** `GET /reporting/v1/*` to `ReportingFeedApi::handle()` (an `RmmRequest` with endpoint `reporting_feed` and the view name as the first path segment), behind a setting that is **off by default**; pass your rate limiter closure and, with the PostgreSQL data store, its `PostgresConnectionInterface`. Wiring and rules: [docs/reporting/FEED.md](docs/reporting/FEED.md), [docs/reporting/openapi-feed.yaml](docs/reporting/openapi-feed.yaml).
+3. **Token administration** (phase 4, the edition's page): `ReportingTokens::create / rotate / revoke / list`; pass the creator's visible clients as `creatorClients` so a technician scoped to some clients cannot mint a token for others; show the token once; the page is for administrators.
+
 ## Adopting the reporting views (1.0.0-rc.45; migration 0047; optional)
 
 Phases 1 and 2 of [#91](https://github.com/TheTractorHacker/rivet-core/issues/91). **An edition that changes nothing keeps running exactly as before.** The migration only creates 17 views (`rpt_*`); no table, column or row changes, and code before the migration is safe. Roll back with `DROP VIEW`.

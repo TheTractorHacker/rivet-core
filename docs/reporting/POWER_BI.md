@@ -26,7 +26,7 @@ A practical guide for the person who runs RivetIT / RivetMSP and wants charts of
 | Way in | Status | Good for |
 |---|---|---|
 | **Reporting views over a direct database connection** (`rpt_` views) | **Available now** (this guide) | Everything. Import for history and dashboards, DirectQuery for a live current-state page. Needs a database port reachable from Power BI (or the on-premises data gateway). |
-| **Reporting feed** (read-only JSON over HTTPS with scoped, expiring tokens) | Planned, phase 3 | Installs that must not open a database port; one token per client. Not available yet. |
+| **Reporting feed** (read-only JSON / CSV over HTTPS with scoped, expiring tokens) | Core service shipped (phase 3); the edition adds the route and the token page (phase 4) | Installs that must not open a database port; one token per client. See [FEED.md](FEED.md). |
 | **CSV / Excel exports** | Planned, phase 5 of the edition work; by hand now | A quick start. Today: export a view with your SQL client (below) and use *Get data > Text/CSV*. |
 
 A CSV by hand (add TLS options to match your server, see section 9):

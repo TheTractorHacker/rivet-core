@@ -2780,6 +2780,163 @@
                 "verifyPeer": "readonly bool"
             }
         },
+        "RivetCore\\Reporting\\Feed\\FeedSchema": {
+            "kind": "final class",
+            "methods": {
+                "tables": "static tables(): array"
+            }
+        },
+        "RivetCore\\Reporting\\Feed\\ReportingFeed": {
+            "kind": "final class",
+            "constants": {
+                "DEFAULT_LIMIT": 1000,
+                "HOT_MAX_SPAN_DAYS": 31,
+                "MAX_LIMIT": 10000,
+                "MAX_SCOPE_IDS": 5000,
+                "PARAMS": [
+                    "limit",
+                    "cursor",
+                    "client_id",
+                    "device_id",
+                    "from",
+                    "to"
+                ],
+                "SORT_KEYS": {
+                    "rpt_devices": [
+                        "device_id"
+                    ],
+                    "rpt_device_groups": [
+                        "device_id",
+                        "group_id"
+                    ],
+                    "rpt_device_tags": [
+                        "device_id",
+                        "tag_id"
+                    ],
+                    "rpt_device_health_hourly": [
+                        "asset_id",
+                        "metric_name",
+                        "instance",
+                        "hour_start"
+                    ],
+                    "rpt_device_health_daily": [
+                        "asset_id",
+                        "metric_name",
+                        "instance",
+                        "day_start"
+                    ],
+                    "rpt_alerts": [
+                        "alert_row_id"
+                    ],
+                    "rpt_check_status": [
+                        "device_id",
+                        "check_name"
+                    ],
+                    "rpt_check_results": [
+                        "result_id"
+                    ],
+                    "rpt_patch_compliance": [
+                        "device_id"
+                    ],
+                    "rpt_patch_updates": [
+                        "patch_row_id"
+                    ],
+                    "rpt_patch_history": [
+                        "patch_history_id"
+                    ],
+                    "rpt_software_inventory": [
+                        "device_id",
+                        "software_name",
+                        "source"
+                    ],
+                    "rpt_software_changes": [
+                        "software_change_id"
+                    ],
+                    "rpt_hypervisor_hosts": [
+                        "device_id"
+                    ],
+                    "rpt_hypervisor_vms": [
+                        "vm_id"
+                    ],
+                    "rpt_change_events": [
+                        "change_id"
+                    ],
+                    "rpt_audit_events": [
+                        "audit_id"
+                    ]
+                },
+                "TIME_COLUMNS": {
+                    "rpt_devices": "last_checkin_at",
+                    "rpt_device_health_hourly": "hour_start",
+                    "rpt_device_health_daily": "day_start",
+                    "rpt_alerts": "opened_at",
+                    "rpt_check_status": "last_changed_at",
+                    "rpt_check_results": "reported_at",
+                    "rpt_patch_compliance": "scanned_at",
+                    "rpt_patch_updates": "last_seen_at",
+                    "rpt_patch_history": "occurred_at",
+                    "rpt_software_inventory": "last_seen_at",
+                    "rpt_software_changes": "occurred_at",
+                    "rpt_hypervisor_hosts": "last_report_at",
+                    "rpt_hypervisor_vms": "last_seen_at",
+                    "rpt_change_events": "occurred_at",
+                    "rpt_audit_events": "created_at"
+                }
+            },
+            "methods": {
+                "__construct": "__construct(RivetCore\\Database\\DatabaseInterface $control, RivetCore\\Contracts\\ClockInterface $clock, ?RivetCore\\Rmm\\Store\\Postgres\\PostgresConnectionInterface $postgres = NULL, ?Closure $statementTimeout = NULL)",
+                "mariadbTimeout": "static mariadbTimeout(int $seconds = 30): Closure",
+                "page": "page(RivetCore\\Reporting\\Feed\\ReportingPrincipal $p, string $viewName, array $query): array"
+            }
+        },
+        "RivetCore\\Reporting\\Feed\\ReportingFeedApi": {
+            "kind": "final class",
+            "constants": {
+                "AUTH_FAIL_BUDGET": [
+                    20,
+                    60
+                ]
+            },
+            "methods": {
+                "__construct": "__construct(RivetCore\\Reporting\\Feed\\ReportingTokens $tokens, RivetCore\\Reporting\\Feed\\ReportingFeed $feed, Closure $rateLimit, ?Closure $enabled = NULL, bool $allowInsecureHttp = false)",
+                "handle": "handle(RivetCore\\Rmm\\Http\\RmmRequest $req): RivetCore\\Rmm\\Http\\RmmResponse"
+            }
+        },
+        "RivetCore\\Reporting\\Feed\\ReportingPrincipal": {
+            "kind": "final class",
+            "methods": {
+                "__construct": "__construct(int $tokenId, string $label, ?array $clients, array $views, int $ratePerMin)",
+                "mayRead": "mayRead(string $view): bool"
+            },
+            "properties": {
+                "clients": "readonly ?array",
+                "label": "readonly string",
+                "ratePerMin": "readonly int",
+                "tokenId": "readonly int",
+                "views": "readonly array"
+            }
+        },
+        "RivetCore\\Reporting\\Feed\\ReportingTokens": {
+            "kind": "final class",
+            "constants": {
+                "BEARER_RE": "/^Bearer\\s+rvrt_([0-9a-f]{12})_([0-9a-f]{64})$/D",
+                "DEFAULT_RATE_PER_MIN": 60,
+                "MAX_CLIENTS": 500,
+                "MAX_RATE_PER_MIN": 600,
+                "MAX_VALID_DAYS": 365,
+                "PREFIX": "rvrt_"
+            },
+            "methods": {
+                "__construct": "__construct(RivetCore\\Database\\DatabaseInterface $db, RivetCore\\Contracts\\ClockInterface $clock, ?RivetCore\\Audit\\AuditService $audit = NULL)",
+                "auditFirstRead": "auditFirstRead(RivetCore\\Reporting\\Feed\\ReportingPrincipal $p, string $view): void",
+                "authenticate": "authenticate(?string $authHeader): RivetCore\\Reporting\\Feed\\ReportingPrincipal",
+                "create": "create(string $label, ?array $clients, ?array $views, DateTimeImmutable $expiresAt, ?int $createdBy, ?array $creatorClients = NULL, int $ratePerMin = 60): array",
+                "list": "list(?array $visibleClients = NULL): array",
+                "recordUse": "recordUse(int $tokenId, int $rows): bool",
+                "revoke": "revoke(int $tokenId, ?int $actorUserId, ?array $actorClients = NULL): bool",
+                "rotate": "rotate(int $tokenId, ?int $actorUserId, ?array $actorClients = NULL): array"
+            }
+        },
         "RivetCore\\Reporting\\ReportingCatalog": {
             "kind": "final class",
             "constants": {
@@ -10760,6 +10917,7 @@
         "RivetCore\\Mcp\\Migration\\Migration0017McpIdentityBinaryCollation",
         "RivetCore\\Panel\\Migration\\Migration0040PanelApi",
         "RivetCore\\Reporting\\Migration\\Migration0047ReportingViews",
+        "RivetCore\\Reporting\\Migration\\Migration0059ReportingFeedTokens",
         "RivetCore\\Retention\\Migration\\Migration0013RetentionIndexes",
         "RivetCore\\Rmm\\Migration\\AlertingSchema",
         "RivetCore\\Rmm\\Migration\\AutoInstallSchema",
@@ -10959,7 +11117,8 @@
         "0055_rmm_hardening_repair",
         "0056_rmm_execution_context",
         "0057_rmm_exec_suspensions",
-        "0058_rmm_client_remote_provider"
+        "0058_rmm_client_remote_provider",
+        "0059_reporting_feed_tokens"
     ],
     "tables": {
         "audit_chain_checkpoint": {
