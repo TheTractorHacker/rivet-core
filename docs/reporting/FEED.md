@@ -73,7 +73,7 @@ When the RMM data store is PostgreSQL, pass its connection as the third argument
 
 **Edition requirements.** (1) The failed-auth budget is keyed on the address the edition passes to the handler; supply a proxy-safe client address (the real peer or a trusted `X-Forwarded-For` hop), or every client behind the proxy shares one bucket and one attacker can lock out all token holders. (2) The rate limiter and the statement timeout are closures the edition wires; Core does not enforce either. An edition that omits `ReportingFeed::mariadbTimeout()` (or the PostgreSQL equivalent) has unbounded queries of up to 10 001 rows.
 
-Limits per request: the row cap and window above, `ReportingFeed::mariadbTimeout()` (MariaDB `max_statement_time`; MySQL has no such per-statement syntax: use the server's `max_execution_time`), the rate limit, and the response is built from at most 10 001 fetched rows.
+Limits per request: the row cap and window above, `ReportingFeed::mariadbTimeout()` (MariaDB `max_statement_time`) or `ReportingFeed::mysqlTimeout()` (MySQL 8 `MAX_EXECUTION_TIME` hint), the rate limit, and the response is built from at most 10 001 fetched rows.
 
 ## 5. Power BI
 

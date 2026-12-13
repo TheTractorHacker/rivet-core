@@ -70,6 +70,12 @@ final class ReportingFeed
         return static fn (string $sql): string => 'SET STATEMENT max_statement_time=' . max(1, $seconds) . ' FOR ' . $sql;
     }
 
+    /** MySQL 8: the `MAX_EXECUTION_TIME(ms)` optimizer hint right after SELECT (the MariaDB `SET STATEMENT ... FOR` form is a syntax error there). */
+    public static function mysqlTimeout(int $seconds = 30): \Closure
+    {
+        return static fn (string $sql): string => preg_replace('/^SELECT\b/', 'SELECT /*+ MAX_EXECUTION_TIME(' . (max(1, $seconds) * 1000) . ') */', $sql, 1) ?? $sql;
+    }
+
     /**
      * @param array<string,string> $query the request's query values (limit, cursor, client_id, device_id, from, to)
      * @return array{view:string, columns:list<string>, rows:list<array<string,mixed>>, next_cursor:?string, row_count:int}

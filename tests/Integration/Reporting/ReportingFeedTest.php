@@ -43,7 +43,7 @@ final class ReportingFeedTest extends TestCase
         $this->db->execute("DELETE FROM audit_events WHERE event_type LIKE 'reporting.%'");
         $this->clock = new ReportingClock();
         $this->tokens = new ReportingTokens($this->db, $this->clock, new AuditService($this->db, new ReportingNoRequest()));
-        $this->feed = new ReportingFeed($this->db, $this->clock, null, ReportingFeed::mariadbTimeout(20));
+        $this->feed = new ReportingFeed($this->db, $this->clock, null, $this->statementTimeout());
     }
 
     protected function tearDown(): void
@@ -78,6 +78,13 @@ final class ReportingFeedTest extends TestCase
     }
 
     // ------------------------------------------------------------------ tokens
+
+    /** MariaDB and MySQL spell the per-statement limit differently; use the one the scratch server understands. */
+    private function statementTimeout(): \Closure
+    {
+        $version = (string) ($this->db->fetchAll('SELECT VERSION() AS v')[0]['v'] ?? '');
+        return stripos($version, 'mariadb') !== false ? ReportingFeed::mariadbTimeout(20) : ReportingFeed::mysqlTimeout(20);
+    }
 
     public function testTheSecretIsShownOnceAndOnlyItsDigestIsStored(): void
     {

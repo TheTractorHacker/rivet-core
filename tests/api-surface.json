@@ -2896,6 +2896,7 @@
             "methods": {
                 "__construct": "__construct(RivetCore\\Database\\DatabaseInterface $control, RivetCore\\Contracts\\ClockInterface $clock, ?RivetCore\\Rmm\\Store\\Postgres\\PostgresConnectionInterface $postgres = NULL, ?Closure $statementTimeout = NULL)",
                 "mariadbTimeout": "static mariadbTimeout(int $seconds = 30): Closure",
+                "mysqlTimeout": "static mysqlTimeout(int $seconds = 30): Closure",
                 "page": "page(RivetCore\\Reporting\\Feed\\ReportingPrincipal $p, string $viewName, array $query): array"
             }
         },
