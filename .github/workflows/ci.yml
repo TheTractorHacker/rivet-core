@@ -58,6 +58,7 @@ jobs:
           ! grep -rnE '\bPDO[A-Za-z]*\b|pdo_pgsql|pdo_mysql' src --exclude-dir=Testing --exclude-dir=Pdo
       - run: vendor/bin/phpunit
         env:
+          RIVETCORE_TEST_REQUIRE_SERVICES: '1'
           RIVETCORE_TEST_DB_HOST: 127.0.0.1
           RIVETCORE_TEST_DB_NAME: rivetcore_scratch_test
           RIVETCORE_TEST_DB_USER: root
