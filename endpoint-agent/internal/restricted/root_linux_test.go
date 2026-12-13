@@ -1029,8 +1029,13 @@ func TestCleanupReadsAHugeForeignFolderInBatchesAndEmptiesAnOwnedOneInBatches(t 
 	if os.Getuid() == 0 {
 		_ = os.Lchown(own, int(uid), int(uid))
 	}
-	if n, complete := sweepAccountFiles(uid, []string{d}, time.Now().Add(time.Minute)); !complete || n != 1 {
-		t.Fatalf("an owned folder of 50 entries (batch 10): complete %v, removed %d", complete, n)
+	// as root only the folder is the account's; as an ordinary user (CI) the 5000 files above are owned by that user too
+	want := 1
+	if os.Getuid() != 0 {
+		want = 5001
+	}
+	if n, complete := sweepAccountFiles(uid, []string{d}, time.Now().Add(time.Minute)); !complete || n != want {
+		t.Fatalf("an owned folder of 50 entries (batch 10): complete %v, removed %d, want %d", complete, n, want)
 	}
 	if _, err := os.Lstat(own); err == nil {
 		t.Fatalf("the owned folder survived")
