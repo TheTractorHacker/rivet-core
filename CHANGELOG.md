@@ -8,6 +8,7 @@ All notable changes to RivetCore. Semantic versioning.
 ### Security
 - Dependencies: guzzlehttp/guzzle 8.5.5 to 8.7.0 (fixes PKSA-3vmw-783p-b41f response header lines misread, and PKSA-qbjw-g7cw-56zd proxy credentials disclosed by the stream handler); `composer audit` is clean again.
 - Endpoint agent: Go toolchain pinned to 1.27.5 (GO-2026-7052, standard library net/http/internal/http2, reached through the destination-policy proxy guard). Rebuild and republish agent binaries to get the fix.
+- **Audit chain start boundary, so an edition with sealed history can adopt Core's chain (issue #122; off by default).** New `RivetCore\Audit\AuditChainBoundary` (`get()`, `start()`), **migration `0059_audit_chain_start`** (additive, idempotent: `audit_chain_head.chain_start_id int NULL`; editions add the database-version step that runs it). With a boundary, `AuditChainVerifier` skips rows below it and reports them: `AuditChainResult` gains `chainStartId` and `skippedSealed` (trailing optional arguments; `toArray()` gains `chain_start_id`, `skipped_sealed`; anchor state `predates_boundary`); `exportHead()` and the retention checkpoint ignore the skipped rows. The boundary is write-once, settable only before Core's chain writes a row and at most to the next `audit_id`; tampering above it is detected as before. `scripts/audit-verify.php` gains `--start-chain[=ID]`. Without a boundary behaviour is unchanged. Tests: `AuditChainBoundaryTest`. Docs: docs/security/AUDIT_CHAIN.md, UPGRADING.md. Snapshot and `docs/api-surface.md` regenerated.
 
 ## 1.0.0-rc.82
 
