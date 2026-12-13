@@ -7,6 +7,7 @@ namespace RivetCore\Rmm\Http;
 use RivetCore\Rmm\Authz\RmmPrincipal;
 use RivetCore\Rmm\Logs\LogActions;
 use RivetCore\Rmm\Remote\RemoteActions;
+use RivetCore\Rmm\StorageScan\StorageScanActions;
 use RivetCore\Rmm\Technician\ActionResult;
 use RivetCore\Rmm\Technician\TechnicianActions;
 
@@ -50,6 +51,11 @@ use RivetCore\Rmm\Technician\TechnicianActions;
  *   PUT    endpoint_devices/remote/settings                            {features?, transfer_allow?, logs_collect?, limits?, accept_filetransfer_risk?, accept_logs_storage?}
  *   GET    endpoint_devices/remote/mesh                                the Mesh agent install settings (group id, certificate pin, overwrite switch, id and argument tables, whether an installer can ask for the agent)
  *   PUT    endpoint_devices/remote/mesh                                {mesh_group_id?, mesh_server_cert_pin?, mesh_auto_map_overwrite?, mesh_agent_ids?, mesh_install_args?, mesh_hide?, mesh_hide_tools?, probe_pin?}; probe_pin answers a proposed pin without saving it
+ * Storage tab (needs the `storage_scan` sub-switch and `rmm.remote.manage`; opt-in: the default device detail does NOT carry any of it):
+ *   GET    endpoint_devices/{id}/storage                               volumes with usage trend and days until full, the largest directories and files of the last scan with their growth since the scan before
+ *   POST   endpoint_devices/{id}/storage/scan                          {depth?, top_dirs?, top_files?, mounts?, budget_s?} -> 202 {job_id} | 200 {skipped: already_queued}
+ *   GET    endpoint_devices/storage/clients/{client_id}                a client's scan policy (administrators)
+ *   PUT    endpoint_devices/storage/clients/{client_id}                {scan_enabled?, interval_days? (0 = on demand only), warn_pct?} (administrators, audited)
  * Logs (Phase 8):
  *   GET    endpoint_devices/logs                                       search across the caller's clients (device_id, client_id, from, to, level, source, code, q, limit, offset)
  *   GET    endpoint_devices/logs/stats                                 fleet storage figures
@@ -67,9 +73,19 @@ final class RemoteApi
     public const MESH = ['mesh'];
     /** Second path segments of a device route that belong here. */
     public const DEVICE = ['services', 'processes', 'files', 'logs'];
+    /** First path segment of the storage scan fleet routes, and the second segment of its device routes: kept apart from {@see FLEET} and {@see DEVICE} so those values do not change. */
+    public const STORAGE = ['storage'];
+
+    private ?StorageScanActions $storage = null;
 
     public function __construct(private readonly RemoteActions $remote, private readonly LogActions $logs, private readonly TechnicianActions $technician)
     {
+    }
+
+    /** The Storage tab routes ({@see STORAGE}); without it they answer 404 (a setter, not a constructor argument, so the constructor of this API class does not change). */
+    public function setStorage(?StorageScanActions $storage): void
+    {
+        $this->storage = $storage;
     }
 
     /**
@@ -80,6 +96,21 @@ final class RemoteApi
     public function fleet(RmmRequest $req, RmmPrincipal $who, array $seg): RmmResponse
     {
         $m = strtoupper($req->method);
+        if ($seg[0] === 'storage') {
+            if ($this->storage === null || ($seg[1] ?? null) !== 'clients' || !isset($seg[2]) || !ctype_digit($seg[2]) || isset($seg[3])) {
+                return self::notFound();
+            }
+            if ($m === 'GET') {
+                return self::result($this->storage->clientSettings($who, (int) $seg[2]));
+            }
+            if (in_array($m, ['PUT', 'PATCH', 'POST'], true)) {
+                [$in, $bad] = $this->body($req);
+
+                return $bad ?? self::result($this->storage->saveClientSettings($who, (int) $seg[2], $in));
+            }
+
+            return self::method();
+        }
         $limit = max(1, min(500, (int) ($req->query['limit'] ?? 100)));
         $offset = max(0, (int) ($req->query['offset'] ?? 0));
         if ($seg[0] === 'mesh') {
@@ -207,6 +238,23 @@ final class RemoteApi
         $a = $seg[2] ?? null;
         $b = $seg[3] ?? null;
         switch ($kind) {
+            case 'storage':
+                if ($this->storage === null) {
+                    return self::notFound();
+                }
+                if (!isset($seg[2])) {
+                    return $m === 'GET' ? self::result($this->storage->tab($who, $id)) : self::method();
+                }
+                if ($seg[2] === 'scan' && !isset($seg[3])) {
+                    if ($m !== 'POST') {
+                        return self::method();
+                    }
+                    [$in, $bad] = $this->body($req);
+
+                    return $bad ?? self::result($this->storage->scan($who, $id, $in));
+                }
+
+                return self::notFound();
             case 'services':
                 if ($a === null) {
                     return $m === 'GET' ? self::result($this->remote->snapshot($who, $id, 'services')) : self::method();

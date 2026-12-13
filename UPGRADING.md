@@ -76,6 +76,14 @@ the public API freeze (docblock `@api`/`@internal` and array-shape annotations, 
 (`docs/security/`), and the adapter conformance kit under `RivetCore\Testing` ([ADR-009](docs/architecture/ADR-009-test-helpers-in-package.md)).
 If a release candidate breaks something that this guide did not warn about, that is a bug in the release candidate: report it.
 
+## Audit chain start boundary for an edition with sealed history (unreleased; migration 0059; optional, off by default)
+
+Migration `0059_audit_chain_start` adds `audit_chain_head.chain_start_id` (NULL). Add the database-version step that runs it (docs/EDITION_CHECKLIST.md). Nothing changes until an edition records a boundary: `AuditChainResult` gains `chainStartId` and `skippedSealed` (trailing optional constructor arguments), `AuditChainBoundary` is new, and `scripts/audit-verify.php` gains `--start-chain[=ID]`.
+
+| Change | Who is affected | What to do |
+|---|---|---|
+| (switch on) `AuditChainBoundary::start()` / `audit-verify.php --start-chain` records the boundary; Core's verifier then skips and counts rows below it. | An edition with its own sealed `prev_hash` / `row_hash` history that wants Core's chain (RivetIT). RivetMSP (no chain) and every install without sealed history do not need it. | Run 0059, stop the edition's own sealing, record the boundary before Core writes its first row, keep verifying the sealed rows with the edition's code. docs/security/AUDIT_CHAIN.md. It is write-once. |
+
 ## Execution contexts and the approval chain (unreleased; migration 0056; System runs unchanged until you turn the chain on)
 
 Contract: [docs/rmm/EXECUTION_CONTEXTS.md](docs/rmm/EXECUTION_CONTEXTS.md). **Compatibility switch `exec_approval_enforcement`, OFF for every install (new ones
@@ -289,11 +297,11 @@ No migration and no API removal. Things an edition may notice, none needs a code
 
 Optional, additive, no migration. `$rmm->dataStoreInfo()->report()` returns the RMM data store in use and, for PostgreSQL, its version, storage mode, schema state and size (never throws; no PostgreSQL connection on a MariaDB install); `DataStoreInfo::summaryLine($info)` is the one line for a tile. To show it, paste the snippet from [docs/rmm/POSTGRES.md](docs/rmm/POSTGRES.md) section 18 into `update.php` and the server status page and escape the output. Pass a cache (`cache` module option) if you want the live check kept for 30 seconds; the check is already bounded by 2 second timeouts and the data store's circuit breaker. No public signature or constant value changed; new: `DataStoreInfo`, `RmmModule::dataStoreInfo()`.
 
-## Adopting the reporting feed (Unreleased after 1.0.0-rc.82; migration 0059; optional)
+## Adopting the reporting feed (Unreleased after 1.0.0-rc.82; migration 0061; optional)
 
 Phase 3 of [#91](https://github.com/TheTractorHacker/rivet-core/issues/91). **An edition that changes nothing keeps running exactly as before**: the migration only adds two tables and nothing calls them until the edition routes the feed.
 
-1. **Run Core migration 0059** (`0059_reporting_feed_tokens`) through your normal DB-update step; mirror `RivetCore\Reporting\Feed\FeedSchema::tables()` in `db.sql` and add `0059_reporting_feed_tokens` to the `rivet_core_migrations` row list.
+1. **Run Core migration 0061** (`0061_reporting_feed_tokens`) through your normal DB-update step; mirror `RivetCore\Reporting\Feed\FeedSchema::tables()` in `db.sql` and add `0061_reporting_feed_tokens` to the `rivet_core_migrations` row list.
 2. **Route** `GET /reporting/v1/*` to `ReportingFeedApi::handle()` (an `RmmRequest` with endpoint `reporting_feed` and the view name as the first path segment), behind a setting that is **off by default**; pass your rate limiter closure and, with the PostgreSQL data store, its `PostgresConnectionInterface`. Wiring and rules: [docs/reporting/FEED.md](docs/reporting/FEED.md), [docs/reporting/openapi-feed.yaml](docs/reporting/openapi-feed.yaml).
 3. **Token administration** (phase 4, the edition's page): `ReportingTokens::create / rotate / revoke / list`; pass the creator's visible clients as `creatorClients` so a technician scoped to some clients cannot mint a token for others; show the token once; the page is for administrators.
 

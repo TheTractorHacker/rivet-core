@@ -14,11 +14,11 @@ use RivetCore\Reporting\Feed\FeedSchema;
  *
  * @internal
  */
-final class Migration0059ReportingFeedTokens implements MigrationInterface
+final class Migration0061ReportingFeedTokens implements MigrationInterface
 {
     public function id(): string
     {
-        return '0059_reporting_feed_tokens';
+        return '0061_reporting_feed_tokens';
     }
 
     public function up(DatabaseInterface $database): void

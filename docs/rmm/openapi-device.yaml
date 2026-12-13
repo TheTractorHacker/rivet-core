@@ -2225,6 +2225,69 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFoundOrDisabled'}
+  /endpoint_devices/{id}/storage:
+    get:
+      tags: [Technician]
+      operationId: getStorageTab
+      summary: The Storage tab of a device (volumes, usage trend, largest directories and files)
+      description: |
+        Needs `rmm.remote.manage` and the `storage_scan` sub-switch (`409 feature_disabled` while it is off, `409 client_disabled` when the client switched scans off). Opt-in: the default
+        device detail carries none of this. `empty` is true until the first scan arrives. Each volume has `used_pct`, `warning` (at or over the client's `warn_pct`), `trend`
+        (`points`, `slope_pct_per_day`, `days_until_full`) and `scan` (the volume's largest directories and files from the last scan, each with `delta_bytes` against the scan before). See docs/rmm/STORAGE_TAB.md.
+      security: [{userToken: []}]
+      parameters: [{$ref: '#/components/parameters/DeviceId'}]
+      responses:
+        '200': {description: The tab, content: {application/json: {schema: {type: object}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFoundOrDisabled'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /endpoint_devices/{id}/storage/scan:
+    post:
+      tags: [Technician]
+      operationId: scanStorage
+      summary: Scan the device's volumes now
+      description: Queues a signed `storage_scan` job (read only: sizes and paths, one file system, protected paths skipped). `200` with `skipped: already_queued` when one is already waiting or running; `409 unsupported` when the agent never announced `remote:storage`.
+      security: [{userToken: []}]
+      parameters: [{$ref: '#/components/parameters/DeviceId'}]
+      requestBody:
+        required: false
+        content: {application/json: {schema: {type: object, properties: {depth: {type: integer, minimum: 1, maximum: 4}, top_dirs: {type: integer, minimum: 1, maximum: 100}, top_files: {type: integer, minimum: 0, maximum: 100}, mounts: {type: array, maxItems: 16, items: {type: string}}, budget_s: {type: integer, minimum: 5, maximum: 1800}}}}}
+      responses:
+        '200': {description: A scan is already waiting or running}
+        '202': {description: Queued, content: {application/json: {schema: {$ref: '#/components/schemas/Queued'}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFoundOrDisabled'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '422': {$ref: '#/components/responses/Invalid'}
+  /endpoint_devices/storage/clients/{client_id}:
+    get:
+      tags: [Technician]
+      operationId: getStorageClientPolicy
+      summary: A client's storage scan policy (administrators)
+      security: [{userToken: []}]
+      parameters: [{name: client_id, in: path, required: true, schema: {type: integer}}]
+      responses:
+        '200': {description: "{scan_enabled, interval_days, warn_pct, stored}", content: {application/json: {schema: {type: object}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFoundOrDisabled'}
+    put:
+      tags: [Technician]
+      operationId: putStorageClientPolicy
+      summary: Set a client's storage scan policy (administrators, audited)
+      security: [{userToken: []}]
+      parameters: [{name: client_id, in: path, required: true, schema: {type: integer}}]
+      requestBody:
+        required: true
+        content: {application/json: {schema: {type: object, properties: {scan_enabled: {type: boolean}, interval_days: {type: integer, minimum: 0, maximum: 90, description: 0 means on demand only}, warn_pct: {type: integer, minimum: 50, maximum: 99}}}}}
+      responses:
+        '200': {description: Saved, content: {application/json: {schema: {type: object}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFoundOrDisabled'}
+        '422': {$ref: '#/components/responses/Invalid'}
   /endpoint_devices/{id}/services:
     get:
       tags: [Technician]

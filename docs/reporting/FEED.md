@@ -13,7 +13,7 @@ Core ships the service; the edition routes `GET /reporting/v1/{view}` to it and 
 | `RivetCore\Reporting\Feed\ReportingTokens` | create, rotate, revoke, list and authenticate tokens; records use |
 | `RivetCore\Reporting\Feed\ReportingFeed` | `page($principal, $view, $query)`: the rows, scoped, paged |
 | `RivetCore\Reporting\Feed\ReportingFeedApi` | the HTTP handler: TLS, method, rate limit, JSON / CSV, ETag |
-| Migration `0059_reporting_feed_tokens` | tables `rmm_reporting_tokens`, `rmm_reporting_token_usage` ([`FeedSchema`](../../src/Reporting/Feed/FeedSchema.php); mirror them in `db.sql`) |
+| Migration `0061_reporting_feed_tokens` | tables `rmm_reporting_tokens`, `rmm_reporting_token_usage` ([`FeedSchema`](../../src/Reporting/Feed/FeedSchema.php); mirror them in `db.sql`) |
 
 The handler is **off** until the edition passes an `enabled` closure that returns true (it answers 503 `module_disabled` otherwise), and it refuses plain HTTP (426) unless the edition says it is a loopback test. Wiring (the edition builds the neutral `RmmRequest` with endpoint `reporting_feed` and the view name as the first path segment, exactly as for the panel API):
 

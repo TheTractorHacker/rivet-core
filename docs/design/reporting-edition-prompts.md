@@ -6,7 +6,7 @@ Checklist of #91:
 
 - [x] Phase 1: guide, data dictionary, Power Query and DAX samples, starter report layout (rc.45)
 - [x] Phase 2: `rpt_` views for MariaDB / MySQL and PostgreSQL, migration 0047 + PostgreSQL `0002_reporting_views`, `ReportingRole`, contract / secrets / tenant / role / EXPLAIN tests (rc.45)
-- [x] Phase 3: reporting feed with scoped, expiring tokens (Core; migration 0059, [FEED.md](../reporting/FEED.md))
+- [x] Phase 3: reporting feed with scoped, expiring tokens (Core; migration 0061, [FEED.md](../reporting/FEED.md))
 - [ ] Phase 4 RivetIT beta: settings page, edition views, tests
 - [ ] Phase 4 RivetMSP beta: same
 - [ ] Phase 5: starter `.pbit` built in Power BI Desktop, worked example, CSV / Excel exports

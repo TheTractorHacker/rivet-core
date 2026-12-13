@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace RivetCore\Reporting\Feed;
 
 /**
- * The DDL of the reporting feed (#91 phase 3, migration 0059), spelled once so an edition's db.sql can mirror it.
+ * The DDL of the reporting feed (#91 phase 3, migration 0061), spelled once so an edition's db.sql can mirror it.
  *
  * `rmm_reporting_tokens` holds only the SHA-256 digest of each token's secret; the secret is shown once at creation and never stored.
  * `rmm_reporting_token_usage` is the per-token, per-hour aggregate (requests and rows) the feed writes instead of one audit row per read.
