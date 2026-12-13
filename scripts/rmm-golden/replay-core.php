@@ -47,7 +47,7 @@ $procs = [];
 $start = static function (int $port, bool $insecure) use ($here, $state, &$procs): void {
     $log = $state . "/server_$port.log";
     $env = array_merge(getenv(), ['RMM_GOLDEN_STATE' => $state, 'RMM_GOLDEN_INSECURE' => $insecure ? '1' : '0']);
-    $p = proc_open([PHP_BINARY, '-d', 'display_errors=0', '-d', 'log_errors=1', '-d', "error_log=$log", '-S', "127.0.0.1:$port", "$here/core-router.php"],
+    $p = proc_open([PHP_BINARY, '-d', 'display_errors=0', '-d', 'expose_php=1', '-d', 'log_errors=1', '-d', "error_log=$log", '-S', "127.0.0.1:$port", "$here/core-router.php"],
         [0 => ['file', '/dev/null', 'r'], 1 => ['file', '/dev/null', 'a'], 2 => ['file', '/dev/null', 'a']], $pipes, $here, $env);
     $procs[] = $p;
     for ($i = 0; $i < 80; ++$i) {
