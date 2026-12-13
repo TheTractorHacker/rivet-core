@@ -149,6 +149,11 @@ final class CurlHttpTransportTest extends TestCase
             $this->assertFalse($e->permanent);
         }
         $this->assertLessThan(2.9, microtime(true) - $start, 'the timeout is honoured');
+        // The single-threaded fake server is still asleep on the abandoned write and would store it AFTER the next test's reset() (random order, issue #133).
+        // Clear the mode, then wait for a /health answer, which only comes once that request is finished; then clear what it stored.
+        $this->server()->setMode([]);
+        (new CurlHttpTransport(new UrlPolicy(true)))->request('GET', $this->server()->url() . '/health', [], '', 10);
+        $this->server()->reset();
     }
 
     public function testAResponseOverOneMebibyteIsAFailure(): void

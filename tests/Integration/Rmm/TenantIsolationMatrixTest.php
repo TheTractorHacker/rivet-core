@@ -1249,6 +1249,8 @@ final class TenantIsolationMatrixTest extends TestCase
             ['RemoteApi', 'PUT', '{d}/remote/node', ['node_id' => 'node//' . str_repeat('C', 24) . '7'], [A::DEVICE_MANAGE]],
             ['RemoteApi', 'POST', '{dq}/mesh/install', ['force' => true], [A::REMOTE_MANAGE], null, '', ['mesh' => 'https']],
             ['RemoteApi', 'POST', '{dq}/mesh/uninstall', ['confirm' => true], [A::REMOTE_MANAGE]],
+            ['RemoteApi', 'GET', '{d}/storage', null, [A::REMOTE_MANAGE]],
+            ['RemoteApi', 'POST', '{d}/storage/scan', [], [A::REMOTE_MANAGE]],
             ['RemoteApi', 'GET', '{d}/files', null, [A::REMOTE_MANAGE]],
             ['RemoteApi', 'POST', '{d}/files/download', ['path' => 'C:\\Temp\\r.csv'], [A::REMOTE_MANAGE]],
             ['RemoteApi', 'POST', '{d}/files/upload', ['path' => 'C:\\Temp\\u.txt', 'size' => 5, 'sha256' => hash('sha256', 'hello'), 'confirm' => true], [A::ADMIN]],
