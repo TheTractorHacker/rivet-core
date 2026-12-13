@@ -76,6 +76,14 @@ the public API freeze (docblock `@api`/`@internal` and array-shape annotations, 
 (`docs/security/`), and the adapter conformance kit under `RivetCore\Testing` ([ADR-009](docs/architecture/ADR-009-test-helpers-in-package.md)).
 If a release candidate breaks something that this guide did not warn about, that is a bug in the release candidate: report it.
 
+## Audit chain start boundary for an edition with sealed history (unreleased; migration 0059; optional, off by default)
+
+Migration `0059_audit_chain_start` adds `audit_chain_head.chain_start_id` (NULL). Add the database-version step that runs it (docs/EDITION_CHECKLIST.md). Nothing changes until an edition records a boundary: `AuditChainResult` gains `chainStartId` and `skippedSealed` (trailing optional constructor arguments), `AuditChainBoundary` is new, and `scripts/audit-verify.php` gains `--start-chain[=ID]`.
+
+| Change | Who is affected | What to do |
+|---|---|---|
+| (switch on) `AuditChainBoundary::start()` / `audit-verify.php --start-chain` records the boundary; Core's verifier then skips and counts rows below it. | An edition with its own sealed `prev_hash` / `row_hash` history that wants Core's chain (RivetIT). RivetMSP (no chain) and every install without sealed history do not need it. | Run 0059, stop the edition's own sealing, record the boundary before Core writes its first row, keep verifying the sealed rows with the edition's code. docs/security/AUDIT_CHAIN.md. It is write-once. |
+
 ## Execution contexts and the approval chain (unreleased; migration 0056; System runs unchanged until you turn the chain on)
 
 Contract: [docs/rmm/EXECUTION_CONTEXTS.md](docs/rmm/EXECUTION_CONTEXTS.md). **Compatibility switch `exec_approval_enforcement`, OFF for every install (new ones

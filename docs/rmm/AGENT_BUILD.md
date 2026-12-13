@@ -48,7 +48,7 @@ The module needs Go 1.27.4 or newer (the `go` line in `go.mod`; CORE-25 stdlib f
 ```
 mkdir -p /tmp/gocache /tmp/gobuild
 alias gor='docker run --rm -u "$(id -u):$(id -g)" -v "$PWD/endpoint-agent":/src -v /tmp/gocache:/gocache -v /tmp/gobuild:/gobuild \
-  -e GOCACHE=/gobuild -e GOMODCACHE=/gocache -e HOME=/tmp -w /src golang:1.27.4'
+  -e GOCACHE=/gobuild -e GOMODCACHE=/gocache -e HOME=/tmp -w /src golang:1.27.5'
 gor make vet                                   # vet: linux amd64+arm64, windows amd64+arm64, test tags
 gor sh -c 'CGO_ENABLED=1 go test -race -count=1 ./...'     # -race needs cgo (the golang image has gcc)
 gor go test -run xxx -fuzz=FuzzEmbedded -fuzztime=20s ./internal/embed

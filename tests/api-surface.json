@@ -1,6 +1,13 @@
 {
     "format": 1,
     "types": {
+        "RivetCore\\Audit\\AuditChainBoundary": {
+            "kind": "final class",
+            "methods": {
+                "get": "static get(RivetCore\\Database\\DatabaseInterface $database): ?int",
+                "start": "static start(RivetCore\\Database\\DatabaseInterface $database, ?int $startId = NULL): int"
+            }
+        },
         "RivetCore\\Audit\\AuditChainCheckpoints": {
             "kind": "final class",
             "methods": {
@@ -45,11 +52,13 @@
                 "UNCHAINED_ROWS": "unchained_rows"
             },
             "methods": {
-                "__construct": "__construct(string $status, int $chained = 0, int $legacyUnchained = 0, int $unchainedAfterStart = 0, ?int $firstBrokenId = NULL, string $reason = '', ?int $firstChainedId = NULL, ?int $headId = NULL, ?string $headHash = NULL, string $anchor = 'none')",
-                "toArray": "toArray(): array"
+                "__construct": "__construct(string $status, int $chained = 0, int $legacyUnchained = 0, int $unchainedAfterStart = 0, ?int $firstBrokenId = NULL, string $reason = '', ?int $firstChainedId = NULL, ?int $headId = NULL, ?string $headHash = NULL, string $anchor = 'none', ?int $chainStartId = NULL, int $skippedSealed = 0)",
+                "toArray": "toArray(): array",
+                "withBoundary": "withBoundary(int $chainStartId, int $skippedSealed): RivetCore\\Audit\\AuditChainResult"
             },
             "properties": {
                 "anchor": "readonly string",
+                "chainStartId": "readonly ?int",
                 "chained": "readonly int",
                 "firstBrokenId": "readonly ?int",
                 "firstChainedId": "readonly ?int",
@@ -58,6 +67,7 @@
                 "legacyUnchained": "readonly int",
                 "ok": "readonly bool",
                 "reason": "readonly string",
+                "skippedSealed": "readonly int",
                 "status": "readonly string",
                 "unchainedAfterStart": "readonly int"
             }
@@ -10827,6 +10837,7 @@
     "internal": [
         "RivetCore\\Audit\\Migration\\Migration0001AuditEvents",
         "RivetCore\\Audit\\Migration\\Migration0048AuditHashChain",
+        "RivetCore\\Audit\\Migration\\Migration0059AuditChainStart",
         "RivetCore\\Automation\\Migration\\Migration0006AutomationRules",
         "RivetCore\\Compliance\\Check\\AbstractBackupCheck",
         "RivetCore\\Compliance\\Check\\AbstractProfileCheck",
@@ -11047,6 +11058,7 @@
         "0056_rmm_execution_context",
         "0057_rmm_exec_suspensions",
         "0058_rmm_client_remote_provider",
+        "0059_audit_chain_start",
         "0060_rmm_storage_scan"
     ],
     "tables": {
@@ -11057,6 +11069,7 @@
             "rows_pruned": "int(11) not null"
         },
         "audit_chain_head": {
+            "chain_start_id": "int(11) null",
             "hash_mode": "varchar(8) not null",
             "head_audit_id": "int(11) null",
             "head_hash": "char(64) not null",

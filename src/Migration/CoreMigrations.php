@@ -6,6 +6,7 @@ namespace RivetCore\Migration;
 
 use RivetCore\Audit\Migration\Migration0001AuditEvents;
 use RivetCore\Audit\Migration\Migration0048AuditHashChain;
+use RivetCore\Audit\Migration\Migration0059AuditChainStart;
 use RivetCore\Jobs\Migration\Migration0002IntegrationJobs;
 use RivetCore\Jobs\Migration\Migration0012JobHeartbeat;
 use RivetCore\Automation\Migration\Migration0006AutomationRules;
@@ -130,6 +131,7 @@ final class CoreMigrations
             new Migration0056ExecutionContext(),
             new Migration0057ExecSuspensions(),
             new Migration0058RemoteProvider(),
+            new Migration0059AuditChainStart(),
             new Migration0060StorageScan(),
         ];
     }
