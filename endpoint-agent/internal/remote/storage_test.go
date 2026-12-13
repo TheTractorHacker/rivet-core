@@ -334,7 +334,10 @@ func TestStorageScanWatchdogKeepsWhatWasFound(t *testing.T) {
 	release := make(chan struct{})
 	defer close(release)
 	out := scanTree(t, root, `{}`, func(s *Storage) {
-		s.WatchdogAfter = 300 * time.Millisecond
+		// No real renice here: a nice-19 walker is starved on a loaded CI runner and the
+		// watchdog could fire before /a is recorded (this test failed once under -race).
+		s.LowerPriority = func() bool { return true }
+		s.WatchdogAfter = 2 * time.Second
 		s.OnDir = func(p string) {
 			if strings.HasSuffix(p, "/z") {
 				<-release
