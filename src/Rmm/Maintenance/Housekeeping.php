@@ -108,6 +108,7 @@ final class Housekeeping
         };
     }
 
+    private ?\RivetCore\Rmm\StorageScan\StorageScanService $storageScans = null;
     private ?\RivetCore\Rmm\Exec\ExecOutcomes $execOutcomes = null;
 
     /**
@@ -115,6 +116,12 @@ final class Housekeeping
      * delivery) or whose first write failed ({@see \RivetCore\Rmm\Exec\ExecOutcomes::reconcile()}), right after the sweep that ends such jobs and before any
      * job row is pruned. {@see \RivetCore\Rmm\RmmModule::housekeeping()} sets it.
      */
+    /** The storage scan service (RMM Storage tab): its weekly schedule and its pruning run from {@see run()}. */
+    public function setStorageScans(?\RivetCore\Rmm\StorageScan\StorageScanService $scans): void
+    {
+        $this->storageScans = $scans;
+    }
+
     public function setExecOutcomes(?\RivetCore\Rmm\Exec\ExecOutcomes $outcomes): void
     {
         $this->execOutcomes = $outcomes;
@@ -230,6 +237,18 @@ final class Housekeeping
                 }
             } catch (\Throwable $e) {
                 error_log('rmm housekeeping (hypervisor): ' . get_class($e) . ': ' . $e->getMessage());   // e.g. migration 0036 not applied yet
+            }
+        }
+        // Storage scans: the weekly schedule while the sub-switch is on (never under load), and the stored results of devices that no longer exist.
+        if ($this->storageScans !== null) {
+            try {
+                if ((int) $out['shed_level'] < 1) {
+                    $s = $this->storageScans->runDue();
+                    $out['storage_scans_queued'] = $s['queued'];
+                }
+                $out['storage_scans_pruned'] = $this->storageScans->prune();
+            } catch (\Throwable $e) {
+                error_log('rmm housekeeping (storage scan): ' . get_class($e) . ': ' . $e->getMessage());   // e.g. migration 0059 not applied yet
             }
         }
         // Verified Mesh node mapping (rc.67): off unless an administrator turned it on; one Mesh connection per run, at most MAX_DEVICES_PER_RUN devices, never inside a launch.

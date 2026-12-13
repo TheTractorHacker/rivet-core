@@ -241,6 +241,8 @@ final class RmmModule
     private ?RemoteActions $remoteActions = null;
     private ?LogActions $logActions = null;
     private ?\RivetCore\Rmm\Http\RemoteApi $remoteApi = null;
+    private ?\RivetCore\Rmm\StorageScan\StorageScanService $storageScans = null;
+    private ?\RivetCore\Rmm\StorageScan\StorageScanActions $storageScanActions = null;
     private ?PatchPolicyStore $patchPolicies = null;
     private ?PatchScanService $patchScans = null;
     private ?PatchInstallService $patchInstalls = null;
@@ -382,6 +384,13 @@ final class RmmModule
             $this->jobs->onJobFinished(function (array $dev, string $jobId, string $type, string $state): void {
                 if (PatchProtocol::isPatchJob($type) && $this->settings()->featureOn(PatchProtocol::FEATURE)) {
                     $this->patchJobFinished($dev, $jobId, $type);
+                }
+                // The storage scan: keep what the device reported (the sub-switch gates the read, not the write: a result that arrives is never lost).
+                if ($type === \RivetCore\Rmm\StorageScan\StorageScanProtocol::JOB && $state === 'succeeded' && (int) ($this->settings()->get()['shed_level'] ?? 0) < 2) {
+                    $row = $this->sql()->one('SELECT * FROM endpoint_agent_jobs WHERE job_id = ?', [$jobId]);
+                    if ($row !== null) {
+                        $this->storageScans()->applyJob($dev, $row);
+                    }
                 }
                 // Phase 5: the same for a finished software job.
                 if (DeployProtocol::isDeployJob($type) && $this->settings()->featureOn(DeployProtocol::FEATURE) && (int) ($this->settings()->get()['shed_level'] ?? 0) < 2) {
@@ -764,9 +773,27 @@ final class RmmModule
     }
 
     /** The remote-tools and log routes (mounted by {@see technicianApi()}). */
+    /** The storage scan (Storage tab): queue scans, keep the last two results per device, run the weekly schedule. Off until the `storage_scan` sub-switch is on. */
+    public function storageScans(): \RivetCore\Rmm\StorageScan\StorageScanService
+    {
+        return $this->storageScans ??= new \RivetCore\Rmm\StorageScan\StorageScanService($this->sql(), $this->settings(), $this->jobs(), $this->devices(), $this->deviceState(), $this->audit);
+    }
+
+    /** The Storage tab of a device and the scan-now / client-policy actions (shared by the REST API and the edition's pages). */
+    public function storageScanActions(): \RivetCore\Rmm\StorageScan\StorageScanActions
+    {
+        return $this->storageScanActions ??= new \RivetCore\Rmm\StorageScan\StorageScanActions($this->devices(), $this->authorizer(), $this->settings(), $this->storageScans(),
+            new \RivetCore\Rmm\StorageScan\StorageScanReader($this->sql(), $this->storageScans(), $this->metricReader(), $this->deviceState()), $this->audit);
+    }
+
     public function remoteApi(): \RivetCore\Rmm\Http\RemoteApi
     {
-        return $this->remoteApi ??= new \RivetCore\Rmm\Http\RemoteApi($this->remoteActions(), $this->logActions(), $this->technician());
+        if ($this->remoteApi === null) {
+            $this->remoteApi = new \RivetCore\Rmm\Http\RemoteApi($this->remoteActions(), $this->logActions(), $this->technician());
+            $this->remoteApi->setStorage($this->storageScanActions());
+        }
+
+        return $this->remoteApi;
     }
 
     // ------------------------------------------------------------------ Phase 3: alerting
@@ -993,6 +1020,7 @@ final class RmmModule
             new AlertingHousekeeping($this->maintenance(), $this->escalation(), $this->alerts(), $this->storm(), $this->checkEval()), null, $this->cache(), $this->externalSink(),
             $this->logService(), $this->logRules(), $this->transfers(), $this->patchScheduler(), $this->deployScheduler(), $this->changeService(), $this->changeRules(), $this->hypervisorService(),
             $this->dataStores()->checkHistory(), $this->dataStores()->softwareHistory(), $this->metricStore(), $this->dataStores()->maintenance(), $this->dataStores(), $this->remoteSettings(), new \RivetCore\Rmm\Remote\ConsoleRetention($this->sql()), fn () => $this->meshVerifyService());
+        $h->setStorageScans($this->storageScans());
         $h->setExecOutcomes($this->execOutcomes());   // 1.0.0: the outcome of every script job in the execution audit trail
 
         return $h;
