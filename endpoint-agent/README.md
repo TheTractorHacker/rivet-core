@@ -635,6 +635,7 @@ Six job types, signed and verified like every other job (`internal/jobs/verify.g
 `file_put`. The agent announces `remote:services`, `remote:processes` and `remote:files` (and the matching `job:<type>`); the server only queues them for an agent that did. The
 wire contract is `docs/rmm/PROTOCOL.md` 3.6 and 3.7, the operator guide `docs/rmm/REMOTE_AND_LOGS.md`. Code: `internal/remote`.
 
+* **Storage scan** (`storage.go`, `storage_unix.go`, `storage_windows.go`; RMM Storage tab, issue #149). `storage_scan` (capability `remote:storage`, withdrawn by `disable_remote`) walks the local volumes on one file system, never follows links, skips network volumes and every path `PathPolicy.Denied` refuses, under a time/entry/duty-cycle budget on a low CPU/IO priority thread with a stall watchdog, and reports the largest directories and files (sizes and paths only). Windows-unverified. Contract and rulings: `docs/rmm/STORAGE_TAB.md`.
 * **Services** (`services.go`, `systemd.go`, `svc_windows.go`). Linux: `systemctl list-units`/`list-unit-files` and `systemctl <verb> -- <unit>` with an argument list (the `--` makes an option-shaped name harmless),
   names matched against `^[A-Za-z0-9:_.@-]{1,200}$`, never starting with `-` or `.`, `.service` added, any other unit type refused. Windows: the service control manager API (`x/sys/windows/svc/mgr`), no command string.
   The agent refuses to stop, restart or disable its own service (`refused_self`) and a short list of critical ones (`refused_protected`).

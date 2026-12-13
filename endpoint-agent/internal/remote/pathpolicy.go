@@ -524,3 +524,13 @@ func (p PathPolicy) Check(rawPath, allow string) (string, error) {
 	}
 	return "", &PathError{ReasonNotAllowed}
 }
+
+// Denied reports whether path is off limits to a file job regardless of any allow list (the deny list, the agent's own folders) or is not a path this policy
+// can express at all (too long, control characters, not absolute). Walkers such as the storage scan use it to skip a subtree and never name it.
+func (p PathPolicy) Denied(rawPath string) bool {
+	pp, why := parse(p.goos(), rawPath)
+	if why != "" {
+		return true
+	}
+	return p.denied(pp)
+}
