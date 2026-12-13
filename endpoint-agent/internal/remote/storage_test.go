@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -333,21 +334,27 @@ func TestStorageScanWatchdogKeepsWhatWasFound(t *testing.T) {
 	writeN(t, filepath.Join(root, "z", "y"), 4096)
 	release := make(chan struct{})
 	defer close(release)
+	// ReadDir returns entries in filesystem order, so which child is visited first differs per machine.
+	// Let the root and the first child through and stall the second one: whichever it is, the first
+	// child's row must survive the watchdog.
+	var opened atomic.Int32
 	out := scanTree(t, root, `{}`, func(s *Storage) {
-		// No real renice here: a nice-19 walker is starved on a loaded CI runner and the
-		// watchdog could fire before /a is recorded (this test failed once under -race).
+		// No real renice here: a nice-19 walker is starved on a loaded CI runner.
 		s.LowerPriority = func() bool { return true }
 		s.WatchdogAfter = 2 * time.Second
 		s.OnDir = func(p string) {
-			if strings.HasSuffix(p, "/z") {
+			if opened.Add(1) == 3 {
 				<-release
 			}
 		}
 	})
 	v := out.Volumes[0]
+	if v.Status != "partial" || v.Reason != "stalled" {
+		t.Fatalf("a stalled volume must be abandoned as partial: %+v", v)
+	}
 	found := false
 	for _, d := range v.Dirs {
-		if strings.HasSuffix(d.Path, "/a") {
+		if strings.HasSuffix(d.Path, "/a") || strings.HasSuffix(d.Path, "/z") {
 			found = true
 		}
 	}
