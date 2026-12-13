@@ -200,6 +200,24 @@ final class PathPolicy
         return false;
     }
 
+    /**
+     * Whether a path is off limits whatever any allow list says: the same deny list {@see check()} applies (credentials, key files, the agent's own folders), for a caller
+     * that has to judge a path an agent REPORTED (the storage scan), not one it is asked to touch. A path that cannot be read as an absolute path of the platform counts as denied.
+     */
+    public static function isDenied(string $path, string $os): bool
+    {
+        $windows = $os === 'windows';
+        if ($path === '' || ($windows && str_contains($path, '/'))) {
+            return true;
+        }
+        $elements = self::elements($path, $windows);
+        if ($elements === null) {
+            return true;
+        }
+
+        return self::denied($elements, $windows);
+    }
+
     /** A plain-language sentence for a refusal code. */
     public static function explain(string $code): string
     {

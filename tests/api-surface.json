@@ -1,6 +1,13 @@
 {
     "format": 1,
     "types": {
+        "RivetCore\\Audit\\AuditChainBoundary": {
+            "kind": "final class",
+            "methods": {
+                "get": "static get(RivetCore\\Database\\DatabaseInterface $database): ?int",
+                "start": "static start(RivetCore\\Database\\DatabaseInterface $database, ?int $startId = NULL): int"
+            }
+        },
         "RivetCore\\Audit\\AuditChainCheckpoints": {
             "kind": "final class",
             "methods": {
@@ -45,11 +52,13 @@
                 "UNCHAINED_ROWS": "unchained_rows"
             },
             "methods": {
-                "__construct": "__construct(string $status, int $chained = 0, int $legacyUnchained = 0, int $unchainedAfterStart = 0, ?int $firstBrokenId = NULL, string $reason = '', ?int $firstChainedId = NULL, ?int $headId = NULL, ?string $headHash = NULL, string $anchor = 'none')",
-                "toArray": "toArray(): array"
+                "__construct": "__construct(string $status, int $chained = 0, int $legacyUnchained = 0, int $unchainedAfterStart = 0, ?int $firstBrokenId = NULL, string $reason = '', ?int $firstChainedId = NULL, ?int $headId = NULL, ?string $headHash = NULL, string $anchor = 'none', ?int $chainStartId = NULL, int $skippedSealed = 0)",
+                "toArray": "toArray(): array",
+                "withBoundary": "withBoundary(int $chainStartId, int $skippedSealed): RivetCore\\Audit\\AuditChainResult"
             },
             "properties": {
                 "anchor": "readonly string",
+                "chainStartId": "readonly ?int",
                 "chained": "readonly int",
                 "firstBrokenId": "readonly ?int",
                 "firstChainedId": "readonly ?int",
@@ -58,6 +67,7 @@
                 "legacyUnchained": "readonly int",
                 "ok": "readonly bool",
                 "reason": "readonly string",
+                "skippedSealed": "readonly int",
                 "status": "readonly string",
                 "unchainedAfterStart": "readonly int"
             }
@@ -543,6 +553,7 @@
                 "RivetCore\\Compliance\\CheckInterface"
             ],
             "methods": {
+                "__construct": "__construct(RivetCore\\Compliance\\Profile\\RequirementsProviderInterface $profiles, RivetCore\\Contracts\\ClockInterface $clock, string $settingsPath = '', ?Closure $auditChain = NULL)",
                 "category": "category(): string",
                 "controls": "controls(): array",
                 "id": "id(): string",
@@ -554,7 +565,7 @@
         "RivetCore\\Compliance\\Check\\ProfileChecks": {
             "kind": "final class",
             "methods": {
-                "__construct": "__construct(RivetCore\\Compliance\\Profile\\RequirementsProviderInterface $profiles, RivetCore\\Contracts\\ClockInterface $clock, RivetCore\\Compliance\\Backup\\BackupFactsProviderInterface $facts, RivetCore\\Compliance\\Backup\\RestoreTestStore $restoreTests, Closure $dataStoreKind, ?RivetCore\\Rmm\\Store\\RmmDataStores $stores = NULL, ?RivetCore\\Rmm\\Settings\\RmmSettings $settings = NULL, ?RivetCore\\Rmm\\Remote\\RemoteSettings $remote = NULL, ?RivetCore\\Rmm\\Change\\ChangeSettings $change = NULL, ?Closure $auditDays = NULL, string $settingsPath = '')",
+                "__construct": "__construct(RivetCore\\Compliance\\Profile\\RequirementsProviderInterface $profiles, RivetCore\\Contracts\\ClockInterface $clock, RivetCore\\Compliance\\Backup\\BackupFactsProviderInterface $facts, RivetCore\\Compliance\\Backup\\RestoreTestStore $restoreTests, Closure $dataStoreKind, ?RivetCore\\Rmm\\Store\\RmmDataStores $stores = NULL, ?RivetCore\\Rmm\\Settings\\RmmSettings $settings = NULL, ?RivetCore\\Rmm\\Remote\\RemoteSettings $remote = NULL, ?RivetCore\\Rmm\\Change\\ChangeSettings $change = NULL, ?Closure $auditDays = NULL, string $settingsPath = '', ?Closure $auditChain = NULL)",
                 "all": "all(): array",
                 "checks": "checks(): array"
             }
@@ -1970,6 +1981,75 @@
                 "unlink": "unlink(int $ticketId, int $problemId): void"
             }
         },
+        "RivetCore\\Integration\\IdempotencyRequest": {
+            "kind": "final class",
+            "methods": {
+                "keyValid": "static keyValid(string $key): bool",
+                "requestHash": "static requestHash(string $method, string $path, mixed $body): string"
+            }
+        },
+        "RivetCore\\Integration\\IpAllowList": {
+            "kind": "final class",
+            "constants": {
+                "MAX_ENTRIES": 100,
+                "MAX_LENGTH": 8192
+            },
+            "methods": {
+                "allowed": "static allowed(string $allowlist, string $ip): bool",
+                "listedAddress": "static listedAddress(?string $allowlist, string $ip): bool",
+                "parse": "static parse(string $input): array"
+            }
+        },
+        "RivetCore\\Integration\\LegacyKeyMode": {
+            "kind": "enum",
+            "implements": [
+                "BackedEnum",
+                "UnitEnum"
+            ],
+            "constants": {
+                "Accept": "RivetCore\\Integration\\LegacyKeyMode:accept",
+                "AcceptAndWarn": "RivetCore\\Integration\\LegacyKeyMode:accept_and_warn",
+                "Refuse": "RivetCore\\Integration\\LegacyKeyMode:refuse"
+            },
+            "methods": {
+                "accepts": "accepts(): bool",
+                "cases": "static cases(): array",
+                "consumerLine": "static consumerLine(int $keyId, string $userAgent, string $ip): string",
+                "decide": "decide(): array",
+                "from": "static from(string|int $value): static",
+                "fromSetting": "static fromSetting(?string $value, RivetCore\\Integration\\LegacyKeyMode $default): RivetCore\\Integration\\LegacyKeyMode",
+                "tryFrom": "static tryFrom(string|int $value): ?static",
+                "warns": "warns(): bool"
+            },
+            "properties": {
+                "name": "readonly string",
+                "value": "readonly string"
+            }
+        },
+        "RivetCore\\Integration\\ScopeCatalog": {
+            "kind": "final class",
+            "constants": {
+                "ACTIONS": [
+                    "read",
+                    "write",
+                    "delete"
+                ]
+            },
+            "methods": {
+                "__construct": "__construct(array $resources, array $deniedRoutes = [], array $modules = [], array $routes = [], array $subRoutes = [])",
+                "actionForMethod": "static actionForMethod(string $method): ?string",
+                "all": "all(): array",
+                "deniedRoutes": "deniedRoutes(): array",
+                "fromLegacy": "fromLegacy(string $permission, bool $allowDelete): array",
+                "has": "static has(array $scopes, string $resource, string $action): bool",
+                "isApiScope": "isApiScope(string $s): bool",
+                "isDeniedRoute": "isDeniedRoute(string $route): bool",
+                "moduleAllows": "moduleAllows(array $scopes, string $module, int $level, ?string $routeResource): bool",
+                "resources": "resources(): array",
+                "routeResource": "routeResource(string $resource, ?string $sub): ?string",
+                "scope": "static scope(string $resource, string $action): string"
+            }
+        },
         "RivetCore\\Jobs\\JobClaimer": {
             "kind": "final class",
             "constants": {
@@ -2778,6 +2858,164 @@
                 "tls": "readonly bool",
                 "username": "readonly ?string",
                 "verifyPeer": "readonly bool"
+            }
+        },
+        "RivetCore\\Reporting\\Feed\\FeedSchema": {
+            "kind": "final class",
+            "methods": {
+                "tables": "static tables(): array"
+            }
+        },
+        "RivetCore\\Reporting\\Feed\\ReportingFeed": {
+            "kind": "final class",
+            "constants": {
+                "DEFAULT_LIMIT": 1000,
+                "HOT_MAX_SPAN_DAYS": 31,
+                "MAX_LIMIT": 10000,
+                "MAX_SCOPE_IDS": 5000,
+                "PARAMS": [
+                    "limit",
+                    "cursor",
+                    "client_id",
+                    "device_id",
+                    "from",
+                    "to"
+                ],
+                "SORT_KEYS": {
+                    "rpt_devices": [
+                        "device_id"
+                    ],
+                    "rpt_device_groups": [
+                        "device_id",
+                        "group_id"
+                    ],
+                    "rpt_device_tags": [
+                        "device_id",
+                        "tag_id"
+                    ],
+                    "rpt_device_health_hourly": [
+                        "asset_id",
+                        "metric_name",
+                        "instance",
+                        "hour_start"
+                    ],
+                    "rpt_device_health_daily": [
+                        "asset_id",
+                        "metric_name",
+                        "instance",
+                        "day_start"
+                    ],
+                    "rpt_alerts": [
+                        "alert_row_id"
+                    ],
+                    "rpt_check_status": [
+                        "device_id",
+                        "check_name"
+                    ],
+                    "rpt_check_results": [
+                        "result_id"
+                    ],
+                    "rpt_patch_compliance": [
+                        "device_id"
+                    ],
+                    "rpt_patch_updates": [
+                        "patch_row_id"
+                    ],
+                    "rpt_patch_history": [
+                        "patch_history_id"
+                    ],
+                    "rpt_software_inventory": [
+                        "device_id",
+                        "software_name",
+                        "source"
+                    ],
+                    "rpt_software_changes": [
+                        "software_change_id"
+                    ],
+                    "rpt_hypervisor_hosts": [
+                        "device_id"
+                    ],
+                    "rpt_hypervisor_vms": [
+                        "vm_id"
+                    ],
+                    "rpt_change_events": [
+                        "change_id"
+                    ],
+                    "rpt_audit_events": [
+                        "audit_id"
+                    ]
+                },
+                "TIME_COLUMNS": {
+                    "rpt_devices": "last_checkin_at",
+                    "rpt_device_health_hourly": "hour_start",
+                    "rpt_device_health_daily": "day_start",
+                    "rpt_alerts": "opened_at",
+                    "rpt_check_status": "last_changed_at",
+                    "rpt_check_results": "reported_at",
+                    "rpt_patch_compliance": "scanned_at",
+                    "rpt_patch_updates": "last_seen_at",
+                    "rpt_patch_history": "occurred_at",
+                    "rpt_software_inventory": "last_seen_at",
+                    "rpt_software_changes": "occurred_at",
+                    "rpt_hypervisor_hosts": "last_report_at",
+                    "rpt_hypervisor_vms": "last_seen_at",
+                    "rpt_change_events": "occurred_at",
+                    "rpt_audit_events": "created_at"
+                }
+            },
+            "methods": {
+                "__construct": "__construct(RivetCore\\Database\\DatabaseInterface $control, RivetCore\\Contracts\\ClockInterface $clock, ?RivetCore\\Rmm\\Store\\Postgres\\PostgresConnectionInterface $postgres = NULL, ?Closure $statementTimeout = NULL)",
+                "mariadbTimeout": "static mariadbTimeout(int $seconds = 30): Closure",
+                "mysqlTimeout": "static mysqlTimeout(int $seconds = 30): Closure",
+                "page": "page(RivetCore\\Reporting\\Feed\\ReportingPrincipal $p, string $viewName, array $query): array"
+            }
+        },
+        "RivetCore\\Reporting\\Feed\\ReportingFeedApi": {
+            "kind": "final class",
+            "constants": {
+                "AUTH_FAIL_BUDGET": [
+                    20,
+                    60
+                ]
+            },
+            "methods": {
+                "__construct": "__construct(RivetCore\\Reporting\\Feed\\ReportingTokens $tokens, RivetCore\\Reporting\\Feed\\ReportingFeed $feed, Closure $rateLimit, ?Closure $enabled = NULL, bool $allowInsecureHttp = false)",
+                "handle": "handle(RivetCore\\Rmm\\Http\\RmmRequest $req): RivetCore\\Rmm\\Http\\RmmResponse"
+            }
+        },
+        "RivetCore\\Reporting\\Feed\\ReportingPrincipal": {
+            "kind": "final class",
+            "methods": {
+                "__construct": "__construct(int $tokenId, string $label, ?array $clients, array $views, int $ratePerMin)",
+                "mayRead": "mayRead(string $view): bool"
+            },
+            "properties": {
+                "clients": "readonly ?array",
+                "label": "readonly string",
+                "ratePerMin": "readonly int",
+                "tokenId": "readonly int",
+                "views": "readonly array"
+            }
+        },
+        "RivetCore\\Reporting\\Feed\\ReportingTokens": {
+            "kind": "final class",
+            "constants": {
+                "BEARER_RE": "/^Bearer\\s+rvrt_([0-9a-f]{12})_([0-9a-f]{64})$/D",
+                "DEFAULT_RATE_PER_MIN": 60,
+                "MAX_CLIENTS": 500,
+                "MAX_RATE_PER_MIN": 600,
+                "MAX_VALID_DAYS": 365,
+                "PREFIX": "rvrt_"
+            },
+            "methods": {
+                "__construct": "__construct(RivetCore\\Database\\DatabaseInterface $db, RivetCore\\Contracts\\ClockInterface $clock, ?RivetCore\\Audit\\AuditService $audit = NULL)",
+                "auditFirstRead": "auditFirstRead(RivetCore\\Reporting\\Feed\\ReportingPrincipal $p, string $view): void",
+                "authenticate": "authenticate(?string $authHeader): RivetCore\\Reporting\\Feed\\ReportingPrincipal",
+                "create": "create(string $label, ?array $clients, ?array $views, DateTimeImmutable $expiresAt, ?int $createdBy, ?array $creatorClients = NULL, int $ratePerMin = 60): array",
+                "list": "list(?array $visibleClients = NULL): array",
+                "recordUse": "recordUse(int $tokenId, int $rows): bool",
+                "revoke": "revoke(int $tokenId, ?int $actorUserId, ?array $actorClients = NULL): bool",
+                "rotate": "rotate(int $tokenId, ?int $actorUserId, ?array $actorClients = NULL): array"
             }
         },
         "RivetCore\\Reporting\\ReportingCatalog": {
@@ -4481,6 +4719,7 @@
                 "setAutomationDisabled": "setAutomationDisabled(int $deviceId, bool $disabled, ?int $userId = NULL): bool",
                 "setAutomationDisabledBulk": "setAutomationDisabledBulk(array $deviceIds, bool $disabled, ?int $userId = NULL): array",
                 "setRing": "setRing(int $deviceId, string $ring): bool",
+                "setStorageScans": "setStorageScans(?RivetCore\\Rmm\\StorageScan\\StorageScanService $scans): void",
                 "transfer": "transfer(int $deviceId, int $clientId, int $locationId, int $userId): bool"
             }
         },
@@ -5057,12 +5296,16 @@
                 ],
                 "MESH": [
                     "mesh"
+                ],
+                "STORAGE": [
+                    "storage"
                 ]
             },
             "methods": {
                 "__construct": "__construct(RivetCore\\Rmm\\Remote\\RemoteActions $remote, RivetCore\\Rmm\\Logs\\LogActions $logs, RivetCore\\Rmm\\Technician\\TechnicianActions $technician)",
                 "device": "device(RivetCore\\Rmm\\Http\\RmmRequest $req, RivetCore\\Rmm\\Authz\\RmmPrincipal $who, int $id, array $seg): ?RivetCore\\Rmm\\Http\\RmmResponse",
-                "fleet": "fleet(RivetCore\\Rmm\\Http\\RmmRequest $req, RivetCore\\Rmm\\Authz\\RmmPrincipal $who, array $seg): RivetCore\\Rmm\\Http\\RmmResponse"
+                "fleet": "fleet(RivetCore\\Rmm\\Http\\RmmRequest $req, RivetCore\\Rmm\\Authz\\RmmPrincipal $who, array $seg): RivetCore\\Rmm\\Http\\RmmResponse",
+                "setStorage": "setStorage(?RivetCore\\Rmm\\StorageScan\\StorageScanActions $storage): void"
             }
         },
         "RivetCore\\Rmm\\Http\\RmmFileBody": {
@@ -5552,7 +5795,8 @@
             "methods": {
                 "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Rmm\\Settings\\RmmSettings $settings, RivetCore\\Rmm\\Contracts\\RmmBridgeInterface $bridge, RivetCore\\Rmm\\Job\\JobService $jobs, ?Closure $pause = NULL, ?RivetCore\\Rmm\\Capacity\\LoadShedder $shedder = NULL, ?RivetCore\\Rmm\\Capacity\\IngestQueue $ingest = NULL, ?RivetCore\\Rmm\\Support\\RmmEventPublisher $events = NULL, ?RivetCore\\Rmm\\Device\\DeviceState $deviceState = NULL, ?RivetCore\\Rmm\\Support\\DatabaseMetricSink $metricSink = NULL, ?RivetCore\\Rmm\\Scripts\\ScheduleRunner $schedules = NULL, ?RivetCore\\Rmm\\Approvals\\ApprovalService $approvals = NULL, ?RivetCore\\Rmm\\Scripts\\ApprovedRunExecutor $approvedRuns = NULL, ?RivetCore\\Rmm\\Job\\JobExtras $extras = NULL, ?RivetCore\\Rmm\\Policy\\PolicyStore $policies = NULL, ?RivetCore\\Rmm\\Alerting\\AlertingHousekeeping $alerting = NULL, ?RivetCore\\Rmm\\Storage\\StorageMaintenance $storage = NULL, ?RivetCore\\Rmm\\Support\\RmmCache $cache = NULL, ?RivetCore\\Rmm\\Metrics\\ExternalMetricSink $external = NULL, ?RivetCore\\Rmm\\Logs\\LogService $logs = NULL, ?RivetCore\\Rmm\\Logs\\LogRuleService $logRules = NULL, ?RivetCore\\Rmm\\Remote\\TransferService $transfers = NULL, ?RivetCore\\Rmm\\Patch\\PatchScheduler $patches = NULL, ?RivetCore\\Rmm\\Deploy\\DeployScheduler $deploy = NULL, ?RivetCore\\Rmm\\Change\\ChangeService $changes = NULL, ?RivetCore\\Rmm\\Change\\ChangeRuleService $changeRules = NULL, ?RivetCore\\Rmm\\Hypervisor\\HypervisorService $hypervisor = NULL, ?RivetCore\\Rmm\\Store\\CheckHistoryStore $checkHistory = NULL, ?RivetCore\\Rmm\\Store\\SoftwareHistoryStore $softwareHistory = NULL, ?RivetCore\\Rmm\\Store\\MetricStore $metricStore = NULL, ?RivetCore\\Rmm\\Store\\StoreMaintenance $storeMaintenance = NULL, ?RivetCore\\Rmm\\Store\\RmmDataStores $stores = NULL, ?RivetCore\\Rmm\\Remote\\RemoteSettings $remoteSettings = NULL, ?RivetCore\\Rmm\\Remote\\ConsoleRetention $console = NULL, ?Closure $meshVerify = NULL)",
                 "run": "run(): array",
-                "setExecOutcomes": "setExecOutcomes(?RivetCore\\Rmm\\Exec\\ExecOutcomes $outcomes): void"
+                "setExecOutcomes": "setExecOutcomes(?RivetCore\\Rmm\\Exec\\ExecOutcomes $outcomes): void",
+                "setStorageScans": "setStorageScans(?RivetCore\\Rmm\\StorageScan\\StorageScanService $scans): void"
             }
         },
         "RivetCore\\Rmm\\Mesh\\MeshAfterApproval": {
@@ -6786,6 +7030,7 @@
             "methods": {
                 "check": "static check(string $path, string $os, array $roots): ?string",
                 "explain": "static explain(string $code): string",
+                "isDenied": "static isDenied(string $path, string $os): bool",
                 "validRoot": "static validRoot(string $root, string $os): bool"
             }
         },
@@ -6946,7 +7191,8 @@
                 "processList": "static processList(array $p): array",
                 "register": "static register(RivetCore\\Rmm\\Job\\JobTypeRegistry $r): void",
                 "serviceControl": "static serviceControl(array $p): array",
-                "serviceList": "static serviceList(array $p): array"
+                "serviceList": "static serviceList(array $p): array",
+                "storageScan": "static storageScan(array $p): array"
             }
         },
         "RivetCore\\Rmm\\Remote\\RemoteProtocol": {
@@ -7383,6 +7629,8 @@
                 "starterInstaller": "starterInstaller(): RivetCore\\Rmm\\Starter\\StarterInstaller",
                 "state": "state(): RivetCore\\Rmm\\RmmState",
                 "storage": "storage(): RivetCore\\Rmm\\Storage\\StorageMaintenance",
+                "storageScanActions": "storageScanActions(): RivetCore\\Rmm\\StorageScan\\StorageScanActions",
+                "storageScans": "storageScans(): RivetCore\\Rmm\\StorageScan\\StorageScanService",
                 "storeMigrator": "storeMigrator(): RivetCore\\Rmm\\Store\\Migration\\RmmStoreMigrator",
                 "storm": "storm(): RivetCore\\Rmm\\Alerting\\StormControl",
                 "suspensionActions": "suspensionActions(): RivetCore\\Rmm\\Suspension\\SuspensionActions",
@@ -7944,7 +8192,8 @@
                     "remote_tools",
                     "filetransfer",
                     "remote_console",
-                    "remote_providers"
+                    "remote_providers",
+                    "storage_scan"
                 ],
                 "INGEST_MODES": [
                     "sync",
@@ -8515,6 +8764,80 @@
                 "scriptHash": "static scriptHash(string $language, string $platform, string $body, array $params): string",
                 "scripts": "scripts(): array",
                 "version": "version(): string"
+            }
+        },
+        "RivetCore\\Rmm\\StorageScan\\StorageScanActions": {
+            "kind": "final class",
+            "methods": {
+                "__construct": "__construct(RivetCore\\Rmm\\Device\\DeviceRepository $devices, RivetCore\\Rmm\\Authz\\RmmAuthorizer $authz, RivetCore\\Rmm\\Settings\\RmmSettings $settings, RivetCore\\Rmm\\StorageScan\\StorageScanService $scans, RivetCore\\Rmm\\StorageScan\\StorageScanReader $reader, RivetCore\\Rmm\\Contracts\\RmmAuditInterface $audit)",
+                "clientSettings": "clientSettings(RivetCore\\Rmm\\Authz\\RmmPrincipal $who, int $clientId): RivetCore\\Rmm\\Technician\\ActionResult",
+                "saveClientSettings": "saveClientSettings(RivetCore\\Rmm\\Authz\\RmmPrincipal $who, int $clientId, array $in): RivetCore\\Rmm\\Technician\\ActionResult",
+                "scan": "scan(RivetCore\\Rmm\\Authz\\RmmPrincipal $who, int $deviceId, array $params = []): RivetCore\\Rmm\\Technician\\ActionResult",
+                "tab": "tab(RivetCore\\Rmm\\Authz\\RmmPrincipal $who, int $deviceId): RivetCore\\Rmm\\Technician\\ActionResult"
+            }
+        },
+        "RivetCore\\Rmm\\StorageScan\\StorageScanProtocol": {
+            "kind": "final class",
+            "constants": {
+                "BUDGET_DEFAULT_S": 600,
+                "BUDGET_MAX_S": 1800,
+                "BUDGET_MIN_S": 5,
+                "CAP": "remote:storage",
+                "DEPTH_DEFAULT": 2,
+                "DEPTH_MAX": 4,
+                "FEATURE": "storage_scan",
+                "INTERVAL_DAYS_DEFAULT": 7,
+                "INTERVAL_DAYS_MAX": 90,
+                "JOB": "storage_scan",
+                "KEEP_SCANS": 2,
+                "MOUNTS_MAX": 16,
+                "PATH_MAX": 1000,
+                "RESULT_MAX_BYTES": 262144,
+                "SCHEDULE_BATCH": 25,
+                "TOP_DEFAULT": 20,
+                "TOP_MAX": 100,
+                "TREND_DAYS": 30,
+                "TREND_POINTS": 60,
+                "VOLUME_STATUSES": [
+                    "ok",
+                    "partial",
+                    "skipped"
+                ],
+                "WARN_PCT_DEFAULT": 90
+            },
+            "methods": []
+        },
+        "RivetCore\\Rmm\\StorageScan\\StorageScanReader": {
+            "kind": "final class",
+            "methods": {
+                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Rmm\\StorageScan\\StorageScanService $scans, ?RivetCore\\Rmm\\Contracts\\RmmMetricReaderInterface $metrics = NULL, ?RivetCore\\Rmm\\Device\\DeviceState $deviceState = NULL)",
+                "tab": "tab(array $dev, bool $paths = true): array"
+            }
+        },
+        "RivetCore\\Rmm\\StorageScan\\StorageScanService": {
+            "kind": "final class",
+            "methods": {
+                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Rmm\\Settings\\RmmSettings $settings, RivetCore\\Rmm\\Job\\JobService $jobs, RivetCore\\Rmm\\Device\\DeviceRepository $devices, ?RivetCore\\Rmm\\Device\\DeviceState $deviceState = NULL, ?RivetCore\\Rmm\\Contracts\\RmmAuditInterface $audit = NULL)",
+                "applyJob": "applyJob(array $dev, array $job): bool",
+                "clientSettings": "clientSettings(int $clientId): array",
+                "forget": "forget(int $deviceId): void",
+                "pendingJob": "pendingJob(int $deviceId): ?string",
+                "prune": "prune(): int",
+                "request": "request(array $dev, int $userId, array $params = [], string $source = 'manual'): array",
+                "runDue": "runDue(): array",
+                "sanitize": "static sanitize(array $in): ?array",
+                "saveClientSettings": "saveClientSettings(int $clientId, array $in, int $userId): ?string",
+                "scans": "scans(int $deviceId): array"
+            }
+        },
+        "RivetCore\\Rmm\\StorageScan\\StorageTrend": {
+            "kind": "final class",
+            "constants": {
+                "FLAT": 0.02,
+                "HORIZON_DAYS": 730
+            },
+            "methods": {
+                "build": "static build(array $points, ?float $currentPct): array"
             }
         },
         "RivetCore\\Rmm\\Storage\\MetricRollup": {
@@ -10742,6 +11065,7 @@
     "internal": [
         "RivetCore\\Audit\\Migration\\Migration0001AuditEvents",
         "RivetCore\\Audit\\Migration\\Migration0048AuditHashChain",
+        "RivetCore\\Audit\\Migration\\Migration0059AuditChainStart",
         "RivetCore\\Automation\\Migration\\Migration0006AutomationRules",
         "RivetCore\\Compliance\\Check\\AbstractBackupCheck",
         "RivetCore\\Compliance\\Check\\AbstractProfileCheck",
@@ -10760,6 +11084,7 @@
         "RivetCore\\Mcp\\Migration\\Migration0017McpIdentityBinaryCollation",
         "RivetCore\\Panel\\Migration\\Migration0040PanelApi",
         "RivetCore\\Reporting\\Migration\\Migration0047ReportingViews",
+        "RivetCore\\Reporting\\Migration\\Migration0061ReportingFeedTokens",
         "RivetCore\\Retention\\Migration\\Migration0013RetentionIndexes",
         "RivetCore\\Rmm\\Migration\\AlertingSchema",
         "RivetCore\\Rmm\\Migration\\AutoInstallSchema",
@@ -10810,6 +11135,7 @@
         "RivetCore\\Rmm\\Migration\\Migration0056ExecutionContext",
         "RivetCore\\Rmm\\Migration\\Migration0057ExecSuspensions",
         "RivetCore\\Rmm\\Migration\\Migration0058RemoteProvider",
+        "RivetCore\\Rmm\\Migration\\Migration0060StorageScan",
         "RivetCore\\Rmm\\Migration\\MsiTemplateSchema",
         "RivetCore\\Rmm\\Migration\\PatchSchema",
         "RivetCore\\Rmm\\Migration\\RemotePolicySchema",
@@ -10817,6 +11143,7 @@
         "RivetCore\\Rmm\\Migration\\RemoteSchema",
         "RivetCore\\Rmm\\Migration\\RmmSchema",
         "RivetCore\\Rmm\\Migration\\ScaleSchema",
+        "RivetCore\\Rmm\\Migration\\StorageScanSchema",
         "RivetCore\\Rmm\\Migration\\SuspensionSchema",
         "RivetCore\\Rmm\\Store\\ClientMoves",
         "RivetCore\\Rmm\\Store\\DeviceNames",
@@ -10959,7 +11286,10 @@
         "0055_rmm_hardening_repair",
         "0056_rmm_execution_context",
         "0057_rmm_exec_suspensions",
-        "0058_rmm_client_remote_provider"
+        "0058_rmm_client_remote_provider",
+        "0059_audit_chain_start",
+        "0060_rmm_storage_scan",
+        "0061_reporting_feed_tokens"
     ],
     "tables": {
         "audit_chain_checkpoint": {
@@ -10969,6 +11299,7 @@
             "rows_pruned": "int(11) not null"
         },
         "audit_chain_head": {
+            "chain_start_id": "int(11) null",
             "hash_mode": "varchar(8) not null",
             "head_audit_id": "int(11) null",
             "head_hash": "char(64) not null",
