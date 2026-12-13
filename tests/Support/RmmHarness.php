@@ -156,6 +156,9 @@ final class RmmHarness
     public function __destruct()
     {
         // No error suppression: PHPUnit 13 routes even @-suppressed warnings through its handler, which throws when no test is running (destructors run at GC/shutdown).
+        // The directory can already be gone (a test removed it, or the temp cleaner did) while PHP's stat cache still says it exists, so scandir() warned and
+        // PHPUnit aborted the whole run with "Cannot find TestCase object on call stack" (random order, issue #133).
+        clearstatcache();
         if (!is_dir($this->binaryDir)) {
             return;
         }
