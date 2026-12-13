@@ -55,4 +55,44 @@ final class IpAllowListTest extends TestCase
         $this->assertFalse(IpAllowList::listedAddress(null, '192.0.2.5'));
         $this->assertFalse(IpAllowList::listedAddress('', '192.0.2.5'));
     }
+
+    public function testSemicolonIsNotADelimiterAnywhere(): void
+    {
+        $list = '10.0.0.0/8;192.0.2.5';
+        $this->assertFalse(IpAllowList::allowed($list, '192.0.2.5'));
+        $this->assertFalse(IpAllowList::allowed($list, '10.1.1.1'));
+        $this->assertFalse(IpAllowList::listedAddress($list, '192.0.2.5'));
+        $this->assertFalse(IpAllowList::listedAddress('192.0.2.5;10.0.0.1', '192.0.2.5'));
+        $this->expectException(\InvalidArgumentException::class);
+        IpAllowList::parse($list);
+    }
+
+    public function testAllMethodsAgreeOnTokenizing(): void
+    {
+        $list = "192.0.2.5\n10.0.0.1,\t2001:db8::1";
+        $this->assertSame(['192.0.2.5', '10.0.0.1', '2001:db8::1'], IpAllowList::parse($list));
+        foreach (['192.0.2.5', '10.0.0.1', '2001:db8::1'] as $ip) {
+            $this->assertTrue(IpAllowList::allowed($list, $ip));
+            $this->assertTrue(IpAllowList::listedAddress($list, $ip));
+        }
+    }
+
+    public function testPrefixEdgeCases(): void
+    {
+        $this->assertTrue(IpAllowList::allowed('0.0.0.0/0', '203.0.113.9'));
+        $this->assertFalse(IpAllowList::allowed('0.0.0.0/0', '2001:db8::1'));
+        $this->assertTrue(IpAllowList::allowed('::/0', '2001:db8::1'));
+        $this->assertTrue(IpAllowList::allowed('192.0.2.5/32', '192.0.2.5'));
+        $this->assertFalse(IpAllowList::allowed('192.0.2.5/32', '192.0.2.6'));
+        $this->assertTrue(IpAllowList::allowed('2001:db8::1/128', '2001:db8::1'));
+        $this->assertFalse(IpAllowList::allowed('2001:db8::1/128', '2001:db8::2'));
+        $this->assertSame(['0.0.0.0/0', '::/0'], IpAllowList::parse('0.0.0.0/0 ::/0'));
+    }
+
+    public function testIpv4MappedIpv6IsADifferentFamilyAndFailsClosed(): void
+    {
+        // Documented behaviour: no normalisation. A dual-stack proxy must hand the edition the plain IPv4 address.
+        $this->assertFalse(IpAllowList::allowed('10.0.0.0/8', '::ffff:10.0.0.1'));
+        $this->assertTrue(IpAllowList::allowed('::ffff:10.0.0.1', '::ffff:10.0.0.1'));
+    }
 }

@@ -17,6 +17,17 @@ final class IpAllowList
     public const MAX_ENTRIES = 100;
 
     /**
+     * The one tokenizer: whitespace or commas (RivetIT's includes/api_key_security.php does the same). A semicolon is NOT a delimiter, so
+     * parse(), allowed() and listedAddress() always agree on what an entry is.
+     *
+     * @return list<string>
+     */
+    private static function tokens(string $input): array
+    {
+        return preg_split('/[\s,]+/', trim($input), -1, PREG_SPLIT_NO_EMPTY) ?: [];
+    }
+
+    /**
      * @return list<string>
      * @throws \InvalidArgumentException
      */
@@ -25,7 +36,7 @@ final class IpAllowList
         if (strlen($input) > self::MAX_LENGTH) {
             throw new \InvalidArgumentException('Keep the IP allowlist within 8192 characters.');
         }
-        $networks = preg_split('/[\s,]+/', trim($input), -1, PREG_SPLIT_NO_EMPTY) ?: [];
+        $networks = self::tokens($input);
         if (trim($input) !== '' && $networks === []) {
             throw new \InvalidArgumentException('Enter an IP address or CIDR network, or leave the field blank.');
         }
@@ -91,7 +102,7 @@ final class IpAllowList
         if ($want === false) {
             return false;
         }
-        foreach (preg_split('/[\s,;]+/', trim($allowlist), -1, PREG_SPLIT_NO_EMPTY) ?: [] as $entry) {
+        foreach (self::tokens($allowlist) as $entry) {
             $addr = $entry;
             if (str_contains($entry, '/')) {
                 [$addr, $len] = explode('/', $entry, 2);

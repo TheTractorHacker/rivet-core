@@ -6,6 +6,8 @@ All notable changes to RivetCore. Semantic versioning.
 ## [Unreleased]
 
 - **API platform extraction, slice 1 (issue #114; additive, no migration, no behaviour change).** New `RivetCore\Integration` namespace with the database-free parts of RivetIT's API platform: `ScopeCatalog` (api:<resource>:<action> scopes with the resource list, denied routes, module map and route map supplied by the edition), `IpAllowList`, `LegacyKeyMode` (`legacy_api_key_mode` = accept | accept_and_warn | refuse, with the decision matrix and a consumer log line that never carries the key) and `IdempotencyRequest`. Design, rulings and the remaining slices: `docs/design/integration-platform-extraction.md`. Snapshot and `docs/api-surface.md` regenerated.
+- **Fix (issue #114 review): `IpAllowList` uses one tokenizer.** `listedAddress()` also split on `;` while `parse()`/`allowed()` did not (RivetIT's `api_key_security.php` does not either); all three now share one private tokenizer (whitespace or comma), so `10.0.0.0/8;192.0.2.5` is invalid everywhere. Tests added for the semicolon, `/0`, `/32`, `/128` and the documented IPv4-mapped IPv6 fail-closed behaviour.
+- **Issue #114 stays OPEN. Remaining slices (not started):** (2) IntegrationStore for the six tables, tenant port and migrations; (3) IntegrationAuth token signing/verification and the `legacy_api_key_mode` request path; (4) `ApiResponse`/`ServiceIdentity` as interfaces, `LegacyKeys::migrateRow`, multi-client scope and expiry warnings; (5) Idempotency storage; (6) tenant isolation and accept/refuse matrix tests, no-secret-in-logs test, RivetIT shims, rc tag and adoption report.
 
 ## 1.0.0-rc.82
 
