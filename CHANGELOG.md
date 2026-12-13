@@ -5,7 +5,7 @@ All notable changes to RivetCore. Semantic versioning.
 
 ## [Unreleased]
 
-- Docs: parked ticket statuses (#113, Core side). The reporting docs now carry the edition contract's `rpt_tickets.is_parked` trailing column and the "open and not parked" definition (`is_open = 1 AND is_parked = 0`): `docs/design/reporting.md` section 7 DDL, `docs/reporting/DATA_DICTIONARY.md`, `docs/reporting/samples/measures-edition.dax` (`[Open Tickets]` now excludes parked; new `[Parked Tickets]` and `[Open Tickets Incl. Parked]`), the starter report page, and the edition prompt. No code, schema or public API change (Core owns no ticket tables); editions implement the flag.
+- Docs: parked ticket statuses (#113, Core side). The reporting docs now carry the edition contract's `rpt_tickets.is_parked` trailing column and the "open and not parked" definition (`is_open = 1 AND is_parked = 0`): `docs/design/reporting.md` section 7 DDL, `docs/reporting/DATA_DICTIONARY.md`, `docs/reporting/samples/measures-edition.dax` (`[Open Tickets]` is unchanged and still works without the column; new `[Open Tickets (Not Parked)]` and `[Parked Tickets]` need `is_parked`), the starter report page, and the edition prompt. No code, schema or public API change (Core owns no ticket tables); editions implement the flag.
 
 ## 1.0.0-rc.82
 

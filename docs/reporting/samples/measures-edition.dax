@@ -7,17 +7,20 @@
 Tickets =
 COUNTROWS ( rpt_tickets )
 
-// Open Tickets = open AND not parked: the same number the edition's dashboard shows (docs/design/parked-ticket-statuses.md, item 8).
-// is_open alone (Open Tickets Incl. Parked) also counts tickets whose status an administrator marked Parked, such as On Hold.
-// If your edition predates the parked flag, rpt_tickets has no is_parked column: use is_open = 1 only.
+// Open Tickets keeps its frozen meaning (is_open = 1: not resolved, not closed) and works on any rpt_tickets, with or without the parked flag.
 Open Tickets =
+CALCULATE ( COUNTROWS ( rpt_tickets ), rpt_tickets[is_open] = 1 )
+
+// The two measures below need the trailing rpt_tickets[is_parked] column (docs/design/parked-ticket-statuses.md, item 8). They raise a DAX error
+// on an rpt_tickets that does not have it; delete them, or add the column, on an edition that predates the parked flag. Power BI evaluates measures
+// lazily, so the rest of the model is unaffected.
+// Open Tickets (Not Parked) = open AND not parked: the number the edition's dashboard shows. A parked ticket (an administrator-marked status such as
+// On Hold) that is also resolved or closed is not open, so Open Tickets (Not Parked) and Parked Tickets never overlap and never count a resolved ticket.
+Open Tickets (Not Parked) =
 CALCULATE ( COUNTROWS ( rpt_tickets ), rpt_tickets[is_open] = 1, rpt_tickets[is_parked] = 0 )
 
 Parked Tickets =
 CALCULATE ( COUNTROWS ( rpt_tickets ), rpt_tickets[is_open] = 1, rpt_tickets[is_parked] = 1 )
-
-Open Tickets Incl. Parked =
-CALCULATE ( COUNTROWS ( rpt_tickets ), rpt_tickets[is_open] = 1 )
 
 // Tickets opened in the selected period per 100 active devices ([Active Devices] is in measures.dax).
 Tickets per 100 Devices =

@@ -118,7 +118,7 @@ CREATE OR REPLACE VIEW rpt_tickets (ticket_id, client_id, site_id, asset_id, pri
          t.ticket_created_at, t.ticket_first_response_at, t.ticket_resolved_at, t.ticket_closed_at, t.ticket_sla_response_due, t.ticket_sla_resolution_due,
          t.ticket_sla_response_met, t.ticket_sla_resolution_met,
          TIMESTAMPDIFF(SECOND, t.ticket_created_at, t.ticket_first_response_at), TIMESTAMPDIFF(SECOND, t.ticket_created_at, t.ticket_resolved_at), t.ticket_csat_rating,
-         COALESCE(s.ticket_status_parked, 0)   -- trailing, appended by the parked-status contract (parked-ticket-statuses.md); is_open is unchanged
+         COALESCE(s.ticket_status_parked, 0)   -- trailing (parked-ticket-statuses.md); needs the ticket_statuses.ticket_status_parked column, COALESCE only covers a ticket with no status row. Before the flag exists use the literal: 0 AS is_parked
   FROM tickets t LEFT JOIN ticket_statuses s ON s.ticket_status_id = t.ticket_status
   WHERE t.ticket_archived_at IS NULL;   -- no subject, details, replies, contact, billing or vendor columns
 

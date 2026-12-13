@@ -207,26 +207,120 @@ final class ReportingSamplesTest extends TestCase
         }
     }
 
-    public function testOpenTicketsExcludesParkedTicketsAndTheParkedMeasuresExist(): void
+    public function testOpenTicketsKeepsItsFrozenMeaningAndTheParkedMeasuresAreSeparate(): void
     {
-        // docs/design/parked-ticket-statuses.md item 8: "open and not parked" is is_open = 1 AND is_parked = 0
+        // docs/design/parked-ticket-statuses.md item 8: is_open is frozen, so [Open Tickets] must not need is_parked (an rpt_tickets without it must still work)
         $defs = self::measures(self::bare((string) file_get_contents(self::DIR . '/measures-edition.dax')));
         $this->assertArrayHasKey('Open Tickets', $defs);
         $this->assertMatchesRegularExpression('/is_open\]\s*=\s*1/', $defs['Open Tickets']);
-        $this->assertMatchesRegularExpression('/is_parked\]\s*=\s*0/', $defs['Open Tickets']);
+        $this->assertStringNotContainsString('is_parked', $defs['Open Tickets']);
+        $this->assertArrayHasKey('Open Tickets (Not Parked)', $defs);
+        $this->assertMatchesRegularExpression('/is_open\]\s*=\s*1/', $defs['Open Tickets (Not Parked)']);
+        $this->assertMatchesRegularExpression('/is_parked\]\s*=\s*0/', $defs['Open Tickets (Not Parked)']);
         $this->assertArrayHasKey('Parked Tickets', $defs);
+        $this->assertMatchesRegularExpression('/is_open\]\s*=\s*1/', $defs['Parked Tickets']);
         $this->assertMatchesRegularExpression('/is_parked\]\s*=\s*1/', $defs['Parked Tickets']);
-        $this->assertArrayHasKey('Open Tickets Incl. Parked', $defs);
-        $this->assertDoesNotMatchRegularExpression('/is_parked/', $defs['Open Tickets Incl. Parked']);
+        // every is_parked use in the edition DAX is declared a trailing column of the DDL below
+        $this->assertContains('is_parked', self::rptTicketsDdl()['columns']);
     }
 
-    public function testTheReportingDocsDefineIsParkedAsTheTrailingTicketColumn(): void
+    public function testTheRptTicketsDdlHasMatchingColumnAndSelectListsWithIsParkedLast(): void
     {
-        $root = dirname(self::DIR, 3);
-        $design = (string) file_get_contents($root . '/docs/design/reporting.md');
-        $this->assertMatchesRegularExpression('/csat_rating, is_parked\) AS/', $design);
-        $dict = (string) file_get_contents($root . '/docs/reporting/DATA_DICTIONARY.md');
+        $ddl = self::rptTicketsDdl();
+        $this->assertSame('is_parked', end($ddl['columns']));
+        $this->assertSame(count($ddl['columns']), count($ddl['select']), 'view column list and SELECT list must have the same length');
+        $this->assertStringContainsString('ticket_status_parked', end($ddl['select']));
+        // is_open keeps its position and meaning: the 7th column, still the resolved/closed CASE
+        $this->assertSame('is_open', $ddl['columns'][6]);
+        $this->assertStringContainsString('ticket_closed_at IS NULL', $ddl['select'][6]);
+        $this->assertStringNotContainsString('parked', $ddl['select'][6]);
+        // the dictionary lists is_parked and the DAX file's column references exist in the DDL
+        $dict = (string) file_get_contents(dirname(self::DIR, 3) . '/docs/reporting/DATA_DICTIONARY.md');
         $this->assertStringContainsString('is_open = 1 AND is_parked = 0', $dict);
+        $this->assertStringContainsString('literal `0 AS is_parked`', $dict);
+        $dax = self::bare((string) file_get_contents(self::DIR . '/measures-edition.dax'));
+        preg_match_all('/\brpt_tickets\[([a-z_]+)\]/', $dax, $m);
+        foreach (array_unique($m[1]) as $col) {
+            $this->assertContains($col, $ddl['columns'], "rpt_tickets[$col] used by measures-edition.dax is not in the DDL");
+        }
+        // the COALESCE note must not claim to tolerate a missing column
+        $design = (string) file_get_contents(dirname(self::DIR, 3) . '/docs/design/reporting.md');
+        $this->assertStringContainsString('0 AS is_parked', $design);
+        $this->assertDoesNotMatchRegularExpression('/COALESCE[^\n]*absent/i', $design);
+    }
+
+    public function testTheRptTicketsDdlRunsAndIsParkedFollowsTheStatusFlag(): void
+    {
+        $m = \RivetCore\Tests\Support\ScratchDb::connect();
+        if ($m === null) {
+            $this->markTestSkipped('RIVETCORE_TEST_DB_NAME not set');
+        }
+        $ddl = self::rptTicketsDdl();
+        $m->query('DROP VIEW IF EXISTS rpt_tickets');
+        $m->query('DROP TABLE IF EXISTS tickets');
+        $m->query('DROP TABLE IF EXISTS ticket_statuses');
+        $m->query('CREATE TABLE ticket_statuses (ticket_status_id INT PRIMARY KEY, ticket_status_name VARCHAR(50), ticket_status_parked TINYINT NOT NULL DEFAULT 0)');
+        $m->query('CREATE TABLE tickets (ticket_id INT PRIMARY KEY, ticket_client_id INT, ticket_location_id INT, ticket_asset_id INT, ticket_priority VARCHAR(20), ticket_status INT,
+            ticket_created_at DATETIME, ticket_first_response_at DATETIME NULL, ticket_resolved_at DATETIME NULL, ticket_closed_at DATETIME NULL,
+            ticket_sla_response_due DATETIME NULL, ticket_sla_resolution_due DATETIME NULL, ticket_sla_response_met TINYINT NULL, ticket_sla_resolution_met TINYINT NULL,
+            ticket_csat_rating INT NULL, ticket_archived_at DATETIME NULL)');
+        try {
+            $m->query("INSERT INTO ticket_statuses VALUES (1,'Open',0),(2,'On Hold',1)");
+            $m->query("INSERT INTO tickets (ticket_id, ticket_client_id, ticket_location_id, ticket_asset_id, ticket_priority, ticket_status, ticket_created_at, ticket_resolved_at) VALUES
+                (1,1,1,0,'Low',1,NOW(),NULL),(2,1,1,0,'Low',2,NOW(),NULL),(3,1,1,0,'Low',2,NOW(),NOW()),(4,1,1,0,'Low',99,NOW(),NULL)");
+            $m->query($ddl['sql']);
+            $cols = [];
+            foreach ($m->query('SHOW COLUMNS FROM rpt_tickets') as $r) {
+                $cols[] = $r['Field'];
+            }
+            $this->assertSame($ddl['columns'], $cols);
+            $rows = [];
+            foreach ($m->query('SELECT ticket_id, is_open, is_parked FROM rpt_tickets ORDER BY ticket_id') as $r) {
+                $rows[(int) $r['ticket_id']] = [(int) $r['is_open'], (int) $r['is_parked']];
+            }
+            // 1 open; 2 open and parked; 3 parked status but resolved (not open); 4 no status row (COALESCE gives 0)
+            $this->assertSame([1 => [1, 0], 2 => [1, 1], 3 => [0, 1], 4 => [1, 0]], $rows);
+        } finally {
+            $m->query('DROP VIEW IF EXISTS rpt_tickets');
+            $m->query('DROP TABLE IF EXISTS tickets');
+            $m->query('DROP TABLE IF EXISTS ticket_statuses');
+        }
+    }
+
+    /**
+     * The rpt_tickets view of docs/design/reporting.md section 7, parsed.
+     *
+     * @return array{sql:string, columns:list<string>, select:list<string>}
+     */
+    private static function rptTicketsDdl(): array
+    {
+        $md = (string) file_get_contents(dirname(self::DIR, 3) . '/docs/design/reporting.md');
+        self::assertSame(1, preg_match('/CREATE OR REPLACE VIEW rpt_tickets \((.*?)\) AS\s+SELECT (.*?)\s+FROM tickets t[^;]*;/s', $md, $m), 'rpt_tickets DDL not found');
+        $sql = (string) preg_replace('/--[^\n]*/', '', $m[0]);
+        $split = static function (string $list): array {
+            $out = [];
+            $depth = 0;
+            $cur = '';
+            foreach (str_split($list) as $ch) {
+                if ($ch === '(') {
+                    ++$depth;
+                } elseif ($ch === ')') {
+                    --$depth;
+                }
+                if ($ch === ',' && $depth === 0) {
+                    $out[] = trim($cur);
+                    $cur = '';
+                } else {
+                    $cur .= $ch;
+                }
+            }
+            $out[] = trim($cur);
+
+            return $out;
+        };
+        $selectText = (string) preg_replace('/--[^\n]*/', '', $m[2]);
+
+        return ['sql' => rtrim(trim($sql), ';'), 'columns' => $split($m[1]), 'select' => $split($selectText)];
     }
 
     /** @return array<string,string> measure name => body */

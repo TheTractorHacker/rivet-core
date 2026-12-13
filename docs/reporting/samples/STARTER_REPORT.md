@@ -82,7 +82,7 @@ The change monitor exposes counts and types only; the values that changed stay i
 
 ## Page 7 (edition): Tickets and SLA
 
-When the edition ships its views (phase 4), add `rpt_tickets` and the measures in [measures-edition.dax](measures-edition.dax): `[Tickets per 100 Devices]`, `[Mean Time To Resolve Tickets (h)]`, `[SLA Breach Rate]` as cards; tickets per week as a column; a table of breached tickets. Count open tickets with `[Open Tickets]` (`is_open = 1 AND is_parked = 0`), which matches the edition dashboard; `[Parked Tickets]` shows the ones put aside.
+When the edition ships its views (phase 4), add `rpt_tickets` and the measures in [measures-edition.dax](measures-edition.dax): `[Tickets per 100 Devices]`, `[Mean Time To Resolve Tickets (h)]`, `[SLA Breach Rate]` as cards; tickets per week as a column; a table of breached tickets. Count open tickets with `[Open Tickets (Not Parked)]` (`is_open = 1 AND is_parked = 0`), which matches the edition dashboard (`[Open Tickets]` is `is_open = 1` and also counts parked ones); `[Parked Tickets]` shows the ones put aside.
 
 ## Finish
 
