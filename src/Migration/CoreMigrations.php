@@ -61,6 +61,7 @@ use RivetCore\Rmm\Migration\Migration0057ExecSuspensions;
 use RivetCore\Rmm\Migration\Migration0058RemoteProvider;
 use RivetCore\Rmm\Migration\Migration0060StorageScan;
 use RivetCore\Reporting\Migration\Migration0047ReportingViews;
+use RivetCore\Reporting\Migration\Migration0061ReportingFeedTokens;
 use RivetCore\Webhooks\Migration\Migration0005WebhookDeliveries;
 use RivetCore\Workflow\Migration\Migration0007WorkflowTables;
 
@@ -133,6 +134,7 @@ final class CoreMigrations
             new Migration0058RemoteProvider(),
             new Migration0059AuditChainStart(),
             new Migration0060StorageScan(),
+            new Migration0061ReportingFeedTokens(),
         ];
     }
 }
