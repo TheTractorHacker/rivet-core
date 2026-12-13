@@ -17,6 +17,7 @@ Core ships the service; the edition routes `GET /reporting/v1/{view}` to it and 
 
 The handler is **off** until the edition passes an `enabled` closure that returns true (it answers 503 `module_disabled` otherwise), and it refuses plain HTTP (426) unless the edition says it is a loopback test. Wiring (the edition builds the neutral `RmmRequest` with endpoint `reporting_feed` and the view name as the first path segment, exactly as for the panel API):
 
+<!-- skip: fragment of an edition-side example, needs a configured edition -->
 ```php
 $tokens = new ReportingTokens($database, $clock, $auditService);
 $feed   = new ReportingFeed($database, $clock, $postgresConnectionOrNull, ReportingFeed::mariadbTimeout(30));

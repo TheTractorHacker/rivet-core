@@ -46,6 +46,14 @@ final class ReportingFeedTest extends TestCase
         $this->feed = new ReportingFeed($this->db, $this->clock, null, ReportingFeed::mariadbTimeout(20));
     }
 
+    protected function tearDown(): void
+    {
+        // the other reporting tests share this database and count audit rows and tokens
+        $this->db->execute('DELETE FROM rmm_reporting_tokens');
+        $this->db->execute('DELETE FROM rmm_reporting_token_usage');
+        $this->db->execute("DELETE FROM audit_events WHERE event_type LIKE 'reporting.%'");
+    }
+
     private function exp(): \DateTimeImmutable
     {
         return $this->clock->now()->modify('+30 days');
@@ -352,6 +360,7 @@ final class ReportingFeedTest extends TestCase
     public function testAStoreFailureIsA503WithoutTheDriverMessage(): void
     {
         $feed = new ReportingFeed($this->db, $this->clock, new ReportingFakePostgres($this->db, true));
+        $prev = ini_set('error_log', '/dev/null');   // the feed logs the failure (class name only)
         try {
             $feed->page($this->principal([7]), 'rpt_check_results', []);
             $this->fail('503');
@@ -359,6 +368,8 @@ final class ReportingFeedTest extends TestCase
             $this->assertSame(503, $e->http);
             $this->assertStringNotContainsString('password', $e->getMessage());
             $this->assertSame('30', $e->headers['Retry-After']);
+        } finally {
+            ini_set('error_log', (string) $prev);
         }
     }
 
