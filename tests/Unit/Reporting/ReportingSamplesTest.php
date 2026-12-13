@@ -207,6 +207,28 @@ final class ReportingSamplesTest extends TestCase
         }
     }
 
+    public function testOpenTicketsExcludesParkedTicketsAndTheParkedMeasuresExist(): void
+    {
+        // docs/design/parked-ticket-statuses.md item 8: "open and not parked" is is_open = 1 AND is_parked = 0
+        $defs = self::measures(self::bare((string) file_get_contents(self::DIR . '/measures-edition.dax')));
+        $this->assertArrayHasKey('Open Tickets', $defs);
+        $this->assertMatchesRegularExpression('/is_open\]\s*=\s*1/', $defs['Open Tickets']);
+        $this->assertMatchesRegularExpression('/is_parked\]\s*=\s*0/', $defs['Open Tickets']);
+        $this->assertArrayHasKey('Parked Tickets', $defs);
+        $this->assertMatchesRegularExpression('/is_parked\]\s*=\s*1/', $defs['Parked Tickets']);
+        $this->assertArrayHasKey('Open Tickets Incl. Parked', $defs);
+        $this->assertDoesNotMatchRegularExpression('/is_parked/', $defs['Open Tickets Incl. Parked']);
+    }
+
+    public function testTheReportingDocsDefineIsParkedAsTheTrailingTicketColumn(): void
+    {
+        $root = dirname(self::DIR, 3);
+        $design = (string) file_get_contents($root . '/docs/design/reporting.md');
+        $this->assertMatchesRegularExpression('/csat_rating, is_parked\) AS/', $design);
+        $dict = (string) file_get_contents($root . '/docs/reporting/DATA_DICTIONARY.md');
+        $this->assertStringContainsString('is_open = 1 AND is_parked = 0', $dict);
+    }
+
     /** @return array<string,string> measure name => body */
     private static function measures(string $bare): array
     {

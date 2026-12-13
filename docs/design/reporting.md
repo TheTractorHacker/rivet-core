@@ -112,12 +112,13 @@ CREATE OR REPLACE VIEW rpt_assets (asset_id, client_id, site_id, asset_type, ass
   SELECT asset_id, asset_client_id, asset_location_id, asset_type, asset_name, asset_created_at, asset_archived_at FROM assets;
 
 CREATE OR REPLACE VIEW rpt_tickets (ticket_id, client_id, site_id, asset_id, priority, status_name, is_open, created_at, first_response_at, resolved_at, closed_at,
-                                    sla_response_due_at, sla_resolution_due_at, sla_response_met, sla_resolution_met, first_response_s, resolution_s, csat_rating) AS
+                                    sla_response_due_at, sla_resolution_due_at, sla_response_met, sla_resolution_met, first_response_s, resolution_s, csat_rating, is_parked) AS
   SELECT t.ticket_id, t.ticket_client_id, t.ticket_location_id, NULLIF(t.ticket_asset_id, 0), t.ticket_priority, s.ticket_status_name,
          CASE WHEN t.ticket_closed_at IS NULL AND t.ticket_resolved_at IS NULL THEN 1 ELSE 0 END,
          t.ticket_created_at, t.ticket_first_response_at, t.ticket_resolved_at, t.ticket_closed_at, t.ticket_sla_response_due, t.ticket_sla_resolution_due,
          t.ticket_sla_response_met, t.ticket_sla_resolution_met,
-         TIMESTAMPDIFF(SECOND, t.ticket_created_at, t.ticket_first_response_at), TIMESTAMPDIFF(SECOND, t.ticket_created_at, t.ticket_resolved_at), t.ticket_csat_rating
+         TIMESTAMPDIFF(SECOND, t.ticket_created_at, t.ticket_first_response_at), TIMESTAMPDIFF(SECOND, t.ticket_created_at, t.ticket_resolved_at), t.ticket_csat_rating,
+         COALESCE(s.ticket_status_parked, 0)   -- trailing, appended by the parked-status contract (parked-ticket-statuses.md); is_open is unchanged
   FROM tickets t LEFT JOIN ticket_statuses s ON s.ticket_status_id = t.ticket_status
   WHERE t.ticket_archived_at IS NULL;   -- no subject, details, replies, contact, billing or vendor columns
 

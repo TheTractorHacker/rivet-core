@@ -101,9 +101,11 @@ RivetCore owns the RMM data, the audit log and the ITIL change/problem records. 
 | `rpt_clients` | `client_id`, `client_name`, archived flag, created date | `rpt_devices.client_id` and every `client_id` |
 | `rpt_sites` | `site_id`, `client_id`, `site_name` | `rpt_devices.site_id` |
 | `rpt_assets` | `asset_id`, `client_id`, asset type name, name | `rpt_devices.asset_id` |
-| `rpt_tickets` | one row per ticket: client, asset, created / first response / resolved / closed times, priority, status, SLA due times and met flags | `client_id`, `asset_id`, `rpt_alerts.alert_id` |
+| `rpt_tickets` | one row per ticket: client, asset, created / first response / resolved / closed times, priority, status, SLA due times and met flags, and `is_parked` (1 when the ticket's status is a parked status) | `client_id`, `asset_id`, `rpt_alerts.alert_id` |
 | `rpt_sla` | SLA policy targets per priority | `rpt_tickets` |
 | `rpt_alert_tickets` | which ticket an alert became | `rpt_alerts.alert_id`, `rpt_tickets.ticket_id` |
+
+**Open tickets and parked statuses.** In `rpt_tickets`, `is_open` keeps its frozen meaning: 1 while the ticket is neither resolved nor closed. An administrator can mark a status as *parked* (for example On Hold): the ticket stays unresolved but is left out of the editions' dashboards, default lists and open-ticket metrics. The view carries that as the trailing column `is_parked` (1 or 0; 0 on an edition whose database does not have the flag yet). The ticket count a person would call "open and needing attention" is therefore `is_open = 1 AND is_parked = 0`; `is_open = 1` alone also counts parked tickets. Created, first response, resolved, closed, CSAT and time measures are not affected by parking. Contract: [../design/parked-ticket-statuses.md](../design/parked-ticket-statuses.md).
 
 Until the edition ships them, the report can still name a client by typing a small lookup table into Power BI (`Enter data`: `client_id`, `client_name`), and tickets-per-device, SLA and ticket-resolution measures are not available. The measures that need them are in [samples/measures-edition.dax](samples/measures-edition.dax).
 

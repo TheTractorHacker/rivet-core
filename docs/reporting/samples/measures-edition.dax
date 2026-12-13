@@ -7,7 +7,16 @@
 Tickets =
 COUNTROWS ( rpt_tickets )
 
+// Open Tickets = open AND not parked: the same number the edition's dashboard shows (docs/design/parked-ticket-statuses.md, item 8).
+// is_open alone (Open Tickets Incl. Parked) also counts tickets whose status an administrator marked Parked, such as On Hold.
+// If your edition predates the parked flag, rpt_tickets has no is_parked column: use is_open = 1 only.
 Open Tickets =
+CALCULATE ( COUNTROWS ( rpt_tickets ), rpt_tickets[is_open] = 1, rpt_tickets[is_parked] = 0 )
+
+Parked Tickets =
+CALCULATE ( COUNTROWS ( rpt_tickets ), rpt_tickets[is_open] = 1, rpt_tickets[is_parked] = 1 )
+
+Open Tickets Incl. Parked =
 CALCULATE ( COUNTROWS ( rpt_tickets ), rpt_tickets[is_open] = 1 )
 
 // Tickets opened in the selected period per 100 active devices ([Active Devices] is in measures.dax).
