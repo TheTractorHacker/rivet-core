@@ -284,6 +284,10 @@ jobs:
         options: >-
           --health-cmd="healthcheck.sh --connect --innodb_initialized"
           --health-interval=5s --health-timeout=5s --health-retries=20
+      # GitHub sets CI=true, which makes a missing Redis FAIL GoldenReplayTest (tests/Support/RequiredServices.php), so this job needs one.
+      redis:
+        image: redis:7
+        ports: ['6391:6379']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
@@ -295,6 +299,7 @@ jobs:
           RIVETCORE_TEST_DB_NAME: rivetcore_scratch_test
           RIVETCORE_TEST_DB_USER: root
           RIVETCORE_TEST_DB_PASS: root
+          RIVETCORE_TEST_REDIS_PORT: '6391'
 
   build-host:
     name: build host script (shellcheck and mock-server tests, no Docker build)
