@@ -7,6 +7,7 @@ All notable changes to RivetCore. Semantic versioning.
 
 ### Security
 - Dependencies: guzzlehttp/guzzle 8.5.5 to 8.7.0 (fixes PKSA-3vmw-783p-b41f response header lines misread, and PKSA-qbjw-g7cw-56zd proxy credentials disclosed by the stream handler); `composer audit` is clean again.
+- Endpoint agent: Go toolchain pinned to 1.27.5 (GO-2026-7052, standard library net/http/internal/http2, reached through the destination-policy proxy guard). Rebuild and republish agent binaries to get the fix.
 
 ## 1.0.0-rc.82
 
