@@ -11,6 +11,11 @@ use RivetCore\Audit\AuditChainVerifier;
 use RivetCore\Audit\AuditChainWriter;
 use RivetCore\Audit\AuditService;
 use RivetCore\Compliance\Check\AuditChainIntactCheck;
+use RivetCore\Compliance\Check\IntegrityChainCheck;
+use RivetCore\Compliance\Profile\FixedRequirementsProvider;
+use RivetCore\Compliance\Profile\FrameworkProfile;
+use RivetCore\Compliance\Profile\Requirement;
+use RivetCore\Compliance\Profile\RequirementType;
 use RivetCore\Compliance\Status;
 use RivetCore\Migration\CoreMigrations;
 use RivetCore\Migration\MigrationRunner;
@@ -296,5 +301,18 @@ final class AuditChainTest extends TestCase
         $a->log('u.n', null, null, null, 'act', null, []);
         $a->log('u.n', 2, 'thing', 'üñí/😀', 'act', "multi\nline \"q\" 😀", ['k' => ["a" => "ü"]]);
         $this->assertSame(AuditChainResult::OK, $this->verify()->status);
+    }
+
+    public function testTamperEvidenceCheckPassesOnAnIntactChainAndFailsAfterARowIsEdited(): void
+    {
+        $this->log($this->audit(), 4);
+        $profiles = new FixedRequirementsProvider(new FrameworkProfile('contract_x', 'Contract X', '', 1, false, [new Requirement(RequirementType::TAMPER_EVIDENCE, 'audit_events', 1)]));
+        $check = new IntegrityChainCheck($profiles, new FixedClock(), '', fn (): AuditChainResult => $this->verify());
+        $this->assertSame(Status::Pass, $check->run()->status);
+
+        $this->db->execute("UPDATE audit_events SET summary = 'edited' WHERE audit_id = (SELECT m FROM (SELECT MIN(audit_id) + 1 AS m FROM audit_events) x)");
+        $r = $check->run();
+        $this->assertSame(Status::Fail, $r->status);
+        $this->assertStringContainsString('chain is broken', (string) $r->detail);
     }
 }

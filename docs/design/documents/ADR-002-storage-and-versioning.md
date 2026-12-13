@@ -14,7 +14,7 @@ Templates must be editable by organisations, have history, and ship with default
 
 ## Decision
 
-Option (a). Tables `doc_templates` and `doc_template_versions` (migration 0059, additive, no foreign keys). Content (`body`, `meta_json`, `content_hash`) is writable only while a version is a draft, by one UPDATE guarded with `AND state = 'draft'` whose row count is checked; publishing takes the template row lock, archives the previous published version and writes an audit row in the same transaction. A SHA-256 over body and canonical metadata is stored and re-checked on publish and by `verify()`. `based_on_version_id` records lineage; `source` is `builtin` or `custom`. `client_id` 0 is the organisation, otherwise a client scope (same convention as the rmm tables). Required fields live in the version metadata (ADR-007).
+Option (a). Tables `doc_templates` and `doc_template_versions` (migration 0062, additive, no foreign keys). Content (`body`, `meta_json`, `content_hash`) is writable only while a version is a draft, by one UPDATE guarded with `AND state = 'draft'` whose row count is checked; publishing takes the template row lock, archives the previous published version and writes an audit row in the same transaction. A SHA-256 over body and canonical metadata is stored and re-checked on publish and by `verify()`. `based_on_version_id` records lineage; `source` is `builtin` or `custom`. `client_id` 0 is the organisation, otherwise a client scope (same convention as the rmm tables). Required fields live in the version metadata (ADR-007).
 
 ## Consequences
 

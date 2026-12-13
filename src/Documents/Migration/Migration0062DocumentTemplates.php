@@ -14,11 +14,11 @@ use RivetCore\Migration\MigrationInterface;
  *
  * @internal
  */
-final class Migration0059DocumentTemplates implements MigrationInterface
+final class Migration0062DocumentTemplates implements MigrationInterface
 {
     public function id(): string
     {
-        return '0059_document_templates';
+        return '0062_document_templates';
     }
 
     public function up(DatabaseInterface $database): void

@@ -6,12 +6,12 @@ namespace RivetCore\Tests\Integration\Documents;
 
 use PHPUnit\Framework\TestCase;
 use RivetCore\Documents\Migration\DocumentsSchema;
-use RivetCore\Documents\Migration\Migration0059DocumentTemplates;
+use RivetCore\Documents\Migration\Migration0062DocumentTemplates;
 use RivetCore\Migration\CoreMigrations;
 use RivetCore\Tests\Support\MysqliDatabase;
 use RivetCore\Tests\Support\ScratchDb;
 
-/** Migration 0059: two tables, additive, idempotent, keeps data on a re-run, alters nothing else. */
+/** Migration 0062: two tables, additive, idempotent, keeps data on a re-run, alters nothing else. */
 final class DocumentsMigrationTest extends TestCase
 {
     private MysqliDatabase $db;
@@ -36,14 +36,14 @@ final class DocumentsMigrationTest extends TestCase
     public function testItIsRegisteredLastWithAUniqueIdAndTheNextNumber(): void
     {
         $ids = array_map(static fn ($m): string => $m->id(), CoreMigrations::all());
-        $this->assertSame('0059_document_templates', end($ids));
-        $this->assertCount(1, array_keys($ids, '0059_document_templates', true));
+        $this->assertSame('0062_document_templates', end($ids));
+        $this->assertCount(1, array_keys($ids, '0062_document_templates', true));
         $this->assertSame(array_values(array_unique($ids)), $ids);
     }
 
     public function testCreatesTheTwoTablesWithTheirColumnsAndIndexes(): void
     {
-        (new Migration0059DocumentTemplates())->up($this->db);
+        (new Migration0062DocumentTemplates())->up($this->db);
         $this->assertSame(['id', 'template_key', 'client_id', 'doc_type', 'title', 'created_by', 'created_at', 'archived_at'], $this->columns('doc_templates'));
         $this->assertSame(['id', 'template_id', 'version_no', 'state', 'source', 'body', 'meta_json', 'content_hash', 'based_on_version_id', 'change_note', 'author_user_id', 'created_at', 'updated_at', 'published_at', 'published_by', 'archived_at'], $this->columns('doc_template_versions'));
         $unique = $this->db->fetchAll("SELECT INDEX_NAME AS i FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN ('doc_templates','doc_template_versions') AND NON_UNIQUE = 0 AND INDEX_NAME <> 'PRIMARY' GROUP BY INDEX_NAME ORDER BY INDEX_NAME");
@@ -54,7 +54,7 @@ final class DocumentsMigrationTest extends TestCase
 
     public function testRunningItAgainChangesNothingAndLosesNothing(): void
     {
-        $m = new Migration0059DocumentTemplates();
+        $m = new Migration0062DocumentTemplates();
         $m->up($this->db);
         $this->db->execute("INSERT INTO doc_templates (template_key, title, created_at) VALUES ('kept', 'Kept', '2026-01-01 00:00:00')");
         $id = (int) $this->db->fetchOne("SELECT id FROM doc_templates WHERE template_key = 'kept'")['id'];
@@ -69,7 +69,7 @@ final class DocumentsMigrationTest extends TestCase
 
     public function testTheUniqueKeysHoldAtTheDatabase(): void
     {
-        (new Migration0059DocumentTemplates())->up($this->db);
+        (new Migration0062DocumentTemplates())->up($this->db);
         $this->db->execute("INSERT INTO doc_templates (template_key, client_id, title, created_at) VALUES ('k', 0, 'a', '2026-01-01 00:00:00')");
         $this->db->execute("INSERT INTO doc_templates (template_key, client_id, title, created_at) VALUES ('k', 5, 'b', '2026-01-01 00:00:00')");
         $this->expectException(\Throwable::class);
@@ -88,8 +88,8 @@ final class DocumentsMigrationTest extends TestCase
     public function testItStartsFromAnyOlderDatabaseThroughTheRunner(): void
     {
         $this->db->execute('DROP TABLE IF EXISTS rivet_core_migrations');
-        $runner = new \RivetCore\Migration\MigrationRunner($this->db, [new Migration0059DocumentTemplates()], new \RivetCore\Tests\Support\FixedClock());
-        $this->assertSame(['0059_document_templates'], $runner->run());
+        $runner = new \RivetCore\Migration\MigrationRunner($this->db, [new Migration0062DocumentTemplates()], new \RivetCore\Tests\Support\FixedClock());
+        $this->assertSame(['0062_document_templates'], $runner->run());
         $this->assertSame([], $runner->run(), 'a second run applies nothing');
     }
 }

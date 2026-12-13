@@ -6,7 +6,7 @@ seeded, and nothing happens until an edition calls it. Decisions: [ADR index](..
 
 ## Overview
 
-Owns two tables (migration `0059_document_templates`): `doc_templates` (one row per template identity: key, client scope,
+Owns two tables (migration `0062_document_templates`): `doc_templates` (one row per template identity: key, client scope,
 type, title) and `doc_template_versions` (one row per version: state `draft`/`published`/`archived`, source
 `builtin`/`custom`, body, metadata, SHA-256 content hash, `based_on_version_id`, author, timestamps). `client_id` 0 means the
 whole organisation; no foreign keys, like every Core table.

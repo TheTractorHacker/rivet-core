@@ -9,7 +9,7 @@ use RivetCore\Contracts\ClockInterface;
 use RivetCore\Database\DatabaseInterface;
 
 /**
- * {@see DocumentTemplateStoreInterface} on the Core tables `doc_templates` and `doc_template_versions` (migration 0059).
+ * {@see DocumentTemplateStoreInterface} on the Core tables `doc_templates` and `doc_template_versions` (migration 0062).
  *
  * Immutability is enforced here, not trusted to callers: the only UPDATE that touches `body`, `meta_json` or `content_hash` has
  * `AND state = 'draft'` in its WHERE clause and its row count is checked, so a version that was published a moment ago by someone

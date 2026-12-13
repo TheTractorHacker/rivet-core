@@ -8,7 +8,7 @@ use RivetCore\Audit\AuditService;
 use RivetCore\Audit\Migration\Migration0001AuditEvents;
 use RivetCore\Documents\DbDocumentTemplateStore;
 use RivetCore\Documents\DocumentTemplateStoreInterface;
-use RivetCore\Documents\Migration\Migration0059DocumentTemplates;
+use RivetCore\Documents\Migration\Migration0062DocumentTemplates;
 use RivetCore\Documents\VersionStateException;
 use RivetCore\Support\NullRequestContext;
 use RivetCore\Testing\DocumentTemplateStoreConformanceTestCase;
@@ -30,7 +30,7 @@ final class DbDocumentTemplateStoreTest extends DocumentTemplateStoreConformance
         }
         $this->db = new MysqliDatabase($m);
         (new Migration0001AuditEvents())->up($this->db);
-        (new Migration0059DocumentTemplates())->up($this->db);
+        (new Migration0062DocumentTemplates())->up($this->db);
         $this->store = new DbDocumentTemplateStore($this->db, new FixedClock(), new AuditService($this->db, new NullRequestContext()));
     }
 

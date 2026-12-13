@@ -8,13 +8,13 @@ use RivetCore\Migration\CoreMigrations;
 use RivetCore\Rmm\Migration\Migration0058RemoteProvider;
 use RivetCore\Tests\Support\RmmTestCase;
 
-/** Migration 0058: registered before 0059, creates one table on a fresh and on an upgraded database, idempotent, touches nothing else. */
+/** Migration 0058: registered once and after 0057 (later migrations may follow), creates one table on a fresh and on an upgraded database, idempotent, touches nothing else. */
 final class RemoteProviderMigrationTest extends RmmTestCase
 {
-    public function testItIsRegisteredLastWithItsIdOnceAndTheFeatureDefaultsOff(): void
+    public function testItIsRegisteredOnceAfterTheEarlierOnesAndTheFeatureDefaultsOff(): void
     {
         $ids = array_map(static fn ($m): string => $m->id(), CoreMigrations::all());
-        $this->assertSame(['0058_rmm_client_remote_provider', '0059_document_templates'], array_slice($ids, -2), '0059 (document templates) follows it');
+        $this->assertGreaterThan(array_search('0057_rmm_exec_suspensions', $ids, true), array_search('0058_rmm_client_remote_provider', $ids, true));
         $this->assertCount(1, array_keys($ids, '0058_rmm_client_remote_provider', true));
         $this->assertFalse($this->h->module->settings()->featureOn('remote_providers'));
     }

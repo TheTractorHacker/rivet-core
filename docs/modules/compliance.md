@@ -229,7 +229,7 @@ $assessor = new ComplianceAssessor([...$editionChecks, ...$checks], $manualItems
 | `restore_test_recency` | `restore_test_max_age` | no test, a failed newest test, or one too old; warns for a test without matching row counts or without the PostgreSQL store |
 | `data_store_retention` | `retention_min` on an RMM class | an RMM history of the ACTIVE store is kept fewer days; warns for a nearly full row cap, unreadable store, or minimums not enforced by the settings |
 | `audit_retention` | `retention_min` on `audit_events` | audit events are kept fewer days |
-| `integrity_chain` | `tamper_evidence` | always, with "Not available: not implemented in this release" (phase 3) |
+| `integrity_chain` | `tamper_evidence` | `audit_events`: the audit hash chain, when the edition passes the verifier closure (`ProfileChecks` last argument / `IntegrityChainCheck` 4th); hot RMM classes: always "Not met" until sealed batches exist; no closure: "Not available: not implemented in this release" |
 
 Results carry evidence lines (`Met:`, `Not met:`, `Evidence:`, `Caveat:`) in `detail`. With no profile, or a profile that does not ask for a check, the check is "not applicable" and left out of the score.
 

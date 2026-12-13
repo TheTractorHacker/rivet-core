@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace RivetCore\Documents\Migration;
 
 /**
- * The tables of the Documents module, created by migration 0059. CREATE TABLE IF NOT EXISTS with an explicit engine, charset
+ * The tables of the Documents module, created by migration 0062. CREATE TABLE IF NOT EXISTS with an explicit engine, charset
  * and collation; nothing existing is altered. Do not edit a released statement, add a new migration instead.
  *
  * No foreign keys, like every other Core table: editions run their own cleanup and the runner must work on a database

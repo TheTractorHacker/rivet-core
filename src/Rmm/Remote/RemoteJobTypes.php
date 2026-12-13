@@ -7,6 +7,7 @@ namespace RivetCore\Rmm\Remote;
 use RivetCore\Rmm\Authz\RmmAbility;
 use RivetCore\Rmm\Job\JobType;
 use RivetCore\Rmm\Job\JobTypeRegistry;
+use RivetCore\Rmm\StorageScan\StorageScanProtocol;
 
 /**
  * The Phase 6 job types and their STRICT parameter allow-lists. A validator keeps only the keys it knows, in a fixed order, with fixed types:
@@ -31,6 +32,8 @@ final class RemoteJobTypes
         $r->register(new JobType(RemoteProtocol::JOB_FILE_PUT, RmmAbility::ADMIN, true, $both, false, self::filePut(...), 900, true, RemoteProtocol::CAP_FILES));
         // 1.0.0-rc.16: the pushed MeshCentral agent install and removal. Both need the device to have announced the matching `job:<type>` capability. The install job's parameters
         // are exactly what a stamped installer's Mesh block carries (and nothing the caller typed); the removal takes none and is destructive (offered at most once).
+        // The storage scan (RMM Storage tab): read only (sizes and paths, never contents), so not destructive; strict parameters; the agent walks at low priority under its own time budget.
+        $r->register(new JobType(StorageScanProtocol::JOB, $manage, false, $both, false, self::storageScan(...), StorageScanProtocol::BUDGET_DEFAULT_S + 120, true, StorageScanProtocol::CAP));
         $r->register(new JobType(RemoteProtocol::JOB_MESH_INSTALL, $manage, false, $both, false, self::meshInstall(...), 900, true, RemoteProtocol::CAP_MESH_INSTALL));
         $r->register(new JobType(RemoteProtocol::JOB_MESH_UNINSTALL, $manage, true, $both, false, self::meshUninstall(...), 300, true, RemoteProtocol::CAP_MESH_UNINSTALL));
     }
@@ -95,6 +98,44 @@ final class RemoteJobTypes
     public static function meshUninstall(array $p): array
     {
         return $p === [] ? [[], null] : [$p, 'Removing the Mesh agent takes no parameters.'];
+    }
+
+    /**
+     * The parameters of a storage_scan job: depth 1 to 4, top_dirs 1 to 100, top_files 0 to 100, budget_s 5 to 1800 and at most 16 mount points (each a path with no control
+     * character). All optional; whatever is given is kept in this fixed order. Anything else refuses the job.
+     *
+     * @param array<string,mixed> $p
+     * @return array{0:array<string,mixed>,1:?string}
+     */
+    public static function storageScan(array $p): array
+    {
+        if (array_diff(array_keys($p), ['depth', 'top_dirs', 'top_files', 'mounts', 'budget_s']) !== []) {
+            return [$p, 'A storage scan accepts only depth, top_dirs, top_files, mounts and budget_s.'];
+        }
+        $out = [];
+        foreach ([['depth', 1, StorageScanProtocol::DEPTH_MAX], ['top_dirs', 1, StorageScanProtocol::TOP_MAX], ['top_files', 0, StorageScanProtocol::TOP_MAX], ['budget_s', StorageScanProtocol::BUDGET_MIN_S, StorageScanProtocol::BUDGET_MAX_S]] as [$k, $lo, $hi]) {
+            if (!array_key_exists($k, $p)) {
+                continue;
+            }
+            if (!is_int($p[$k]) || $p[$k] < $lo || $p[$k] > $hi) {
+                return [$p, "$k must be a whole number from $lo to $hi."];
+            }
+            $out[$k] = $p[$k];
+        }
+        if (array_key_exists('mounts', $p)) {
+            $m = $p['mounts'];
+            if (!is_array($m) || !array_is_list($m) || count($m) > StorageScanProtocol::MOUNTS_MAX) {
+                return [$p, 'mounts must be a list of at most ' . StorageScanProtocol::MOUNTS_MAX . ' mount points.'];
+            }
+            foreach ($m as $one) {
+                if (!is_string($one) || $one === '' || strlen($one) > StorageScanProtocol::PATH_MAX || preg_match('/[\x00-\x1f\x7f]/', $one) === 1) {
+                    return [$p, 'Each mount point must be a non-empty path without control characters.'];
+                }
+            }
+            $out['mounts'] = array_values(array_unique($m));
+        }
+
+        return [$out, null];
     }
 
     /**

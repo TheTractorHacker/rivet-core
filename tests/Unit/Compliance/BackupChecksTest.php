@@ -12,6 +12,7 @@ use RivetCore\Compliance\Check\BackupEncryptedCheck;
 use RivetCore\Compliance\Check\BackupOffsiteCheck;
 use RivetCore\Compliance\Check\BackupRecencyCheck;
 use RivetCore\Compliance\Check\BackupRetentionCheck;
+use RivetCore\Audit\AuditChainResult;
 use RivetCore\Compliance\Check\IntegrityChainCheck;
 use RivetCore\Compliance\Profile\FixedRequirementsProvider;
 use RivetCore\Compliance\Profile\FrameworkProfile;
@@ -191,6 +192,45 @@ final class BackupChecksTest extends TestCase
         self::assertStringStartsWith('Not available:', $r->summary);
         self::assertStringContainsString('Audit events, RMM logs', (string) $r->detail);
         self::assertFalse($r->metrics['implemented']);
+    }
+
+    /** @return array<string, array{string, string}> */
+    public static function auditChainOutcomes(): array
+    {
+        return [
+            'ok' => [AuditChainResult::OK, 'pass'],
+            'broken' => [AuditChainResult::BROKEN, 'fail'],
+            'unchained rows' => [AuditChainResult::UNCHAINED_ROWS, 'fail'],
+            'empty' => [AuditChainResult::EMPTY, 'warn'],
+            'key unavailable' => [AuditChainResult::KEY_UNAVAILABLE, 'warn'],
+            'not installed' => [AuditChainResult::NOT_INSTALLED, 'warn'],
+        ];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('auditChainOutcomes')]
+    public function testTamperEvidenceOnAuditEventsFollowsTheAuditHashChain(string $chain, string $expected): void
+    {
+        $p = self::profile([new Requirement(RequirementType::TAMPER_EVIDENCE, 'audit_events', 1)]);
+        $r = (new IntegrityChainCheck($p, self::clock(), '/admin/compliance', static fn (): AuditChainResult => new AuditChainResult($chain, chained: 5, firstBrokenId: $chain === AuditChainResult::BROKEN ? 3 : null, reason: 'because')))->run();
+        self::assertSame($expected, $r->status->value);
+        self::assertTrue($r->metrics['implemented']);
+        self::assertSame($chain, $r->metrics['audit_chain_status']);
+    }
+
+    public function testAHotClassStillFailsEvenWhenTheAuditChainIsIntact(): void
+    {
+        $p = self::profile([new Requirement(RequirementType::TAMPER_EVIDENCE, 'audit_events', 1), new Requirement(RequirementType::TAMPER_EVIDENCE, 'rmm_logs', 1)]);
+        $r = (new IntegrityChainCheck($p, self::clock(), '', static fn (): AuditChainResult => new AuditChainResult(AuditChainResult::OK, chained: 9)))->run();
+        self::assertSame(Status::Fail, $r->status);
+        self::assertStringContainsString('RMM logs', $r->summary);
+        self::assertStringContainsString('Met: Audit events are hash-chained', (string) $r->detail);
+        self::assertStringContainsString('Not met: the framework asks for tamper evidence on RMM logs.', (string) $r->detail);
+    }
+
+    public function testAuditClassWithoutTheChainWiredIsNotAvailable(): void
+    {
+        $p = self::profile([new Requirement(RequirementType::TAMPER_EVIDENCE, 'audit_events', 1)]);
+        self::assertSame(Status::Fail, (new IntegrityChainCheck($p, self::clock()))->run()->status);
     }
 
     public function testChecksCarryIndicativeControlsForBuiltInFrameworksOnly(): void

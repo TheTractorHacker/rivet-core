@@ -39,10 +39,20 @@ final readonly class AuditChainResult
         public ?int $firstChainedId = null,
         public ?int $headId = null,
         public ?string $headHash = null,
-        /** none (no external anchor given) | verified | predates_kept_rows (the anchored row was pruned, so it cannot be checked) */
+        /** none (no external anchor given) | verified | predates_kept_rows (the anchored row was pruned, so it cannot be checked) | predates_boundary (the anchored row is sealed history below the start boundary) */
         public string $anchor = 'none',
+        /** The chain start boundary (audit_chain_head.chain_start_id) when one is recorded: rows below it are not Core's to verify. Null = none. */
+        public ?int $chainStartId = null,
+        /** Sealed rows (row_hash set) below the boundary: skipped by this verifier and left to the edition's own chain check. Reported, never silently "ok". */
+        public int $skippedSealed = 0,
     ) {
         $this->ok = $status === self::OK || $status === self::EMPTY;
+    }
+
+    /** A copy that also reports the start boundary and how many sealed rows below it were skipped. */
+    public function withBoundary(int $chainStartId, int $skippedSealed): self
+    {
+        return new self($this->status, $this->chained, $this->legacyUnchained, $this->unchainedAfterStart, $this->firstBrokenId, $this->reason, $this->firstChainedId, $this->headId, $this->headHash, $this->anchor, $chainStartId, $skippedSealed);
     }
 
     /** @return array<string,mixed> */
@@ -60,6 +70,8 @@ final readonly class AuditChainResult
             'head_id' => $this->headId,
             'head_hash' => $this->headHash,
             'anchor' => $this->anchor,
+            'chain_start_id' => $this->chainStartId,
+            'skipped_sealed' => $this->skippedSealed,
         ];
     }
 }
