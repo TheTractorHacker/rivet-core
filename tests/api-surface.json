@@ -543,6 +543,7 @@
                 "RivetCore\\Compliance\\CheckInterface"
             ],
             "methods": {
+                "__construct": "__construct(RivetCore\\Compliance\\Profile\\RequirementsProviderInterface $profiles, RivetCore\\Contracts\\ClockInterface $clock, string $settingsPath = '', ?Closure $auditChain = NULL)",
                 "category": "category(): string",
                 "controls": "controls(): array",
                 "id": "id(): string",
@@ -554,7 +555,7 @@
         "RivetCore\\Compliance\\Check\\ProfileChecks": {
             "kind": "final class",
             "methods": {
-                "__construct": "__construct(RivetCore\\Compliance\\Profile\\RequirementsProviderInterface $profiles, RivetCore\\Contracts\\ClockInterface $clock, RivetCore\\Compliance\\Backup\\BackupFactsProviderInterface $facts, RivetCore\\Compliance\\Backup\\RestoreTestStore $restoreTests, Closure $dataStoreKind, ?RivetCore\\Rmm\\Store\\RmmDataStores $stores = NULL, ?RivetCore\\Rmm\\Settings\\RmmSettings $settings = NULL, ?RivetCore\\Rmm\\Remote\\RemoteSettings $remote = NULL, ?RivetCore\\Rmm\\Change\\ChangeSettings $change = NULL, ?Closure $auditDays = NULL, string $settingsPath = '')",
+                "__construct": "__construct(RivetCore\\Compliance\\Profile\\RequirementsProviderInterface $profiles, RivetCore\\Contracts\\ClockInterface $clock, RivetCore\\Compliance\\Backup\\BackupFactsProviderInterface $facts, RivetCore\\Compliance\\Backup\\RestoreTestStore $restoreTests, Closure $dataStoreKind, ?RivetCore\\Rmm\\Store\\RmmDataStores $stores = NULL, ?RivetCore\\Rmm\\Settings\\RmmSettings $settings = NULL, ?RivetCore\\Rmm\\Remote\\RemoteSettings $remote = NULL, ?RivetCore\\Rmm\\Change\\ChangeSettings $change = NULL, ?Closure $auditDays = NULL, string $settingsPath = '', ?Closure $auditChain = NULL)",
                 "all": "all(): array",
                 "checks": "checks(): array"
             }
