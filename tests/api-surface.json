@@ -1981,6 +1981,75 @@
                 "unlink": "unlink(int $ticketId, int $problemId): void"
             }
         },
+        "RivetCore\\Integration\\IdempotencyRequest": {
+            "kind": "final class",
+            "methods": {
+                "keyValid": "static keyValid(string $key): bool",
+                "requestHash": "static requestHash(string $method, string $path, mixed $body): string"
+            }
+        },
+        "RivetCore\\Integration\\IpAllowList": {
+            "kind": "final class",
+            "constants": {
+                "MAX_ENTRIES": 100,
+                "MAX_LENGTH": 8192
+            },
+            "methods": {
+                "allowed": "static allowed(string $allowlist, string $ip): bool",
+                "listedAddress": "static listedAddress(?string $allowlist, string $ip): bool",
+                "parse": "static parse(string $input): array"
+            }
+        },
+        "RivetCore\\Integration\\LegacyKeyMode": {
+            "kind": "enum",
+            "implements": [
+                "BackedEnum",
+                "UnitEnum"
+            ],
+            "constants": {
+                "Accept": "RivetCore\\Integration\\LegacyKeyMode:accept",
+                "AcceptAndWarn": "RivetCore\\Integration\\LegacyKeyMode:accept_and_warn",
+                "Refuse": "RivetCore\\Integration\\LegacyKeyMode:refuse"
+            },
+            "methods": {
+                "accepts": "accepts(): bool",
+                "cases": "static cases(): array",
+                "consumerLine": "static consumerLine(int $keyId, string $userAgent, string $ip): string",
+                "decide": "decide(): array",
+                "from": "static from(string|int $value): static",
+                "fromSetting": "static fromSetting(?string $value, RivetCore\\Integration\\LegacyKeyMode $default): RivetCore\\Integration\\LegacyKeyMode",
+                "tryFrom": "static tryFrom(string|int $value): ?static",
+                "warns": "warns(): bool"
+            },
+            "properties": {
+                "name": "readonly string",
+                "value": "readonly string"
+            }
+        },
+        "RivetCore\\Integration\\ScopeCatalog": {
+            "kind": "final class",
+            "constants": {
+                "ACTIONS": [
+                    "read",
+                    "write",
+                    "delete"
+                ]
+            },
+            "methods": {
+                "__construct": "__construct(array $resources, array $deniedRoutes = [], array $modules = [], array $routes = [], array $subRoutes = [])",
+                "actionForMethod": "static actionForMethod(string $method): ?string",
+                "all": "all(): array",
+                "deniedRoutes": "deniedRoutes(): array",
+                "fromLegacy": "fromLegacy(string $permission, bool $allowDelete): array",
+                "has": "static has(array $scopes, string $resource, string $action): bool",
+                "isApiScope": "isApiScope(string $s): bool",
+                "isDeniedRoute": "isDeniedRoute(string $route): bool",
+                "moduleAllows": "moduleAllows(array $scopes, string $module, int $level, ?string $routeResource): bool",
+                "resources": "resources(): array",
+                "routeResource": "routeResource(string $resource, ?string $sub): ?string",
+                "scope": "static scope(string $resource, string $action): string"
+            }
+        },
         "RivetCore\\Jobs\\JobClaimer": {
             "kind": "final class",
             "constants": {
