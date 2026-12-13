@@ -6,7 +6,8 @@ Checklist of #92 after phases 1 and 2 (tick as the editions land):
 
 - [x] Phase 1: design, data model, migration 0046, profile store, built-ins, import and export (rc.44)
 - [x] Phase 2: requirement types and checks, edition facts interface, retention enforcement, restore-test evidence (rc.44)
-- [ ] Phase 3 (Core): integrity chain for hot data (replaces the `IntegrityChainCheck` placeholder), time-to-availability
+- [x] Phase 3a (Core): `IntegrityChainCheck` judges audit events by the audit hash chain (edition passes `fn () => $verifier->verify()`)
+- [ ] Phase 3b (Core): sealed/hash-chained batches for hot RMM data (logs, change records, histories), time-to-availability
 - [ ] Phase 4 RivetIT beta: settings page, facts provider, PostgreSQL in the backup and the off-site copy, scheduled restore test, report
 - [ ] Phase 4 RivetMSP beta: same
 - [ ] Production rollout of each edition after beta (separate decision)

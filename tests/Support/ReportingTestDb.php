@@ -24,7 +24,16 @@ final class ReportingTestDb
             return null;
         }
         if (isset(self::$built[$suffix])) {
-            return self::$built[$suffix];
+            // SPECULATIVE hardening, untested: the connection is cached for the whole process, and one random-order run saw "MySQL server has gone
+            // away" in four ReportingRoleTest cases. That was not reproduced and its cause is unknown, so this may mask a real problem; if it
+            // ever triggers, find out why. It rebuilds the connection instead of failing every later test.
+            try {
+                self::$built[$suffix]['mysqli']->query('SELECT 1');
+
+                return self::$built[$suffix];
+            } catch (\Throwable) {
+                unset(self::$built[$suffix]);
+            }
         }
         $name = $base . '_' . $suffix;
         mysqli_report(MYSQLI_REPORT_OFF);
