@@ -177,7 +177,7 @@ make e2e                            # self-contained end-to-end run against e2e/
 ./e2e/run_linux_systemd_e2e.sh      # optional: the same unit under a REAL systemd (privileged container; run the previous script first)
 ```
 
-No Go on the host? Everything runs in Docker: `docker run --rm -v "$PWD":/src -w /src golang:1.27.4 make vet test dist VERSION=...` (see `docs/rmm/AGENT_BUILD.md`).
+No Go on the host? Everything runs in Docker: `docker run --rm -v "$PWD":/src -w /src golang:1.27.5 make vet test dist VERSION=...` (see `docs/rmm/AGENT_BUILD.md`).
 
 Needs Go >= the version in `go.mod` (built and tested with 1.27.1) and network access for `golang.org/x/sys` on first build
 (`go.sum` is committed). Only one third-party module is used: `golang.org/x/sys` (Windows registry/service/DPAPI/ACL APIs).
@@ -635,6 +635,7 @@ Six job types, signed and verified like every other job (`internal/jobs/verify.g
 `file_put`. The agent announces `remote:services`, `remote:processes` and `remote:files` (and the matching `job:<type>`); the server only queues them for an agent that did. The
 wire contract is `docs/rmm/PROTOCOL.md` 3.6 and 3.7, the operator guide `docs/rmm/REMOTE_AND_LOGS.md`. Code: `internal/remote`.
 
+* **Storage scan** (`storage.go`, `storage_unix.go`, `storage_windows.go`; RMM Storage tab, issue #149). `storage_scan` (capability `remote:storage`, withdrawn by `disable_remote`) walks the local volumes on one file system, never follows links, skips network volumes and every path `PathPolicy.Denied` refuses, under a time/entry/duty-cycle budget on a low CPU/IO priority thread with a stall watchdog, and reports the largest directories and files (sizes and paths only). Windows-unverified. Contract and rulings: `docs/rmm/STORAGE_TAB.md`.
 * **Services** (`services.go`, `systemd.go`, `svc_windows.go`). Linux: `systemctl list-units`/`list-unit-files` and `systemctl <verb> -- <unit>` with an argument list (the `--` makes an option-shaped name harmless),
   names matched against `^[A-Za-z0-9:_.@-]{1,200}$`, never starting with `-` or `.`, `.service` added, any other unit type refused. Windows: the service control manager API (`x/sys/windows/svc/mgr`), no command string.
   The agent refuses to stop, restart or disable its own service (`refused_self`) and a short list of critical ones (`refused_protected`).

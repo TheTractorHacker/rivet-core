@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace RivetCore\Tests\Integration\Rmm;
 
 use PHPUnit\Framework\TestCase;
+use RivetCore\Tests\Support\RequiredServices;
 use RivetCore\Tests\Support\TestRedis;
 
 /**
@@ -13,6 +14,9 @@ use RivetCore\Tests\Support\TestRedis;
  * real `php -S` server (scripts/rmm-golden/replay-core.php). Bodies, status codes, header sets and the masked table snapshots must be
  * IDENTICAL to what the original code produced. Needs RIVETCORE_TEST_DB_* (scratch) and a throwaway Redis (RIVETCORE_TEST_REDIS_PORT):
  * the per-device 429 buckets are rate-limited through Core's Redis RateLimiter.
+ * Locally it skips without them; in CI (or RIVETCORE_TEST_REQUIRE_SERVICES=1) it FAILS instead (issue #133). The child `php -S` servers are started with
+ * expose_php=1 (the transcripts record the X-Powered-By header), and the schema comes from GoldenEdition::migrate() (every Core migration), so the
+ * test does not depend on another test having created a table.
  */
 final class GoldenReplayTest extends TestCase
 {
@@ -21,15 +25,17 @@ final class GoldenReplayTest extends TestCase
     protected function setUp(): void
     {
         if (!getenv('RIVETCORE_TEST_DB_NAME') || !str_contains((string) getenv('RIVETCORE_TEST_DB_NAME'), 'scratch')) {
-            $this->markTestSkipped('A scratch database (RIVETCORE_TEST_DB_NAME) is required.');
+            RequiredServices::unavailable($this, 'A scratch database (RIVETCORE_TEST_DB_NAME) is required.');
+            return;
         }
         if (!TestRedis::available() || (new TestRedis())->client() === null) {
-            $this->markTestSkipped('RIVETCORE_TEST_REDIS_PORT (a throwaway Redis) is required for the per-device rate-limit transcripts.');
+            RequiredServices::unavailable($this, 'RIVETCORE_TEST_REDIS_PORT (a throwaway Redis) is required for the per-device rate-limit transcripts.');
+            return;
         }
         try {
             (new TestRedis())->client()?->ping();
         } catch (\Throwable) {
-            $this->markTestSkipped('The throwaway Redis does not answer.');
+            RequiredServices::unavailable($this, 'The throwaway Redis does not answer.');
         }
     }
 
