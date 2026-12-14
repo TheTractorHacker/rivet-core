@@ -92,6 +92,7 @@ final class RemoteProtocol
             self::JOB_FILE_GET, self::JOB_FILE_PUT => self::CAP_FILES,
             self::JOB_MESH_INSTALL => self::CAP_MESH_INSTALL,
             self::JOB_MESH_UNINSTALL => self::CAP_MESH_UNINSTALL,
+            \RivetCore\Rmm\StorageScan\StorageScanProtocol::JOB => \RivetCore\Rmm\StorageScan\StorageScanProtocol::CAP,
             default => null,
         };
     }
@@ -99,7 +100,7 @@ final class RemoteProtocol
     /** True for the remote tool jobs and the Mesh agent jobs: queued only through their own endpoints, output readable only with `rmm.remote.manage`. */
     public static function isToolJob(mixed $type): bool
     {
-        return is_string($type) && (in_array($type, self::JOB_TYPES, true) || in_array($type, self::MESH_JOB_TYPES, true));
+        return is_string($type) && (in_array($type, self::JOB_TYPES, true) || in_array($type, self::MESH_JOB_TYPES, true) || $type === \RivetCore\Rmm\StorageScan\StorageScanProtocol::JOB);
     }
 
     public static function levelNumber(string $name): ?int

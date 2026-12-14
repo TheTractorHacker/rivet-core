@@ -6,6 +6,7 @@ namespace RivetCore\Migration;
 
 use RivetCore\Audit\Migration\Migration0001AuditEvents;
 use RivetCore\Audit\Migration\Migration0048AuditHashChain;
+use RivetCore\Audit\Migration\Migration0059AuditChainStart;
 use RivetCore\Jobs\Migration\Migration0002IntegrationJobs;
 use RivetCore\Jobs\Migration\Migration0012JobHeartbeat;
 use RivetCore\Automation\Migration\Migration0006AutomationRules;
@@ -17,6 +18,7 @@ use RivetCore\Compliance\Migration\Migration0046FrameworkProfiles;
 use RivetCore\ITSM\Migration\Migration0004ProblemsAndChanges;
 use RivetCore\Mcp\Migration\Migration0003McpUnlinkedIdentities;
 use RivetCore\Mcp\Migration\Migration0017McpIdentityBinaryCollation;
+use RivetCore\Documents\Migration\Migration0062DocumentTemplates;
 use RivetCore\Retention\Migration\Migration0013RetentionIndexes;
 use RivetCore\Rmm\Migration\Migration0014EndpointAgent;
 use RivetCore\Rmm\Migration\Migration0015EndpointAgentConverge;
@@ -58,7 +60,9 @@ use RivetCore\Rmm\Migration\Migration0055HardeningRepair;
 use RivetCore\Rmm\Migration\Migration0056ExecutionContext;
 use RivetCore\Rmm\Migration\Migration0057ExecSuspensions;
 use RivetCore\Rmm\Migration\Migration0058RemoteProvider;
+use RivetCore\Rmm\Migration\Migration0060StorageScan;
 use RivetCore\Reporting\Migration\Migration0047ReportingViews;
+use RivetCore\Reporting\Migration\Migration0061ReportingFeedTokens;
 use RivetCore\Webhooks\Migration\Migration0005WebhookDeliveries;
 use RivetCore\Workflow\Migration\Migration0007WorkflowTables;
 
@@ -129,6 +133,10 @@ final class CoreMigrations
             new Migration0056ExecutionContext(),
             new Migration0057ExecSuspensions(),
             new Migration0058RemoteProvider(),
+            new Migration0059AuditChainStart(),
+            new Migration0060StorageScan(),
+            new Migration0061ReportingFeedTokens(),
+            new Migration0062DocumentTemplates(),
         ];
     }
 }

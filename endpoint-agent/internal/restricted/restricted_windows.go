@@ -120,19 +120,23 @@ var (
 )
 
 const (
-	logon32LogonBatch       = 4
-	logon32ProviderDefault  = 0
-	disableMaxPrivilege     = 0x1
-	nerrUserNotFound        = 2221
-	errorLogonFailure       = 1326
-	lgIncludeIndirect       = 1
-	maxPreferredLength      = 0xFFFFFFFF
-	policyCreateAccount     = 0x00000010
-	policyLookupNames       = 0x00000800
-	fileAllAccess           = 0x001F01FF
-	winstaAllAccess         = 0x037F
-	desktopAllAccess        = 0x01FF
-	standardRightsRequired  = 0x000F0000
+	logon32LogonBatch      = 4
+	logon32ProviderDefault = 0
+	disableMaxPrivilege    = 0x1
+	nerrUserNotFound       = 2221
+	errorLogonFailure      = 1326
+	lgIncludeIndirect      = 1
+	maxPreferredLength     = 0xFFFFFFFF
+	policyCreateAccount    = 0x00000010
+	policyLookupNames      = 0x00000800
+	fileAllAccess          = 0x001F01FF
+	// The window station and desktop of the agent are SYSTEM's: the account gets what user32 initialisation needs and nothing that touches what SYSTEM
+	// processes there do (red team 2026-12-06, Windows-unverified; widen only if a real run fails with 0xC0000142). Window station: ENUMDESKTOPS, READATTRIBUTES,
+	// ACCESSGLOBALATOMS, ENUMERATE (no clipboard, no WRITEATTRIBUTES, no CREATEDESKTOP, no EXITWINDOWS, no READSCREEN). Desktop: READOBJECTS, CREATEWINDOW,
+	// CREATEMENU, ENUMERATE, WRITEOBJECTS (no HOOKCONTROL, JOURNALRECORD, JOURNALPLAYBACK or SWITCHDESKTOP). No DELETE, WRITE_DAC or WRITE_OWNER.
+	winstaAccess            = 0x0123
+	desktopAccess           = 0x00C7
+	readControl             = 0x00020000
 	processQueryLimitedInfo = 0x1000
 )
 
@@ -588,7 +592,8 @@ func denyAccount(path string, sid *windows.SID) error {
 
 // grantDesktop lets the account's processes connect to the agent's window station and desktop. A process started with another user's token
 // inherits them (os/exec cannot set STARTUPINFO.lpDesktop), and without access its user32 initialisation fails (0xC0000142). The ACE names the
-// account's SID only; every other process there runs as SYSTEM at System integrity, which UIPI shields from the Medium-integrity job.
+// account's SID only and carries the minimum rights (see winstaAccess); every other process there runs as SYSTEM at System integrity, which UIPI shields from
+// the Medium-integrity job. The ACEs are not taken back (a per-job window station would need CreateProcessAsUser by hand).
 func (w *Windows) grantDesktop(sid *windows.SID) error {
 	w.mu.Lock()
 	done := w.desktop
@@ -600,14 +605,14 @@ func (w *Windows) grantDesktop(sid *windows.SID) error {
 	if ws == 0 {
 		return fmt.Errorf("GetProcessWindowStation: %w", e)
 	}
-	if err := grantObject(windows.Handle(ws), sid, standardRightsRequired|winstaAllAccess); err != nil {
+	if err := grantObject(windows.Handle(ws), sid, readControl|winstaAccess); err != nil {
 		return err
 	}
 	dt, _, e := procGetThreadDesktop.Call(uintptr(windows.GetCurrentThreadId()))
 	if dt == 0 {
 		return fmt.Errorf("GetThreadDesktop: %w", e)
 	}
-	if err := grantObject(windows.Handle(dt), sid, standardRightsRequired|desktopAllAccess); err != nil {
+	if err := grantObject(windows.Handle(dt), sid, readControl|desktopAccess); err != nil {
 		return err
 	}
 	w.mu.Lock()
@@ -625,9 +630,10 @@ func grantObject(h windows.Handle, sid *windows.SID, mask uint32) error {
 	if err != nil {
 		return err
 	}
+	// SET_ACCESS, not GRANT_ACCESS: it replaces the account's earlier ACE (the WINSTA_ALL_ACCESS one of an agent upgraded without a reboot) instead of merging with it
 	acl, err := windows.ACLFromEntries([]windows.EXPLICIT_ACCESS{{
 		AccessPermissions: windows.ACCESS_MASK(mask),
-		AccessMode:        windows.GRANT_ACCESS,
+		AccessMode:        windows.SET_ACCESS,
 		Inheritance:       windows.NO_INHERITANCE,
 		Trustee:           windows.TRUSTEE{TrusteeForm: windows.TRUSTEE_IS_SID, TrusteeType: windows.TRUSTEE_IS_USER, TrusteeValue: windows.TrusteeValueFromSID(sid)},
 	}}, dacl)

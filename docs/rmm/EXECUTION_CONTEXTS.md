@@ -59,7 +59,7 @@ cannot be re-pointed to another context.
   characters dropped, at most 128 characters each).
 * A report without the members (every agent before 1.0.0, which runs System jobs only) is accepted exactly as before; its actual context stays unknown (null).
 * A refusal (`refused`, A1) stores its reason code as `context_reason` too (`context_unavailable`, `context_unsupported`, `session_unavailable`, `identity_failed`,
-  `policy`).
+  `policy`; `start_not_confirmed` is a refusal of a job whose start the server did not confirm, and is not a context reason).
 
 ## 4. Permissions (abilities)
 
@@ -156,7 +156,7 @@ User can be raised up to the full chain, per client.
 ## 6. Per-client policy
 
 Table `rmm_exec_policy` (migration 0056): client 0 is the instance default (seeded `none` / `none`, self-approval off, `exec_approval_enforcement` off), a row
-per client overrides the modes (a NULL mode inherits). Change it only through `RmmModule::execPolicySettings()` (`ExecPolicySettingsService`): `rmm.admin`; the
+per client raises the modes (a NULL mode inherits; a row below the instance default has no effect, the stricter of the two applies). Change it only through `RmmModule::execPolicySettings()` (`ExecPolicySettingsService`): `rmm.admin`; the
 instance row and the two instance switches need an administrator whose access is not limited to some clients; a client's row an administrator who can access
 that client; one audit event with the old and the new values BEFORE the change (no event, no change); a refused change is audited. A policy that cannot be read
 counts as `chain` and enforcement on (fail closed).
@@ -171,7 +171,7 @@ exec_approval_enforcement?}` (openapi-device.yaml).
   publishes a new version. The default never decides who may run what.
 * **Free-form and edition-saved scripts** (`TechnicianActions::submitJob`, REST `POST {d}/jobs` with `script` or `script_id`): the same permission and the same
   chain. When approvals are needed the TEXT is frozen in an `adhoc` approval request (with its SHA-256, the job type, the parameters, the device, the context);
-  approvers read it through `GET approvals/{id}` (`request`, shown to holders of `rmm.job.approve` or `rmm.job.run_saved` on the device's client); what runs is
+  approvers read it through `GET approvals/{id}` (`request`, shown to the requester and to holders of `rmm.job.approve` or `rmm.job.run_script` on the device's client; `rmm.job.run_saved` alone does not read it, and only while the request is pending); what runs is
   exactly that text, whatever the edition's script table says later. The job is checked as `JobService::check()` would before the request is made.
 * **Schedules**: `execution_context` (default: the schedule's own, else the pinned version's) and `user_session` are part of what is approved (a change is a
   material change). The creator needs the context's ability for every client the target reaches (none for System while the switch is off); the chain decides
@@ -349,7 +349,8 @@ no exit code, no start time) and nothing runs. It is never run as root / SYSTEM 
   only, and the session token is never elevated (a filtered administrator token holds Administrators for deny only); Windows-unverified.
 * **Escalate.** no_new_privs (Linux): a setuid-root copy of `id` run by the job reports the user's uid (the same binary run as that user
   without no_new_privs reports 0: the control), and the job's permitted, effective and ambient capability sets are empty
-  (`TestCurrentUserJobCannotEscalate`). Windows: never an elevated token, never SYSTEM.
+  (`TestCurrentUserJobCannotEscalate`). A member of a root-equivalent group (docker, dockerroot, lxd, incus, incus-admin, libvirt, libvirtd, disk, or the group that owns the docker, podman, libvirt, lxd or incus control socket) holds root through it, which no_new_privs does not stop: such an account is refused `policy/root_equivalent_group` like gid 0 (`TestCurrentUserRefusesRootEquivalentGroups`). Windows: never an elevated token, never SYSTEM, and (Windows-unverified) never an account whose filtered UAC token has an elevated linked token, `policy/admin_account`.
+* **User-manager units outlive the job.** On Linux the job gets the user's session bus (`XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`), so `systemd-run --user` or any D-Bus-activated service starts a process in the user manager's own cgroup, outside `rivet-job-<id>`: the timeout, the end of the job and the end of the session do not reach it. It is the user's own process with the user's own rights (nothing crosses to root or to another user), like a cron entry or an autostart file the user could always create; the "whole tree dies" statements here and in EXEC_THREAT_MODEL cover the job's cgroup, not units the job asked the user manager to start. Accepted residual risk (red team 2026-12-06).
 * **Outlive its time.** The timeout (and the end of the job, and the end of its session) kills the whole tree, a `setsid` child included:
   the job's cgroup (the job's processes are in `rivet-job-<id>`), else the process group + marker fallback (EXEC-A1-6); Windows: the Job
   Object.

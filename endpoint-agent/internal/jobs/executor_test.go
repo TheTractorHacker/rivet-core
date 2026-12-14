@@ -6,6 +6,7 @@ package jobs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -135,7 +136,7 @@ func TestLostAckNoReexecution(t *testing.T) {
 	jp := filepath.Join(dir, "jobs.json")
 	marker := filepath.Join(dir, "count")
 	job := k.signJob(t, baseJob("j1", "echo x >> "+marker))
-	rep := &fakeReporter{failN: 1000} // network down for every report
+	rep := &fakeReporter{failFinal: 1000} // the start is confirmed, then the network is down for every result
 	e := newExec(t, k, OpenStore(jp), rep)
 	e.Attempts = 2
 	start(t, e)
@@ -362,5 +363,142 @@ func TestParamsReachScriptWithoutInjection(t *testing.T) {
 	}
 	if _, err := os.Stat("/tmp/pwn"); err == nil {
 		t.Fatal("injection executed")
+	}
+}
+
+// Round 2 (code review, Low): a job that is valid when it is submitted but expires while it waits behind a long one is not started.
+func TestAJobThatExpiredWhileQueuedIsNotRun(t *testing.T) {
+	k, dir := newKeys(t), t.TempDir()
+	marker := filepath.Join(dir, "ran")
+	rep := &fakeReporter{}
+	e := newExec(t, k, OpenStore(""), rep)
+	start(t, e)
+	long := baseJob("jl", "sleep 4")
+	late := baseJob("jx", "touch "+marker)
+	late["expires_at"] = time.Now().Add(2 * time.Second).UTC().Format(time.RFC3339)
+	e.Submit([]api.Job{k.signJob(t, long), k.signJob(t, late)})
+	waitIdle(t, e)
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("a job that had expired by the time its turn came was run")
+	}
+}
+
+// Round 3 (code review, Low): the server's 409 to the `running` report (the job was fenced by a suspension or expired) means the job is NOT launched.
+func TestAJobTheServerRefusesToStartIsNotLaunched(t *testing.T) {
+	k, dir := newKeys(t), t.TempDir()
+	marker := filepath.Join(dir, "ran")
+	rep := &fakeReporter{refuseStart: map[string]bool{"jf": true}}
+	e := newExec(t, k, OpenStore(""), rep)
+	start(t, e)
+	e.Submit([]api.Job{k.signJob(t, baseJob("jf", "touch "+marker)), k.signJob(t, baseJob("jok", "echo ok"))})
+	waitIdle(t, e)
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("a job the server refused to start was launched")
+	}
+	if got := strings.Join(rep.states("jok"), ","); got != "running,succeeded" {
+		t.Fatalf("the other job: %s", got)
+	}
+	if rec, ok := e.Store.Get("jf"); !ok || rec.State == StateRunning {
+		t.Fatalf("the refused job is not closed in the store: %+v", rec)
+	}
+}
+
+// Round 3 (code review, Low): the expiry is re-checked right before the job is marked running, after the context was established (which can wait ~35 s).
+func TestAJobThatExpiresDuringContextSetupIsNotRun(t *testing.T) {
+	k := newKeys(t)
+	rep := &fakeReporter{}
+	e := newExec(t, k, OpenStore(""), rep)
+	e.Verifier.Contexts = []string{ContextRestricted}
+	fc := &fakeContext{dir: t.TempDir(), env: []string{"PATH=/usr/bin:/bin"}, onBegin: func(api.Job) { time.Sleep(2500 * time.Millisecond) }}
+	e.Contexts = map[string]ContextRunner{ContextRestricted: fc}
+	start(t, e)
+	j := baseJob("jc", "echo hi")
+	j["execution_context"] = "restricted"
+	j["expires_at"] = time.Now().Add(1 * time.Second).UTC().Format(time.RFC3339)
+	e.Submit([]api.Job{k.signJob(t, j)})
+	waitIdle(t, e)
+	for _, r := range rep.snapshot() {
+		if r.State == StateRunning || r.State == StateSucceeded {
+			t.Fatalf("an expired job ran: %+v", r)
+		}
+	}
+	if _, _, ended, _ := fc.counts(); ended != 1 {
+		t.Fatalf("the launch was ended %d times, want 1", ended)
+	}
+}
+
+// Round 4 (L3): the job is launched only after a 2xx to its `running` report. Transient failures are retried; a disabled module, a missing job and a server that stays
+// unreachable never launch it.
+func TestAJobIsLaunchedOnlyAfterTheServerConfirmsTheStart(t *testing.T) {
+	k, dir := newKeys(t), t.TempDir()
+	rep := &fakeReporter{startErr: map[string]*startFailure{
+		"jt": {err: &api.APIError{Status: 503, Code: "unavailable"}, times: 2},                // transient: retried, then runs
+		"jd": {err: &api.APIError{Status: 503, Code: api.CodeModuleDisabled}, times: 1000000}, // module off: never
+		"jn": {err: &api.APIError{Status: 404, Code: "not_found"}, times: 1000000},            // unknown job: never
+		"jx": {err: &api.APIError{Err: errors.New("network down")}, times: 1000000},           // unreachable: never
+	}}
+	e := newExec(t, k, OpenStore(""), rep)
+	e.StartBudget = 400 * time.Millisecond
+	start(t, e)
+	var jobs []api.Job
+	for _, id := range []string{"jt", "jd", "jn", "jx"} {
+		jobs = append(jobs, k.signJob(t, baseJob(id, "touch "+filepath.Join(dir, id))))
+	}
+	e.Submit(jobs)
+	waitIdle(t, e)
+	for id, want := range map[string]bool{"jt": true, "jd": false, "jn": false, "jx": false} {
+		_, err := os.Stat(filepath.Join(dir, id))
+		if (err == nil) != want {
+			t.Errorf("%s: ran=%v, want %v", id, err == nil, want)
+		}
+	}
+}
+
+// Round 4 (M1): a refusal of the start is reported to the server as a final `cancelled`, not only closed locally.
+func TestARefusedStartIsReportedAsCancelled(t *testing.T) {
+	k := newKeys(t)
+	rep := &fakeReporter{refuseStart: map[string]bool{"jf": true}}
+	e := newExec(t, k, OpenStore(""), rep)
+	start(t, e)
+	e.Submit([]api.Job{k.signJob(t, baseJob("jf", "echo x"))})
+	waitIdle(t, e)
+	waitReports(t, rep, 1)
+	if got := strings.Join(rep.states("jf"), ","); got != StateRefused {
+		t.Fatalf("reports of the refused job: %q, want one final refused", got)
+	}
+	r := rep.reports[len(rep.reports)-1]
+	if r.Reason != ReasonStartNotConfirmed || r.StartedAt != nil || r.ActualContext != "" || r.ExitCode != nil {
+		t.Fatalf("the refusal carries a start or a context: %+v", r)
+	}
+}
+
+// Round 5 (L6): a 422 time refusal is retried once without the start time, and Retry-After is honoured within the budget.
+func TestConfirmStartRetriesATimeRefusalWithoutAStartTime(t *testing.T) {
+	k, dir := newKeys(t), t.TempDir()
+	marker := filepath.Join(dir, "ran")
+	rep := &fakeReporter{startErr: map[string]*startFailure{"jt": {err: &api.APIError{Status: 422, Code: "invalid", Message: "started_at is in the future", SkewS: new(int64)}, times: 1}}}
+	e := newExec(t, k, OpenStore(""), rep)
+	e.StartBudget = 2 * time.Second
+	start(t, e)
+	e.Submit([]api.Job{k.signJob(t, baseJob("jt", "touch "+marker))})
+	waitIdle(t, e)
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("the job did not run after a time refusal: %v", err)
+	}
+}
+
+// Round 6 (Low 4): a far-off clock must not lose the result: the start time is dropped after the first time refusal (and stays dropped), the final report is retried once
+// without its times.
+func TestAFarOffClockDoesNotLoseTheResult(t *testing.T) {
+	k := newKeys(t)
+	rep := &fakeReporter{refuseTimes: true}
+	e := newExec(t, k, OpenStore(""), rep)
+	e.StartBudget = 2 * time.Second
+	start(t, e)
+	e.Submit([]api.Job{k.signJob(t, baseJob("jc", "echo clock"))})
+	waitIdle(t, e)
+	waitReports(t, rep, 2)
+	if got := strings.Join(rep.states("jc"), ","); got != "running,succeeded" {
+		t.Fatalf("reports: %q", got)
 	}
 }

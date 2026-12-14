@@ -51,7 +51,8 @@ final class AuditChainVerifier
      */
     public function exportHead(): ?array
     {
-        $row = $this->database->fetchOne('SELECT audit_id, row_hash FROM audit_events WHERE row_hash IS NOT NULL ORDER BY audit_id DESC LIMIT 1');
+        $start = AuditChainBoundary::get($this->database) ?? 0;
+        $row = $this->database->fetchOne('SELECT audit_id, row_hash FROM audit_events WHERE row_hash IS NOT NULL AND audit_id >= ? ORDER BY audit_id DESC LIMIT 1', [$start]);
         if ($row === null) {
             return null;
         }
@@ -62,12 +63,30 @@ final class AuditChainVerifier
     /** @param array{id:int,hash:string}|null $anchor */
     private function run(?array $anchor): AuditChainResult
     {
+        $r = $this->walk($anchor);
+        $start = AuditChainBoundary::get($this->database);
+        if ($start === null) {
+            return $r;
+        }
+        $skipped = (int) ($this->database->fetchOne('SELECT COUNT(*) AS c FROM audit_events WHERE row_hash IS NOT NULL AND audit_id < ?', [$start])['c'] ?? 0);
+
+        return $r->withBoundary($start, $skipped);
+    }
+
+    /** @param array{id:int,hash:string}|null $anchor */
+    private function walk(?array $anchor): AuditChainResult
+    {
         // The head is read first: a writer commits the row and the head together, so every row up to the head is visible to the walk.
         $head = $this->database->fetchOne('SELECT head_audit_id, head_hash, hash_mode, key_fp FROM audit_chain_head WHERE id = 1');
-        $anyChained = (int) ($this->database->fetchOne('SELECT COUNT(*) AS c FROM (SELECT 1 FROM audit_events WHERE row_hash IS NOT NULL LIMIT 1) t')['c'] ?? 0) > 0;
+        $start = AuditChainBoundary::get($this->database);
+        $from = $start ?? 0;
+        $anyChained = (int) ($this->database->fetchOne('SELECT COUNT(*) AS c FROM (SELECT 1 FROM audit_events WHERE row_hash IS NOT NULL AND audit_id >= ? LIMIT 1) t', [$from])['c'] ?? 0) > 0;
         $headId = $head !== null && $head['head_audit_id'] !== null ? (int) $head['head_audit_id'] : null;
         $headHash = $head !== null ? (string) $head['head_hash'] : AuditChainHasher::GENESIS;
         $key = $this->key !== null && $this->key !== '' ? $this->key : null;
+        if ($start !== null && $headId !== null && $headId < $start) {
+            return new AuditChainResult(AuditChainResult::BROKEN, firstBrokenId: $headId, reason: "The chain head points at row #$headId, below the chain start boundary #$start (the boundary was changed).");
+        }
 
         if ($head !== null && $head['hash_mode'] !== '') {
             if ($head['hash_mode'] === 'hmac' && $key === null) {
@@ -83,7 +102,7 @@ final class AuditChainVerifier
         $prev = null;
         $lastId = 0;
         $lastHash = null;
-        $after = 0;
+        $after = max(0, $from - 1);
         do {
             $rows = $this->database->fetchAll(
                 'SELECT * FROM audit_events WHERE row_hash IS NOT NULL AND audit_id > ? ORDER BY audit_id ASC LIMIT ' . max(1, $this->batchSize),
@@ -147,8 +166,10 @@ final class AuditChainVerifier
             if ($aid > $lastId) {
                 return new AuditChainResult(AuditChainResult::BROKEN, $chained, firstBrokenId: $aid, reason: "The external anchor is row #$aid but the newest chained row is #$lastId (rows at the end were removed).", firstChainedId: $firstId, anchor: 'none');
             }
-            $at = $this->database->fetchOne('SELECT row_hash FROM audit_events WHERE audit_id = ?', [$aid]);
-            if ($at !== null) {
+            $at = $aid < $from ? null : $this->database->fetchOne('SELECT row_hash FROM audit_events WHERE audit_id = ?', [$aid]);
+            if ($aid < $from) {
+                $anchorState = 'predates_boundary';
+            } elseif ($at !== null) {
                 if (!hash_equals($ahash, (string) $at['row_hash'])) {
                     return new AuditChainResult(AuditChainResult::BROKEN, $chained, firstBrokenId: $aid, reason: "Row #$aid does not match the external anchor (the chain was rewritten).", firstChainedId: $firstId);
                 }

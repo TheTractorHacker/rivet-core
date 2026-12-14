@@ -367,7 +367,7 @@ func (a *Agent) newExecutor(ctx context.Context) {
 			return string(b), err
 		},
 	}
-	e.Remote = remote.Deps{StateDir: a.o.Store.Dir, T: agentTransport{a}}.Handlers()
+	e.Remote = remote.Deps{StateDir: a.o.Store.Dir, T: agentTransport{a}, Volumes: a.scanVolumes}.Handlers()
 	// The pushed MeshCentral agent install and removal (mesh_install, mesh_uninstall). Both run through the same
 	// pinned-download-and-install routine as the installer and refresh the Mesh state the next check-in reports.
 	md := a.o.MeshJobs
@@ -611,7 +611,7 @@ func Capabilities() []string {
 	out = append(out, featurePolicies) // this agent applies the effective policy of config.policy
 	// RMM Phase 6 and 8: the remote tools (services, processes, files) and log collection. The server only queues a remote
 	// tool for, and only offers log collection to, an agent that announced the flag.
-	out = append(out, remote.CapServices, remote.CapProcesses, remote.CapFiles)
+	out = append(out, remote.CapServices, remote.CapProcesses, remote.CapFiles, remote.CapStorage)
 	if jobs.SupportsType(jobs.TypePatchScan) {
 		out = append(out, patch.CapScan, patch.CapInstall) // RMM Phase 4: scan for and install updates (never reboots)
 	}
@@ -650,7 +650,7 @@ func (a *Agent) capabilities() []string {
 	out := caps[:0:0]
 	for _, c := range caps {
 		switch {
-		case cfg.DisableRemote && (c == api.CapMeshNodeID || c == remote.CapServices || c == remote.CapProcesses || c == remote.CapFiles || (strings.HasPrefix(c, "job:") && jobs.IsRemoteType(strings.TrimPrefix(c, "job:")))):
+		case cfg.DisableRemote && (c == api.CapMeshNodeID || c == remote.CapServices || c == remote.CapProcesses || c == remote.CapFiles || c == remote.CapStorage || (strings.HasPrefix(c, "job:") && jobs.IsRemoteType(strings.TrimPrefix(c, "job:")))):
 			continue
 		case cfg.DisablePatching && (c == patch.CapScan || c == patch.CapInstall || c == patch.CapConfigure || (strings.HasPrefix(c, "job:") && jobs.IsPatchType(strings.TrimPrefix(c, "job:")))):
 			continue
@@ -1798,4 +1798,17 @@ func statusText(st store.State, tokenPresent bool) string {
 		return "enrolled, AMBIGUOUS asset match (an administrator must choose the correct asset in RivetIT); checking in at a low rate"
 	}
 	return "enrolled (" + st.Status + ")"
+}
+
+// scanVolumes is the volume list of the storage_scan job: the same disks the inventory reports.
+func (a *Agent) scanVolumes(ctx context.Context) ([]remote.Volume, error) {
+	ds, err := a.col.P.Disks(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]remote.Volume, 0, len(ds))
+	for _, d := range ds {
+		out = append(out, remote.Volume{Mount: d.Mount, FS: d.FS, Total: d.Total, Free: d.Free})
+	}
+	return out, nil
 }

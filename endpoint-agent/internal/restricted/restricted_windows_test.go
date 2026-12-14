@@ -82,3 +82,22 @@ func TestWindowsRestrictedJobEndToEnd(t *testing.T) {
 		t.Fatal("the restricted account read the agent's config.json")
 	}
 }
+
+// Red team 2026-12-06 (core-agent Info; Windows-unverified, compiled only): the account's grant on the agent's window station and desktop never includes the
+// rights that reach what SYSTEM processes do there (clipboard, hooks, journal, desktop switching) nor the right to change the object's DACL or owner.
+func TestWindowStationGrantIsMinimal(t *testing.T) {
+	const (
+		winstaClipboard, winstaExit, winstaWriteAttrs, winstaCreateDesktop, winstaReadScreen = 0x4, 0x40, 0x10, 0x8, 0x200
+		deskHook, deskJournalRecord, deskJournalPlayback, deskSwitch                         = 0x8, 0x10, 0x20, 0x100
+		deleteRight, writeDAC, writeOwner                                                    = 0x10000, 0x40000, 0x80000
+	)
+	if winstaAccess&(winstaClipboard|winstaExit|winstaWriteAttrs|winstaCreateDesktop|winstaReadScreen) != 0 {
+		t.Errorf("window station mask %#x grants more than user32 initialisation needs", winstaAccess)
+	}
+	if desktopAccess&(deskHook|deskJournalRecord|deskJournalPlayback|deskSwitch) != 0 {
+		t.Errorf("desktop mask %#x grants hooks, journal or desktop switching", desktopAccess)
+	}
+	if (readControl|winstaAccess|desktopAccess)&(deleteRight|writeDAC|writeOwner) != 0 {
+		t.Errorf("the grant includes DELETE, WRITE_DAC or WRITE_OWNER")
+	}
+}

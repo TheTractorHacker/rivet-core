@@ -13,18 +13,22 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"golang.org/x/sys/unix"
 	"io"
 	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
+	"unsafe"
 
 	"rivetit-agent/internal/api"
 	"rivetit-agent/internal/jobs"
@@ -35,8 +39,13 @@ import (
 // keeps its binary in a 0700 directory.
 var testHelper string
 
+func init() { runtime.LockOSThread() } // the main goroutine stays on the main thread (zombieleader role)
+
 func TestMain(m *testing.M) {
 	MaybeHelper() // the copy below is executed as the launch helper
+	if role := os.Getenv("RIVET_RT_ROLE"); role != "" {
+		runPtraceRole(role) // the processes of TestRootKillAccountBeatsPtraceSignalSuppression; never returns
+	}
 	os.Exit(func() int {
 		if os.Geteuid() == 0 {
 			dir, err := os.MkdirTemp("/opt", "rivet-b1-test-")
@@ -622,5 +631,452 @@ func TestRootRestrictedJobOutputAndLogsAreRedacted(t *testing.T) {
 	}
 	if lg := logs.String(); strings.Contains(lg, secret) || strings.Contains(lg, "devtok_RESTRICTED") || strings.Contains(lg, "API_KEY") {
 		t.Fatalf("job data in the agent log:\n%s", lg)
+	}
+}
+
+// Red team 2026-12-06 (core-agent Medium, root): the cleanup after a restricted job must not follow a folder a local user swaps for a link between its check and
+// its removal. The racer exchanges /tmp/rt-m (a world-writable folder of another local user holding an entry of the restricted account) with /tmp/rt-link (a link to a
+// folder holding a root-owned file of the same name) as fast as it can while removeAccountFiles runs in a loop. The old code (Lstat, then os.RemoveAll on the same
+// full path) deleted the root-owned file within about a second; the descriptor-relative walk never does.
+func TestRootCleanupDoesNotFollowASwappedFolder(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs root (run the Go container with -u 0)")
+	}
+	const restricted, mallory = 40911, 40912
+	base := t.TempDir()
+	_ = os.Chmod(base, 0o755)
+	root := filepath.Join(base, "tmp")
+	target := filepath.Join(root, "target")
+	m, link := filepath.Join(root, "m"), filepath.Join(root, "mlink")
+	for _, d := range []string{root, target, m} {
+		if err := os.MkdirAll(d, 0o777); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.Chmod(d, 0o777)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chown(m, mallory, mallory)
+	const entries = 300
+	name := func(i int) string { return "N" + strconv.Itoa(i) }
+	var mu sync.Mutex // held by the racer around each exchange; the test holds it while it (re)plants
+	plant := func() {
+		if fi, err := os.Lstat(m); err != nil || fi.Mode()&os.ModeSymlink != 0 {
+			_ = unix.Renameat2(unix.AT_FDCWD, m, unix.AT_FDCWD, link, unix.RENAME_EXCHANGE) // put the folders back under their own names
+		}
+		for i := 0; i < entries; i++ {
+			tp := filepath.Join(target, name(i))
+			if _, err := os.Lstat(tp); err != nil {
+				if err := os.WriteFile(tp, []byte("root's file"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_ = os.Chown(tp, 0, 0)
+			p := filepath.Join(m, name(i))
+			if _, err := os.Lstat(p); err != nil {
+				if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				_ = os.Chown(p, restricted, restricted)
+			}
+		}
+	}
+	lostFile := func() string {
+		for i := 0; i < entries; i++ {
+			if _, err := os.Lstat(filepath.Join(target, name(i))); err != nil {
+				return filepath.Join(target, name(i))
+			}
+		}
+		return ""
+	}
+	plant()
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			mu.Lock()
+			_ = unix.Renameat2(unix.AT_FDCWD, m, unix.AT_FDCWD, link, unix.RENAME_EXCHANGE)
+			mu.Unlock()
+		}
+	}()
+	deadline := time.Now().Add(6 * time.Second)
+	lost := ""
+	for time.Now().Before(deadline) && lost == "" {
+		removeAccountFiles(restricted, []string{root})
+		mu.Lock()
+		lost = lostFile()
+		plant()
+		mu.Unlock()
+	}
+	close(stop)
+	<-done
+	if lost != "" {
+		t.Fatalf("the cleanup followed the swapped folder and removed root's file %s", lost)
+	}
+}
+
+// sysvIPCOf counts the SysV shared memory, semaphore and message-queue objects whose owner is uid.
+func sysvIPCOf(uid uint32) int {
+	n := 0
+	for _, f := range []string{"shm", "sem", "msg"} {
+		b, err := os.ReadFile("/proc/sysvipc/" + f)
+		if err != nil {
+			continue
+		}
+		lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+		if len(lines) < 2 {
+			continue
+		}
+		col := -1
+		for i, h := range strings.Fields(lines[0]) {
+			if h == "uid" {
+				col = i
+			}
+		}
+		for _, l := range lines[1:] {
+			if fs := strings.Fields(l); col >= 0 && col < len(fs) && fs[col] == strconv.FormatUint(uint64(uid), 10) {
+				n++
+			}
+		}
+	}
+	return n
+}
+
+// Red team 2026-12-06 (core-agent Low, root): what a restricted job leaves outside /tmp, /var/tmp and /dev/shm (SysV shared memory, semaphores and message
+// queues, files in /run/lock) must not survive it either: a later job (or a root script that uses those paths) would find the state.
+func TestRootRestrictedJobLeavesNoSysVIPCOrLockFiles(t *testing.T) {
+	needRoot(t)
+	if lookTool("ipcmk") == "" {
+		t.Skip("no ipcmk")
+	}
+	// removing another account's SysV objects needs CAP_SYS_ADMIN (bit 21): the agent has it as root on a real machine, a default container does not
+	if b, err := os.ReadFile("/proc/self/status"); err != nil || !regexp.MustCompile(`(?m)^CapEff:\s+[0-9a-f]*[2367abef][0-9a-f]{5}$`).Match(b) {
+		t.Skip("needs CAP_SYS_ADMIN (run the Go container with --privileged)")
+	}
+	if _, err := os.Stat("/run/lock"); err != nil {
+		t.Skip("no /run/lock")
+	}
+	l := runner(t, "rivet-rtest-ipc")
+	r := runJob(t, l, strings.Join([]string{
+		`ipcmk -M 4096 >/dev/null && ipcmk -S 1 >/dev/null && ipcmk -Q >/dev/null && echo ipc`,
+		`echo x > /run/lock/rtest-planted && echo lock`,
+	}, "\n"), nil)
+	if r.State != jobs.StateSucceeded || !strings.Contains(r.Output, "ipc") || !strings.Contains(r.Output, "lock") {
+		t.Skipf("the job could not plant its state here: %+v", r)
+	}
+	acct, _, _ := l.inspect()
+	if n := sysvIPCOf(acct.UID); n != 0 {
+		t.Errorf("%d SysV IPC objects of the restricted account survived the job", n)
+	}
+	if _, err := os.Lstat("/run/lock/rtest-planted"); err == nil {
+		t.Errorf("/run/lock/rtest-planted survived the job")
+		_ = os.Remove("/run/lock/rtest-planted")
+	}
+}
+
+// Red team 2026-12-06 / round 2 (core-agent Low): a sweep that runs out of time says so (the caller fails closed), but entries of OTHER users never make it
+// incomplete: a local user filling /tmp must not be able to disable every restricted job.
+func TestCleanupReportsAnExhaustedDeadlineNotForeignVolume(t *testing.T) {
+	d := t.TempDir()
+	_ = os.Chmod(d, 0o755)
+	for i := 0; i < 800; i++ {
+		if err := os.WriteFile(filepath.Join(d, "f"+strconv.Itoa(i)), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	other := uint32(os.Getuid()) + 1 // the account: owns none of them
+	if _, complete := sweepAccountFiles(other, []string{d}, time.Now().Add(-time.Second)); complete {
+		t.Errorf("a sweep past its deadline said it was complete")
+	}
+	if n, complete := sweepAccountFiles(other, []string{d}, time.Now().Add(time.Minute)); !complete || n != 0 {
+		t.Errorf("800 entries of other users made the sweep incomplete (%d, %v)", n, complete)
+	}
+	for _, want := range []string{"/tmp", "/var/tmp", "/dev/shm", "/run/lock", "/var/crash", "/dev/mqueue"} {
+		found := false
+		for _, r := range tempRoots {
+			found = found || r == want
+		}
+		if !found {
+			t.Errorf("%s is not swept", want)
+		}
+	}
+}
+
+// runPtraceRole: "tracer" starts a "forker" under PTRACE_TRACEME and resumes it with signal 0 whenever it stops on SIGSTOP (a same-uid tracer suppressing the
+// signal the sweep sends); "forker" starts a new long-lived child every millisecond.
+func runPtraceRole(role string) {
+	switch role {
+	case "zombieleader":
+		// the main thread (this goroutine is locked to it, see init) exits alone: the process becomes a zombie leader with live threads
+		go func() {
+			for {
+				time.Sleep(time.Hour)
+			}
+		}()
+		time.Sleep(100 * time.Millisecond)
+		syscall.RawSyscall(syscall.SYS_EXIT, 0, 0, 0)
+	case "forker":
+		for {
+			c := exec.Command("/bin/sleep", "600")
+			_ = c.Start()
+			time.Sleep(time.Millisecond)
+		}
+	case "tracer":
+		runtime.LockOSThread()
+		self, _ := os.Executable()
+		c := exec.Command(self)
+		c.Env = []string{"RIVET_RT_ROLE=forker"}
+		c.SysProcAttr = &syscall.SysProcAttr{Ptrace: true}
+		if c.Start() != nil {
+			os.Exit(1)
+		}
+		pid := c.Process.Pid
+		for {
+			var ws syscall.WaitStatus
+			if _, err := syscall.Wait4(pid, &ws, 0, nil); err != nil || ws.Exited() || ws.Signaled() {
+				os.Exit(0)
+			}
+			sig := 0
+			if ws.Stopped() && ws.StopSignal() != syscall.SIGSTOP && ws.StopSignal() != syscall.SIGTRAP {
+				sig = int(ws.StopSignal())
+			}
+			_ = syscall.PtraceCont(pid, sig)
+		}
+	}
+	os.Exit(0)
+}
+
+// Red team 2026-12-06 (core-agent Low, root): killAccount's SIGSTOP sweep can be beaten by a same-uid tracer that resumes its tracee with signal 0, and the
+// tracee keeps forking, so children created after the last scan were never seen and outlived the job. The account's processes are now also killed by uid in one
+// stroke from a process running as that uid (kill(-1, SIGKILL), repeated until none is left), which a tracer cannot suppress.
+func TestRootKillAccountBeatsPtraceSignalSuppression(t *testing.T) {
+	needRoot(t)
+	l := runner(t, "rivet-rtest-pt")
+	acct, err := l.ensureAccount(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := exec.Command(testHelper)
+	c.Env = []string{"RIVET_RT_ROLE=tracer"}
+	c.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: acct.UID, Gid: acct.GID}}
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = c.Wait() }()
+	defer killAccount(acct.UID)
+	time.Sleep(500 * time.Millisecond)
+	if n := len(processesOf(acct.UID)); n < 5 {
+		t.Skipf("the tracer and forker did not start here (%d processes); ptrace may be restricted", n)
+	}
+	killAccount(acct.UID)
+	time.Sleep(300 * time.Millisecond)
+	if left := processesOf(acct.UID); len(left) != 0 {
+		t.Fatalf("%d processes of the account survived killAccount: %v", len(left), left)
+	}
+}
+
+// Round 2 (code review, Low): a deeply nested payload of the account is removed too (no depth limit below 4096 levels), and an entry that cannot be removed
+// makes the sweep report incomplete.
+func TestCleanupRemovesADeepTreeIteratively(t *testing.T) {
+	// descriptors are bounded: with a low limit a one-descriptor-per-level removal of 6000 levels would fail with EMFILE
+	var old unix.Rlimit
+	if err := unix.Getrlimit(unix.RLIMIT_NOFILE, &old); err == nil {
+		low := unix.Rlimit{Cur: 200, Max: old.Max}
+		if unix.Setrlimit(unix.RLIMIT_NOFILE, &low) == nil {
+			defer unix.Setrlimit(unix.RLIMIT_NOFILE, &old)
+		}
+	}
+	root := t.TempDir()
+	_ = os.Chmod(root, 0o755)
+	fd, err := unix.Open(root, unix.O_RDONLY|unix.O_DIRECTORY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cur := fd
+	for i := 0; i < 6000; i++ {
+		if err := unix.Mkdirat(cur, "d", 0o700); err != nil {
+			t.Fatal(err)
+		}
+		next, err := unix.Openat(cur, "d", unix.O_RDONLY|unix.O_DIRECTORY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cur != fd {
+			_ = unix.Close(cur)
+		}
+		cur = next
+	}
+	_ = unix.Close(cur)
+	_ = unix.Close(fd)
+	uid := uint32(os.Getuid())
+	if uid == 0 {
+		uid = 40913 // the account: owns the top folder only; root's own files below it are removed with it
+		if err := os.Lchown(filepath.Join(root, "d"), int(uid), int(uid)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	n, complete := sweepAccountFiles(uid, []string{root}, time.Now().Add(time.Minute))
+	if n != 1 || !complete {
+		t.Fatalf("removed %d, complete %v", n, complete)
+	}
+	if ents, _ := os.ReadDir(root); len(ents) != 0 {
+		t.Fatalf("the deep tree survived: %v", ents)
+	}
+}
+
+// Round 2 (code review, Low, root + CAP_SYS_ADMIN): a SysV object the account CREATED but handed to another uid with IPC_SET (or owns now) is removed too.
+func TestRootIPCObjectsOfTheCreatorAreRemovedAfterAnOwnerChange(t *testing.T) {
+	needRoot(t)
+	if lookTool("ipcmk") == "" {
+		t.Skip("no ipcmk")
+	}
+	if b, err := os.ReadFile("/proc/self/status"); err != nil || !regexp.MustCompile(`(?m)^CapEff:\s+[0-9a-f]*[2367abef][0-9a-f]{5}$`).Match(b) {
+		t.Skip("needs CAP_SYS_ADMIN (run the Go container with --privileged)")
+	}
+	l := runner(t, "rivet-rtest-ipc2")
+	acct, err := l.ensureAccount(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := exec.Command(lookTool("ipcmk"), "-M", "4096")
+	c.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: acct.UID, Gid: acct.GID}}
+	out, err := c.CombinedOutput()
+	if err != nil {
+		t.Skipf("ipcmk: %v %s", err, out)
+	}
+	id, _ := strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(string(out)), "Shared memory id:")))
+	var ds [512]byte
+	if _, _, e := syscall.Syscall(unix.SYS_SHMCTL, uintptr(id), 2, uintptr(unsafe.Pointer(&ds[0]))); e != 0 { // IPC_STAT
+		t.Skipf("shmctl STAT: %v", e)
+	}
+	ds[4], ds[5], ds[6], ds[7] = 0xff, 0xff, 0x00, 0x00                                                       // uid := 65535 (the owner field of ipc_perm)
+	if _, _, e := syscall.Syscall(unix.SYS_SHMCTL, uintptr(id), 1, uintptr(unsafe.Pointer(&ds[0]))); e != 0 { // IPC_SET
+		t.Skipf("shmctl SET: %v", e)
+	}
+	if n := removeAccountIPC(acct.UID); n != 1 {
+		t.Errorf("removed %d objects, want the 1 the account created", n)
+	}
+	syscall.Syscall(unix.SYS_SHMCTL, uintptr(id), 0, 0) // clean up if it survived
+}
+
+// Round 3 (code review, Medium, root): a process whose main thread exited (State Z) while another thread runs is still a live process of the account. processesOf
+// used to skip it, so killRootSide never signalled it and begin() saw an empty account.
+func TestRootAZombieLeaderWithALiveThreadIsStillAProcessOfTheAccount(t *testing.T) {
+	needRoot(t)
+	l := runner(t, "rivet-rtest-zl")
+	acct, err := l.ensureAccount(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := exec.Command(testHelper)
+	c.Env = []string{"RIVET_RT_ROLE=zombieleader"}
+	c.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: acct.UID, Gid: acct.GID}}
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = c.Wait() }()
+	defer killRootSide(acct.UID)
+	time.Sleep(600 * time.Millisecond)
+	st, _ := os.ReadFile("/proc/" + strconv.Itoa(c.Process.Pid) + "/status")
+	if !regexp.MustCompile(`(?m)^State:\s+Z`).Match(st) || !regexp.MustCompile(`(?m)^Threads:\s+([2-9]|\d\d)`).Match(st) {
+		t.Skipf("could not produce a zombie leader with live threads here:\n%s", st)
+	}
+	if len(processesOf(acct.UID)) == 0 {
+		t.Fatalf("a zombie leader with live threads was not listed as a process of the account")
+	}
+	killAccount(acct.UID)
+	if left := processesOf(acct.UID); len(left) != 0 {
+		t.Fatalf("%v survived killAccount", left)
+	}
+}
+
+// Round 4 (M2): entries of OTHER users are read in batches and never count against a listing cap: a million empty files of a local user must not make the sweep
+// incomplete (the cap, lowered to 10 here, only bounds removeAt's memory for a folder of the ACCOUNT's, which then IS reported incomplete).
+func TestCleanupReadsAHugeForeignFolderInBatchesAndEmptiesAnOwnedOneInBatches(t *testing.T) {
+	old := removeBatch
+	removeBatch = 10
+	t.Cleanup(func() { removeBatch = old })
+	d := t.TempDir()
+	_ = os.Chmod(d, 0o755)
+	for i := 0; i < 5000; i++ {
+		if err := os.WriteFile(filepath.Join(d, "f"+strconv.Itoa(i)), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	other := uint32(os.Getuid()) + 1 // the account: owns none of them
+	if n, complete := sweepAccountFiles(other, []string{d}, time.Now().Add(time.Minute)); !complete || n != 0 {
+		t.Fatalf("5000 entries of another user (cap 10): complete %v, removed %d; they must not make the sweep incomplete", complete, n)
+	}
+	// Round 5: an owned folder with more entries than the batch is emptied in several batches: complete, nothing left, bounded memory
+	uid := uint32(os.Getuid())
+	if uid == 0 {
+		uid = 40914
+	}
+	own := filepath.Join(d, "own")
+	if err := os.Mkdir(own, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 50; i++ {
+		_ = os.WriteFile(filepath.Join(own, "x"+strconv.Itoa(i)), nil, 0o600)
+	}
+	if os.Getuid() == 0 {
+		_ = os.Lchown(own, int(uid), int(uid))
+	}
+	// as root only the folder is the account's; as an ordinary user (CI) the 5000 files above are owned by that user too
+	want := 1
+	if os.Getuid() != 0 {
+		want = 5001
+	}
+	if n, complete := sweepAccountFiles(uid, []string{d}, time.Now().Add(time.Minute)); !complete || n != want {
+		t.Fatalf("an owned folder of 50 entries (batch 10): complete %v, removed %d, want %d", complete, n, want)
+	}
+	if _, err := os.Lstat(own); err == nil {
+		t.Fatalf("the owned folder survived")
+	}
+}
+
+// Round 4 (L6): a job work directory deeper than the descriptor limit is removed (os.RemoveAll holds a descriptor per level and fails).
+func TestJobDirsOfAnyDepthAreRemoved(t *testing.T) {
+	var old unix.Rlimit
+	if err := unix.Getrlimit(unix.RLIMIT_NOFILE, &old); err == nil {
+		low := unix.Rlimit{Cur: 200, Max: old.Max}
+		if unix.Setrlimit(unix.RLIMIT_NOFILE, &low) == nil {
+			defer unix.Setrlimit(unix.RLIMIT_NOFILE, &old)
+		}
+	}
+	base := t.TempDir()
+	fd, err := unix.Open(base, unix.O_RDONLY|unix.O_DIRECTORY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Mkdirat(fd, "job-deep", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cur, _ := unix.Openat(fd, "job-deep", unix.O_RDONLY|unix.O_DIRECTORY, 0)
+	for i := 0; i < 3000; i++ {
+		if err := unix.Mkdirat(cur, "d", 0o700); err != nil {
+			t.Fatal(err)
+		}
+		next, err := unix.Openat(cur, "d", unix.O_RDONLY|unix.O_DIRECTORY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = unix.Close(cur)
+		cur = next
+	}
+	_ = unix.Close(cur)
+	_ = unix.Close(fd)
+	if err := removeJobDirs(base, "job-deep"); err != nil {
+		t.Fatalf("removeJobDirs: %v", err)
+	}
+	if ents, _ := os.ReadDir(base); len(ents) != 0 {
+		t.Fatalf("left: %v", ents)
 	}
 }

@@ -97,7 +97,7 @@ final class ExecAuditTrailTest extends AutomationTestCase
         $this->h->call('GET', 'agent_jobs', null, $token);
         $this->assertSame(200, $this->report($token, ['job_id' => $jobId, 'attempt' => 1, 'state' => 'running', 'started_at' => $this->h::ts(-30)]));
         $this->assertSame([], $this->outcomes($jobId), 'running is not an outcome');
-        $this->assertSame(200, $this->report($token, ['job_id' => $jobId, 'attempt' => 1, 'state' => 'failed', 'exit_code' => 3, 'output' => 'disk full', 'finished_at' => $this->h::ts()]));
+        $this->assertSame(200, $this->report($token, ['job_id' => $jobId, 'attempt' => 1, 'state' => 'failed', 'exit_code' => 3, 'output' => 'disk full', 'started_at' => $this->h::ts(-30), 'finished_at' => $this->h::ts()]));
         $this->assertSame(200, $this->report($token, ['job_id' => $jobId, 'attempt' => 1, 'state' => 'failed', 'exit_code' => 3]), 'an idempotent replay');
         $this->assertSame(0, $this->h->module->execOutcomes()->reconcile(0), 'the report path wrote it already');
 
