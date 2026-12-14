@@ -29,8 +29,8 @@ plan has passed on a disposable Windows 10/11 and a Windows Server machine.
   removed), then the job is started with that token (`SysProcAttr.Token`, i.e. `CreateProcessAsUser`), suspended, assigned to its Job Object
   and resumed (EXEC-A1-6). The Job Object is REQUIRED: a child that cannot be assigned is killed before it ever ran. The agent enables its own
   `SeAssignPrimaryTokenPrivilege` and `SeIncreaseQuotaPrivilege` first. Because `os/exec` cannot set `STARTUPINFO.lpDesktop`, the child inherits
-  the agent's window station and desktop; the agent adds ONE ACE for the account's SID to both (window station all access, desktop all
-  access) so the child's user32 initialisation does not fail with `0xC0000142`.
+  the agent's window station and desktop; the agent adds ONE ACE for the account's SID to both (the minimum rights since 2026-12-06: no clipboard, hooks,
+  journal, desktop switching, WRITE_DAC or WRITE_OWNER; Windows-unverified, widen only if step 10 fails) so the child's user32 initialisation does not fail with `0xC0000142`.
 * **Environment.** The System job's curated set, with `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `TEMP`, `TMP` pointing at the work directory,
   `USERNAME=RivetRestricted`, `USERDOMAIN=<computer>`; `HOMEDRIVE`/`HOMEPATH` dropped. No user profile is loaded.
 * **End.** The Job Object kills the job's tree; then every process whose token user is the account is terminated (one started for it outside

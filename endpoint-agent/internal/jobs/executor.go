@@ -57,6 +57,9 @@ type Executor struct {
 	// refused; it is never run in the system context instead.
 	Contexts map[string]ContextRunner
 
+	// StartBudget bounds how long a job's `running` report is retried before the job is given up (0: 90 seconds, never past the job's expiry).
+	StartBudget time.Duration
+
 	mu        sync.Mutex
 	active    map[string]bool
 	rejected  map[string]bool
@@ -210,6 +213,12 @@ func (e *Executor) process(j api.Job) {
 		}
 		return
 	}
+	// A job that expired while it waited behind another one is not started: Submit checked its expiry once, but the server sweeps an expired job (and
+	// refuses its reports), so running it now would execute work whose trail says it never ran (red team round 2).
+	if j.ExpiresAt.OK && !e.now().Before(j.ExpiresAt.T) {
+		e.refuseAtRun(ctx, j, contextErr(RefusePolicy, "expired", ErrExpired)) // recorded and reported (refuse() would drop it as already active)
+		return
+	}
 	// A non-system execution context (restricted, current_user) is established BEFORE the job is marked running, through the context's
 	// ContextRunner: when it cannot be, the job is refused with its reason and nothing runs; it is never run in the agent's own account (root /
 	// SYSTEM) instead (EXEC-B1, EXEC-B2). A non-system job of a type this platform cannot run is refused (context_unsupported) the same way.
@@ -238,6 +247,12 @@ func (e *Executor) process(j api.Job) {
 		}
 		defer endLaunch()
 	}
+	// The context can take long to establish (it may wait behind the previous restricted job): re-check the expiry NOW, before the job is marked running. The
+	// deferred endLaunch closes the launch.
+	if j.ExpiresAt.OK && !e.now().Before(j.ExpiresAt.T) {
+		e.refuseAtRun(ctx, j, contextErr(RefusePolicy, "expired", ErrExpired))
+		return
+	}
 	started := e.now()
 	rec := Record{JobID: j.JobID, Attempt: j.Attempt, Type: j.Type, State: StateRunning, StartedAt: ts(started)}
 	if launch != nil {
@@ -253,7 +268,26 @@ func (e *Executor) process(j api.Job) {
 		e.log().Error("cannot persist job state; refusing to run", "job", j.JobID, "err", err)
 		return
 	}
-	e.reportOnce(ctx, rec, j.Attempt)
+	if err := e.confirmStart(ctx, &rec, j); err != nil {
+		// The server did not confirm the start with a 2xx (409: cancelled, fenced by a suspension, expired, finished; or the module is off, the job unknown, the
+		// credential revoked, or the server stayed unreachable until the job expired): the job is NOT launched. The record is closed and a final `cancelled` report
+		// is sent best effort, so the server learns the job did not run (a 409 to it is harmless).
+		// Reported as REFUSED (nothing ran) with a fixed reason: no start time, no actual context or account (a cancelled job that "started" would be stored as
+		// started-then-cancelled and would hide the suspension reason the server holds).
+		rec.State, rec.Reason = StateRefused, ReasonStartNotConfirmed
+		rec.Output = "the server did not confirm the start of this job; it was not launched"
+		rec.StartedAt, rec.Context, rec.ContextUser, rec.ContextUserID, rec.ContextSession = "", "", "", "", ""
+		rec.FinishedAt = ts(e.now())
+		if perr := e.Store.Put(rec); perr != nil {
+			e.log().Error("persist refused start", "job", j.JobID, "err", perr)
+			return
+		}
+		e.log().Warn("the start of a job was not confirmed by the server; not launched", "job", j.JobID, "reason", rec.Reason, "err", err)
+		if ctx.Err() == nil {
+			e.reportRecord(ctx, rec, j.Attempt)
+		}
+		return
+	}
 
 	timeout, maxOut := Limits(j)
 	var state, reason, output string
@@ -507,12 +541,75 @@ func fitReport(rep api.JobReport) api.JobReport {
 }
 
 // reportOnce sends the non-terminal `running` transition, best effort.
-func (e *Executor) reportOnce(ctx context.Context, r Record, attempt int) {
+func (e *Executor) reportOnce(ctx context.Context, r Record, attempt int) error {
 	rctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	if err := e.Reporter.ReportJob(rctx, e.toReport(r, attempt)); err != nil {
+	err := e.Reporter.ReportJob(rctx, e.toReport(r, attempt))
+	if err != nil {
 		e.noteReportErr(err)
 	}
+	return err
+}
+
+// startBudget is how long confirmStart keeps trying to get a 2xx for the `running` report (never longer than the job's own expiry).
+const startBudget = 90 * time.Second
+
+// confirmStart sends the `running` report and returns nil only when the server answered 2xx: that answer is the start gate. A transient failure (network, 429, 5xx
+// other than a disabled module) is retried with the executor's backoff, honouring Retry-After (at most 60 s a try), within a wall-clock budget of min(the job's
+// expiry, StartBudget). A 422 time refusal is retried at once without the start time (the server then uses its own clock). A 409, a disabled module, a missing
+// job, a revoked credential or the end of the budget return the error and the job is not launched.
+func (e *Executor) confirmStart(ctx context.Context, rec *Record, j api.Job) error {
+	budget := e.StartBudget
+	if budget <= 0 {
+		budget = startBudget
+	}
+	deadline := e.now().Add(budget)
+	if j.ExpiresAt.OK && j.ExpiresAt.T.Before(deadline) {
+		deadline = j.ExpiresAt.T
+	}
+	bo := e.Backoff
+	if bo.Base == 0 {
+		bo = api.Backoff{Base: time.Second, Max: 30 * time.Second}
+	}
+	var err error
+	timeFixed := false
+	for i := 0; ; i++ {
+		if err = e.reportOnce(ctx, *rec, j.Attempt); err == nil {
+			return nil
+		}
+		wait := bo.Delay(i)
+		var ae *api.APIError
+		if errors.As(err, &ae) {
+			if ae.TimeRefusal() && !timeFixed {
+				// re-measure: the server stamps the start itself; the clearing is kept in the record, so the final report does not carry the bad time either
+				timeFixed, rec.StartedAt = true, ""
+				_ = e.Store.Put(*rec)
+				continue
+			}
+			if (!ae.Transient() && !ae.AuthRejected()) || ae.ModuleDisabled() || ae.Revoked() {
+				return err
+			}
+			if ae.RetryAfter > wait {
+				wait = min(ae.RetryAfter, time.Minute)
+			}
+		} else if errors.Is(err, context.Canceled) {
+			return err
+		}
+		if !e.now().Add(wait).Before(deadline) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(wait):
+		}
+	}
+}
+
+// isConflict reports whether err is the server's definitive 409.
+func isConflict(err error) bool {
+	var ae *api.APIError
+	return errors.As(err, &ae) && ae.Status == 409
 }
 
 func (e *Executor) noteReportErr(err error) bool {
@@ -537,6 +634,7 @@ func (e *Executor) reportRecord(ctx context.Context, r Record, attempt int) {
 	if bo.Base == 0 {
 		bo = api.Backoff{Base: time.Second, Max: 30 * time.Second}
 	}
+	timeFixed := false
 	for i := 0; i < attempts; i++ {
 		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		err := e.Reporter.ReportJob(rctx, e.toReport(r, attempt))
@@ -556,6 +654,12 @@ func (e *Executor) reportRecord(ctx context.Context, r Record, attempt int) {
 			return
 		}
 		var ae *api.APIError
+		if errors.As(err, &ae) && ae.TimeRefusal() && !timeFixed {
+			// the agent's clock is far off: send the result without its start and finish times (the server stamps them) once, instead of losing the result
+			timeFixed, r.StartedAt, r.FinishedAt = true, "", ""
+			_ = e.Store.Put(r)
+			continue
+		}
 		if errors.As(err, &ae) && !ae.Transient() && !ae.AuthRejected() {
 			e.log().Warn("server rejected job report; giving up", "job", r.JobID, "err", err)
 			r.Reported, r.Output = true, ""

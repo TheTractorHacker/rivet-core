@@ -68,7 +68,7 @@ final class RmmProtocol
      * not be established on the device) and `policy` (every other refusal: signature, expiry, device binding, an undecodable job, jobs disabled
      * locally). Stored in the job's `reason`; an unknown or missing value is stored as `policy`.
      */
-    public const JOB_REFUSAL_REASONS = ['context_unavailable', 'context_unsupported', 'session_unavailable', 'identity_failed', 'policy'];
+    public const JOB_REFUSAL_REASONS = ['context_unavailable', 'context_unsupported', 'session_unavailable', 'identity_failed', 'policy', 'start_not_confirmed'];
 
     // ---- check-in caps
     public const CHECKIN_MAX_CHECKS = 100;

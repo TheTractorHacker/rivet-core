@@ -53,7 +53,7 @@ final class ExecPolicyStore
     }
 
     /**
-     * Write the modes of one client (0 = the instance default; null = inherit, which for the instance means `none`) and, for the instance row only, the
+     * Write the modes of one client (0 = the instance default; null = inherit, which for the instance means keep the stored mode, `none` when there is none) and, for the instance row only, the
      * self-approval switch and the approval-enforcement switch (null = leave it). @internal no caller check, no audit: use {@see ExecPolicySettingsService}.
      */
     public function set(int $clientId, ?string $restricted, ?string $currentUser, ?bool $allowAdminSelfApproval, int $userId, ?bool $execApprovalEnforcement = null): bool
@@ -63,8 +63,10 @@ final class ExecPolicyStore
             return false;
         }
         if ($clientId === 0) {
-            $restricted ??= ApprovalChain::MODE_NONE;
-            $currentUser ??= ApprovalChain::MODE_NONE;
+            // An absent mode keeps the stored one (a PUT that only flips a switch must not lower the modes); `none` is the explicit way down.
+            $current = $this->row(0);
+            $restricted ??= $current['restricted_approval'] ?? ApprovalChain::MODE_NONE;
+            $currentUser ??= $current['current_user_approval'] ?? ApprovalChain::MODE_NONE;
         } elseif ($restricted === null && $currentUser === null) {
             $this->sql->run('DELETE FROM rmm_exec_policy WHERE client_id = ?', [$clientId]);
 

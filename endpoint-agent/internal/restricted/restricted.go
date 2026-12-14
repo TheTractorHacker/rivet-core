@@ -43,6 +43,8 @@ const (
 	causeAccountUnsafe  = "account_unsafe"
 	causeAccountMissing = "account_missing"
 	causeWorkdir        = "workdir_failed"
+	causeCleanup        = "cleanup_incomplete"
+	causeProcessLeft    = "account_process_left"
 	causeUnsupported    = "execution_context_unsupported"
 	causeDisabled       = "windows_exec_contexts_off"
 )

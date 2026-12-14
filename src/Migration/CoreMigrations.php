@@ -18,6 +18,7 @@ use RivetCore\Compliance\Migration\Migration0046FrameworkProfiles;
 use RivetCore\ITSM\Migration\Migration0004ProblemsAndChanges;
 use RivetCore\Mcp\Migration\Migration0003McpUnlinkedIdentities;
 use RivetCore\Mcp\Migration\Migration0017McpIdentityBinaryCollation;
+use RivetCore\Documents\Migration\Migration0062DocumentTemplates;
 use RivetCore\Retention\Migration\Migration0013RetentionIndexes;
 use RivetCore\Rmm\Migration\Migration0014EndpointAgent;
 use RivetCore\Rmm\Migration\Migration0015EndpointAgentConverge;
@@ -135,6 +136,7 @@ final class CoreMigrations
             new Migration0059AuditChainStart(),
             new Migration0060StorageScan(),
             new Migration0061ReportingFeedTokens(),
+            new Migration0062DocumentTemplates(),
         ];
     }
 }

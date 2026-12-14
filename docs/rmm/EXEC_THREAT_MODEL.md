@@ -60,7 +60,7 @@ non-system context), the edition's own authentication and session security (see 
   control: the same copy without no_new_privs prints euid 0), *TestRootAnUnsafeAccountIsNeverUsed*, *TestRootTheAccountIsRepairedBeforeUse*,
   *TestRootTheHelperFailsClosed*, `TestAnUnsafeAccountIsRefused`, `TestSudoersMatchingIsByWord`.
 * Current User (Linux): setgroups/setgid/setuid to the session user plus no_new_privs from a locked thread; uid 0 sessions are never eligible, a named
-  root is `policy/root_session`, a primary or supplementary gid 0 is `policy/root_group`, the passwd name must equal the session's user.
+  root is `policy/root_session`, a primary or supplementary gid 0 is `policy/root_group`, a member of a root-equivalent group (docker, lxd, incus-admin, libvirt, disk, the owner group of a root daemon's socket) is `policy/root_equivalent_group`, the passwd name must equal the session's user.
   *TestCurrentUserJobCannotEscalate* (control without no_new_privs prints uid 0), *TestCurrentUserRefusesRootAndMismatchedAccounts*,
   *TestCurrentUserJobRunsAsTheSessionUser*.
 * Windows (Windows-unverified): `RivetRestricted` is a USER_PRIV_USER local account with denied interactive/RDP/network/service logon, a restricted
@@ -193,7 +193,13 @@ past one it could not write; the trail is never pruned before the job and approv
    (or a stolen device token) that lies consistently is believed. The device token and the signing key remain the trust anchors.
 7. **`exec_approval_enforcement` is off by default.** Until an edition maps the abilities and turns it on, System runs follow the rc.79 rules (one other
    person only for flagged scripts and bulk runs).
-8. **Suspension does not stop a running script** (there is no kill channel) and does not stop policy script checks (lane A3 R3).
+8. **Suspension does not stop a running script, nor a script job the agent already holds** (there is no kill or recall channel; a job delivered to the agent and not yet reported started stays `queued`, is counted in `delivered_jobs` and not in `cancelled_jobs`; the agent's `running` report is the start gate and gets a definitive 409, so a current agent never launches it, while an agent that ignores the 409 can still run it) and does not stop policy script checks (lane A3 R3).
 9. **The agent cannot recognise secret parameters** (the signed job does not mark them); it relies on the server refusing them for current_user.
 10. Cgroup mode is verified in Docker cgroup namespaces and a real systemd container, not on every distribution; SSSD/LDAP accounts, X11/Wayland desktop
     sessions and elogind distributions are covered by unit tests only.
+11. **A group suspension follows live tag membership.** A holder of `rmm.device.manage` on a device's client can remove the device's tag and so leave a
+    group suspension (the suspension still shows as active; instance, client, site and device suspensions are not affected). Freezing the member list at
+    suspend time needs a schema change and is not done (red team 2026-12-06, deferred); suspend by client, site or device when a tag is not trusted.
+12. **A current_user job can leave user-manager units behind.** It receives the user's session bus, so `systemd-run --user` starts a process outside the job's
+    cgroup that the timeout and the end of the session do not kill. It runs as that user with that user's rights only; the "whole tree is killed" statements
+    cover the job's own cgroup (red team 2026-12-06, accepted).
