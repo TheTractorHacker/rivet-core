@@ -35,7 +35,8 @@ final class TodoMigrationTest extends TestCase
     public function testItIsRegisteredOnceWithTheNextNumber(): void
     {
         $ids = array_map(static fn ($m): string => $m->id(), CoreMigrations::all());
-        $this->assertSame('0063_todo_items', end($ids));
+        $this->assertContains('0063_todo_items', $ids);
+        $this->assertSame('0064_vulnerability_scanning', end($ids), '0063 was last until the vulnerability scanning migration');
         $this->assertCount(1, array_keys($ids, '0063_todo_items', true));
         $this->assertSame(array_values(array_unique($ids)), $ids);
     }
