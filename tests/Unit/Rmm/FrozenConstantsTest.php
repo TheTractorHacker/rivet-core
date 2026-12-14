@@ -63,7 +63,7 @@ final class FrozenConstantsTest extends TestCase
         $this->assertSame(['queued', 'running', 'succeeded', 'failed', 'timed_out', 'cancelled', 'expired', 'refused'], P::JOB_STATES);
         $this->assertSame(['succeeded', 'failed', 'timed_out', 'cancelled', 'expired', 'refused'], P::JOB_FINAL_STATES);
         $this->assertSame(['running', 'succeeded', 'failed', 'timed_out', 'cancelled', 'refused'], P::JOB_REPORTABLE_STATES);
-        $this->assertSame(['context_unavailable', 'context_unsupported', 'session_unavailable', 'identity_failed', 'policy'], P::JOB_REFUSAL_REASONS);
+        $this->assertSame(['context_unavailable', 'context_unsupported', 'session_unavailable', 'identity_failed', 'policy', 'start_not_confirmed'], P::JOB_REFUSAL_REASONS);
         $this->assertSame(['result_lost', 'never_started', 'no_result_by_deadline', 'device_retired'], P::JOB_REASONS);
         $this->assertSame([100, 100, 32, 65536, 900], [P::CHECKIN_MAX_CHECKS, P::CHECKIN_MAX_BUFFERED, P::CHECKIN_MAX_DISKS, P::CHECKIN_MAX_INVENTORY_BYTES, P::CHECKIN_FUTURE_SKEW_S]);
         $this->assertSame(['ok', 'warn', 'fail', 'unknown'], P::CHECK_STATUSES);

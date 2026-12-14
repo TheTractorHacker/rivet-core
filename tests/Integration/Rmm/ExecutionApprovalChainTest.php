@@ -55,6 +55,7 @@ final class ExecutionApprovalChainTest extends AutomationTestCase
             21 => [...$run, RmmAbility::JOB_RUN_SCRIPT],                                                // may run scripts, in no context
             22 => [...$run, RmmAbility::JOB_RUN_SCRIPT, RmmAbility::SCRIPT_RUN_RESTRICTED],             // Restricted only
             23 => [...$run, RmmAbility::JOB_APPROVE, RmmAbility::SCRIPT_APPROVE_FINAL, ...$ctx],        // final approval, limited to Dept B
+            24 => $run,                                                                                 // may only run saved scripts (cannot run or approve free-form text)
         ]);
         $m = ScratchDb::connect();
         $this->assertNotNull($m);
@@ -292,9 +293,18 @@ final class ExecutionApprovalChainTest extends AutomationTestCase
         $this->assertSame([200, 'Get-Date', 'free_form', hash('sha256', 'Get-Date')], [$c, $j['approval']['request']['script'], $j['approval']['request']['source'], $j['approval']['request']['body_sha256']]);
         [, $v] = $this->h->tech('GET', ['approvals', (string) $id], $this->viewer);
         $this->assertArrayNotHasKey('request', $v['approval'] ?? [], 'not to a viewer');
+        // Red team 2026-12-06 (core-exec Info): rmm.job.run_saved alone neither runs nor approves free-form text, so it does not read it; the requester and run_script holders do.
+        [$c3, $only] = $this->h->tech('GET', ['approvals', (string) $id], new RmmPrincipal(24, 'SavedOnly'));
+        $this->assertSame(200, $c3);
+        $this->assertArrayNotHasKey('request', $only['approval'] ?? [], 'not to a holder of run_saved only');
+        [, $req] = $this->h->tech('GET', ['approvals', (string) $id], $this->tech);
+        $this->assertSame('Get-Date', $req['approval']['request']['script'] ?? null, 'the requester reads what they asked to run');
         [$c2, $j2] = $this->h->tech('POST', ['approvals', (string) $id, 'approve'], $this->approver, []);
         $this->assertSame([200, 'pending_approval', 'final'], [$c2, $j2['state'], $j2['next_stage']]);
         $this->assertTrue($this->actions()->decide($this->admin, $id, true)->ok);
+        // Round 2: once decided the frozen text is no longer served
+        [, $done] = $this->h->tech('GET', ['approvals', (string) $id], $this->approver);
+        $this->assertArrayNotHasKey('request', $done['approval'] ?? [], 'only while the request is pending');
         $job = $this->jobs($this->win)[0];
         $this->assertSame(['Get-Date', 'powershell', 'system', 10], [$job['script'], $job['type'], $job['execution_context_requested'], (int) $job['created_by']]);
 
