@@ -37,7 +37,7 @@ Product support target (to be confirmed by a Windows pilot, see above):
 What the toolchain guarantees (verified against Go's own documentation, not guessed):
 
 - The Go wiki *MinimumRequirements* page states: "For Go 1.21 and later: Windows 10 and higher or Windows Server 2016 and higher."
-  The agent is built with Go 1.27.1, so the hard floor is Windows 10 / Server 2016. The product target above is intentionally narrower
+  The agent is built with Go 1.27.5, so the hard floor is Windows 10 / Server 2016. The product target above is intentionally narrower
   (Server 2016 is not claimed or tested).
 - The Go 1.27 release notes (go.dev/doc/go1.27) list no Windows-specific changes or new minimum OS requirement; the only minimum-OS change
   in 1.27 is for macOS (13+), which this project does not build for.
@@ -179,7 +179,7 @@ make e2e                            # self-contained end-to-end run against e2e/
 
 No Go on the host? Everything runs in Docker: `docker run --rm -v "$PWD":/src -w /src golang:1.27.5 make vet test dist VERSION=...` (see `docs/rmm/AGENT_BUILD.md`).
 
-Needs Go >= the version in `go.mod` (built and tested with 1.27.1) and network access for `golang.org/x/sys` on first build
+Needs Go >= the version in `go.mod` (built and tested with 1.27.5) and network access for `golang.org/x/sys` on first build
 (`go.sum` is committed). Only one third-party module is used: `golang.org/x/sys` (Windows registry/service/DPAPI/ACL APIs).
 If your network does TLS inspection, point `SSL_CERT_FILE` at a bundle that includes the inspection CA for `go mod download`.
 

@@ -246,9 +246,7 @@ jobs:
           check-latest: true
       - name: govulncheck
         working-directory: endpoint-agent
-        run: |
-          go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
-          "$(go env GOPATH)/bin/govulncheck" ./...
+        run: ./scripts/check-agent-vulns.sh source   # the one pinned govulncheck mechanism (linux + windows source)
 
   ui-assets:
     name: shared UI assets (manifest self-consistency)

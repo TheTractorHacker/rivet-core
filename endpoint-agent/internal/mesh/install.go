@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -333,7 +334,7 @@ var installerEnv = func() []string { return withoutRivetitEnv(childenv.Network()
 
 // RunProgram is the real RunFunc: it runs path with args in dir and returns the exit code and the tail of the output.
 func RunProgram(ctx context.Context, dir, path string, args []string) (int, string, error) {
-	c := exec.CommandContext(ctx, path, args...)
+	c := exec.CommandContext(ctx, resolveSystemTool(runtime.GOOS, os.Getenv("SystemRoot"), path), args...)
 	c.Dir = dir
 	c.Env = installerEnv()
 	var out tailBuf
@@ -350,4 +351,17 @@ func RunProgram(ctx context.Context, dir, path string, args []string) (int, stri
 		return ee.ExitCode(), string(bytes.TrimSpace(out.b)), nil
 	}
 	return -1, string(bytes.TrimSpace(out.b)), err
+}
+
+// resolveSystemTool maps the bare name "reg.exe" to %SystemRoot%\System32\reg.exe on Windows. exec's LookPath uses the AGENT's PATH (not c.Env), so a
+// user-writable directory on the service's PATH must never be able to supply the reg.exe a SYSTEM service runs (VULN-WIN-2). Anything else, a
+// non-absolute SystemRoot and every other OS is returned unchanged.
+func resolveSystemTool(goos, systemRoot, path string) string {
+	if goos != "windows" || !strings.EqualFold(path, "reg.exe") {
+		return path
+	}
+	if len(systemRoot) < 3 || systemRoot[1] != ':' || (systemRoot[2] != '\\' && systemRoot[2] != '/') {
+		return path
+	}
+	return strings.TrimRight(systemRoot, `\/`) + `\System32\reg.exe`
 }

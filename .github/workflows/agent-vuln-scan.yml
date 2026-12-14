@@ -1,0 +1,110 @@
+name: Agent vulnerability scan
+
+# govulncheck over the Go endpoint agent (endpoint-agent/): source mode for the two shipped operating systems (linux, windows) and binary mode on
+# freshly built agent binaries. Only vulnerabilities the agent can actually REACH fail the job. Runs daily (new advisories appear without any code change),
+# on every push/PR touching the agent or its module files, and on demand. The scheduled run keeps ONE open GitHub issue labelled `security` up to date
+# and closes it again when a later run is clean. No third-party secrets: the built-in GITHUB_TOKEN only. Local run: docs/rmm/AGENT_SECURITY_SCANNING.md.
+
+on:
+  schedule:
+    - cron: '17 5 * * *'
+  workflow_dispatch:
+  push:
+    paths:
+      - 'endpoint-agent/**'
+      - '.github/workflows/agent-vuln-scan.yml'
+  pull_request:
+    paths:
+      - 'endpoint-agent/**'
+      - '.github/workflows/agent-vuln-scan.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent-vuln-scan-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: endpoint-agent
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # check-latest: the newest patch of the go.mod minor, because most agent findings are standard-library fixes that ship in a toolchain patch.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: endpoint-agent/go.mod
+          check-latest: true
+          cache-dependency-path: endpoint-agent/go.sum
+
+      - name: Build the agent binaries (linux and windows, amd64 and arm64)
+        run: make build VERSION='0.0.0-scan' COMMIT='${{ github.sha }}'
+
+      - name: Toolchain floor, source scan (linux, windows) and binary scan
+        env:
+          VULN_REPORT: ${{ runner.temp }}/agent-vuln-report.txt
+        run: |
+          go version
+          ./scripts/check-agent-vulns.sh all dist
+
+      - name: Keep the findings for the report job
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: agent-vuln-report
+          path: ${{ runner.temp }}/agent-vuln-report.txt
+          if-no-files-found: ignore
+          retention-days: 14
+
+  report:
+    # Scheduled runs (and manual runs from main) only: one issue, opened or updated on findings, closed when clean. The only job with issues: write.
+    needs: scan
+    if: always() && (needs.scan.result == 'success' || needs.scan.result == 'failure') && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.scan.result == 'failure'
+        continue-on-error: true   # a scan that died before writing a report must still open the issue (the script below handles the missing file)
+        with:
+          name: agent-vuln-report
+          path: report
+
+      - name: Open, update or close the single security issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          SCAN_RESULT: ${{ needs.scan.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="Agent vulnerability scan: reachable vulnerabilities in the endpoint agent"
+          marker="<!-- agent-vuln-scan -->"
+          # exact title match among OPEN issues carrying the label (the search is fuzzy, so the filter is repeated in jq)
+          num=$(gh issue list --label security --state open --search "\"$title\" in:title" --json number,title --jq "[.[] | select(.title == \"$title\")][0].number // empty")
+          if [[ "$SCAN_RESULT" == success ]]; then
+            if [[ -n "$num" ]]; then
+              gh issue comment "$num" --body "The daily scan is clean again ($RUN_URL). Closing."
+              gh issue close "$num"
+            fi
+            exit 0
+          fi
+          findings=$(head -c 55000 report/agent-vuln-report.txt 2>/dev/null || echo "(no report file; see the run log)")
+          body=$(printf '%s\n%s\n\nUpdated by the scheduled run %s.\n\nFix: bump the Go toolchain in `endpoint-agent/go.mod` and/or the vulnerable module, rebuild and re-release the agent (`docs/rmm/AGENT_BUILD.md`), then check what the editions serve (`docs/rmm/AGENT_SECURITY_SCANNING.md`).\n\n<details><summary>govulncheck output</summary>\n\n```\n%s\n```\n\n</details>\n' "$marker" "govulncheck found reachable vulnerabilities, or a binary built with a Go older than the go.mod floor." "$RUN_URL" "$findings")
+          if [[ -n "$num" ]]; then
+            gh issue edit "$num" --body "$body"
+          else
+            gh label create security --color B60205 --description "Security finding" >/dev/null 2>&1 || true
+            gh issue create --title "$title" --label security --body "$body"
+          fi
