@@ -136,7 +136,7 @@ final class TenantMatrixEnv
     {
         $caps = ['job:collect', 'job:reboot', 'job:powershell', 'job:shell', 'job:svc_list', 'job:svc_control', 'job:proc_list', 'job:proc_kill', 'job:file_get', 'job:file_put',
             'remote:services', 'remote:processes', 'remote:files', 'logs:collect', 'job:patch_scan', 'job:patch_install', 'patch:scan', 'patch:install',
-            'job:software_detect', 'job:software_install', 'software:detect', 'software:install', 'job:mesh_install', 'job:mesh_uninstall'];
+            'job:software_detect', 'job:software_install', 'software:detect', 'software:install', 'job:mesh_install', 'job:mesh_uninstall', 'job:storage_scan', 'remote:storage'];
         sort($caps);
 
         return $caps;
@@ -163,7 +163,7 @@ final class TenantMatrixEnv
     private function build(): void
     {
         $this->h->enable();
-        $this->features(['remote', 'inventory_software', 'policies', 'scripts', 'patching', 'software', 'software_deploy', 'logs', 'change_monitor', 'hypervisor', 'alerting', 'remote_tools', 'filetransfer']);
+        $this->features(['remote', 'inventory_software', 'policies', 'scripts', 'patching', 'software', 'software_deploy', 'logs', 'change_monitor', 'hypervisor', 'alerting', 'remote_tools', 'filetransfer', 'storage_scan']);
         $this->h->module->settings()->set(['service_url' => 'https://rmm.example.test']);
         $this->mesh = new MockMeshServer();
         $r = $this->h->module->admin()->saveMesh($this->admin, ['mesh_enabled' => 1, 'mesh_url' => $this->mesh->url(), 'mesh_login_key' => MeshCookie::newLoginKey(), 'mesh_account_template' => 'rivetit-support']);
@@ -352,6 +352,9 @@ final class TenantMatrixEnv
         $dev = $this->linked('SUSP-' . (++$this->seq), $client)[0];
         $r = $this->h->module->suspensionActions()->suspend($this->admin, ['scope_type' => 'device', 'scope_id' => $dev, 'reason' => 'matrix']);
         self::must($r->ok, 'suspension ' . $r->message);
+        // Placed by the client-limited technician: a client-limited caller cannot lift a suspension an unrestricted administrator placed (red team 2026-12-06), and
+        // the matrix's positive control must be a suspension its own principal may lift.
+        $this->h->q('UPDATE rmm_exec_suspensions SET created_by = ' . (int) $this->tech->userId . ' WHERE suspension_id = ' . (int) $r->data['suspension']['suspension_id']);
 
         return (int) $r->data['suspension']['suspension_id'];
     }

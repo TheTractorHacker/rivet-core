@@ -97,9 +97,11 @@ final class SuspensionActions
                 ['suspension_id' => (int) ($cur['suspension_id'] ?? 0)]);
         }
         $cancelled = 0;
+        $delivered = 0;
         try {
             $cancelled = $this->store->cancelQueued($type, $scopeId, $clientId, $this->gate->executionTypes());
             $this->store->setCancelledJobs($id, $cancelled);
+            $delivered = $this->store->deliveredQueued($type, $scopeId, $clientId, $this->gate->executionTypes());
         } catch (\Throwable $e) {
             // the suspension stands: a queued script job left behind is cancelled when its device asks for work (JobService::offer)
             error_log('rmm execution suspension #' . $id . ': queued jobs not cancelled (' . get_class($e) . ')');
@@ -107,19 +109,19 @@ final class SuspensionActions
         $scope = self::scopeText($type, $scopeId, $clientId);
         try {
             $this->audit->record('Execution Suspended', $this->label($who) . " suspended script execution for $scope (suspension #$id): " . self::short($reason)
-                . "; $cancelled queued script job(s) cancelled", $clientId, $asset);
+                . "; $cancelled queued script job(s) cancelled" . ($delivered > 0 ? "; $delivered already delivered to an agent and may still run (they cannot be recalled)" : ''), $clientId, $asset);
         } catch (\Throwable $e) {
             error_log('rmm execution suspension #' . $id . ': audit line not written (' . get_class($e) . ')');
         }
         try {
             $this->exec?->log(ExecAudit::EVENT_SUSPENDED, $who->userId, $clientId, self::ENTITY, $id, "Script execution suspended for $scope",
-                ['suspension_id' => $id, 'scope_type' => $type, 'scope_id' => $scopeId, 'client_id' => $clientId, 'reason' => $reason, 'cancelled_jobs' => $cancelled, 'actor_user_id' => $who->userId]
+                ['suspension_id' => $id, 'scope_type' => $type, 'scope_id' => $scopeId, 'client_id' => $clientId, 'reason' => $reason, 'cancelled_jobs' => $cancelled, 'delivered_jobs' => $delivered, 'actor_user_id' => $who->userId]
                 + ($type === SuspensionStore::SCOPE_DEVICE ? ['device_id' => $scopeId] : []), false, 'suspend');
         } catch (\Throwable $e) {
             error_log('rmm execution suspension #' . $id . ': structured audit event not written (' . get_class($e) . ')');
         }
 
-        return ActionResult::ok('Script execution suspended.', 201, 'suspended', ['suspension' => $this->store->find($id), 'cancelled_jobs' => $cancelled]);
+        return ActionResult::ok('Script execution suspended.', 201, 'suspended', ['suspension' => $this->store->find($id), 'cancelled_jobs' => $cancelled, 'delivered_jobs' => $delivered]);
     }
 
     /**
@@ -355,6 +357,12 @@ final class SuspensionActions
             if (($why = $this->authz->check($who->userId, RmmAbility::EXEC_SUSPEND, $c)) !== null) {
                 return [0, 0, $this->deny($who, $operation, $type, $scopeId, $c, $why, 403, 'forbidden')];
             }
+        }
+
+        // A suspension an unrestricted administrator placed is not lifted by a caller limited to some clients (who could be the very account the suspension
+        // contains). The creator's scope is read now, not at suspend time: nothing is stored.
+        if ($operation === 'resume' && $this->authz->visibleClientIds($who->userId) !== null && ((int) $s['created_by'] <= 0 || $this->authz->visibleClientIds((int) $s['created_by']) === null)) {   // a system or unknown creator counts as unrestricted
+            return [0, 0, $this->deny($who, $operation, $type, $scopeId, $client, 'This suspension was placed by an administrator whose access is not limited to some clients; only such an administrator can lift it.', 403, 'forbidden')];
         }
 
         return [$client, $asset, null];

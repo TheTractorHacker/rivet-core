@@ -2225,6 +2225,69 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFoundOrDisabled'}
+  /endpoint_devices/{id}/storage:
+    get:
+      tags: [Technician]
+      operationId: getStorageTab
+      summary: The Storage tab of a device (volumes, usage trend, largest directories and files)
+      description: |
+        Needs `rmm.remote.manage` and the `storage_scan` sub-switch (`409 feature_disabled` while it is off, `409 client_disabled` when the client switched scans off). Opt-in: the default
+        device detail carries none of this. `empty` is true until the first scan arrives. Each volume has `used_pct`, `warning` (at or over the client's `warn_pct`), `trend`
+        (`points`, `slope_pct_per_day`, `days_until_full`) and `scan` (the volume's largest directories and files from the last scan, each with `delta_bytes` against the scan before). See docs/rmm/STORAGE_TAB.md.
+      security: [{userToken: []}]
+      parameters: [{$ref: '#/components/parameters/DeviceId'}]
+      responses:
+        '200': {description: The tab, content: {application/json: {schema: {type: object}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFoundOrDisabled'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /endpoint_devices/{id}/storage/scan:
+    post:
+      tags: [Technician]
+      operationId: scanStorage
+      summary: Scan the device's volumes now
+      description: Queues a signed `storage_scan` job (read only: sizes and paths, one file system, protected paths skipped). `200` with `skipped: already_queued` when one is already waiting or running; `409 unsupported` when the agent never announced `remote:storage`.
+      security: [{userToken: []}]
+      parameters: [{$ref: '#/components/parameters/DeviceId'}]
+      requestBody:
+        required: false
+        content: {application/json: {schema: {type: object, properties: {depth: {type: integer, minimum: 1, maximum: 4}, top_dirs: {type: integer, minimum: 1, maximum: 100}, top_files: {type: integer, minimum: 0, maximum: 100}, mounts: {type: array, maxItems: 16, items: {type: string}}, budget_s: {type: integer, minimum: 5, maximum: 1800}}}}}
+      responses:
+        '200': {description: A scan is already waiting or running}
+        '202': {description: Queued, content: {application/json: {schema: {$ref: '#/components/schemas/Queued'}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFoundOrDisabled'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '422': {$ref: '#/components/responses/Invalid'}
+  /endpoint_devices/storage/clients/{client_id}:
+    get:
+      tags: [Technician]
+      operationId: getStorageClientPolicy
+      summary: A client's storage scan policy (administrators)
+      security: [{userToken: []}]
+      parameters: [{name: client_id, in: path, required: true, schema: {type: integer}}]
+      responses:
+        '200': {description: "{scan_enabled, interval_days, warn_pct, stored}", content: {application/json: {schema: {type: object}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFoundOrDisabled'}
+    put:
+      tags: [Technician]
+      operationId: putStorageClientPolicy
+      summary: Set a client's storage scan policy (administrators, audited)
+      security: [{userToken: []}]
+      parameters: [{name: client_id, in: path, required: true, schema: {type: integer}}]
+      requestBody:
+        required: true
+        content: {application/json: {schema: {type: object, properties: {scan_enabled: {type: boolean}, interval_days: {type: integer, minimum: 0, maximum: 90, description: 0 means on demand only}, warn_pct: {type: integer, minimum: 50, maximum: 99}}}}}
+      responses:
+        '200': {description: Saved, content: {application/json: {schema: {type: object}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFoundOrDisabled'}
+        '422': {$ref: '#/components/responses/Invalid'}
   /endpoint_devices/{id}/services:
     get:
       tags: [Technician]
@@ -3650,8 +3713,8 @@ paths:
         Needs `rmm.exec.suspend` at the scope's client; a `group` also needs access to every client and the `instance` also `rmm.admin`. The ability is checked
         before the body is read and every refusal is audited. A client, site or device outside the caller's clients is a 404, the same as a missing one; a site
         needs its `client_id`. The queued script jobs (powershell, shell, python) of every device the scope reaches are cancelled (`execution_suspended`, counted
-        in `cancelled_jobs`), and until the suspension is lifted no script job is created for or delivered to them. Check-ins, monitoring, metrics, inventory,
-        other job types and the reports of running jobs are not affected. Audited (`rmm.exec.suspended`: actor, scope, reason, cancelled job count).
+        in `cancelled_jobs`); a job already delivered to the agent (`queued` and offered, not yet reported started) is NOT cancelled, because the agent may still run it, and is counted in `delivered_jobs` instead; when the agent reports it `running` the server answers 409 and the job ends cancelled (`execution_suspended`), and the agent does not launch it. Until the suspension is lifted no script job is created for or delivered to them. Check-ins, monitoring, metrics, inventory,
+        other job types and the reports of running jobs are not affected. Audited (`rmm.exec.suspended`: actor, scope, reason, cancelled and delivered job counts).
       security: [{userToken: []}]
       requestBody:
         required: true
@@ -3669,7 +3732,7 @@ paths:
       responses:
         '201':
           description: Suspended
-          content: {application/json: {schema: {type: object, required: [suspension, cancelled_jobs], properties: {suspension: {$ref: '#/components/schemas/ExecutionSuspension'}, cancelled_jobs: {type: integer}}}}}
+          content: {application/json: {schema: {type: object, required: [suspension, cancelled_jobs], properties: {suspension: {$ref: '#/components/schemas/ExecutionSuspension'}, cancelled_jobs: {type: integer}, delivered_jobs: {type: integer, description: 'Script jobs already delivered to an agent and not cancelled (they may still run)'}}}}}
         '400': {description: 'The body is not a JSON object', content: {application/json: {schema: {type: object, properties: {error: {type: string}}}}}}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
@@ -4620,7 +4683,7 @@ components:
         job_id: {type: string, format: uuid}
         attempt: {type: integer, minimum: 1}
         state: {type: string, enum: [running, succeeded, failed, timed_out, cancelled, refused]}
-        reason: {type: string, enum: [context_unavailable, context_unsupported, session_unavailable, identity_failed, policy], description: 'Only with state `refused` (the agent executed nothing). A missing or unknown value is stored as `policy`.'}
+        reason: {type: string, enum: [context_unavailable, context_unsupported, session_unavailable, identity_failed, policy, start_not_confirmed], description: 'Only with state `refused` (the agent executed nothing). A missing or unknown value is stored as `policy`.'}
         exit_code: {type: [integer, 'null']}
         output: {type: string}
         started_at: {type: [string, 'null'], format: date-time}
@@ -4875,7 +4938,7 @@ components:
         stage: {type: integer, description: '1.0.0. Approvals collected'}
         next_stage: {type: [string, 'null'], enum: [second, final, null], description: '1.0.0. While pending: the approval it waits for'}
         steps: {type: array, items: {type: object, properties: {stage: {type: string}, by: {type: integer}, at: {type: [string, 'null'], format: date-time}, decision: {type: string, enum: [approve, reject]}}}}
-        request: {type: object, description: '1.0.0, adhoc only, for a caller with rmm.job.approve or rmm.job.run_saved on its client: the frozen script text, its SHA-256, job type, parameters, target and session'}
+        request: {type: object, description: '1.0.0, adhoc only, for the requester or a caller with rmm.job.approve or rmm.job.run_script on its client: the frozen script text, its SHA-256, job type, parameters, target and session'}
     ScheduleInput:
       type: object
       properties:

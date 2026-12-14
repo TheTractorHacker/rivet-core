@@ -330,6 +330,58 @@ final class ExecApprovalEnforcementTest extends AutomationTestCase
         $this->assertSame(['1', '1', '1'], array_map(static fn (array $e): string => (string) $e['actor_user_id'], $this->events('rmm.exec.policy_changed')));
     }
 
+    /** Red team 2026-12-06 (core-exec Medium): a PUT that only flips a switch used to reset the instance Restricted/Current User modes to none. */
+    public function testAPutThatOnlyFlipsASwitchKeepsTheInstanceModes(): void
+    {
+        [$c] = $this->h->tech('PUT', ['exec_policy'], $this->admin, ['restricted_approval' => 'chain', 'current_user_approval' => 'second']);
+        $this->assertSame(200, $c);
+        foreach ([['exec_approval_enforcement' => true], ['allow_admin_self_approval' => true], ['exec_approval_enforcement' => false]] as $body) {
+            [$c, $j] = $this->h->tech('PUT', ['exec_policy'], $this->admin, $body);
+            $this->assertSame(200, $c);
+            $this->assertSame(['chain', 'second'], [$j['new']['restricted_approval'], $j['new']['current_user_approval']], json_encode($body) . ': the reply says what is stored');
+            $row = $this->h->module->execPolicyStore()->row(0);
+            $this->assertSame(['chain', 'second'], [$row['restricted_approval'], $row['current_user_approval']], json_encode($body) . ': the stored modes are untouched');
+        }
+        // The reverse: a mode-only change keeps the switches (already so), and `none` stays the explicit way down.
+        [$c] = $this->h->tech('PATCH', ['exec_policy'], $this->admin, ['restricted_approval' => 'none']);
+        $this->assertSame(200, $c);
+        $row = $this->h->module->execPolicyStore()->row(0);
+        $this->assertSame(['none', 'second', true], [$row['restricted_approval'], $row['current_user_approval'], $row['allow_admin_self_approval']]);
+    }
+
+    /** Red team 2026-12-06 (core-exec Low): a client row can raise the instance default, never lower it. */
+    public function testAClientRowCannotLowerTheInstanceDefault(): void
+    {
+        [$c] = $this->h->tech('PUT', ['exec_policy'], $this->admin, ['restricted_approval' => 'chain', 'current_user_approval' => 'second']);
+        $this->assertSame(200, $c);
+        $r = $this->h->module->execPolicySettings()->set($this->limitedAdmin, $this->h->clientB, 'none', 'none');
+        $this->assertSame(200, $r->http, 'the write is allowed (a row below the default is harmless)');
+        $this->assertSame('chain', $this->h->module->execPolicy()->mode('restricted', [$this->h->clientB]));
+        $this->assertSame('second', $this->h->module->execPolicy()->mode('current_user', [$this->h->clientB]));
+        // Raising still works.
+        $this->h->module->execPolicySettings()->set($this->limitedAdmin, $this->h->clientB, null, 'chain');
+        $this->assertSame('chain', $this->h->module->execPolicy()->mode('current_user', [$this->h->clientB]));
+        $this->assertSame('chain', $this->h->module->execPolicy()->mode('restricted', [$this->h->clientB]));
+    }
+
+    /** Round 2 (code review, Low): a PATCH of one mode of a client row keeps the other, and one with neither keeps the row. */
+    public function testAClientRowKeepsTheModeThatWasNotSent(): void
+    {
+        $b = $this->h->clientB;
+        [$c] = $this->h->tech('PUT', ['exec_policy'], $this->admin, ['client_id' => $b, 'restricted_approval' => 'chain', 'current_user_approval' => 'second']);
+        $this->assertSame(200, $c);
+        [$c] = $this->h->tech('PATCH', ['exec_policy'], $this->admin, ['client_id' => $b, 'restricted_approval' => 'second']);
+        $this->assertSame(200, $c);
+        $row = $this->h->module->execPolicyStore()->row($b);
+        $this->assertSame(['second', 'second'], [$row['restricted_approval'], $row['current_user_approval']], 'current_user was not sent: kept');
+        [$c] = $this->h->tech('PATCH', ['exec_policy'], $this->admin, ['client_id' => $b]);
+        $this->assertSame(200, $c);
+        $this->assertNotNull($this->h->module->execPolicyStore()->row($b), 'neither sent: the row stays');
+        [$c] = $this->h->tech('PATCH', ['exec_policy'], $this->admin, ['client_id' => $b, 'restricted_approval' => null, 'current_user_approval' => null]);
+        $this->assertSame(200, $c);
+        $this->assertNull($this->h->module->execPolicyStore()->row($b), 'both sent as null: the row is removed (inherit)');
+    }
+
     // ------------------------------------------------------------------ fail closed, and a table made by a pre-release 0056
 
     public function testAnUnreadablePolicyEnforcesAndATableWithoutTheColumnReadsAsOff(): void

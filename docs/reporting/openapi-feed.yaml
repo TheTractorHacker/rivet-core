@@ -1,0 +1,129 @@
+openapi: 3.1.0
+info:
+  title: RivetCore reporting feed
+  version: 1.0.0
+  summary: Read-only JSON or CSV of the rpt_ reporting views, with scoped, expiring tokens.
+  description: |
+    The server side of the reporting feed (`RivetCore\Reporting\Feed`), as served by an edition under `/reporting/v1`. The prose document is
+    [FEED.md](FEED.md); the columns of every view are in [DATA_DICTIONARY.md](DATA_DICTIONARY.md).
+
+    A token is `rvrt_<12 hex>_<64 hex>`, minted by an administrator for a list of clients (or all) and a list of views (or all), with an expiry of at most 365
+    days; only the SHA-256 of its secret is stored. **The server takes the tenant scope from the token and never from the request**: `client_id` may only
+    narrow it. A token scoped to clients never reads `rpt_audit_events`.
+
+    Every answer, errors included, is JSON except a CSV page; errors are `{"error", "code", "server_time"}`; the `code` is the contract. Datetimes are UTC,
+    flags 0/1, durations in seconds.
+servers:
+  - url: /reporting/v1
+    description: Relative to the edition's host (TLS required)
+security:
+  - reportingToken: []
+tags:
+  - name: Reporting
+paths:
+  /:
+    get:
+      tags: [Reporting]
+      operationId: reportingViews
+      summary: The views this token may read, with their columns and types
+      responses:
+        '200':
+          description: The views
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  views:
+                    type: array
+                    items: {$ref: '#/components/schemas/ViewInfo'}
+                  server_time: {type: string, format: date-time}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '429': {$ref: '#/components/responses/RateLimited'}
+  /{view}:
+    get:
+      tags: [Reporting]
+      operationId: reportingRows
+      summary: Rows of one reporting view (keyset paged)
+      description: |
+        Rows come in the view's key order. Page with `cursor`. The hot views take at most 31 days per request (default: the last 31 days).
+        `Accept: text/csv` returns a header row and the rows; the cursor is then the `X-Next-Cursor` header. `If-None-Match` with the `ETag` gets 304.
+      parameters:
+        - {name: view, in: path, required: true, schema: {type: string, pattern: '^rpt_[a-z0-9_]+$'}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 10000, default: 1000}}
+        - {name: cursor, in: query, schema: {type: string}, description: 'The next_cursor of the previous page, for the same view'}
+        - {name: client_id, in: query, schema: {type: string}, description: 'One id or a comma list (at most 200); inside the token''s clients, else 403'}
+        - {name: device_id, in: query, schema: {type: string}, description: 'One id or a comma list (at most 200); views that have a device_id column'}
+        - {name: from, in: query, schema: {type: string}, description: 'UTC date or date-time, inclusive'}
+        - {name: to, in: query, schema: {type: string}, description: 'UTC date or date-time, exclusive'}
+      responses:
+        '200':
+          description: A page
+          headers:
+            ETag: {schema: {type: string}}
+            X-Next-Cursor: {schema: {type: string}, description: 'CSV only; JSON carries next_cursor in the body'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Page'}
+            text/csv:
+              schema: {type: string}
+        '304': {description: Not modified}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {description: 'The view is not in the token, or the client is outside it (`forbidden`)', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '404': {description: 'No such view (`not_found`)', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '405': {description: 'Use GET (`method_not_allowed`)', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '422': {description: 'A bad parameter, an unknown parameter, a window over 31 days, a client with too many devices for this view (`invalid`, `scope_too_large`)', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '426': {description: 'TLS is required (`tls_required`)', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '503': {description: 'The feed is off (`module_disabled`) or the data store cannot be read now (`store_unavailable`)', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+components:
+  securitySchemes:
+    reportingToken:
+      type: http
+      scheme: bearer
+      description: '`rvrt_` + 12 hex + `_` + 64 hex. Shown once at creation.'
+  responses:
+    Unauthenticated:
+      description: 'Unknown, malformed or wrong token (`invalid_token`), `revoked`, `expired`'
+      content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}
+    RateLimited:
+      description: 'Over the token''s per-minute budget or the failed-authentication budget (`rate_limited`); see Retry-After'
+      headers:
+        Retry-After: {schema: {type: integer}}
+      content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}
+  schemas:
+    Error:
+      type: object
+      required: [error, code]
+      properties:
+        error: {type: string}
+        code:
+          type: string
+          enum: [invalid_token, revoked, expired, forbidden, not_found, method_not_allowed, invalid, scope_too_large, rate_limited, tls_required, store_unavailable, module_disabled, internal]
+        server_time: {type: string, format: date-time}
+    ViewInfo:
+      type: object
+      properties:
+        view: {type: string}
+        grain: {type: string}
+        client_scoped: {type: boolean}
+        time_column: {type: [string, 'null']}
+        columns:
+          type: array
+          items:
+            type: object
+            properties:
+              name: {type: string}
+              type: {type: string, enum: [int, double, text, datetime, date, flag]}
+    Page:
+      type: object
+      required: [view, columns, rows, next_cursor, row_count]
+      properties:
+        view: {type: string}
+        columns: {type: array, items: {type: string}}
+        rows:
+          type: array
+          items: {type: object, additionalProperties: true}
+        next_cursor: {type: [string, 'null']}
+        row_count: {type: integer}
+        server_time: {type: string, format: date-time}
