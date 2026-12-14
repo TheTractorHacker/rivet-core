@@ -104,19 +104,19 @@ final class TodoService
             switch ($key) {
                 case 'title':
                     $sets[] = 'title = ?';
-                    $params[] = TodoRules::title((string) $value);
+                    $params[] = TodoRules::title(TodoRules::text($value, 'title'));
                     break;
                 case 'notes':
                     $sets[] = 'notes = ?';
-                    $params[] = TodoRules::notes($value === null ? null : (string) $value);
+                    $params[] = TodoRules::notes($value === null ? null : TodoRules::text($value, 'notes'));
                     break;
                 case 'due':
                     $sets[] = 'due_date = ?';
-                    $params[] = TodoRules::due($value === null ? null : (string) $value, $this->today());
+                    $params[] = TodoRules::due($value === null ? null : TodoRules::text($value, 'due'), $this->today());
                     break;
                 case 'starred':
                     $sets[] = 'starred = ?';
-                    $params[] = $value ? 1 : 0;
+                    $params[] = TodoRules::flag($value, 'starred') ? 1 : 0;
                     break;
                 default:
                     throw new \InvalidArgumentException('Unknown field "' . (string) $key . '".');

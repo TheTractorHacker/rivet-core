@@ -75,4 +75,26 @@ final class TodoRulesTest extends TestCase
         $this->assertSame('today', TodoRules::dueState('2026-12-14', '2026-12-14'));
         $this->assertSame('upcoming', TodoRules::dueState('2026-12-15', '2026-12-14'));
     }
+
+    public function testFlagDoesNotTreatTheStringFalseAsTrue(): void
+    {
+        $this->assertFalse(TodoRules::flag('false', 'starred'));
+        $this->assertFalse(TodoRules::flag('0', 'starred'));
+        $this->assertTrue(TodoRules::flag('yes', 'starred'));
+        $this->assertTrue(TodoRules::flag(1, 'starred'));
+        $this->expectException(\InvalidArgumentException::class);
+        TodoRules::flag(['x'], 'starred');
+    }
+
+    public function testNonScalarTextIsRefused(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        TodoRules::text(['a'], 'title');
+    }
+
+    public function testInvalidUtf8TitleSaysSo(): void
+    {
+        $this->expectExceptionMessage('not valid text');
+        TodoRules::title("bad \xC3\x28");
+    }
 }

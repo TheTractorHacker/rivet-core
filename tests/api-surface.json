@@ -11115,7 +11115,9 @@
             "methods": {
                 "due": "static due(?string $input, string $today): ?string",
                 "dueState": "static dueState(?string $dueDate, string $today): string",
+                "flag": "static flag(mixed $value, string $field): bool",
                 "notes": "static notes(?string $notes): ?string",
+                "text": "static text(mixed $value, string $field): string",
                 "title": "static title(string $title): string"
             }
         },

@@ -13,8 +13,42 @@ final class TodoRules
     public const MAX_TITLE = 500;
     public const MAX_NOTES = 5000;
 
+    /** A request value that must be text: arrays and objects are refused instead of becoming "Array". */
+    public static function text(mixed $value, string $field): string
+    {
+        if (!is_string($value) && !is_int($value) && !is_float($value)) {
+            throw new \InvalidArgumentException('The ' . $field . ' must be text.');
+        }
+
+        return (string) $value;
+    }
+
+    /** A request flag: bool, 0/1 or "1/true/on/yes" vs "0/false/off/no/''". The string "false" is NOT truthy. */
+    public static function flag(mixed $value, string $field): bool
+    {
+        if (is_bool($value)) {
+            return $value;
+        }
+        if ($value === null || $value === 0 || $value === 1) {
+            return $value === 1;
+        }
+        if (is_string($value)) {
+            $v = strtolower(trim($value));
+            if (in_array($v, ['1', 'true', 'on', 'yes'], true)) {
+                return true;
+            }
+            if (in_array($v, ['', '0', 'false', 'off', 'no'], true)) {
+                return false;
+            }
+        }
+        throw new \InvalidArgumentException('The ' . $field . ' must be true or false.');
+    }
+
     public static function title(string $title): string
     {
+        if (!mb_check_encoding($title, 'UTF-8')) {
+            throw new \InvalidArgumentException('The title is not valid text.');
+        }
         $title = trim((string) preg_replace('/\s*[\r\n]+\s*/u', ' ', $title));
         if (!mb_check_encoding($title, 'UTF-8')) {
             throw new \InvalidArgumentException('The title is not valid text.');
