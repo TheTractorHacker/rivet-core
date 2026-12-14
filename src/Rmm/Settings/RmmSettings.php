@@ -71,7 +71,7 @@ final class RmmSettings
     public const MESH_TOKEN_TTL_DEFAULT_S = 300;
 
     /** Every feature a sub-switch may name (the first five are live in Phase 0; the rest are reserved for later phases). */
-    public const FEATURES = ['monitoring', 'metrics', 'jobs', 'remote', 'updates', 'inventory_software', 'policies', 'scripts', 'patching', 'software', 'software_deploy', 'logs', 'change_monitor', 'hypervisor', 'reports', 'alerting', 'remote_tools', 'filetransfer', 'remote_console', 'remote_providers', 'storage_scan'];
+    public const FEATURES = ['monitoring', 'metrics', 'jobs', 'remote', 'updates', 'inventory_software', 'policies', 'scripts', 'patching', 'software', 'software_deploy', 'logs', 'change_monitor', 'hypervisor', 'reports', 'alerting', 'remote_tools', 'filetransfer', 'remote_console', 'remote_providers', 'storage_scan', 'vulnerability_scan'];
     /** What a NULL features_json means: today's behaviour. `remote` follows mesh_enabled. */
     public const LEGACY_FEATURES = ['monitoring', 'metrics', 'jobs', 'updates'];
 
@@ -270,16 +270,46 @@ final class RmmSettings
         'rmm_store_migrate_pause_ms' => 100,
     ];
 
+    /**
+     * Limits of application vulnerability scanning (the `vulnerability_scan` sub-switch), kept apart so that {@see self::LIMIT_KEYS} keeps its value for the
+     * backward-compatibility check. `vuln_feed_offline` 1 means "never open a socket: feeds come from an imported bundle"; `vuln_nvd_enabled` is reserved for the Windows
+     * (NVD) feed of a later slice.
+     *
+     * @internal
+     * @var array<string,array{0:int,1:int}>
+     */
+    public const LIMIT_KEYS_VULN = [
+        'vuln_feed_offline' => [0, 1],
+        'vuln_nvd_enabled' => [0, 1],
+        'vuln_sync_budget_s' => [30, 3600],
+        'vuln_scan_budget_s' => [10, 3600],
+        'vuln_scan_batch' => [10, 5000],
+        'vuln_feed_stale_days' => [1, 60],
+        'vuln_history_days' => [7, 3650],
+        'vuln_max_findings_per_device' => [100, 50000],
+    ];
+    /** The defaults of {@see self::LIMIT_KEYS_VULN}. @internal */
+    public const LIMIT_DEFAULTS_VULN = [
+        'vuln_feed_offline' => 0,
+        'vuln_nvd_enabled' => 0,
+        'vuln_sync_budget_s' => 600,
+        'vuln_scan_budget_s' => 120,
+        'vuln_scan_batch' => 500,
+        'vuln_feed_stale_days' => 3,
+        'vuln_history_days' => 365,
+        'vuln_max_findings_per_device' => 5000,
+    ];
+
     /** @return array<string,array{0:int,1:int}> every limit with its bounds */
     public static function limitKeys(): array
     {
-        return self::LIMIT_KEYS + self::LIMIT_KEYS_RC41;
+        return self::LIMIT_KEYS + self::LIMIT_KEYS_RC41 + self::LIMIT_KEYS_VULN;
     }
 
     /** @return array<string,int> every limit with its default */
     public static function limitDefaults(): array
     {
-        return self::LIMIT_DEFAULTS + self::LIMIT_DEFAULTS_RC41;
+        return self::LIMIT_DEFAULTS + self::LIMIT_DEFAULTS_RC41 + self::LIMIT_DEFAULTS_VULN;
     }
 
     /** @var array<string,mixed>|null */
@@ -778,6 +808,9 @@ final class RmmSettings
                 return [null, "Feature $k must be true or false."];
             }
             $out[$k] = $v;
+        }
+        if (($out['vulnerability_scan'] ?? false) === true && ($out['inventory_software'] ?? false) !== true) {
+            return [null, 'Vulnerability scanning needs the software inventory: turn inventory_software on as well.'];
         }
 
         return [(string) json_encode($out === [] ? new \stdClass() : $out), null];

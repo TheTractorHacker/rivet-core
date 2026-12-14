@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "note": "Maps a Windows application (inventory name and publisher, regular expressions, case-insensitive) to the `vendor:product` name that CPE-based advisories use. Only products listed here are scanned; everything else is reported as not covered, never as clean. Matches are low confidence.",
+  "aliases": [
+    {"id": "7zip", "name": "^7-Zip\\b", "publisher": "Igor Pavlov", "package": "7-zip:7-zip"},
+    {"id": "notepadpp", "name": "^Notepad\\+\\+", "publisher": "", "package": "notepad-plus-plus:notepad\\+\\+"},
+    {"id": "putty", "name": "^PuTTY\\b", "publisher": "Simon Tatham", "package": "putty:putty"},
+    {"id": "vlc", "name": "^VLC media player", "publisher": "VideoLAN", "package": "videolan:vlc_media_player"},
+    {"id": "winrar", "name": "^WinRAR\\b", "publisher": "win\\.rar", "package": "rarlab:winrar"},
+    {"id": "filezilla", "name": "^FileZilla\\b", "publisher": "", "package": "filezilla-project:filezilla_client"},
+    {"id": "gitwin", "name": "^Git( version|$)", "publisher": "The Git Development Community", "package": "git-scm:git"},
+    {"id": "vscode", "name": "^Microsoft Visual Studio Code", "publisher": "Microsoft", "package": "microsoft:visual_studio_code"},
+    {"id": "acrobatreader", "name": "^Adobe (Acrobat|Acrobat Reader)\\b", "publisher": "Adobe", "package": "adobe:acrobat_reader_dc"},
+    {"id": "zoom", "name": "^Zoom( Workplace|$| \\()", "publisher": "Zoom", "package": "zoom:zoom"},
+    {"id": "chrome", "name": "^Google Chrome$", "publisher": "Google", "package": "google:chrome"},
+    {"id": "firefox", "name": "^Mozilla Firefox\\b", "publisher": "Mozilla", "package": "mozilla:firefox"},
+    {"id": "wireshark", "name": "^Wireshark\\b", "publisher": "", "package": "wireshark:wireshark"}
+  ]
+}

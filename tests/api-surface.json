@@ -5604,8 +5604,21 @@
                 "MAX_BODY": 1048576
             },
             "methods": {
-                "__construct": "__construct(RivetCore\\Rmm\\Authz\\RmmAuthorizer $authz, RivetCore\\Rmm\\Technician\\TechnicianActions $actions, RivetCore\\Rmm\\Read\\RmmReadModel $read, ?RivetCore\\Rmm\\Technician\\InventoryActions $inventory = NULL, ?RivetCore\\Rmm\\Technician\\PolicyActions $policies = NULL, ?RivetCore\\Rmm\\Technician\\ScriptActions $scripts = NULL, ?RivetCore\\Rmm\\Technician\\FieldActions $fields = NULL, ?RivetCore\\Rmm\\Http\\AlertingApi $alerting = NULL, ?RivetCore\\Rmm\\Http\\RemoteApi $remoteApi = NULL, ?RivetCore\\Rmm\\Http\\StarterApi $starterApi = NULL, ?RivetCore\\Rmm\\Http\\PatchApi $patchApi = NULL, ?RivetCore\\Rmm\\Http\\DeployApi $deployApi = NULL, ?RivetCore\\Rmm\\Http\\ChangeApi $changeApi = NULL, ?RivetCore\\Rmm\\Http\\AutoInstallApi $autoInstallApi = NULL, ?RivetCore\\Rmm\\Http\\HypervisorApi $hypervisorApi = NULL, ?RivetCore\\Rmm\\Exec\\ExecPolicySettingsService $execPolicy = NULL, ?RivetCore\\Rmm\\Http\\SuspensionApi $suspensionApi = NULL, ?RivetCore\\Rmm\\Http\\ExecAuditApi $execAuditApi = NULL)",
+                "__construct": "__construct(RivetCore\\Rmm\\Authz\\RmmAuthorizer $authz, RivetCore\\Rmm\\Technician\\TechnicianActions $actions, RivetCore\\Rmm\\Read\\RmmReadModel $read, ?RivetCore\\Rmm\\Technician\\InventoryActions $inventory = NULL, ?RivetCore\\Rmm\\Technician\\PolicyActions $policies = NULL, ?RivetCore\\Rmm\\Technician\\ScriptActions $scripts = NULL, ?RivetCore\\Rmm\\Technician\\FieldActions $fields = NULL, ?RivetCore\\Rmm\\Http\\AlertingApi $alerting = NULL, ?RivetCore\\Rmm\\Http\\RemoteApi $remoteApi = NULL, ?RivetCore\\Rmm\\Http\\StarterApi $starterApi = NULL, ?RivetCore\\Rmm\\Http\\PatchApi $patchApi = NULL, ?RivetCore\\Rmm\\Http\\DeployApi $deployApi = NULL, ?RivetCore\\Rmm\\Http\\ChangeApi $changeApi = NULL, ?RivetCore\\Rmm\\Http\\AutoInstallApi $autoInstallApi = NULL, ?RivetCore\\Rmm\\Http\\HypervisorApi $hypervisorApi = NULL, ?RivetCore\\Rmm\\Exec\\ExecPolicySettingsService $execPolicy = NULL, ?RivetCore\\Rmm\\Http\\SuspensionApi $suspensionApi = NULL, ?RivetCore\\Rmm\\Http\\ExecAuditApi $execAuditApi = NULL, ?RivetCore\\Rmm\\Http\\VulnApi $vulnApi = NULL)",
                 "handle": "handle(RivetCore\\Rmm\\Http\\RmmRequest $req, ?RivetCore\\Rmm\\Authz\\RmmPrincipal $who): RivetCore\\Rmm\\Http\\RmmResponse"
+            }
+        },
+        "RivetCore\\Rmm\\Http\\VulnApi": {
+            "kind": "final class",
+            "constants": {
+                "FLEET": [
+                    "vulnerabilities"
+                ]
+            },
+            "methods": {
+                "__construct": "__construct(RivetCore\\Rmm\\Vuln\\VulnActions $actions)",
+                "device": "device(RivetCore\\Rmm\\Http\\RmmRequest $req, RivetCore\\Rmm\\Authz\\RmmPrincipal $who, int $id, array $seg): RivetCore\\Rmm\\Http\\RmmResponse",
+                "fleet": "fleet(RivetCore\\Rmm\\Http\\RmmRequest $req, RivetCore\\Rmm\\Authz\\RmmPrincipal $who, array $seg): RivetCore\\Rmm\\Http\\RmmResponse"
             }
         },
         "RivetCore\\Rmm\\Hypervisor\\HypervisorActions": {
@@ -6002,7 +6015,8 @@
                 "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Rmm\\Settings\\RmmSettings $settings, RivetCore\\Rmm\\Contracts\\RmmBridgeInterface $bridge, RivetCore\\Rmm\\Job\\JobService $jobs, ?Closure $pause = NULL, ?RivetCore\\Rmm\\Capacity\\LoadShedder $shedder = NULL, ?RivetCore\\Rmm\\Capacity\\IngestQueue $ingest = NULL, ?RivetCore\\Rmm\\Support\\RmmEventPublisher $events = NULL, ?RivetCore\\Rmm\\Device\\DeviceState $deviceState = NULL, ?RivetCore\\Rmm\\Support\\DatabaseMetricSink $metricSink = NULL, ?RivetCore\\Rmm\\Scripts\\ScheduleRunner $schedules = NULL, ?RivetCore\\Rmm\\Approvals\\ApprovalService $approvals = NULL, ?RivetCore\\Rmm\\Scripts\\ApprovedRunExecutor $approvedRuns = NULL, ?RivetCore\\Rmm\\Job\\JobExtras $extras = NULL, ?RivetCore\\Rmm\\Policy\\PolicyStore $policies = NULL, ?RivetCore\\Rmm\\Alerting\\AlertingHousekeeping $alerting = NULL, ?RivetCore\\Rmm\\Storage\\StorageMaintenance $storage = NULL, ?RivetCore\\Rmm\\Support\\RmmCache $cache = NULL, ?RivetCore\\Rmm\\Metrics\\ExternalMetricSink $external = NULL, ?RivetCore\\Rmm\\Logs\\LogService $logs = NULL, ?RivetCore\\Rmm\\Logs\\LogRuleService $logRules = NULL, ?RivetCore\\Rmm\\Remote\\TransferService $transfers = NULL, ?RivetCore\\Rmm\\Patch\\PatchScheduler $patches = NULL, ?RivetCore\\Rmm\\Deploy\\DeployScheduler $deploy = NULL, ?RivetCore\\Rmm\\Change\\ChangeService $changes = NULL, ?RivetCore\\Rmm\\Change\\ChangeRuleService $changeRules = NULL, ?RivetCore\\Rmm\\Hypervisor\\HypervisorService $hypervisor = NULL, ?RivetCore\\Rmm\\Store\\CheckHistoryStore $checkHistory = NULL, ?RivetCore\\Rmm\\Store\\SoftwareHistoryStore $softwareHistory = NULL, ?RivetCore\\Rmm\\Store\\MetricStore $metricStore = NULL, ?RivetCore\\Rmm\\Store\\StoreMaintenance $storeMaintenance = NULL, ?RivetCore\\Rmm\\Store\\RmmDataStores $stores = NULL, ?RivetCore\\Rmm\\Remote\\RemoteSettings $remoteSettings = NULL, ?RivetCore\\Rmm\\Remote\\ConsoleRetention $console = NULL, ?Closure $meshVerify = NULL)",
                 "run": "run(): array",
                 "setExecOutcomes": "setExecOutcomes(?RivetCore\\Rmm\\Exec\\ExecOutcomes $outcomes): void",
-                "setStorageScans": "setStorageScans(?RivetCore\\Rmm\\StorageScan\\StorageScanService $scans): void"
+                "setStorageScans": "setStorageScans(?RivetCore\\Rmm\\StorageScan\\StorageScanService $scans): void",
+                "setVulnerabilities": "setVulnerabilities(?RivetCore\\Rmm\\Vuln\\VulnService $vulnerabilities): void"
             }
         },
         "RivetCore\\Rmm\\Mesh\\MeshAfterApproval": {
@@ -7848,7 +7862,11 @@
                 "technician": "technician(): RivetCore\\Rmm\\Technician\\TechnicianActions",
                 "technicianApi": "technicianApi(): RivetCore\\Rmm\\Http\\TechnicianApi",
                 "transfers": "transfers(): RivetCore\\Rmm\\Remote\\TransferService",
-                "updates": "updates(): RivetCore\\Rmm\\Update\\UpdateService"
+                "updates": "updates(): RivetCore\\Rmm\\Update\\UpdateService",
+                "vulnApi": "vulnApi(): RivetCore\\Rmm\\Http\\VulnApi",
+                "vulnerabilities": "vulnerabilities(): RivetCore\\Rmm\\Vuln\\VulnService",
+                "vulnerabilityActions": "vulnerabilityActions(): RivetCore\\Rmm\\Vuln\\VulnActions",
+                "vulnerabilityReader": "vulnerabilityReader(): RivetCore\\Rmm\\Vuln\\VulnReadModel"
             }
         },
         "RivetCore\\Rmm\\RmmProtocol": {
@@ -8400,7 +8418,8 @@
                     "filetransfer",
                     "remote_console",
                     "remote_providers",
-                    "storage_scan"
+                    "storage_scan",
+                    "vulnerability_scan"
                 ],
                 "INGEST_MODES": [
                     "sync",
@@ -8485,6 +8504,16 @@
                     "rmm_store_rollback_days": 7,
                     "rmm_store_migrate_batch": 2000,
                     "rmm_store_migrate_pause_ms": 100
+                },
+                "LIMIT_DEFAULTS_VULN": {
+                    "vuln_feed_offline": 0,
+                    "vuln_nvd_enabled": 0,
+                    "vuln_sync_budget_s": 600,
+                    "vuln_scan_budget_s": 120,
+                    "vuln_scan_batch": 500,
+                    "vuln_feed_stale_days": 3,
+                    "vuln_history_days": 365,
+                    "vuln_max_findings_per_device": 5000
                 },
                 "LIMIT_KEYS": {
                     "max_checkins_per_min": [
@@ -8768,6 +8797,40 @@
                     "rmm_store_migrate_pause_ms": [
                         0,
                         60000
+                    ]
+                },
+                "LIMIT_KEYS_VULN": {
+                    "vuln_feed_offline": [
+                        0,
+                        1
+                    ],
+                    "vuln_nvd_enabled": [
+                        0,
+                        1
+                    ],
+                    "vuln_sync_budget_s": [
+                        30,
+                        3600
+                    ],
+                    "vuln_scan_budget_s": [
+                        10,
+                        3600
+                    ],
+                    "vuln_scan_batch": [
+                        10,
+                        5000
+                    ],
+                    "vuln_feed_stale_days": [
+                        1,
+                        60
+                    ],
+                    "vuln_history_days": [
+                        7,
+                        3650
+                    ],
+                    "vuln_max_findings_per_device": [
+                        100,
+                        50000
                     ]
                 },
                 "MESH_TOKEN_TTL_DEFAULT_S": 300,
@@ -10101,6 +10164,123 @@
                 "updateUrl": "updateUrl(string $arch, string $version, string $os = 'windows'): ?string"
             }
         },
+        "RivetCore\\Rmm\\Vuln\\Feed\\CurlVulnFeedFetcher": {
+            "kind": "final class",
+            "implements": [
+                "RivetCore\\Rmm\\Vuln\\Feed\\VulnFeedFetcherInterface"
+            ],
+            "methods": {
+                "__construct": "__construct(?string $tempDir = NULL, int $timeoutS = 120, ?RivetCore\\Webhooks\\UrlPolicy $policy = NULL)",
+                "fetch": "fetch(string $url, ?string $etag = NULL): RivetCore\\Rmm\\Vuln\\Feed\\FeedResponse"
+            }
+        },
+        "RivetCore\\Rmm\\Vuln\\Feed\\FeedBundle": {
+            "kind": "final class",
+            "constants": {
+                "FORMAT": 1
+            },
+            "methods": {
+                "__construct": "__construct(?RivetCore\\Rmm\\Vuln\\Feed\\FeedLoader $loader = NULL, ?RivetCore\\Rmm\\Vuln\\VulnStore $store = NULL)",
+                "export": "static export(RivetCore\\Rmm\\Vuln\\Feed\\VulnFeedFetcherInterface $fetcher, array $ecosystems, string $outPath, ?string $secretKey = NULL, ?DateTimeImmutable $now = NULL): array",
+                "import": "import(string $path, bool $allowUnsigned = false, array $trustedKeys = []): array",
+                "inspect": "inspect(string $path, bool $allowUnsigned = false, array $trustedKeys = []): array"
+            }
+        },
+        "RivetCore\\Rmm\\Vuln\\Feed\\FeedResponse": {
+            "kind": "final class",
+            "methods": {
+                "__construct": "__construct(int $status, ?string $etag = NULL, ?string $path = NULL, ?int $retryAfter = NULL, string $error = '')"
+            },
+            "properties": {
+                "error": "readonly string",
+                "etag": "readonly ?string",
+                "path": "readonly ?string",
+                "retryAfter": "readonly ?int",
+                "status": "readonly int"
+            }
+        },
+        "RivetCore\\Rmm\\Vuln\\Feed\\VulnFeedFetcherInterface": {
+            "kind": "interface",
+            "methods": {
+                "fetch": "fetch(string $url, ?string $etag = NULL): RivetCore\\Rmm\\Vuln\\Feed\\FeedResponse"
+            }
+        },
+        "RivetCore\\Rmm\\Vuln\\Version\\VersionComparator": {
+            "kind": "interface",
+            "methods": {
+                "compare": "compare(string $a, string $b): int",
+                "isExact": "isExact(string $version): bool",
+                "scheme": "scheme(): string"
+            }
+        },
+        "RivetCore\\Rmm\\Vuln\\Version\\Versions": {
+            "kind": "final class",
+            "constants": {
+                "SCHEMES": [
+                    "dpkg",
+                    "rpm",
+                    "apk",
+                    "semver",
+                    "windows"
+                ]
+            },
+            "methods": {
+                "for": "static for(string $scheme): RivetCore\\Rmm\\Vuln\\Version\\VersionComparator"
+            }
+        },
+        "RivetCore\\Rmm\\Vuln\\VulnActions": {
+            "kind": "final class",
+            "methods": {
+                "__construct": "__construct(RivetCore\\Rmm\\Device\\DeviceRepository $devices, RivetCore\\Rmm\\Authz\\RmmAuthorizer $authz, RivetCore\\Rmm\\Settings\\RmmSettings $settings, RivetCore\\Rmm\\Vuln\\VulnService $service, RivetCore\\Rmm\\Vuln\\VulnReadModel $read, RivetCore\\Rmm\\Contracts\\RmmAuditInterface $audit, RivetCore\\Rmm\\Support\\Sql $sql)",
+                "addMute": "addMute(RivetCore\\Rmm\\Authz\\RmmPrincipal $who, array $in): RivetCore\\Rmm\\Technician\\ActionResult",
+                "advisory": "advisory(RivetCore\\Rmm\\Authz\\RmmPrincipal $who, string $advisoryId): RivetCore\\Rmm\\Technician\\ActionResult",
+                "deleteMute": "deleteMute(RivetCore\\Rmm\\Authz\\RmmPrincipal $who, int $id): RivetCore\\Rmm\\Technician\\ActionResult",
+                "device": "device(RivetCore\\Rmm\\Authz\\RmmPrincipal $who, int $deviceId, array $filters = [], int $limit = 500): RivetCore\\Rmm\\Technician\\ActionResult",
+                "fleet": "fleet(RivetCore\\Rmm\\Authz\\RmmPrincipal $who, ?int $clientId = NULL, int $limit = 20): RivetCore\\Rmm\\Technician\\ActionResult",
+                "importBundle": "importBundle(RivetCore\\Rmm\\Authz\\RmmPrincipal $who, string $path, bool $allowUnsigned = false, array $trustedKeys = []): RivetCore\\Rmm\\Technician\\ActionResult",
+                "mutes": "mutes(RivetCore\\Rmm\\Authz\\RmmPrincipal $who): RivetCore\\Rmm\\Technician\\ActionResult",
+                "rescan": "rescan(RivetCore\\Rmm\\Authz\\RmmPrincipal $who, int $deviceId): RivetCore\\Rmm\\Technician\\ActionResult",
+                "syncNow": "syncNow(RivetCore\\Rmm\\Authz\\RmmPrincipal $who): RivetCore\\Rmm\\Technician\\ActionResult"
+            }
+        },
+        "RivetCore\\Rmm\\Vuln\\VulnReadModel": {
+            "kind": "final class",
+            "methods": {
+                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, ?RivetCore\\Rmm\\Settings\\RmmSettings $settings = NULL)",
+                "advisoryDetail": "advisoryDetail(string $advisoryId, ?array $clientIds = NULL, int $deviceLimit = 200): ?array",
+                "ageing": "ageing(?array $clientIds = NULL): array",
+                "clientSummary": "clientSummary(int $clientId, ?array $clientIds = NULL): ?array",
+                "deviceFindings": "deviceFindings(int $deviceId, array $filters = [], ?array $clientIds = NULL, int $limit = 500): ?array",
+                "deviceSummary": "deviceSummary(int $deviceId, ?array $clientIds = NULL): ?array",
+                "feed": "feed(): array",
+                "fleetSummary": "fleetSummary(?array $clientIds = NULL): array",
+                "mutes": "mutes(): array",
+                "topAdvisories": "topAdvisories(?array $clientIds = NULL, int $limit = 20): array",
+                "topSoftware": "topSoftware(?array $clientIds = NULL, int $limit = 20): array"
+            }
+        },
+        "RivetCore\\Rmm\\Vuln\\VulnService": {
+            "kind": "final class",
+            "constants": {
+                "FEATURE": "vulnerability_scan",
+                "SYNC_INTERVAL_S": 72000
+            },
+            "methods": {
+                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Rmm\\Settings\\RmmSettings $settings, ?RivetCore\\Rmm\\Vuln\\Feed\\VulnFeedFetcherInterface $fetcher = NULL, ?RivetCore\\Rmm\\Vuln\\AliasTable $aliases = NULL)",
+                "bundle": "bundle(): RivetCore\\Rmm\\Vuln\\Feed\\FeedBundle",
+                "enabled": "enabled(): bool",
+                "housekeeping": "housekeeping(int $shedLevel = 0): array",
+                "matcher": "matcher(): RivetCore\\Rmm\\Vuln\\Matcher",
+                "mutes": "mutes(): RivetCore\\Rmm\\Vuln\\MuteRules",
+                "prune": "prune(int $historyDays): int",
+                "scanDevice": "scanDevice(int $deviceId): array",
+                "scanDue": "scanDue(int $batch, int $budgetS): array",
+                "store": "store(): RivetCore\\Rmm\\Vuln\\VulnStore",
+                "sync": "sync(?int $budgetS = NULL): array",
+                "syncDue": "syncDue(): bool",
+                "usesNetwork": "usesNetwork(): bool"
+            }
+        },
         "RivetCore\\Security\\BaselineChanges": {
             "kind": "final class",
             "methods": {
@@ -10486,6 +10666,20 @@
                 "testUnknownAssetKeyAndInstanceHaveNoData": "testUnknownAssetKeyAndInstanceHaveNoData(): void",
                 "testWritingTheSameBatchTwiceChangesNothing": "testWritingTheSameBatchTwiceChangesNothing(): void",
                 "testWrittenPointsReadBackAsSeries": "testWrittenPointsReadBackAsSeries(): void"
+            }
+        },
+        "RivetCore\\Testing\\FixtureVulnFeedFetcher": {
+            "kind": "final class",
+            "implements": [
+                "RivetCore\\Rmm\\Vuln\\Feed\\VulnFeedFetcherInterface"
+            ],
+            "methods": {
+                "fetch": "fetch(string $url, ?string $etag = NULL): RivetCore\\Rmm\\Vuln\\Feed\\FeedResponse",
+                "script": "script(string $url, RivetCore\\Rmm\\Vuln\\Feed\\FeedResponse $response): RivetCore\\Testing\\FixtureVulnFeedFetcher",
+                "serve": "serve(string $url, string $body, ?string $etag = NULL): RivetCore\\Testing\\FixtureVulnFeedFetcher"
+            },
+            "properties": {
+                "requests": "array"
             }
         },
         "RivetCore\\Testing\\InMemoryDocumentTemplateStore": {
@@ -11532,6 +11726,7 @@
         "RivetCore\\Rmm\\Migration\\Migration0057ExecSuspensions",
         "RivetCore\\Rmm\\Migration\\Migration0058RemoteProvider",
         "RivetCore\\Rmm\\Migration\\Migration0060StorageScan",
+        "RivetCore\\Rmm\\Migration\\Migration0064VulnerabilityScanning",
         "RivetCore\\Rmm\\Migration\\MsiTemplateSchema",
         "RivetCore\\Rmm\\Migration\\PatchSchema",
         "RivetCore\\Rmm\\Migration\\RemotePolicySchema",
@@ -11541,6 +11736,7 @@
         "RivetCore\\Rmm\\Migration\\ScaleSchema",
         "RivetCore\\Rmm\\Migration\\StorageScanSchema",
         "RivetCore\\Rmm\\Migration\\SuspensionSchema",
+        "RivetCore\\Rmm\\Migration\\VulnerabilitySchema",
         "RivetCore\\Rmm\\Store\\ClientMoves",
         "RivetCore\\Rmm\\Store\\DeviceNames",
         "RivetCore\\Rmm\\Store\\LazyChangeEventStore",
@@ -11606,6 +11802,22 @@
         "RivetCore\\Rmm\\Store\\ProbeRollback",
         "RivetCore\\Rmm\\Support\\MetricMath",
         "RivetCore\\Rmm\\Support\\TrackedDatabase",
+        "RivetCore\\Rmm\\Vuln\\AliasTable",
+        "RivetCore\\Rmm\\Vuln\\Ecosystem",
+        "RivetCore\\Rmm\\Vuln\\Feed\\FeedLoader",
+        "RivetCore\\Rmm\\Vuln\\Feed\\FeedSync",
+        "RivetCore\\Rmm\\Vuln\\Feed\\FeedUrls",
+        "RivetCore\\Rmm\\Vuln\\Matcher",
+        "RivetCore\\Rmm\\Vuln\\MuteRules",
+        "RivetCore\\Rmm\\Vuln\\OsvParser",
+        "RivetCore\\Rmm\\Vuln\\OsvRanges",
+        "RivetCore\\Rmm\\Vuln\\Severity",
+        "RivetCore\\Rmm\\Vuln\\Version\\ApkVersion",
+        "RivetCore\\Rmm\\Vuln\\Version\\DpkgVersion",
+        "RivetCore\\Rmm\\Vuln\\Version\\RpmVersion",
+        "RivetCore\\Rmm\\Vuln\\Version\\SemverVersion",
+        "RivetCore\\Rmm\\Vuln\\Version\\WindowsVersion",
+        "RivetCore\\Rmm\\Vuln\\VulnStore",
         "RivetCore\\Support\\SecretString",
         "RivetCore\\Testing\\InMemoryIncidentStore",
         "RivetCore\\Testing\\InMemoryMonitorClientMap",
@@ -11689,7 +11901,8 @@
         "0060_rmm_storage_scan",
         "0061_reporting_feed_tokens",
         "0062_document_templates",
-        "0063_todo_items"
+        "0063_todo_items",
+        "0064_vulnerability_scanning"
     ],
     "tables": {
         "audit_chain_checkpoint": {

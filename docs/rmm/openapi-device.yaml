@@ -2288,6 +2288,88 @@ paths:
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFoundOrDisabled'}
         '422': {$ref: '#/components/responses/Invalid'}
+  /endpoint_devices/vulnerabilities:
+    get:
+      tags: [Technician]
+      operationId: getVulnerabilityFleet
+      summary: Vulnerability counters of the fleet (or one client), the advisories and software that affect the most devices, time to fix
+      description: |
+        Needs `rmm.device.view` and `rmm.software.view`, and the `vulnerability_scan` sub-switch (`409 feature_disabled` while it is off). Opt-in: the default device detail carries none of this.
+        `summary.open` counts open findings by severity; muted and accepted findings are not counted. `summary.coverage` says how many installed packages could be evaluated at all
+        (`covered`) and how many could not (`uncovered`): an uncovered package is not a clean one. `summary.feed.stale` is true when no advisory source succeeded within `vuln_feed_stale_days`.
+        A caller limited to some clients sees only those clients (another client is the same 404 as a missing one). See docs/rmm/VULNERABILITIES.md.
+      security: [{userToken: []}]
+      parameters:
+        - {name: client_id, in: query, required: false, schema: {type: integer}}
+        - {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
+      responses:
+        '200': {description: "{summary, top_advisories, top_software, ageing}", content: {application/json: {schema: {$ref: '#/components/schemas/VulnerabilityFleet'}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFoundOrDisabled'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /endpoint_devices/vulnerabilities/advisories/{advisory_id}:
+    get:
+      tags: [Technician]
+      operationId: getVulnerabilityAdvisory
+      summary: One advisory with its CVE ids, its CISA KEV entry and the devices it is open on
+      description: Needs `rmm.device.view` and `rmm.software.view`. The device list holds only devices of the caller's clients (at most 200).
+      security: [{userToken: []}]
+      parameters: [{name: advisory_id, in: path, required: true, schema: {type: string, maxLength: 64}}]
+      responses:
+        '200': {description: "{advisory}", content: {application/json: {schema: {type: object}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFoundOrDisabled'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /endpoint_devices/vulnerabilities/mutes:
+    get:
+      tags: [Technician]
+      operationId: getVulnerabilityMutes
+      summary: Mute and accept-risk rules
+      description: Needs `rmm.device.view` and `rmm.software.view`. Rules are created and deleted through the actions an edition calls (`VulnActions::addMute`, `deleteMute`); a REST write is a later slice.
+      security: [{userToken: []}]
+      responses:
+        '200': {description: "{mutes}, each with `active` (not expired)", content: {application/json: {schema: {type: object}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /endpoint_devices/{id}/vulnerabilities:
+    get:
+      tags: [Technician]
+      operationId: getDeviceVulnerabilities
+      summary: Vulnerability counters, coverage and findings of one device
+      description: |
+        Needs `rmm.device.view` and `rmm.software.view` for the device's client and the `vulnerability_scan` sub-switch (`409 feature_disabled`). Findings are sorted exploited first,
+        then by severity and age. `confidence` is `high` (a Linux package matched by name in its own ecosystem), `medium` (the version string was only partly understood) or `low` (a Windows
+        application matched through the alias table). `fixed_version` is null for an advisory with no fix. Opt-in: the default device detail carries none of this.
+      security: [{userToken: []}]
+      parameters:
+        - {$ref: '#/components/parameters/DeviceId'}
+        - {name: status, in: query, required: false, schema: {type: string, enum: [open, fixed, muted, accepted, all], default: open}}
+        - {name: min_severity, in: query, required: false, schema: {type: string, enum: [low, medium, high, critical]}}
+        - {name: exploited, in: query, required: false, schema: {type: string, enum: ['1', 'true']}}
+        - {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 2000, default: 500}}
+      responses:
+        '200': {description: "{summary, findings}", content: {application/json: {schema: {$ref: '#/components/schemas/VulnerabilityDevice'}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFoundOrDisabled'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /endpoint_devices/{id}/vulnerabilities/rescan:
+    post:
+      tags: [Technician]
+      operationId: rescanDeviceVulnerabilities
+      summary: Scan this device's software against the cached advisories now
+      description: Needs `rmm.software.manage` for the device's client. Reads only the local cache: no network request is made. Audited.
+      security: [{userToken: []}]
+      parameters: [{$ref: '#/components/parameters/DeviceId'}]
+      responses:
+        '200': {description: "{scan: {scanned, reason, open, new, fixed, covered, uncovered}}", content: {application/json: {schema: {type: object}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFoundOrDisabled'}
+        '409': {$ref: '#/components/responses/Conflict'}
   /endpoint_devices/{id}/services:
     get:
       tags: [Technician]
@@ -4197,6 +4279,59 @@ components:
       headers: {Retry-After: {schema: {type: integer}}}
       content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}
   schemas:
+    VulnerabilitySeverityCounts:
+      type: object
+      properties: {critical: {type: integer}, high: {type: integer}, medium: {type: integer}, low: {type: integer}, unknown: {type: integer}}
+    VulnerabilityFleet:
+      type: object
+      properties:
+        summary:
+          type: object
+          properties:
+            devices: {type: integer}
+            devices_scanned: {type: integer}
+            devices_affected: {type: integer}
+            open: {$ref: '#/components/schemas/VulnerabilitySeverityCounts'}
+            exploited_open: {type: integer, description: Open findings whose advisory is in the CISA Known Exploited Vulnerabilities catalogue}
+            coverage: {type: object, properties: {covered: {type: integer}, uncovered: {type: integer}}}
+            feed: {type: object, properties: {stale: {type: boolean}, never_synced: {type: boolean}, last_success_at: {type: [string, 'null']}, sources: {type: array, items: {type: object}}}}
+        top_advisories: {type: array, items: {type: object, properties: {advisory_id: {type: string}, summary: {type: [string, 'null']}, exploited: {type: integer}, devices: {type: integer}, fixed_version: {type: [string, 'null']}}}}
+        top_software: {type: array, items: {type: object, properties: {software_name: {type: string}, devices: {type: integer}, findings: {type: integer}, exploited: {type: integer}}}}
+        ageing: {type: object, properties: {fixed: {type: integer}, within_7d: {type: integer}, within_30d: {type: integer}, within_90d: {type: integer}, longer: {type: integer}}}
+    VulnerabilityDevice:
+      type: object
+      properties:
+        summary:
+          type: object
+          properties:
+            device_id: {type: integer}
+            client_id: {type: integer}
+            scanned: {type: boolean}
+            last_scanned_at: {type: [string, 'null']}
+            open: {$ref: '#/components/schemas/VulnerabilitySeverityCounts'}
+            exploited_open: {type: integer}
+            muted: {type: integer}
+            coverage: {type: object, properties: {covered: {type: integer}, uncovered: {type: integer}}}
+            truncated: {type: boolean, description: The device hit vuln_max_findings_per_device; the lowest severities were left out}
+            feed: {type: object}
+        findings:
+          type: array
+          items:
+            type: object
+            properties:
+              id: {type: integer}
+              advisory_id: {type: string}
+              summary: {type: [string, 'null']}
+              software_name: {type: string}
+              installed_version: {type: string}
+              fixed_version: {type: [string, 'null']}
+              severity: {type: string, enum: [critical, high, medium, low, unknown]}
+              confidence: {type: string, enum: [high, medium, low]}
+              exploited: {type: integer}
+              status: {type: string, enum: [open, fixed, muted, accepted]}
+              first_seen_at: {type: string}
+              last_seen_at: {type: string}
+              fixed_at: {type: [string, 'null']}
     ExecutionSuspension:
       type: object
       required: [suspension_id, scope_type, scope_id, client_id, reason, created_by, created_at, cancelled_jobs, active]

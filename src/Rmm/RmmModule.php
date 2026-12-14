@@ -280,6 +280,9 @@ final class RmmModule
     private ?\RivetCore\Rmm\Hypervisor\HypervisorService $hypervisorService = null;
     private ?\RivetCore\Rmm\Hypervisor\HypervisorActions $hypervisorActions = null;
     private ?\RivetCore\Rmm\Http\HypervisorApi $hypervisorApi = null;
+    private ?\RivetCore\Rmm\Vuln\VulnService $vulnService = null;
+    private ?\RivetCore\Rmm\Vuln\VulnActions $vulnActions = null;
+    private ?\RivetCore\Rmm\Http\VulnApi $vulnApi = null;
 
     /** The control database as the services use it: reports its transactions to {@see WriteBehind}, which holds a PostgreSQL store's history writes until the commit. */
     private readonly DatabaseInterface $tracked;
@@ -292,7 +295,7 @@ final class RmmModule
     private readonly RmmEventsInterface $events;
 
     /**
-     * @param array{binary_dir?:?string,transfer_dir?:?string,allow_insecure_http?:bool,allow_linux?:bool,host_fallback?:?string,integration_name?:string,installer_prefix?:string,max_upload_bytes?:?int,hosted_max_bytes?:?int,client_label?:string,denial_reasons?:array<string,string>,remote_session_policy?:\RivetCore\Rmm\Contracts\RemoteSessionPolicyStoreInterface,escalation?:RmmEscalationInterface,audit_service?:\RivetCore\Audit\AuditService,threshold_resolver?:ThresholdResolverInterface,cache?:\Psr\SimpleCache\CacheInterface,redis?:\RivetCore\Redis\RedisClientProviderInterface,metric_reader?:RmmMetricReaderInterface,starter_packs?:list<string>,retention_floors?:\RivetCore\Rmm\Settings\RetentionFloorsInterface,postgres?:PostgresConnectionInterface|PostgresConfig|\Closure():(PostgresConnectionInterface|PostgresConfig|null)|null} $options
+     * @param array{vuln_fetcher?:\RivetCore\Rmm\Vuln\Feed\VulnFeedFetcherInterface,binary_dir?:?string,transfer_dir?:?string,allow_insecure_http?:bool,allow_linux?:bool,host_fallback?:?string,integration_name?:string,installer_prefix?:string,max_upload_bytes?:?int,hosted_max_bytes?:?int,client_label?:string,denial_reasons?:array<string,string>,remote_session_policy?:\RivetCore\Rmm\Contracts\RemoteSessionPolicyStoreInterface,escalation?:RmmEscalationInterface,audit_service?:\RivetCore\Audit\AuditService,threshold_resolver?:ThresholdResolverInterface,cache?:\Psr\SimpleCache\CacheInterface,redis?:\RivetCore\Redis\RedisClientProviderInterface,metric_reader?:RmmMetricReaderInterface,starter_packs?:list<string>,retention_floors?:\RivetCore\Rmm\Settings\RetentionFloorsInterface,postgres?:PostgresConnectionInterface|PostgresConfig|\Closure():(PostgresConnectionInterface|PostgresConfig|null)|null} $options
      */
     public function __construct(
         private readonly DatabaseInterface $database,
@@ -570,6 +573,37 @@ final class RmmModule
     }
 
     /** The hypervisor routes (mounted by {@see technicianApi()}). */
+    /**
+     * Application vulnerability scanning (feed sync, matcher, findings, rules). Off until the `vulnerability_scan` sub-switch is on. The feed downloader is the option
+     * `vuln_fetcher` (a {@see \RivetCore\Rmm\Vuln\Feed\VulnFeedFetcherInterface}; tests and proxies supply their own), by default the HTTPS fetcher with its host allow-list.
+     */
+    public function vulnerabilities(): \RivetCore\Rmm\Vuln\VulnService
+    {
+        if ($this->vulnService === null) {
+            $f = $this->options['vuln_fetcher'] ?? null;
+            $this->vulnService = new \RivetCore\Rmm\Vuln\VulnService($this->sql(), $this->settings(), $f instanceof \RivetCore\Rmm\Vuln\Feed\VulnFeedFetcherInterface ? $f : new \RivetCore\Rmm\Vuln\Feed\CurlVulnFeedFetcher());
+        }
+
+        return $this->vulnService;
+    }
+
+    /** The read model of vulnerability findings (per device, client, fleet; scope aware). */
+    public function vulnerabilityReader(): \RivetCore\Rmm\Vuln\VulnReadModel
+    {
+        return new \RivetCore\Rmm\Vuln\VulnReadModel($this->sql(), $this->settings());
+    }
+
+    /** Read findings, mute, rescan, sync, import: shared by the REST API and the edition's pages. */
+    public function vulnerabilityActions(): \RivetCore\Rmm\Vuln\VulnActions
+    {
+        return $this->vulnActions ??= new \RivetCore\Rmm\Vuln\VulnActions($this->devices(), $this->authorizer(), $this->settings(), $this->vulnerabilities(), $this->vulnerabilityReader(), $this->audit, $this->sql());
+    }
+
+    public function vulnApi(): \RivetCore\Rmm\Http\VulnApi
+    {
+        return $this->vulnApi ??= new \RivetCore\Rmm\Http\VulnApi($this->vulnerabilityActions());
+    }
+
     public function hypervisorApi(): \RivetCore\Rmm\Http\HypervisorApi
     {
         return $this->hypervisorApi ??= new \RivetCore\Rmm\Http\HypervisorApi($this->hypervisorActions());
@@ -1024,6 +1058,7 @@ final class RmmModule
             $this->logService(), $this->logRules(), $this->transfers(), $this->patchScheduler(), $this->deployScheduler(), $this->changeService(), $this->changeRules(), $this->hypervisorService(),
             $this->dataStores()->checkHistory(), $this->dataStores()->softwareHistory(), $this->metricStore(), $this->dataStores()->maintenance(), $this->dataStores(), $this->remoteSettings(), new \RivetCore\Rmm\Remote\ConsoleRetention($this->sql()), fn () => $this->meshVerifyService());
         $h->setStorageScans($this->storageScans());
+        $h->setVulnerabilities($this->vulnerabilities());
         $h->setExecOutcomes($this->execOutcomes());   // 1.0.0: the outcome of every script job in the execution audit trail
 
         return $h;
@@ -1759,7 +1794,7 @@ final class RmmModule
     /** The technician REST API handler (`endpoint_devices`): the edition authenticates and passes the principal. */
     public function technicianApi(): TechnicianApi
     {
-        return new TechnicianApi($this->authorizer(), $this->technician(), $this->readModel(), $this->inventory(), $this->policyActions(), $this->scriptActions(), $this->fieldActions(), $this->alertingApi(), $this->remoteApi(), $this->starterApi(), $this->patchApi(), $this->deployApi(), $this->changeApi(), $this->autoInstallApi(), $this->hypervisorApi(), $this->execPolicySettings(), $this->suspensionApi(), $this->execAuditApi());
+        return new TechnicianApi($this->authorizer(), $this->technician(), $this->readModel(), $this->inventory(), $this->policyActions(), $this->scriptActions(), $this->fieldActions(), $this->alertingApi(), $this->remoteApi(), $this->starterApi(), $this->patchApi(), $this->deployApi(), $this->changeApi(), $this->autoInstallApi(), $this->hypervisorApi(), $this->execPolicySettings(), $this->suspensionApi(), $this->execAuditApi(), $this->vulnApi());
     }
 
     /** The alerts, maintenance windows, escalation policies and thresholds routes (mounted by {@see technicianApi()}). */

@@ -109,6 +109,7 @@ final class Housekeeping
     }
 
     private ?\RivetCore\Rmm\StorageScan\StorageScanService $storageScans = null;
+    private ?\RivetCore\Rmm\Vuln\VulnService $vulnerabilities = null;
     private ?\RivetCore\Rmm\Exec\ExecOutcomes $execOutcomes = null;
 
     /** The storage scan service (RMM Storage tab): its weekly schedule and its pruning run from {@see run()}. Without it (an edition that builds Housekeeping itself instead of through RmmModule::housekeeping()) no scan is ever scheduled; a test pins that RmmModule wires it. */
@@ -122,6 +123,12 @@ final class Housekeeping
      * delivery) or whose first write failed ({@see \RivetCore\Rmm\Exec\ExecOutcomes::reconcile()}), right after the sweep that ends such jobs and before any
      * job row is pruned. {@see \RivetCore\Rmm\RmmModule::housekeeping()} sets it.
      */
+    /** Application vulnerability scanning: its feed sync, device scans and pruning run from {@see run()} while the `vulnerability_scan` sub-switch is on. */
+    public function setVulnerabilities(?\RivetCore\Rmm\Vuln\VulnService $vulnerabilities): void
+    {
+        $this->vulnerabilities = $vulnerabilities;
+    }
+
     public function setExecOutcomes(?\RivetCore\Rmm\Exec\ExecOutcomes $outcomes): void
     {
         $this->execOutcomes = $outcomes;
@@ -249,6 +256,14 @@ final class Housekeeping
                 $out['storage_scans_pruned'] = $this->storageScans->prune();
             } catch (\Throwable $e) {
                 error_log('rmm housekeeping (storage scan): ' . get_class($e) . ': ' . $e->getMessage());   // e.g. migration 0060 not applied yet
+            }
+        }
+        // Vulnerability scanning: nothing at all while the sub-switch is off (no query on a vulnerability table, no socket); under load the whole step is deferred.
+        if ($this->vulnerabilities !== null && $this->settings->featureOn('vulnerability_scan')) {
+            try {
+                $out += $this->vulnerabilities->housekeeping((int) $out['shed_level']);
+            } catch (\Throwable $e) {
+                error_log('rmm housekeeping (vulnerability scan): ' . get_class($e) . ': ' . $e->getMessage());   // e.g. migration 0064 not applied yet
             }
         }
         // Verified Mesh node mapping (rc.67): off unless an administrator turned it on; one Mesh connection per run, at most MAX_DEVICES_PER_RUN devices, never inside a launch.
