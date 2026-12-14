@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -167,8 +168,20 @@ func (l *Linux) begin(ctx context.Context) (*jobs.ContextLaunch, error) {
 	if n := killAccount(acct.UID); n > 0 {
 		l.log().Warn("killed processes of the restricted account left from an earlier job", "count", n)
 	}
-	if n := removeAccountFiles(acct.UID, tempRoots); n > 0 {
+	if left := len(processesOf(acct.UID)); left > 0 {
+		// fail closed: a survivor of an earlier job could read this job's environment and parameters
+		return nil, unavailable(causeProcessLeft, fmt.Errorf("%d process(es) of the restricted account could not be killed", left))
+	}
+	n, complete := sweepAccountFiles(acct.UID, tempRoots, time.Now().Add(sweepTime))
+	if n > 0 {
 		l.log().Warn("removed files of the restricted account left from an earlier job", "count", n)
+	}
+	if m := removeAccountIPC(acct.UID); m > 0 {
+		l.log().Warn("removed SysV IPC objects of the restricted account left from an earlier job", "count", m)
+	}
+	if !complete {
+		// fail closed: state of an earlier job may still be there, so no new restricted job starts until the shared folders are small enough to be swept
+		return nil, unavailable(causeCleanup, errors.New("the shared temporary folders are too large to be swept: what an earlier restricted job left may remain"))
 	}
 	base, err := l.ensureBase(acct)
 	if err != nil {
@@ -194,11 +207,18 @@ func (l *Linux) begin(ctx context.Context) (*jobs.ContextLaunch, error) {
 			if n := killAccount(acct.UID); n > 0 {
 				l.log().Info("killed processes the restricted job left running", "count", n)
 			}
-			if n := removeAccountFiles(acct.UID, tempRoots); n > 0 {
+			n, complete := sweepAccountFiles(acct.UID, tempRoots, time.Now().Add(sweepTime))
+			if n > 0 {
 				l.log().Info("removed what the restricted job left in the shared temporary folders", "count", n)
 			}
-			if err := os.RemoveAll(dir); err != nil {
-				l.log().Warn("cannot remove the restricted job's work directory", "dir", dir, "err", err)
+			if m := removeAccountIPC(acct.UID); m > 0 {
+				l.log().Info("removed the SysV IPC objects the restricted job left", "count", m)
+			}
+			if !complete {
+				l.log().Warn("the shared temporary folders are too large to be swept completely; the next restricted job is refused until they are")
+			}
+			if err := removeJobDirs(filepath.Dir(dir), filepath.Base(dir)); err != nil {
+				l.log().Warn("cannot remove the restricted job's work directory; the next restricted job is refused until it is gone", "dir", dir, "err", err)
 			}
 			<-sem
 		},
@@ -413,14 +433,39 @@ func (l *Linux) ensureBase(acct account) (string, error) {
 		return "", err
 	}
 	// what an earlier job left (the agent stopped mid-job): its processes are dead already (killAccount)
-	if ents, err := os.ReadDir(base); err == nil {
-		for _, e := range ents {
-			if strings.HasPrefix(e.Name(), "job-") {
-				_ = os.RemoveAll(filepath.Join(base, e.Name()))
-			}
-		}
+	if err := removeJobDirs(base, ""); err != nil {
+		return "", fmt.Errorf("a work directory of an earlier job cannot be removed: %w", err)
 	}
 	return base, nil
+}
+
+// removeJobDirs removes the job work directory `only` of base, or (only == "") every `job-*` folder of it, descriptor-relative and flattening, whatever its
+// depth (os.RemoveAll holds a descriptor per level and fails on a deep tree). It returns the first error: a leftover job folder holds the previous job's data.
+func removeJobDirs(base, only string) error {
+	fd, err := unix.Open(base, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	defer unix.Close(fd)
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return err
+	}
+	var first error
+	if !forEachName(fd, time.Now().Add(sweepTime), func(names []string) bool {
+		for _, n := range names {
+			if (only != "" && n != only) || (only == "" && !strings.HasPrefix(n, "job-")) {
+				continue
+			}
+			if err := removeAt(fd, n, uint64(st.Dev), anyOwner, 0, time.Now().Add(sweepTime)); err != nil && first == nil {
+				first = err
+			}
+		}
+		return true
+	}) && first == nil {
+		first = errors.New("the base directory could not be read completely")
+	}
+	return first
 }
 
 func newJobDir(base string) (string, error) {
@@ -587,12 +632,41 @@ func killAccount(uid uint32) int {
 		_ = syscall.Kill(pid, syscall.SIGKILL)
 	}
 	if len(seen) > 0 {
+		// The sweep above only reaches what it has seen, and a same-uid tracer can resume a stopped tracee with signal 0, so the tracee keeps forking and its newest
+		// children are never in `seen` (red team 2026-12-06). SIGKILL by uid, repeated from the agent itself, cannot be suppressed and has no window.
+		killRootSide(uid)
+	}
+	if len(seen) > 0 {
 		deadline := time.Now().Add(2 * time.Second)
 		for time.Now().Before(deadline) && len(processesOf(uid)) > 0 {
 			time.Sleep(20 * time.Millisecond)
 		}
 	}
 	return len(seen)
+}
+
+// killRootSide sends SIGKILL, from the agent (root), to every process of the account again and again until none is left or three seconds are over. SIGKILL
+// cannot be suppressed by a tracer or caught, a process cannot stop the sender (no helper runs as the account, which a survivor could SIGSTOP), and a process
+// that forks meanwhile is listed by the next pass. It returns whether the account has no process left.
+func killRootSide(uid uint32) bool {
+	self := os.Getpid()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		left := 0
+		for _, pid := range processesOf(uid) {
+			if pid > 1 && pid != self {
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+				left++
+			}
+		}
+		if left == 0 {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 }
 
 // processesOf lists the live (not zombie) processes with uid among their uids.
@@ -613,10 +687,15 @@ func processesOf(uid uint32) []int {
 			continue
 		}
 		var state string
+		threads := 1
 		mine := false
 		for _, line := range strings.Split(string(b), "\n") {
 			if v, ok := strings.CutPrefix(line, "State:"); ok {
 				state = strings.TrimSpace(v)
+			} else if v, ok := strings.CutPrefix(line, "Threads:"); ok {
+				if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
+					threads = n
+				}
 			} else if v, ok := strings.CutPrefix(line, "Uid:"); ok {
 				for _, f := range strings.Fields(v) {
 					if f == want {
@@ -625,7 +704,13 @@ func processesOf(uid uint32) []int {
 				}
 			}
 		}
-		if mine && !strings.HasPrefix(state, "Z") && !strings.HasPrefix(state, "X") {
+		// A thread-group leader that exited (SYS_exit on the main thread) shows State Z while its other threads keep running as the account: it is alive as long
+		// as the group has more than one thread. kill(tgid, SIGKILL) reaches every thread.
+		dead := strings.HasPrefix(state, "Z") || strings.HasPrefix(state, "X")
+		if dead && threads > 1 {
+			dead = false
+		}
+		if mine && !dead {
 			out = append(out, pid)
 		}
 	}
@@ -634,48 +719,324 @@ func processesOf(uid uint32) []int {
 
 // tempRoots are the world-writable folders a restricted job can leave files in (for a later root script to trip over, or to keep data between
 // jobs). What the account owns there is removed when its job ends.
-var tempRoots = []string{"/tmp", "/var/tmp", "/dev/shm"}
+var tempRoots = []string{"/tmp", "/var/tmp", "/dev/shm", "/run/lock", "/var/crash", "/dev/mqueue"}
+
+// sweepTime is how long one sweep may take before it gives up and says so. There is no cap on the NUMBER of entries, but every entry looked at costs time and
+// the time counts: a local user who fills the shared folders with tens of millions of entries can still make the sweep run out of time (and so refuse restricted
+// jobs). Only failing to remove an entry of the account, or running out of time, makes a sweep incomplete.
+const sweepTime = 30 * time.Second
 
 // removeAccountFiles removes every entry owned by uid in roots, descending only into world-writable folders (where the account can create
-// entries) and never following a link; it returns how many entries it removed. Bounded: at most 4 levels and 20000 entries looked at.
+// entries) and never following a link; it returns how many entries it removed. At most 4 levels deep below the roots.
+//
+// The walk is descriptor-relative (red team 2026-12-06): every folder is opened with O_NOFOLLOW|O_DIRECTORY from the descriptor of its already verified parent,
+// every entry is examined with fstatat(AT_SYMLINK_NOFOLLOW) against that descriptor and removed with unlinkat against it (a folder: emptied through its own
+// descriptor, then unlinkat(AT_REMOVEDIR)). No path is resolved twice, so a local user who swaps a folder for a link while root walks (rename-exchange) can
+// only change the NAME the descriptor is reached by, never where root removes. A folder that turns out to be another file system or a different inode than the
+// one examined is skipped.
 func removeAccountFiles(uid uint32, roots []string) int {
+	n, _ := sweepAccountFiles(uid, roots, time.Now().Add(sweepTime))
+	return n
+}
+
+// sweepAccountFiles is removeAccountFiles with its deadline, and says whether everything of the account was removed: false when an entry of the account could
+// not be removed (too deep, another file system, an error) or the time ran out, so something may be left behind and the caller fails closed.
+func sweepAccountFiles(uid uint32, roots []string, deadline time.Time) (removed int, complete bool) {
 	if uid == 0 {
-		return 0
+		return 0, true
 	}
-	removed, budget := 0, 20000
-	var walk func(dir string, depth int)
-	walk = func(dir string, depth int) {
-		ents, err := os.ReadDir(dir)
-		if err != nil {
-			return
-		}
-		for _, e := range ents {
-			if budget--; budget <= 0 {
-				return
-			}
-			p := filepath.Join(dir, e.Name())
-			fi, err := os.Lstat(p)
-			if err != nil {
-				continue
-			}
-			st, ok := fi.Sys().(*syscall.Stat_t)
-			if !ok {
-				continue
-			}
-			if st.Uid == uid {
-				if os.RemoveAll(p) == nil {
-					removed++
+	complete = true
+	stopped := false // out of time: the walk ends; a failed removal does not end it (the rest is still cleaned)
+	looked := 0
+	timedOut := func() bool {
+		looked++
+		return (looked == 1 || looked&255 == 0) && time.Now().After(deadline)
+	}
+	var walk func(dirfd int, dev uint64, depth int)
+	walk = func(dirfd int, dev uint64, depth int) {
+		// The folder is read in batches and every batch is processed before the next is read: a folder of any size is examined within the deadline, never listed
+		// whole. Any error reading it (or the deadline) means entries of the account may remain: incomplete.
+		if !forEachName(dirfd, deadline, func(names []string) bool {
+			for _, name := range names {
+				if stopped {
+					return false
 				}
-				continue
+				if timedOut() {
+					complete, stopped = false, true
+					return false
+				}
+				var st unix.Stat_t
+				if unix.Fstatat(dirfd, name, &st, unix.AT_SYMLINK_NOFOLLOW) != nil {
+					continue
+				}
+				if st.Uid == uid {
+					if err := removeAt(dirfd, name, uint64(st.Dev), uid, st.Ino, deadline); err == nil {
+						removed++
+					} else {
+						complete = false
+						if err == unix.ETIMEDOUT {
+							stopped = true
+							return false
+						}
+					}
+					continue
+				}
+				if st.Mode&unix.S_IFMT == unix.S_IFDIR && st.Mode&0o002 != 0 && depth < 4 && uint64(st.Dev) == dev {
+					fd, err := unix.Openat(dirfd, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+					if err != nil {
+						if err != unix.ENOENT && err != unix.ENOTDIR && err != unix.ELOOP {
+							complete = false // could not look inside a world-writable folder: something of the account may be there
+						}
+						continue
+					}
+					var in unix.Stat_t
+					if unix.Fstat(fd, &in) == nil && in.Ino == st.Ino && in.Dev == st.Dev {
+						walk(fd, dev, depth+1)
+					}
+					_ = unix.Close(fd)
+				}
 			}
-			if fi.IsDir() && fi.Mode()&os.ModeSymlink == 0 && fi.Mode().Perm()&0o002 != 0 && depth < 4 {
-				walk(p, depth+1)
-			}
+			return true
+		}) {
+			complete = false
 		}
 	}
 	for _, r := range roots {
-		if fi, err := os.Lstat(r); err == nil && fi.IsDir() {
-			walk(r, 0)
+		fd, err := unix.Open(r, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		if err != nil {
+			continue
+		}
+		var st unix.Stat_t
+		if unix.Fstat(fd, &st) == nil {
+			walk(fd, uint64(st.Dev), 0)
+		}
+		_ = unix.Close(fd)
+	}
+	return removed, complete
+}
+
+// forEachName reads the directory dirfd in batches (a duplicate descriptor, so dirfd's own offset is untouched) and passes each batch to fn before reading the
+// next; fn returns false to stop. It returns false when the folder could not be opened or read to its end, or the deadline passed between batches.
+func forEachName(dirfd int, deadline time.Time, fn func(names []string) bool) bool {
+	fd, err := unix.Openat(dirfd, ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return false
+	}
+	f := os.NewFile(uintptr(fd), "dir")
+	defer f.Close()
+	for {
+		batch, err := f.Readdirnames(1024)
+		if len(batch) > 0 && !fn(batch) {
+			return false
+		}
+		if errors.Is(err, io.EOF) {
+			return true
+		}
+		if err != nil {
+			return false
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+	}
+}
+
+// dirNames lists up to limit names of the directory dirfd. more is true when the folder may have more names than were returned (or could not be read to its end):
+// the caller reads again after removing what it got.
+func dirNames(dirfd int, limit int) (names []string, more bool) {
+	fd, err := unix.Openat(dirfd, ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, true
+	}
+	f := os.NewFile(uintptr(fd), "dir")
+	defer f.Close()
+	for {
+		batch, err := f.Readdirnames(4096)
+		names = append(names, batch...)
+		if errors.Is(err, io.EOF) {
+			return names, false
+		}
+		if err != nil {
+			return names, true
+		}
+		if len(names) >= limit {
+			return names, true
+		}
+	}
+}
+
+// removeBatch is how many names removeAt reads and removes at a time (a variable so a test can lower it): memory stays bounded for a folder of any size.
+var removeBatch = 1024
+
+// anyOwner makes removeAt skip the owner check of the top folder (the job's own work directory is root's until it is sealed).
+const anyOwner = ^uint32(0)
+
+// maxRemoveDepth bounds the descriptors an iterative removal holds open (one per level). A deeper tree is FLATTENED: the subtree at that depth is renamed
+// (renameat, O(1)) into the folder being removed, so any depth is reached with at most this many descriptors.
+const maxRemoveDepth = 32
+
+// flatSeq numbers the names flattened subtrees get.
+var flatSeq atomic.Uint64
+
+// removeAt removes the entry name of the directory dirfd without resolving any path and without recursion: a file, link or device with unlinkat, a folder by
+// emptying it through its own descriptor (an explicit stack, one open descriptor per level, up to maxRemoveDepth levels). The folder must still be the inode and
+// owner that were examined (ino, uid) and every folder below must be on the same file system (dev), else nothing there is touched. It returns the first error
+// met (the caller counts that as an incomplete cleanup) after removing what it could.
+func removeAt(dirfd int, name string, dev uint64, uid uint32, ino uint64, deadline time.Time) error {
+	if err := unix.Unlinkat(dirfd, name, 0); err == nil || err == unix.ENOENT {
+		return nil
+	} else if err != unix.EISDIR && err != unix.EPERM {
+		return err
+	}
+	fd, err := unix.Openat(dirfd, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil || uint64(st.Dev) != dev || (uid != anyOwner && st.Uid != uid) || (ino != 0 && st.Ino != ino) {
+		_ = unix.Close(fd)
+		return unix.EXDEV
+	}
+	type frame struct {
+		fd         int
+		names      []string
+		i          int
+		more       bool // the folder had more names than the batch: read again when this batch is done
+		progressed bool // something of this folder was removed since the batch was read
+		parent     int
+		name       string
+	}
+	// The folder is emptied in batches of removeBatch names, re-reading it until it is empty, so memory is bounded whatever the folder's size.
+	topNames, topMore := dirNames(fd, removeBatch)
+	stack := []frame{{fd: fd, names: topNames, more: topMore, parent: dirfd, name: name}}
+	var first error
+	note := func(err error) {
+		if first == nil {
+			first = err
+		}
+	}
+	for len(stack) > 0 {
+		top := len(stack) - 1
+		if time.Now().After(deadline) {
+			for _, f := range stack {
+				_ = unix.Close(f.fd)
+			}
+			return unix.ETIMEDOUT
+		}
+		if f := &stack[top]; f.i < len(f.names) {
+			child := f.names[f.i]
+			f.i++
+			if err := unix.Unlinkat(f.fd, child, 0); err == nil || err == unix.ENOENT {
+				f.progressed = true
+				continue
+			} else if err != unix.EISDIR && err != unix.EPERM {
+				note(err)
+				continue
+			}
+			if len(stack) >= maxRemoveDepth {
+				// flatten: move this subtree up to the top of the removal (same file system, the folder is the account's own) and visit it from there
+				moved := false
+				for n := 0; n < 1000 && !moved; n++ {
+					flat := "rivet-flat-" + strconv.FormatUint(flatSeq.Add(1), 10)
+					if err := unix.Renameat2(f.fd, child, stack[0].fd, flat, unix.RENAME_NOREPLACE); err == nil {
+						stack[0].names = append(stack[0].names, flat)
+						stack[0].progressed, f.progressed = true, true
+						moved = true
+					} else if err != unix.EEXIST {
+						break
+					}
+				}
+				if !moved {
+					note(unix.ELOOP)
+				}
+				continue
+			}
+			cfd, err := unix.Openat(f.fd, child, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+			if err != nil {
+				note(err)
+				continue
+			}
+			var cst unix.Stat_t
+			if unix.Fstat(cfd, &cst) != nil || uint64(cst.Dev) != dev {
+				_ = unix.Close(cfd)
+				note(unix.EXDEV)
+				continue
+			}
+			cn, cmore := dirNames(cfd, removeBatch)
+			stack = append(stack, frame{fd: cfd, names: cn, more: cmore, parent: f.fd, name: child})
+			continue
+		} else if f.more {
+			if !f.progressed {
+				// the same names came back and none could be removed: no progress is possible
+				note(unix.EFBIG)
+				f.more = false
+				continue
+			}
+			f.names, f.more = dirNames(f.fd, removeBatch)
+			f.i, f.progressed = 0, false
+			continue
+		}
+		f := stack[top]
+		_ = unix.Close(f.fd)
+		if err := unix.Unlinkat(f.parent, f.name, unix.AT_REMOVEDIR); err != nil && err != unix.ENOENT {
+			note(err)
+		} else if top > 0 {
+			stack[top-1].progressed = true
+		}
+		stack = stack[:top]
+	}
+	return first
+}
+
+// removeAccountIPC removes the SysV shared memory segments, semaphore sets and message queues owned by uid (they outlive their processes, and a later job
+// could attach to them) and returns how many it removed. IPC_RMID by id; the owner column of /proc/sysvipc/{shm,sem,msg} decides, never the creator's.
+func removeAccountIPC(uid uint32) int {
+	removed := 0
+	for _, k := range []struct {
+		file string
+		sys  uintptr
+		id   int // the column that holds the object's id (shmid, semid, msqid)
+	}{{"shm", unix.SYS_SHMCTL, 1}, {"sem", unix.SYS_SEMCTL, 1}, {"msg", unix.SYS_MSGCTL, 1}} {
+		b, err := os.ReadFile("/proc/sysvipc/" + k.file)
+		if err != nil {
+			continue
+		}
+		lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+		if len(lines) < 2 {
+			continue
+		}
+		// the owner column (uid) AND the creator column (cuid): the creator may hand the object to another uid with IPC_SET, and an object the account
+		// created or owns is its state either way
+		cols := []int{}
+		for i, h := range strings.Fields(lines[0]) {
+			if h == "uid" || h == "cuid" {
+				cols = append(cols, i)
+			}
+		}
+		if len(cols) == 0 {
+			continue
+		}
+		for _, l := range lines[1:] {
+			f := strings.Fields(l)
+			mine := false
+			for _, c := range cols {
+				mine = mine || (c < len(f) && f[c] == strconv.FormatUint(uint64(uid), 10))
+			}
+			if !mine {
+				continue
+			}
+			id, err := strconv.Atoi(f[k.id])
+			if err != nil {
+				continue
+			}
+			const ipcRmid = 0
+			args := [2]uintptr{ipcRmid, 0} // shmctl(id, IPC_RMID, 0), msgctl(id, IPC_RMID, 0)
+			if k.file == "sem" {
+				args = [2]uintptr{0, ipcRmid} // semctl(id, 0, IPC_RMID)
+			}
+			if _, _, e := syscall.Syscall(k.sys, uintptr(id), args[0], args[1]); e == 0 {
+				removed++
+			}
 		}
 	}
 	return removed

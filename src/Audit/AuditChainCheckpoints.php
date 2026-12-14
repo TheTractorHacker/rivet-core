@@ -37,7 +37,7 @@ final class AuditChainCheckpoints
                 if ($head === null || ($head['head_audit_id'] ?? null) === null) {
                     return false; // the chain never started: nothing chained can have been pruned
                 }
-                $first = $database->fetchOne('SELECT prev_hash FROM audit_events WHERE row_hash IS NOT NULL ORDER BY audit_id ASC LIMIT 1');
+                $first = $database->fetchOne('SELECT prev_hash FROM audit_events WHERE row_hash IS NOT NULL AND audit_id >= ? ORDER BY audit_id ASC LIMIT 1', [AuditChainBoundary::get($database) ?? 0]);
                 $anchor = $first !== null ? (string) $first['prev_hash'] : (string) $head['head_hash'];
                 if ($anchor === '' || $anchor === AuditChainHasher::GENESIS) {
                     return false; // the oldest chained row is still there

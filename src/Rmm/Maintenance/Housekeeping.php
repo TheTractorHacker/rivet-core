@@ -108,7 +108,14 @@ final class Housekeeping
         };
     }
 
+    private ?\RivetCore\Rmm\StorageScan\StorageScanService $storageScans = null;
     private ?\RivetCore\Rmm\Exec\ExecOutcomes $execOutcomes = null;
+
+    /** The storage scan service (RMM Storage tab): its weekly schedule and its pruning run from {@see run()}. Without it (an edition that builds Housekeeping itself instead of through RmmModule::housekeeping()) no scan is ever scheduled; a test pins that RmmModule wires it. */
+    public function setStorageScans(?\RivetCore\Rmm\StorageScan\StorageScanService $scans): void
+    {
+        $this->storageScans = $scans;
+    }
 
     /**
      * 1.0.0: write the execution audit trail's outcome of every script job that ended without an agent report (expired, lost, timed out, cancelled, failed at
@@ -230,6 +237,18 @@ final class Housekeeping
                 }
             } catch (\Throwable $e) {
                 error_log('rmm housekeeping (hypervisor): ' . get_class($e) . ': ' . $e->getMessage());   // e.g. migration 0036 not applied yet
+            }
+        }
+        // Storage scans: the weekly schedule while the sub-switch is on (never under load), and the stored results of devices that no longer exist.
+        if ($this->storageScans !== null) {
+            try {
+                if ((int) $out['shed_level'] < 1) {
+                    $s = $this->storageScans->runDue();
+                    $out['storage_scans_queued'] = $s['queued'];
+                }
+                $out['storage_scans_pruned'] = $this->storageScans->prune();
+            } catch (\Throwable $e) {
+                error_log('rmm housekeeping (storage scan): ' . get_class($e) . ': ' . $e->getMessage());   // e.g. migration 0060 not applied yet
             }
         }
         // Verified Mesh node mapping (rc.67): off unless an administrator turned it on; one Mesh connection per run, at most MAX_DEVICES_PER_RUN devices, never inside a launch.

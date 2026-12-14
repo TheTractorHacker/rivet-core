@@ -27,6 +27,8 @@ const (
 	TypeProcKill   = "proc_kill"
 	TypeFileGet    = "file_get"
 	TypeFilePut    = "file_put"
+	// TypeStorageScan walks the local volumes and reports the largest directories and files (sizes and paths only; RMM Storage tab).
+	TypeStorageScan = "storage_scan"
 
 	// The pushed MeshCentral agent install and removal (internal/mesh/job.go: same wire names). Handled like the
 	// remote tools: injected handlers, withdrawn by config.disable_remote.
@@ -35,7 +37,7 @@ const (
 )
 
 // RemoteTypes are the remote tool job types.
-var RemoteTypes = []string{TypeSvcList, TypeSvcControl, TypeProcList, TypeProcKill, TypeFileGet, TypeFilePut, TypeMeshInstall, TypeMeshUninstall}
+var RemoteTypes = []string{TypeSvcList, TypeSvcControl, TypeProcList, TypeProcKill, TypeFileGet, TypeFilePut, TypeStorageScan, TypeMeshInstall, TypeMeshUninstall}
 
 // Patch management (RMM Phase 4): same injected-handler mechanism as the remote tools (internal/patch), but withdrawn by their own local switch,
 // config.disable_patching, not by disable_remote. They run on Windows (Windows Update Agent) and Linux (apt, dnf, yum, zypper).
@@ -100,7 +102,7 @@ const ReasonUnsupportedPlatform = "unsupported_platform"
 // supportedOn reports whether a job type can run on the given GOOS.
 func supportedOn(goos, typ string) bool {
 	switch typ {
-	case TypeCollect, TypeReboot, TypeSvcList, TypeSvcControl, TypeProcList, TypeProcKill, TypeFileGet, TypeFilePut, TypeMeshInstall, TypeMeshUninstall:
+	case TypeCollect, TypeReboot, TypeSvcList, TypeSvcControl, TypeProcList, TypeProcKill, TypeFileGet, TypeFilePut, TypeStorageScan, TypeMeshInstall, TypeMeshUninstall:
 		return true
 	case TypePatchConfigure:
 		return goos == "windows"

@@ -192,6 +192,9 @@ final class RmmModule
     private ?\RivetCore\Rmm\Remote\ConsoleSettings $consoleSettings = null;
     private ?\RivetCore\Rmm\Remote\ConsoleStore $consoleStore = null;
     private ?\RivetCore\Rmm\Remote\ConsoleSessionService $consoleSessions = null;
+    private ?\RivetCore\Rmm\Remote\Provider\RemoteProviderResolver $remoteProviders = null;
+    private ?\RivetCore\Rmm\Remote\Provider\DbRemoteProviderStore $remoteProviderStore = null;
+    private ?\RivetCore\Rmm\Remote\Provider\RemoteProviderSettingsService $remoteProviderSettings = null;
     private ?RmmAdmin $admin = null;
     private ?DeviceState $deviceState = null;
     private ?SoftwareService $software = null;
@@ -238,6 +241,8 @@ final class RmmModule
     private ?RemoteActions $remoteActions = null;
     private ?LogActions $logActions = null;
     private ?\RivetCore\Rmm\Http\RemoteApi $remoteApi = null;
+    private ?\RivetCore\Rmm\StorageScan\StorageScanService $storageScans = null;
+    private ?\RivetCore\Rmm\StorageScan\StorageScanActions $storageScanActions = null;
     private ?PatchPolicyStore $patchPolicies = null;
     private ?PatchScanService $patchScans = null;
     private ?PatchInstallService $patchInstalls = null;
@@ -379,6 +384,13 @@ final class RmmModule
             $this->jobs->onJobFinished(function (array $dev, string $jobId, string $type, string $state): void {
                 if (PatchProtocol::isPatchJob($type) && $this->settings()->featureOn(PatchProtocol::FEATURE)) {
                     $this->patchJobFinished($dev, $jobId, $type);
+                }
+                // The storage scan: keep what the device reported (the sub-switch gates the read, not the write: a result that arrives is never lost).
+                if ($type === \RivetCore\Rmm\StorageScan\StorageScanProtocol::JOB && $state === 'succeeded' && (int) ($this->settings()->get()['shed_level'] ?? 0) < 2) {
+                    $row = $this->sql()->one('SELECT * FROM endpoint_agent_jobs WHERE job_id = ?', [$jobId]);
+                    if ($row !== null) {
+                        $this->storageScans()->applyJob($dev, $row);
+                    }
                 }
                 // Phase 5: the same for a finished software job.
                 if (DeployProtocol::isDeployJob($type) && $this->settings()->featureOn(DeployProtocol::FEATURE) && (int) ($this->settings()->get()['shed_level'] ?? 0) < 2) {
@@ -760,10 +772,28 @@ final class RmmModule
         return $this->logActions ??= new LogActions($this->devices(), $this->authorizer(), $this->logService(), $this->logRules(), $this->audit);
     }
 
-    /** The remote-tools and log routes (mounted by {@see technicianApi()}). */
+    /** The storage scan (Storage tab): queue scans, keep the last two results per device, run the weekly schedule. Off until the `storage_scan` sub-switch is on. */
+    public function storageScans(): \RivetCore\Rmm\StorageScan\StorageScanService
+    {
+        return $this->storageScans ??= new \RivetCore\Rmm\StorageScan\StorageScanService($this->sql(), $this->settings(), $this->jobs(), $this->devices(), $this->deviceState(), $this->audit);
+    }
+
+    /** The Storage tab of a device and the scan-now / client-policy actions (shared by the REST API and the edition's pages). */
+    public function storageScanActions(): \RivetCore\Rmm\StorageScan\StorageScanActions
+    {
+        return $this->storageScanActions ??= new \RivetCore\Rmm\StorageScan\StorageScanActions($this->devices(), $this->authorizer(), $this->settings(), $this->storageScans(),
+            new \RivetCore\Rmm\StorageScan\StorageScanReader($this->sql(), $this->storageScans(), $this->metricReader(), $this->deviceState()), $this->audit);
+    }
+
+    /** The remote-tools, log and storage routes (mounted by {@see technicianApi()}). */
     public function remoteApi(): \RivetCore\Rmm\Http\RemoteApi
     {
-        return $this->remoteApi ??= new \RivetCore\Rmm\Http\RemoteApi($this->remoteActions(), $this->logActions(), $this->technician());
+        if ($this->remoteApi === null) {
+            $this->remoteApi = new \RivetCore\Rmm\Http\RemoteApi($this->remoteActions(), $this->logActions(), $this->technician());
+            $this->remoteApi->setStorage($this->storageScanActions());
+        }
+
+        return $this->remoteApi;
     }
 
     // ------------------------------------------------------------------ Phase 3: alerting
@@ -852,10 +882,14 @@ final class RmmModule
                     $this->meshAfterApproval()->plan($dev, $tokenId);
                 }
             });
-            $this->enrollment->onApproved(function (int $deviceId): void {
+            $this->enrollment->onApproved(function (int $deviceId, int $userId): array {
+                // One approval for the device and its own pending Mesh node (a person's approval only); then the "install after approval" plan moves on.
+                $mesh = $this->meshAgents()->approveWithDevice($deviceId, $userId);
                 if (($dev = $this->devices()->find($deviceId)) !== null) {
                     $this->meshAfterApproval()->advance($dev);
                 }
+
+                return $mesh;
             });
         }
 
@@ -864,7 +898,10 @@ final class RmmModule
 
     public function deviceService(): DeviceService
     {
-        return new DeviceService($this->sql(), $this->devices(), $this->settings(), $this->jobs(), $this->checks(), $this->linker(), $this->bridge, $this->assets, $this->tenancy, $this->audit, $this->enrollment(), $this->cache(), $this->dataStores());
+        $service = new DeviceService($this->sql(), $this->devices(), $this->settings(), $this->jobs(), $this->checks(), $this->linker(), $this->bridge, $this->assets, $this->tenancy, $this->audit, $this->enrollment(), $this->cache(), $this->dataStores());
+        $service->setStorageScans($this->storageScans());   // a retired device keeps no path listings
+
+        return $service;
     }
 
     public function checkin(): CheckinService
@@ -986,6 +1023,7 @@ final class RmmModule
             new AlertingHousekeeping($this->maintenance(), $this->escalation(), $this->alerts(), $this->storm(), $this->checkEval()), null, $this->cache(), $this->externalSink(),
             $this->logService(), $this->logRules(), $this->transfers(), $this->patchScheduler(), $this->deployScheduler(), $this->changeService(), $this->changeRules(), $this->hypervisorService(),
             $this->dataStores()->checkHistory(), $this->dataStores()->softwareHistory(), $this->metricStore(), $this->dataStores()->maintenance(), $this->dataStores(), $this->remoteSettings(), new \RivetCore\Rmm\Remote\ConsoleRetention($this->sql()), fn () => $this->meshVerifyService());
+        $h->setStorageScans($this->storageScans());
         $h->setExecOutcomes($this->execOutcomes());   // 1.0.0: the outcome of every script job in the execution audit trail
 
         return $h;
@@ -1607,7 +1645,8 @@ final class RmmModule
 
     public function meshAgents(): MeshAgentService
     {
-        return $this->meshAgents ??= new MeshAgentService($this->sql(), $this->settings(), $this->meshAgentSettings(), $this->devices(), $this->audit, $this->eventPublisher());
+        return $this->meshAgents ??= new MeshAgentService($this->sql(), $this->settings(), $this->meshAgentSettings(), $this->devices(), $this->audit, $this->eventPublisher(),
+            fn (int $userId, int $clientId): bool => $this->authorizer()->allowed($userId, \RivetCore\Rmm\Authz\RmmAbility::DEVICE_MANAGE, $clientId, false));
     }
 
     /** Per-client installers and deployment snippets (the administrator side). */
@@ -1620,7 +1659,7 @@ final class RmmModule
     public function technician(): TechnicianActions
     {
         return $this->technician ??= new TechnicianActions($this->sql(), $this->devices(), $this->deviceService(), $this->enrollment(), $this->jobs(), $this->updates(),
-            $this->mesh(), $this->authorizer(), $this->bridge, $this->audit, $this->clientLabel(), $this->scriptActions(), $this->settings(), $this->consoleSessions(), $this->meshMapping(), $this->meshAgents(), $this->execPolicy());
+            $this->mesh(), $this->authorizer(), $this->bridge, $this->audit, $this->clientLabel(), $this->scriptActions(), $this->settings(), $this->consoleSessions(), $this->meshMapping(), $this->meshAgents(), $this->execPolicy(), $this->remoteProviders());
     }
 
     /** The per-client remote-session policy store: the Core table (migration 0050) unless the edition passes its own `remote_session_policy` option. */
@@ -1633,6 +1672,35 @@ final class RmmModule
     public function remoteSessionPolicy(): \RivetCore\Rmm\Remote\RemoteSessionPolicy
     {
         return new \RivetCore\Rmm\Remote\RemoteSessionPolicy($this->remoteSessionPolicyStore());
+    }
+
+    /** Database access of the per-client remote access provider choice (migration 0058). */
+    public function remoteProviderStore(): \RivetCore\Rmm\Remote\Provider\DbRemoteProviderStore
+    {
+        return $this->remoteProviderStore ??= new \RivetCore\Rmm\Remote\Provider\DbRemoteProviderStore($this->sql());
+    }
+
+    /** The remote access providers this install knows: `mesh` always; an edition may register more on the returned registry before the first launch. */
+    public function remoteProviders(): \RivetCore\Rmm\Remote\Provider\RemoteProviderResolver
+    {
+        if ($this->remoteProviders === null) {
+            $registry = new \RivetCore\Rmm\Remote\Provider\RemoteProviderRegistry();
+            $registry->register(new \RivetCore\Rmm\Remote\Provider\MeshRemoteProvider($this->mesh(), $this->meshAgents()));
+            $this->remoteProviders = new \RivetCore\Rmm\Remote\Provider\RemoteProviderResolver(
+                $registry,
+                fn (int $clientId): ?string => $this->remoteProviderStore()->clientProvider($clientId),
+                fn (): bool => $this->settings()->featureOn(\RivetCore\Rmm\Remote\Provider\RemoteProviderResolver::FEATURE),
+                $this->audit,
+            );
+        }
+
+        return $this->remoteProviders;
+    }
+
+    /** Changing a client's remote access provider: administrator check, known provider only, audit row first. */
+    public function remoteProviderSettings(): \RivetCore\Rmm\Remote\Provider\RemoteProviderSettingsService
+    {
+        return $this->remoteProviderSettings ??= new \RivetCore\Rmm\Remote\Provider\RemoteProviderSettingsService($this->authorizer(), $this->remoteProviderStore(), $this->remoteProviders()->registry(), $this->audit, $this->settings());
     }
 
     /** The Rivet Console settings (migration 0051): public URL, minimum version, file-path logging, cookie `once` claim. Changed through {@see remoteActions()}. */
@@ -1662,7 +1730,7 @@ final class RmmModule
     public function consoleApi(\Closure $rateLimit, ?bool $allowInsecureHttp = null): \RivetCore\Rmm\Http\ConsoleApi
     {
         return new \RivetCore\Rmm\Http\ConsoleApi(
-            new \RivetCore\Rmm\Remote\ConsoleRedeemService($this->consoleStore(), $this->consoleSettings(), $this->authorizer(), $this->settings(), $this->devices(), $this->mesh(), $this->remoteSessionPolicy(), $this->audit, $rateLimit, $this->eventPublisher()),
+            new \RivetCore\Rmm\Remote\ConsoleRedeemService($this->consoleStore(), $this->consoleSettings(), $this->authorizer(), $this->settings(), $this->devices(), $this->mesh(), $this->remoteSessionPolicy(), $this->audit, $rateLimit, $this->eventPublisher(), $this->remoteProviders()),
             new \RivetCore\Rmm\Remote\ConsoleEventsService($this->consoleStore(), $this->consoleSettings(), $this->audit, $rateLimit, $this->eventPublisher()),
             $allowInsecureHttp ?? ($this->options['allow_insecure_http'] ?? false),
         );

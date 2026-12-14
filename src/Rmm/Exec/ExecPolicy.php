@@ -96,7 +96,8 @@ final class ExecPolicy
             $mode = $clientIds === [] ? $default : ApprovalChain::MODE_NONE;
             foreach (array_unique($clientIds) as $c) {
                 $row = $c > 0 ? $this->store->row($c) : null;
-                $mode = ApprovalChain::stricter($mode, $row[$column] ?? $default);
+                // A client row can raise the instance default, never lower it (EXECUTION_CONTEXTS.md ruling 4): a client-limited administrator cannot undo the floor.
+                $mode = ApprovalChain::stricter($mode, ApprovalChain::stricter($row[$column] ?? $default, $default));
             }
         } catch (\Throwable) {
             return ApprovalChain::MODE_CHAIN;   // fail closed
