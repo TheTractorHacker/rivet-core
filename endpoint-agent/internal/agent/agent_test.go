@@ -386,9 +386,12 @@ func TestJobsEndToEnd(t *testing.T) {
 	deadline := time.Now().Add(20 * time.Second)
 	for {
 		r.s.mu.Lock()
-		n := len(r.s.reports)
+		n, done := len(r.s.reports), false
+		for _, rep := range r.s.reports {
+			done = done || (rep.JobID == "job-1" && rep.State == "succeeded")
+		}
 		r.s.mu.Unlock()
-		if n >= 2 {
+		if n >= 2 && done { // the forged job's refusal may arrive before the real job's result
 			break
 		}
 		if time.Now().After(deadline) {

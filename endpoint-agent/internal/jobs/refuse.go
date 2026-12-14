@@ -147,3 +147,7 @@ func (e *Executor) refuse(j api.Job, err error) {
 		}
 	}()
 }
+
+// ReasonStartNotConfirmed is the refusal reason of a job the server did not confirm the start of (a 409 to its `running` report, a disabled module, an unreachable
+// server): nothing ran. A closed code the server accepts in JOB_REFUSAL_REASONS.
+const ReasonStartNotConfirmed = "start_not_confirmed"

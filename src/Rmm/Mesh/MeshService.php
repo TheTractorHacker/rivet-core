@@ -79,6 +79,14 @@ final class MeshService
         return $url;
     }
 
+    /** True when MeshCentral is switched on and has an address and a login key. The same test {@see self::launch()} and {@see self::consoleCredentials()} start with. */
+    public function isConfigured(): bool
+    {
+        $cfg = $this->settings->get();
+
+        return (int) $cfg['mesh_enabled'] === 1 && (string) $cfg['mesh_url'] !== '' && !empty($cfg['mesh_login_key_enc']);
+    }
+
     /** The MeshCentral node mapped to a device, or null. */
     public function nodeFor(int $deviceId): ?string
     {

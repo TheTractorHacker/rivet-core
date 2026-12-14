@@ -60,6 +60,7 @@ final class ConsoleRedeemService
         private readonly RmmAuditInterface $audit,
         private readonly \Closure $rateLimit,
         private readonly ?RmmEventPublisher $events = null,
+        private readonly ?Provider\RemoteProviderResolver $providers = null,
     ) {
     }
 
@@ -100,7 +101,12 @@ final class ConsoleRedeemService
         }
         $dev = $this->devices->find($row['device_id']);
         $clientId = $dev === null ? $row['client_id'] : (int) $dev['client_id'];
-        $creds = $this->mesh->consoleCredentials($row['user_id'], $row['user_name'], $this->settings->get()['cookie_once']);
+        try {
+            $provider = ($this->providers ?? Provider\RemoteProviderResolver::meshOnly($this->mesh))->resolve($clientId, $row['asset_id'], "Rivet Console redeem on device {$row['device_id']}");
+        } catch (Provider\RemoteProviderUnavailable $e) {
+            return ['http' => 409, 'body' => ['ok' => false, 'error' => Provider\RemoteProviderUnavailable::CODE, 'message' => $e->getMessage()], 'headers' => []];
+        }
+        $creds = $provider->redeem($row['user_id'], $row['user_name'], $this->settings->get()['cookie_once']);
         if (!$creds['ok']) {
             $this->audit->record('Console Link Denied', "A Rivet Console link for user {$row['user_id']} (" . ConsoleText::name($row['user_name']) . ") on device {$row['device_id']} could not be redeemed from " . ConsoleText::clean($ip, 64) . ': Mesh not configured', $clientId, $row['asset_id']);
 
@@ -123,8 +129,9 @@ final class ConsoleRedeemService
             'session_id' => $row['session_id'],
             'node' => $row['node_id'],
             'kind' => $row['kind'],
-            'technician' => ['username' => $creds['account'], 'display' => $name],
-            'mesh' => ['server' => $creds['server'], 'domain' => $creds['domain'], 'cookie' => $creds['cookie'], 'userid' => $creds['userid']],
+            'technician' => ['username' => $creds['technician'], 'display' => $name],
+            $provider->id() => $creds['block'],
+            'provider' => $provider->id(),
             'notice' => $this->notice($clientId),
             'expires_in' => self::EXPIRES_IN_S,
             'report' => ['url' => $report . '/api/v1/endpoint_console/events', 'token' => $token, 'paths' => $this->settings->get()['log_file_paths']],

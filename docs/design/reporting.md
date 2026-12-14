@@ -1,6 +1,6 @@
 # Reporting and Power BI: stable views, a read-only account, a feed, an edition page
 
-Status: **phases 1 and 2 of [#91](https://github.com/TheTractorHacker/rivet-core/issues/91) are implemented** (1.0.0-rc.45, migration 0047 and PostgreSQL migration `0002_reporting_views`). Phases 3 to 5 are planned below. Related: [#89](https://github.com/TheTractorHacker/rivet-core/issues/89) ([rmm-data-store.md](rmm-data-store.md)). Operator guide: [../reporting/POWER_BI.md](../reporting/POWER_BI.md). Data dictionary: [../reporting/DATA_DICTIONARY.md](../reporting/DATA_DICTIONARY.md).
+Status: **phases 1 and 2 of [#91](https://github.com/TheTractorHacker/rivet-core/issues/91) are implemented** (1.0.0-rc.45, migration 0047 and PostgreSQL migration `0002_reporting_views`); **phase 3 (the feed service, tokens, OpenAPI) is implemented** (Unreleased; migration 0061; guide [../reporting/FEED.md](../reporting/FEED.md)), phases 4 and 5 are planned below. Where section 4 differs from what shipped: the token table is `rmm_reporting_tokens` created by migration **0061** (0046 was taken), the selector is 12 hex characters, rate limiting goes through the edition's limiter closure, `reporting.feed.read` is one audit row per token and hour (first read) with the counts in `rmm_reporting_token_usage`, and a PostgreSQL client with more than 5 000 devices gets `422 scope_too_large` for the three views without `client_id`. Related: [#89](https://github.com/TheTractorHacker/rivet-core/issues/89) ([rmm-data-store.md](rmm-data-store.md)). Operator guide: [../reporting/POWER_BI.md](../reporting/POWER_BI.md). Data dictionary: [../reporting/DATA_DICTIONARY.md](../reporting/DATA_DICTIONARY.md).
 
 ## 1. Goal
 
@@ -112,12 +112,13 @@ CREATE OR REPLACE VIEW rpt_assets (asset_id, client_id, site_id, asset_type, ass
   SELECT asset_id, asset_client_id, asset_location_id, asset_type, asset_name, asset_created_at, asset_archived_at FROM assets;
 
 CREATE OR REPLACE VIEW rpt_tickets (ticket_id, client_id, site_id, asset_id, priority, status_name, is_open, created_at, first_response_at, resolved_at, closed_at,
-                                    sla_response_due_at, sla_resolution_due_at, sla_response_met, sla_resolution_met, first_response_s, resolution_s, csat_rating) AS
+                                    sla_response_due_at, sla_resolution_due_at, sla_response_met, sla_resolution_met, first_response_s, resolution_s, csat_rating, is_parked) AS
   SELECT t.ticket_id, t.ticket_client_id, t.ticket_location_id, NULLIF(t.ticket_asset_id, 0), t.ticket_priority, s.ticket_status_name,
          CASE WHEN t.ticket_closed_at IS NULL AND t.ticket_resolved_at IS NULL THEN 1 ELSE 0 END,
          t.ticket_created_at, t.ticket_first_response_at, t.ticket_resolved_at, t.ticket_closed_at, t.ticket_sla_response_due, t.ticket_sla_resolution_due,
          t.ticket_sla_response_met, t.ticket_sla_resolution_met,
-         TIMESTAMPDIFF(SECOND, t.ticket_created_at, t.ticket_first_response_at), TIMESTAMPDIFF(SECOND, t.ticket_created_at, t.ticket_resolved_at), t.ticket_csat_rating
+         TIMESTAMPDIFF(SECOND, t.ticket_created_at, t.ticket_first_response_at), TIMESTAMPDIFF(SECOND, t.ticket_created_at, t.ticket_resolved_at), t.ticket_csat_rating,
+         COALESCE(s.ticket_status_parked, 0)   -- trailing (parked-ticket-statuses.md); needs the ticket_statuses.ticket_status_parked column, COALESCE only covers a ticket with no status row. Before the flag exists use the literal: 0 AS is_parked
   FROM tickets t LEFT JOIN ticket_statuses s ON s.ticket_status_id = t.ticket_status
   WHERE t.ticket_archived_at IS NULL;   -- no subject, details, replies, contact, billing or vendor columns
 

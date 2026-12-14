@@ -175,7 +175,7 @@ final class TechnicianApi
             if ($seg !== [] && $this->alerting !== null && in_array($seg[0], AlertingApi::FLEET, true)) {
                 return $this->alerting->fleet($req, $who, $seg);
             }
-            if ($seg !== [] && $this->remoteApi !== null && (in_array($seg[0], RemoteApi::FLEET, true) || in_array($seg[0], RemoteApi::MESH, true))) {
+            if ($seg !== [] && $this->remoteApi !== null && (in_array($seg[0], RemoteApi::FLEET, true) || in_array($seg[0], RemoteApi::MESH, true) || in_array($seg[0], RemoteApi::STORAGE, true))) {
                 return $this->remoteApi->fleet($req, $who, $seg);
             }
             if ($seg !== [] && $this->patchApi !== null && in_array($seg[0], PatchApi::FLEET, true)) {
@@ -228,7 +228,9 @@ final class TechnicianApi
                     return self::json(422, ['error' => 'client_id is a number, allow_admin_self_approval and exec_approval_enforcement true or false.', 'code' => 'invalid']);
                 }
 
-                return self::action($this->execPolicy->set($who, $client, $mode($in['restricted_approval'] ?? null), $mode($in['current_user_approval'] ?? null), $self, $enforce),
+                $keep = array_keys(array_filter(['restricted' => !array_key_exists('restricted_approval', $in), 'current_user' => !array_key_exists('current_user_approval', $in)]));
+
+                return self::action($this->execPolicy->set($who, $client, $mode($in['restricted_approval'] ?? null), $mode($in['current_user_approval'] ?? null), $self, $enforce, $keep),
                     static fn (ActionResult $r): array => ['client_id' => $r->data['client_id'] ?? null, 'old' => $r->data['old'] ?? null, 'new' => $r->data['new'] ?? null]);
             }
             if ($seg !== [] && $this->inventory !== null && in_array($seg[0], ['tags', 'groups', 'software'], true)) {
@@ -300,7 +302,7 @@ final class TechnicianApi
             return self::notFound();
         }
 
-        if ($this->remoteApi !== null && ($what !== 'remote' || $method !== 'POST' || $job !== null) && in_array($what, ['services', 'processes', 'files', 'logs', 'remote', 'mesh'], true)
+        if ($this->remoteApi !== null && ($what !== 'remote' || $method !== 'POST' || $job !== null) && in_array($what, ['services', 'processes', 'files', 'logs', 'remote', 'mesh', 'storage'], true)
             && ($routed = $this->remoteApi->device($req, $who, $id, $seg)) !== null) {
             return $routed;
         }
@@ -627,10 +629,11 @@ final class TechnicianApi
                 return self::json(404, ['error' => 'Approval not found.', 'code' => 'not_found']);
             }
             if ($sub === null && $method === 'GET') {
-                // 1.0.0: a free-form or edition-saved run froze its TEXT: whoever may approve (or run saved scripts) on its client reads exactly what would run.
-                if ($a['kind'] === 'adhoc' && ($frozen = $svc->requestOf($rid)) !== null) {
+                // 1.0.0: a free-form or edition-saved run froze its TEXT: whoever may approve it, may run free-form scripts on its client, or asked for it reads exactly
+                // what would run. rmm.job.run_saved alone does not (it can neither run nor approve free-form text, and the text may hold pasted credentials).
+                if ($a['kind'] === 'adhoc' && ($a['state'] ?? '') === 'pending_approval' && ($frozen = $svc->requestOf($rid)) !== null) {
                     $c = (int) (($frozen['client_ids'] ?? [0])[0] ?? 0);
-                    if ($this->authz->allowed($uid, RmmAbility::JOB_APPROVE, $c) || $this->authz->allowed($uid, RmmAbility::JOB_RUN_SAVED, $c)) {
+                    if ((int) ($a['requested_by'] ?? 0) === $uid || $this->authz->allowed($uid, RmmAbility::JOB_APPROVE, $c) || $this->authz->allowed($uid, RmmAbility::JOB_RUN_SCRIPT, $c)) {
                         $a['request'] = ['source' => $frozen['source'] ?? null, 'job_type' => $frozen['job_type'] ?? null, 'script' => $frozen['script'] ?? null, 'body_sha256' => $frozen['body_sha256'] ?? null,
                             'params' => $frozen['params'] ?? null, 'timeout_s' => $frozen['timeout_s'] ?? null, 'target' => $frozen['target'] ?? null, 'user_session' => $frozen['user_session'] ?? null];
                     }

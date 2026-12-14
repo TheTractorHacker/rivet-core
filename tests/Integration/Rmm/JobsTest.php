@@ -294,6 +294,38 @@ final class JobsTest extends RmmTestCase
         $this->ago($jn, 'last_offered_at');
         $this->assertSame([], $this->fetch($this->TA)[1]['jobs']);
         $this->assertSame(['failed', 'never_started'], [$this->state($jn), $this->reason($jn)]);
+        // Round 4 (M1): the sweep only guessed; the agent's `running` report (its turn came after the ack window) is accepted and its result kept as late
+        $jm = $this->queue($this->A);
+        $this->fetch($this->TA);
+        $this->h->q("UPDATE endpoint_agent_jobs SET state='failed', reason='never_started', finished_at=UTC_TIMESTAMP() WHERE job_id='$jm'");
+        $this->assertSame(200, $this->report($this->TA, ['job_id' => $jm, 'attempt' => 1, 'state' => 'running']), 'a swept job may still start');
+        $this->assertSame(['running', 'late_start'], [$this->state($jm), $this->reason($jm)], 'Round 5: reopened as running so the deadline sweep, cancel and suspension apply again');
+        $this->assertSame(200, $this->report($this->TA, ['job_id' => $jm, 'attempt' => 1, 'state' => 'succeeded', 'exit_code' => 0, 'output' => 'late']));
+        $this->assertSame(['succeeded', 'late_result'], [$this->state($jm), $this->reason($jm)]);
+        // while a job that was cancelled gets the distinct code the agent obeys
+        $jk = $this->queue($this->A);
+        $this->assertTrue($this->h->module->jobs()->cancel($jk, $this->A, 1));
+        [$ck, , $bk] = $this->h->call('POST', 'agent_jobs', ['job_id' => $jk, 'attempt' => 1, 'state' => 'running'], $this->TA);
+        $this->assertSame([409, 'start_refused'], [$ck, $bk['code'] ?? null]);
+        // Round 5: a destructive job declared lost long ago is not started late (a delayed reboot would run twice); a never-delivered cancelled job has no result to give
+        $jr5 = $this->queue($this->A);
+        $this->fetch($this->TA);
+        $this->h->q("UPDATE endpoint_agent_jobs SET state='failed', reason='result_lost', destructive=1, finished_at='" . gmdate('Y-m-d H:i:s', time() - 7200) . "' WHERE job_id='$jr5'");
+        $this->assertSame(409, $this->report($this->TA, ['job_id' => $jr5, 'attempt' => 1, 'state' => 'running']));
+        $this->assertSame(['failed', 'result_lost'], [$this->state($jr5), $this->reason($jr5)]);
+        $jn5 = $this->queue($this->A);
+        $this->h->q("UPDATE endpoint_agent_jobs SET state='cancelled', reason='execution_suspended', offered_count=0 WHERE job_id='$jn5'");
+        $this->assertSame(409, $this->report($this->TA, ['job_id' => $jn5, 'attempt' => 1, 'state' => 'succeeded', 'exit_code' => 0, 'output' => 'forged']), 'a job that was never delivered cannot report a result');
+        $this->assertSame('cancelled', $this->state($jn5));
+        // Round 3: a late FAILED result for a job the sweep failed is a late result too, not a dropped replay
+        $jl = $this->queue($this->A);
+        $this->fetch($this->TA);
+        $this->h->q("UPDATE endpoint_agent_jobs SET state='failed', reason='never_started', finished_at=UTC_TIMESTAMP() WHERE job_id='$jl'");
+        $this->assertSame(200, $this->report($this->TA, ['job_id' => $jl, 'attempt' => 1, 'state' => 'failed', 'exit_code' => 3, 'output' => 'it ran and failed']));
+        $this->assertSame(['failed', 'late_result'], [$this->state($jl), $this->reason($jl)]);
+        // Round 2: the agent ran it after all; its real final result is kept, marked late (not refused 409)
+        $this->assertSame(200, $this->report($this->TA, ['job_id' => $jn, 'attempt' => 3, 'state' => 'succeeded', 'exit_code' => 0, 'output' => 'ran late']));
+        $this->assertSame(['succeeded', 'late_result'], [$this->state($jn), $this->reason($jn)]);
         // a job that reported running is never re-offered; past its deadline it is timed_out
         $jr = $this->queue($this->A);
         $this->fetch($this->TA);
@@ -345,6 +377,13 @@ final class JobsTest extends RmmTestCase
         $this->h->q("UPDATE endpoint_agent_jobs SET expires_at='" . gmdate('Y-m-d H:i:s', time() - 5) . "' WHERE job_id='$jf'");
         $this->assertSame(409, $this->report($this->TA, ['job_id' => $jf, 'attempt' => 1, 'state' => 'running']));
         $this->assertSame(['expired', 'expired_before_run'], [$this->state($jf), $this->reason($jf)]);
+        $this->assertSame(200, $this->report($this->TA, ['job_id' => $jf, 'attempt' => 1, 'state' => 'succeeded', 'exit_code' => 0, 'output' => 'ran late']), 'a final result for an expired job is kept, marked late');
+        $this->assertSame(['succeeded', 'late_result'], [$this->state($jf), $this->reason($jf)]);
+        // Round 4 (L4): a FINAL report as the first report of a job that expired in the queue is a late result, not a 409
+        $jg = $this->queue($this->A);
+        $this->h->q("UPDATE endpoint_agent_jobs SET expires_at='" . gmdate('Y-m-d H:i:s', time() - 5) . "' WHERE job_id='$jg'");
+        $this->assertSame(200, $this->report($this->TA, ['job_id' => $jg, 'attempt' => 1, 'state' => 'succeeded', 'exit_code' => 0, 'output' => 'ran']));
+        $this->assertSame(['succeeded', 'late_result'], [$this->state($jg), $this->reason($jg)]);
         $jc = $this->queue($this->A);
         $this->assertTrue($this->h->module->jobs()->cancel($jc, $this->A, 1));
         $this->assertSame('cancelled', $this->state($jc));
@@ -423,7 +462,7 @@ final class JobsTest extends RmmTestCase
     public function testTheJobTypeRegistryIsSeededAndExtensible(): void
     {
         $r = JobTypeRegistry::withDefaults();
-        $this->assertSame(['powershell', 'shell', 'python', 'reboot', 'collect', 'svc_list', 'svc_control', 'proc_list', 'proc_kill', 'file_get', 'file_put', 'mesh_install', 'mesh_uninstall', 'patch_scan', 'patch_install', 'patch_configure', 'software_detect', 'software_install'], $r->types());
+        $this->assertSame(['powershell', 'shell', 'python', 'reboot', 'collect', 'svc_list', 'svc_control', 'proc_list', 'proc_kill', 'file_get', 'file_put', 'storage_scan', 'mesh_install', 'mesh_uninstall', 'patch_scan', 'patch_install', 'patch_configure', 'software_detect', 'software_install'], $r->types());
         $this->assertTrue($r->get('reboot')?->destructive);
         $this->assertTrue($r->get('powershell')?->requiresScript);
         $this->assertSame('rmm.job.run_script', $r->get('powershell')?->ability);
