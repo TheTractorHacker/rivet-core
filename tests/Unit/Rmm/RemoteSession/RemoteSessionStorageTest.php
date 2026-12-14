@@ -89,8 +89,9 @@ final class RemoteSessionStorageTest extends TestCase
                 '0059_audit_chain_start', '0060_rmm_storage_scan',
                 '0061_reporting_feed_tokens',
                 '0062_document_templates',
+                '0063_todo_items',
             ],
-            array_slice($ids, -9),
+            array_slice($ids, -10),
             'update this when a later migration is added',
         );
         $this->assertSame($ids, array_values(array_unique($ids)));
