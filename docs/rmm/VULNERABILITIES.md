@@ -2,7 +2,7 @@
 
 Tells a technician which installed packages and applications have a known vulnerability, how severe it is, whether it is being actively exploited and which version fixes it. This is the **engine** only: tables, feed cache, matcher, findings, mute rules, nightly step, a read model, actions and read-only REST routes. There is no screen in Core; an edition builds one (see [What an edition adds](#what-an-edition-adds)). Design: `docs/superpowers/specs/2026-12-14-vulnerability-scanning-design.md`.
 
-Everything is **off until the `vulnerability_scan` sub-switch is on** (RMM settings, features; it needs `inventory_software`). Off, the nightly step returns before it reads or writes a vulnerability table, no socket is opened and the REST routes answer `409 feature_disabled`. Migration `0064_vulnerability_scanning` adds nine empty tables (0063 is reserved for another change that merges separately).
+Everything is **off until the `vulnerability_scan` sub-switch is on** (RMM settings, features; it needs `inventory_software`). Off, the nightly step returns before it reads or writes a vulnerability table, no socket is opened and the REST routes answer `409 feature_disabled`. Migration `0064_vulnerability_scanning` adds nine empty tables.
 
 ## What is checked, and how sure we are
 

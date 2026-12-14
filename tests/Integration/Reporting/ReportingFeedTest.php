@@ -269,7 +269,16 @@ final class ReportingFeedTest extends TestCase
                 $this->assertSame(9, $row['client_id'], $v->name);
             }
             // the "all clients" token narrowed by the request gives the same rows as the client token
-            $this->assertSame($r7['rows'], $this->feed->page($all, $v->name, ['limit' => '10000', 'client_id' => '7'])['rows'], $v->name);
+            // (an open episode's duration_s is measured to "now", so two queries a second apart may differ by a second or two: compare it with a tolerance)
+            $viaAll = $this->feed->page($all, $v->name, ['limit' => '10000', 'client_id' => '7'])['rows'];
+            $this->assertCount(count($r7['rows']), $viaAll, $v->name);
+            foreach ($r7['rows'] as $i => $row) {
+                if (isset($row['duration_s'], $viaAll[$i]['duration_s'])) {
+                    $this->assertEqualsWithDelta($row['duration_s'], $viaAll[$i]['duration_s'], 5, $v->name . ' duration_s');
+                    $row['duration_s'] = $viaAll[$i]['duration_s'];
+                }
+                $this->assertSame($row, $viaAll[$i], $v->name);
+            }
             // a forged client_id on a client token is refused, never silently widened
             $this->assertSame('403 forbidden', $this->code(fn () => $this->feed->page($p7, $v->name, ['client_id' => '9'])), $v->name);
             $this->assertSame('403 forbidden', $this->code(fn () => $this->feed->page($p7, $v->name, ['client_id' => '7,9'])), $v->name);

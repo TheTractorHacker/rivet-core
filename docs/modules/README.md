@@ -25,6 +25,7 @@ configuration, how it fails, security notes, which edition features use it, and 
 | RMM (endpoint agent) | [rmm.md](rmm.md) | `RivetCore\Rmm` | `endpoint_agent_*` (10) | tenancy, assets, bridge, secret box, access policy (+ optional sink, audit, module state) | Off by default; device endpoints answer `{error, code}` (503 `module_disabled` when off); technician and admin operations return an `ActionResult`; a refusal never throws |
 | Crypto | [crypto.md](crypto.md) | `RivetCore\Crypto` | none | key file path, rewrap source | Fails closed: no key means `KeyUnavailable`, never cleartext; unreadable data is `DecryptionFailed`, never `''` |
 | Documents | [documents.md](documents.md) | `RivetCore\Documents` | `doc_templates`, `doc_template_versions` | context provider (client, site, asset, project, quote data) | Bad input throws `InvalidArgumentException`/`MergeException`; illegal version moves throw `VersionStateException` and change nothing; unresolved values are reported, not blanked silently |
+| To-do | [todo.md](todo.md) | `RivetCore\Todo` | `todo_items` | nothing new (optional zone, settings, access policy) | Bad input throws `InvalidArgumentException`; someone else's or a missing item is `TodoNotFound`; over 2000 open items is `TodoLimitReached`; off is `TodoDisabled` |
 | Migration | [migration.md](migration.md) | `RivetCore\Migration` | `rivet_core_migrations` | an updater that calls the runner | Concurrent runs take turns; a runner that waits too long throws; there is no `down()` |
 
 ## Page template

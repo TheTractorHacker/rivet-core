@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"time"
 )
 
@@ -52,6 +53,19 @@ func Swap(p Paths) error {
 	if err := os.Remove(p.Prev); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("remove old last-good: %w", err)
 	}
+	if runtime.GOOS != "windows" {
+		// VULN-L1: keep the last good binary as a hard link and replace Current with ONE atomic rename, so there is never an instant with no binary at
+		// Current (a crash between two renames left systemd restarting a missing ExecStart for ever).
+		if err := os.Link(p.Current, p.Prev); err == nil {
+			if err := rename(p.Staged, p.Current); err != nil {
+				_ = os.Remove(p.Prev)
+				return fmt.Errorf("activate staged: %w", err)
+			}
+			syncDir(filepath.Dir(p.Current))
+			return nil
+		}
+		// hard links unsupported on this file system: fall through to the two-rename flow
+	}
 	if err := rename(p.Current, p.Prev); err != nil {
 		return fmt.Errorf("retire current: %w", err)
 	}
@@ -87,3 +101,14 @@ func Cleanup(p Paths) {
 }
 
 func ensureParent(p string) error { return os.MkdirAll(filepath.Dir(p), 0o755) }
+
+// syncDir flushes a directory entry change to disk (best effort), so a power cut cannot roll the rename back inconsistently.
+func syncDir(dir string) {
+	if runtime.GOOS == "windows" {
+		return
+	}
+	if d, err := os.Open(dir); err == nil {
+		_ = d.Sync()
+		_ = d.Close()
+	}
+}

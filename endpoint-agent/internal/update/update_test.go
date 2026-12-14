@@ -10,12 +10,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -492,8 +494,8 @@ func TestTransientClassification(t *testing.T) {
 		t.Fatalf("429: %v", err)
 	}
 	e.status = 404
-	if _, err = e.apply(e.mgr("1.0.0"), e.manifest("1.1.0")); err == nil || Transient(err) {
-		t.Fatalf("404 is not temporary: %v", err)
+	if _, err = e.apply(e.mgr("1.0.0"), e.manifest("1.1.0")); err == nil || !Transient(err) {
+		t.Fatalf("404 is retried later (VULN-L2): %v", err)
 	}
 	e.status = 200
 	for _, err := range []error{context.Canceled, context.DeadlineExceeded, fmt.Errorf("wrapped: %w", context.Canceled), ErrSelfTestTimeout} {
@@ -501,16 +503,16 @@ func TestTransientClassification(t *testing.T) {
 			t.Errorf("%v should be transient", err)
 		}
 	}
-	for _, err := range []error{ErrDowngrade, ErrIncompatible, errors.New("sha256 mismatch"), errors.New("update signature invalid")} {
+	for _, err := range []error{ErrDowngrade, ErrIncompatible, errors.New("update signature invalid")} {
 		if Transient(err) {
 			t.Errorf("%v should be permanent", err)
 		}
 	}
-	// bad checksum is permanent
+	// bad checksum: retried with back-off (VULN-L2), the signature over the hash is intact
 	man := e.manifest("1.1.0")
 	man.SHA256 = strings.Repeat("0", 64)
 	man.Signature = base64.StdEncoding.EncodeToString(ed25519.Sign(e.priv, []byte(man.SHA256)))
-	if _, err := e.apply(e.mgr("1.0.0"), man); err == nil || Transient(err) {
+	if _, err := e.apply(e.mgr("1.0.0"), man); err == nil || !errors.Is(err, ErrChecksumMismatch) || !Transient(err) {
 		t.Fatalf("sha mismatch: %v", err)
 	}
 }
@@ -528,5 +530,75 @@ func TestTruncatedDownloadIsTransient(t *testing.T) {
 	_, err := e.apply(e.mgr("1.0.0"), e.manifest("1.1.0"))
 	if err == nil || !Transient(err) {
 		t.Fatalf("truncated body: %v (transient=%v)", err, err != nil && Transient(err))
+	}
+}
+
+// VULN-L2: local I/O trouble and 401/403/404/410 must not block a version for good.
+func TestTransientCoversLocalIOAndAuthStatuses(t *testing.T) {
+	for _, st := range []int{401, 403, 404, 410, 503} {
+		if !Transient(&HTTPStatusError{Status: st}) {
+			t.Errorf("HTTP %d should be retried", st)
+		}
+	}
+	if Transient(&HTTPStatusError{Status: 400}) {
+		t.Error("HTTP 400 stays permanent")
+	}
+	for _, err := range []error{&fs.PathError{Op: "write", Path: "x.new", Err: syscall.ENOSPC}, fmt.Errorf("stage: %w", syscall.EIO), fmt.Errorf("w: %w", ErrSelfTestFailed)} {
+		if !Transient(err) {
+			t.Errorf("%v should be transient", err)
+		}
+	}
+}
+
+// VULN-L3: the selftest version must match exactly, not by prefix.
+func TestSelfTestReportsExactVersion(t *testing.T) {
+	for out, want := range map[string]bool{
+		"rivetit-agent selftest ok version=1.1 os=linux arch=amd64": true,
+		"version=1.1":              true,
+		"version=1.1-rc1 os=linux": false,
+		"version=1.10.5":           false,
+		"xversion=1.1":             false,
+		"":                         false,
+	} {
+		if got := selfTestReports(out, "1.1"); got != want {
+			t.Errorf("selfTestReports(%q)=%v want %v", out, got, want)
+		}
+	}
+}
+
+// VULN-L1: on Unix the swap never leaves Current missing, and Prev keeps the old content.
+func TestSwapKeepsCurrentPresentAndPrevIsOld(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("hard-link swap is the Unix path")
+	}
+	d := t.TempDir()
+	p := Paths{Current: filepath.Join(d, "a"), Staged: filepath.Join(d, "a.new"), Prev: filepath.Join(d, "a.prev"), Failed: filepath.Join(d, "a.failed")}
+	os.WriteFile(p.Current, []byte("old"), 0o755)
+	os.WriteFile(p.Staged, []byte("new"), 0o755)
+	if err := Swap(p); err != nil {
+		t.Fatal(err)
+	}
+	for f, want := range map[string]string{p.Current: "new", p.Prev: "old"} {
+		if b, _ := os.ReadFile(f); string(b) != want {
+			t.Errorf("%s = %q want %q", f, b, want)
+		}
+	}
+	if _, err := os.Stat(p.Staged); err == nil {
+		t.Error("staged still present")
+	}
+	// a second swap (Prev already exists) works too
+	os.WriteFile(p.Staged, []byte("newer"), 0o755)
+	if err := Swap(p); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(p.Prev); string(b) != "new" {
+		t.Errorf("prev = %q", b)
+	}
+	// a failing activation (no staged) leaves Current untouched
+	if err := Swap(p); err == nil {
+		t.Fatal("swap without staged must fail")
+	}
+	if b, _ := os.ReadFile(p.Current); string(b) != "newer" {
+		t.Errorf("current = %q", b)
 	}
 }

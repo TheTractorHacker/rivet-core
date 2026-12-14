@@ -33,10 +33,10 @@ final class DocumentsMigrationTest extends TestCase
         return array_column($this->db->fetchAll('SELECT COLUMN_NAME AS c FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION', [$table]), 'c');
     }
 
-    public function testItIsRegisteredLastWithAUniqueIdAndTheNextNumber(): void
+    public function testItIsRegisteredOnceWithAUniqueId(): void
     {
         $ids = array_map(static fn ($m): string => $m->id(), CoreMigrations::all());
-        $this->assertSame('0064_vulnerability_scanning', end($ids), '0062 was last until the vulnerability scanning migration (0063 is reserved for the to-do module)');
+        $this->assertContains('0062_document_templates', $ids);
         $this->assertCount(1, array_keys($ids, '0062_document_templates', true));
         $this->assertSame(array_values(array_unique($ids)), $ids);
     }

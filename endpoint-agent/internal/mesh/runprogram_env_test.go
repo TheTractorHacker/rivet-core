@@ -43,3 +43,19 @@ func TestRunProgramPassesTheProxyOnly(t *testing.T) {
 		t.Fatalf("%s", out)
 	}
 }
+
+// VULN-WIN-2: the agent's own PATH must never pick the reg.exe a SYSTEM service runs.
+func TestResolveSystemToolPinsRegExe(t *testing.T) {
+	for _, c := range []struct{ goos, root, in, want string }{
+		{"windows", `C:\Windows`, "reg.exe", `C:\Windows\System32\reg.exe`},
+		{"windows", `C:\Windows\`, "REG.EXE", `C:\Windows\System32\reg.exe`},
+		{"windows", ``, "reg.exe", "reg.exe"},
+		{"windows", `System32`, "reg.exe", "reg.exe"},
+		{"windows", `C:\Windows`, `C:\x\mesh.exe`, `C:\x\mesh.exe`},
+		{"linux", `C:\Windows`, "reg.exe", "reg.exe"},
+	} {
+		if got := resolveSystemTool(c.goos, c.root, c.in); got != c.want {
+			t.Errorf("%+v -> %q", c, got)
+		}
+	}
+}
