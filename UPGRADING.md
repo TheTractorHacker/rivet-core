@@ -221,6 +221,15 @@ Nothing is required of an edition's PHP code; these items are for whoever releas
 - **Release operations (NEW-2).** `RmmAdmin`'s binary, release, MSI template, release signature and rollover operations refuse a caller limited to some clients
   (403), like `clearUpdateFailures` already did. Nothing to change while `rmm.binary.publish` stays an administrator ability.
 
+## Adopting the personal to-do list (migration 0063; optional, off by default)
+
+Nothing changes until an edition adds the page. Full steps and the page/nav/API contract: [docs/modules/todo.md](docs/modules/todo.md#edition-integration-exact-steps).
+
+1. Run the migration runner in your database-version step (`0063_todo_items`, additive, idempotent); add the `todo_items` DDL (`RivetCore\Todo\Migration\TodoSchema::tables()`) and the migration id to `db.sql`.
+2. Add the `core.todo.enabled` module toggle (default off) and map ability `todo.use` to technician and administrator accounts only.
+3. Add one technician page (add, edit, tick, star, delete, collapsed Done, clear done) and a nav entry with an overdue badge, both behind the switch and the ability. The owner is the signed-in user, never a request parameter. No admin view, report, search hit or webhook.
+4. Later: `api/v1/todos` for mobile, built on `TodoService::changedSince()`.
+
 ## Adopting the Rivet Console redeem and events routes (1.0.0-rc.70, provisional; migration 0051; optional, off by default)
 
 Needs the remote session policy / Rivet Console release (rc.68 and rc.69, PR #130) first. Nothing is required: with `remote_console` off (the default) every existing call behaves as before.

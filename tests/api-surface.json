@@ -11045,6 +11045,106 @@
                 "testStarSubscribesToEveryEvent": "testStarSubscribesToEveryEvent(): void"
             }
         },
+        "RivetCore\\Todo\\TodoDisabled": {
+            "kind": "final class",
+            "extends": "RuntimeException",
+            "implements": [
+                "Stringable",
+                "Throwable"
+            ],
+            "methods": {
+                "__construct": "__construct()"
+            }
+        },
+        "RivetCore\\Todo\\TodoItem": {
+            "kind": "final class readonly",
+            "methods": {
+                "__construct": "__construct(int $id, int $ownerUserId, string $title, ?string $notes, ?string $dueDate, bool $starred, ?string $completedAt, string $createdAt, string $updatedAt, ?string $deletedAt, string $dueState)",
+                "isDeleted": "isDeleted(): bool",
+                "isDone": "isDone(): bool",
+                "toArray": "toArray(): array"
+            },
+            "properties": {
+                "completedAt": "readonly ?string",
+                "createdAt": "readonly string",
+                "deletedAt": "readonly ?string",
+                "dueDate": "readonly ?string",
+                "dueState": "readonly string",
+                "id": "readonly int",
+                "notes": "readonly ?string",
+                "ownerUserId": "readonly int",
+                "starred": "readonly bool",
+                "title": "readonly string",
+                "updatedAt": "readonly string"
+            }
+        },
+        "RivetCore\\Todo\\TodoLimitReached": {
+            "kind": "final class",
+            "extends": "RuntimeException",
+            "implements": [
+                "Stringable",
+                "Throwable"
+            ],
+            "methods": {
+                "__construct": "__construct()"
+            }
+        },
+        "RivetCore\\Todo\\TodoNotFound": {
+            "kind": "final class",
+            "extends": "RuntimeException",
+            "implements": [
+                "Stringable",
+                "Throwable"
+            ],
+            "methods": {
+                "__construct": "__construct(int $itemId)"
+            },
+            "properties": {
+                "itemId": "readonly int"
+            }
+        },
+        "RivetCore\\Todo\\TodoRules": {
+            "kind": "final class",
+            "constants": {
+                "ABILITY": "todo.use",
+                "MAX_NOTES": 5000,
+                "MAX_OPEN": 2000,
+                "MAX_TITLE": 500,
+                "SETTING_KEY": "core.todo.enabled"
+            },
+            "methods": {
+                "due": "static due(?string $input, string $today): ?string",
+                "dueState": "static dueState(?string $dueDate, string $today): string",
+                "flag": "static flag(mixed $value, string $field): bool",
+                "notes": "static notes(?string $notes): ?string",
+                "text": "static text(mixed $value, string $field): string",
+                "title": "static title(string $title): string"
+            }
+        },
+        "RivetCore\\Todo\\TodoService": {
+            "kind": "final class",
+            "constants": {
+                "SYNC_PAGE": 500
+            },
+            "methods": {
+                "__construct": "__construct(RivetCore\\Database\\DatabaseInterface $database, RivetCore\\Contracts\\ClockInterface $clock, ?DateTimeZone $timezone = NULL, ?RivetCore\\Contracts\\SettingsInterface $settings = NULL, ?RivetCore\\Contracts\\AccessPolicyInterface $policy = NULL)",
+                "add": "add(int $owner, string $title, ?string $due = NULL, bool $starred = false, ?string $notes = NULL): RivetCore\\Todo\\TodoItem",
+                "changedSince": "changedSince(int $owner, DateTimeImmutable $since): array",
+                "clearDone": "clearDone(int $owner): int",
+                "complete": "complete(int $owner, int $id): RivetCore\\Todo\\TodoItem",
+                "delete": "delete(int $owner, int $id): void",
+                "done": "done(int $owner): array",
+                "get": "get(int $owner, int $id): RivetCore\\Todo\\TodoItem",
+                "isEnabled": "static isEnabled(RivetCore\\Contracts\\SettingsInterface $settings): bool",
+                "open": "open(int $owner): array",
+                "openCount": "openCount(int $owner): int",
+                "overdueCount": "overdueCount(int $owner): int",
+                "reopen": "reopen(int $owner, int $id): RivetCore\\Todo\\TodoItem",
+                "setStarred": "setStarred(int $owner, int $id, bool $starred): RivetCore\\Todo\\TodoItem",
+                "today": "today(): string",
+                "update": "update(int $owner, int $id, array $changes): RivetCore\\Todo\\TodoItem"
+            }
+        },
         "RivetCore\\Ui\\DateRange": {
             "kind": "final class",
             "constants": {
@@ -11521,6 +11621,8 @@
         "RivetCore\\Testing\\InMemorySecretBox",
         "RivetCore\\Testing\\InMemoryTicketGateway",
         "RivetCore\\Testing\\UntypedValues",
+        "RivetCore\\Todo\\Migration\\Migration0063TodoItems",
+        "RivetCore\\Todo\\Migration\\TodoSchema",
         "RivetCore\\Webhooks\\Migration\\Migration0005WebhookDeliveries",
         "RivetCore\\Workflow\\Migration\\Migration0007WorkflowTables"
     ],
@@ -11586,7 +11688,8 @@
         "0059_audit_chain_start",
         "0060_rmm_storage_scan",
         "0061_reporting_feed_tokens",
-        "0062_document_templates"
+        "0062_document_templates",
+        "0063_todo_items"
     ],
     "tables": {
         "audit_chain_checkpoint": {
