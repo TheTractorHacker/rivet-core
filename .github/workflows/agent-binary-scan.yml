@@ -40,6 +40,7 @@ jobs:
       - name: govulncheck -mode=binary
         id: scan
         run: |
+          set -uo pipefail   # the default step shell has no pipefail: without it the `| tee` below hides govulncheck's exit status and no issue is ever opened
           [[ -n "${tag:-}" ]] || exit 0
           go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
           status=0
