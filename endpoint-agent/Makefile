@@ -18,7 +18,7 @@ BUILDFLAGS:= -trimpath -buildvcs=false
 DIST      := dist
 export CGO_ENABLED := 0
 
-.PHONY: check-go all build windows linux tarballs packages msi msi-image test vet lint fuzz e2e clean checksums dist clean-dist syso devtools sim check-release-keys
+.PHONY: check-go all build windows linux tarballs packages msi msi-image test vet lint fuzz e2e clean checksums dist clean-dist syso devtools sim check-release-keys vulncheck vulncheck-binaries
 
 # CI-ONLY release gate (never part of all/build/dist, so dev and PR builds keep working without keys): RELEASE_KEYS/TRUST_KEYS must be well-formed public
 # keys, a RELEASE_BUILD=1 build must carry at least one release key, and every binary in $(DIST) must embed them. See scripts/check-release-keys.sh.
@@ -85,6 +85,20 @@ vet:
 	$(GO) vet ./...
 	GOOS=windows GOARCH=amd64 $(GO) vet ./...
 	GOOS=windows GOARCH=arm64 $(GO) vet ./...
+
+# govulncheck (pinned) over the source for every shipped OS/arch, and over the BUILT binaries in $(DIST) (the stdlib a binary was linked with is what
+# ships, not what go.mod floors). `make vulncheck-binaries` fails on any finding: it runs in the release workflow and the weekly published-binary scan.
+GOVULNCHECK_VERSION ?= v1.9.0
+GOVULNCHECK = $(GO) run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)
+vulncheck:
+	$(GOVULNCHECK) ./...
+	GOOS=windows GOARCH=amd64 $(GOVULNCHECK) ./...
+	GOOS=windows GOARCH=arm64 $(GOVULNCHECK) ./...
+	GOOS=linux GOARCH=arm64 $(GOVULNCHECK) ./...
+
+vulncheck-binaries:
+	@set -e; for f in $(DIST)/rivetit-agent-windows-amd64.exe $(DIST)/rivetit-agent-windows-arm64.exe $(DIST)/rivetit-agent-linux-amd64 $(DIST)/rivetit-agent-linux-arm64; do \
+	  [ -f "$$f" ] || { echo "missing $$f" >&2; exit 1; }; echo "== govulncheck -mode=binary $$f"; $(GOVULNCHECK) -mode=binary "$$f"; done; echo "all four binaries clean"
 
 # staticcheck is optional: go install honnef.co/go/tools/cmd/staticcheck@latest
 lint:

@@ -1,0 +1,62 @@
+name: Agent binary scan
+
+# Weekly: scan the binaries that were PUBLISHED (the latest agent-v* release) with govulncheck in binary mode. A new Go patch release or advisory can make an
+# already-published agent vulnerable; nothing else would notice. A finding opens (or comments on) an issue. Read-only apart from the issue.
+
+on:
+  schedule:
+    - cron: '17 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: endpoint-agent/go.mod
+          check-latest: true
+          cache: false
+
+      - name: Download the latest published agent release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="$(gh release list --limit 50 --json tagName --jq '[.[] | select(.tagName | startswith("agent-v"))][0].tagName // empty')"
+          if [[ -z "$tag" ]]; then echo "no agent-v* release yet; nothing to scan"; exit 0; fi
+          echo "tag=$tag" >> "$GITHUB_ENV"
+          mkdir -p scan
+          cd scan
+          gh release download "$tag" --pattern 'rivetit-agent-*' --pattern SHA256SUMS
+          sha256sum --ignore-missing -c SHA256SUMS
+
+      - name: govulncheck -mode=binary
+        id: scan
+        run: |
+          [[ -n "${tag:-}" ]] || exit 0
+          go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
+          status=0
+          : > report.txt
+          for f in scan/rivetit-agent-windows-amd64.exe scan/rivetit-agent-windows-arm64.exe scan/rivetit-agent-linux-amd64 scan/rivetit-agent-linux-arm64; do
+            [[ -f "$f" ]] || continue
+            echo "== $f" | tee -a report.txt
+            "$(go env GOPATH)/bin/govulncheck" -mode=binary "$f" 2>&1 | tee -a report.txt || status=1
+          done
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+
+      - name: Open an issue when the published agent has known vulnerabilities
+        if: steps.scan.outputs.status == '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          title="Published agent has known vulnerabilities (govulncheck)"
+          body="$(printf 'The weekly scan of the published agent binaries (%s) found vulnerabilities. Rebuild with the current Go toolchain and publish a new agent-v* release.\n\n```\n%s\n```\n' "$tag" "$(head -c 60000 report.txt)")"
+          existing="$(gh issue list --state open --search "in:title Published agent has known vulnerabilities" --json number --jq '.[0].number // empty')"
+          if [[ -n "$existing" ]]; then gh issue comment "$existing" --body "$body"; else gh issue create --title "$title" --body "$body"; fi

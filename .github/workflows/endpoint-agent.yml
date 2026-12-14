@@ -139,6 +139,13 @@ jobs:
           RELEASE_BUILD: ${{ steps.anchors.outputs.release_build }}
         run: make check-release-keys RELEASE_KEYS="$RELEASE_KEYS" TRUST_KEYS="$TRUST_KEYS" RELEASE_BUILD="$RELEASE_BUILD"
 
+      # A binary is only as patched as the Go toolchain that linked it. Scan the final dist/ (pinned govulncheck, binary mode) and fail on any finding,
+      # so an outdated toolchain can never produce a published agent (agent vuln sweep 2026-12-14). Runs on every build, not only on tags.
+      - name: govulncheck (source for every shipped OS/arch, then the built binaries)
+        run: |
+          make vulncheck
+          make vulncheck-binaries
+
       # ---- Authenticode signing: DISABLED by default -------------------------------------------
       # Not performed unless you (1) flip `if: false` to the condition below, (2) add these repository
       # secrets and (3) run on a Windows runner or use a signing service (osslsigncode on Linux works

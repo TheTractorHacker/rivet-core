@@ -12,12 +12,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"runtime"
 	"strings"
+	"syscall"
 	"time"
 
 	"rivetit-agent/internal/api"
@@ -43,6 +45,13 @@ var ErrReleaseKeysUnavailable = errors.New("release keys cannot be read right no
 // ErrSelfTestTimeout: the staged binary did not answer `selftest` in time.
 var ErrSelfTestTimeout = errors.New("staged binary selftest timed out")
 
+// ErrChecksumMismatch: the downloaded body does not match the signed sha256 (a stale mirror, a corrupt transfer or an on-path tamper). The signed
+// hash is intact, so the version stays eligible and is retried with back-off (VULN-L2).
+var ErrChecksumMismatch = errors.New("sha256 mismatch")
+
+// ErrSelfTestFailed: the staged binary ran `selftest` but failed or reported another version. Retried with back-off and given up after repeats.
+var ErrSelfTestFailed = errors.New("staged binary selftest failed")
+
 // HTTPStatusError is a download answered with a non-200 status.
 type HTTPStatusError struct{ Status int }
 
@@ -56,14 +65,23 @@ func Transient(err error) bool {
 	switch {
 	case err == nil:
 		return false
+	case errors.Is(err, ErrChecksumMismatch), errors.Is(err, ErrSelfTestFailed), localIO(err):
+		return true // VULN-L2: a hiccup must never block a (security) update for good; it is retried with the capped back-off
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded), errors.Is(err, ErrSelfTestTimeout), errors.Is(err, io.ErrUnexpectedEOF), errors.Is(err, ErrReleaseKeysUnavailable):
 		return true
 	case errors.As(err, &hs):
-		return hs.Status == 408 || hs.Status == 429 || hs.Status >= 500
+		// 401/403 (token rotated mid-download), 404/410 (binary not uploaded yet for this os/arch) are fixed server side: retry later.
+		return hs.Status == 408 || hs.Status == 429 || hs.Status == 401 || hs.Status == 403 || hs.Status == 404 || hs.Status == 410 || hs.Status >= 500
 	case errors.As(err, &ne):
 		return true
 	}
 	return false
+}
+
+// localIO reports a local file-system failure (disk full, I/O error, permission while staging): temporary from the update's point of view.
+func localIO(err error) bool {
+	var pe *fs.PathError
+	return errors.As(err, &pe) || errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EIO)
 }
 
 // Validate performs every check that needs no download: sane fields, https
@@ -164,7 +182,7 @@ func Download(ctx context.Context, hc *http.Client, m api.UpdateManifest, dest, 
 	}
 	got := hex.EncodeToString(h.Sum(nil))
 	if subtle.ConstantTimeCompare([]byte(got), []byte(strings.ToLower(m.SHA256))) != 1 {
-		return fail(errors.New("sha256 mismatch"))
+		return fail(ErrChecksumMismatch)
 	}
 	if err := f.Sync(); err != nil {
 		return fail(err)
@@ -227,12 +245,23 @@ func SelfTest(ctx context.Context, path, want string) error {
 		return ErrSelfTestTimeout // a slow disk or an antivirus scan of the new exe, not a bad binary (CORE-DS-15)
 	}
 	if !r.HaveExit || r.ExitCode != 0 {
-		return fmt.Errorf("staged binary selftest failed (exit=%d start=%v)", r.ExitCode, r.StartErr)
+		return fmt.Errorf("%w (exit=%d start=%v)", ErrSelfTestFailed, r.ExitCode, r.StartErr)
 	}
-	if !strings.Contains(r.Output, "version="+want) {
-		return fmt.Errorf("staged binary reports a different version: %q", strings.TrimSpace(r.Output))
+	if !selfTestReports(r.Output, want) {
+		return fmt.Errorf("%w: reports a different version: %q", ErrSelfTestFailed, strings.TrimSpace(r.Output))
 	}
 	return nil
+}
+
+// selfTestReports is true when output holds a "version=<token>" whose token equals want exactly (VULN-L3: "1.1" must not accept "1.1-rc1" or
+// "1.10.5"). The token ends at whitespace.
+func selfTestReports(output, want string) bool {
+	for _, f := range strings.Fields(output) {
+		if v, ok := strings.CutPrefix(f, "version="); ok && v == want {
+			return true
+		}
+	}
+	return false
 }
 
 // ProbationState (update.json) tracks an update between swap and health
