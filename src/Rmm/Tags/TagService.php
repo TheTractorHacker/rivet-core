@@ -143,11 +143,19 @@ final class TagService
      * Every tag with the number of devices that carry it (live devices only; with $visibleClientIds only those in the caller's clients).
      *
      * @param list<int>|null $visibleClientIds
+     * @param bool $withCounts false skips the per-tag device count (`device_count` is then null)
      * @return list<array<string,mixed>>
      */
-    public function all(?array $visibleClientIds = null): array
+    public function all(?array $visibleClientIds = null, bool $withCounts = true): array
     {
         $out = [];
+        if (!$withCounts) {
+            foreach ($this->sql->all('SELECT t.* FROM rmm_tags t ORDER BY t.name LIMIT ' . self::MAX_TAGS) as $r) {
+                $out[] = self::row($r) + ['device_count' => null];
+            }
+
+            return $out;
+        }
         [$scope, $params] = self::scope($visibleClientIds);
         foreach ($this->sql->all('SELECT t.*, (SELECT COUNT(*) FROM rmm_device_tags dt JOIN endpoint_agent_devices d ON d.device_id = dt.device_id
             WHERE dt.tag_id = t.tag_id AND d.retired_at IS NULL' . $scope . ') AS device_count FROM rmm_tags t ORDER BY t.name LIMIT ' . self::MAX_TAGS, $params) as $r) {

@@ -767,22 +767,24 @@ final class RmmReadModel
      * Every tag with its device count (live devices; with $visibleClientIds only those in the caller's clients).
      *
      * @param list<int>|null $visibleClientIds
+     * @param bool $withCounts false skips the device count (`device_count` is then null): a picker that only needs names does not pay for it
      * @return list<array<string,mixed>>
      */
-    public function tags(?array $visibleClientIds = null): array
+    public function tags(?array $visibleClientIds = null, bool $withCounts = true): array
     {
-        return $this->tagService?->all($visibleClientIds) ?? [];
+        return $this->tagService?->all($visibleClientIds, $withCounts) ?? [];
     }
 
     /**
      * Every group with its tags and member count (with $visibleClientIds only the devices in the caller's clients).
      *
      * @param list<int>|null $visibleClientIds
+     * @param bool $withCounts false skips the member counts (`device_count` is then null)
      * @return list<array<string,mixed>>
      */
-    public function groups(?array $visibleClientIds = null): array
+    public function groups(?array $visibleClientIds = null, bool $withCounts = true): array
     {
-        return $this->groupService?->all($visibleClientIds) ?? [];
+        return $this->groupService?->all($visibleClientIds, $withCounts) ?? [];
     }
 
     /**
@@ -945,10 +947,65 @@ final class RmmReadModel
     {
         $hours = max(1, min(24 * 365, $hours));
         $limit = max(1, min(2000, $limit));
+        $since = $this->sql->time() - $hours * 3600;
+        $sinceUtc = gmdate('Y-m-d H:i:s', $since);
+
+        return $this->checkTrend($key, $hours, $since, $this->checkHistoryStore->since($deviceId, $key, $sinceUtc, $limit), $this->checkHistoryStore->lastBefore($deviceId, $key, $sinceUtc));
+    }
+
+    /** The most checks {@see checkHistoryMany()} reads in one call; keys beyond it are ignored (the first ones win). */
+    public const CHECK_HISTORY_MANY_MAX_KEYS = 100;
+
+    /**
+     * {@see checkHistory()} for several checks of one device at once: one statement for all the results and one for the state before the window, instead
+     * of two per check (when the check-history store implements {@see \RivetCore\Rmm\Store\CheckHistoryBatchReader}; any other store is read key by key).
+     * The same per-key row shape and per-key $limit; at most {@see CHECK_HISTORY_MANY_MAX_KEYS} distinct keys. The caller authorises the DEVICE exactly as
+     * for the single read (the history is keyed by device, there is nothing finer to scope).
+     *
+     * @param list<string> $keys
+     * @return array<string,array{key:string,since:string,hours:int,points:list<array{at:string,status:string,detail:string}>,seconds:array<string,int>,availability_pct:?float,changes:int,retention_days:int}>
+     */
+    public function checkHistoryMany(int $deviceId, array $keys, int $hours = 24, int $limit = 500): array
+    {
+        $keys = array_slice(array_values(array_unique(array_filter($keys, 'is_string'))), 0, self::CHECK_HISTORY_MANY_MAX_KEYS);
+        if ($keys === []) {
+            return [];
+        }
+        $hours = max(1, min(24 * 365, $hours));
+        $limit = max(1, min(2000, $limit));
+        $since = $this->sql->time() - $hours * 3600;
+        $sinceUtc = gmdate('Y-m-d H:i:s', $since);
+        $store = $this->checkHistoryStore;
+        if ($store instanceof \RivetCore\Rmm\Store\CheckHistoryBatchReader) {
+            $rows = $store->sinceMany($deviceId, $keys, $sinceUtc, $limit);
+            $before = $store->lastBeforeMany($deviceId, $keys, $sinceUtc);
+        } else {
+            $rows = [];
+            $before = [];
+            foreach ($keys as $k) {
+                $rows[$k] = $store->since($deviceId, $k, $sinceUtc, $limit);
+                $b = $store->lastBefore($deviceId, $k, $sinceUtc);
+                if ($b !== null) {
+                    $before[$k] = $b;
+                }
+            }
+        }
+        $out = [];
+        foreach ($keys as $k) {
+            $out[$k] = $this->checkTrend($k, $hours, $since, $rows[$k] ?? [], $before[$k] ?? null);
+        }
+
+        return $out;
+    }
+
+    /**
+     * @param list<array{status:string,detail:string,reported_at:string}> $rows
+     * @param array{status:string,reported_at:string}|null $before
+     * @return array{key:string,since:string,hours:int,points:list<array{at:string,status:string,detail:string}>,seconds:array<string,int>,availability_pct:?float,changes:int,retention_days:int}
+     */
+    private function checkTrend(string $key, int $hours, int $since, array $rows, ?array $before): array
+    {
         $now = $this->sql->time();
-        $since = $now - $hours * 3600;
-        $rows = $this->checkHistoryStore->since($deviceId, $key, gmdate('Y-m-d H:i:s', $since), $limit);
-        $before = $this->checkHistoryStore->lastBefore($deviceId, $key, gmdate('Y-m-d H:i:s', $since));
         $seconds = ['ok' => 0, 'warn' => 0, 'fail' => 0, 'unknown' => 0];
         $points = [];
         $changes = 0;

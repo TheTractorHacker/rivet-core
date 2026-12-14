@@ -214,6 +214,21 @@ final class PolicyStore
     }
 
     /**
+     * The assignments of every policy in ONE statement, by policy id (policies without any are absent). For a list that embeds them.
+     *
+     * @return array<int,list<array<string,mixed>>>
+     */
+    public function assignmentsByPolicy(): array
+    {
+        $out = [];
+        foreach ($this->assignments() as $a) {
+            $out[(int) $a['policy_id']][] = $a;
+        }
+
+        return $out;
+    }
+
+    /**
      * One assignment, or null.
      *
      * @return array<string,mixed>|null
@@ -280,7 +295,7 @@ final class PolicyStore
     public function layersFor(array $dev): array
     {
         $id = (int) $dev['device_id'];
-        $rows = $this->sql->all("SELECT a.assignment_id, a.policy_id, a.scope_type, a.priority, a.enforce, a.overrides_json, p.body_json
+        $rows = $this->sql->all("SELECT a.assignment_id, a.policy_id, a.scope_type, a.priority, a.enforce, a.overrides_json, p.body_json, p.name AS policy_name
             FROM rmm_policy_assignments a JOIN rmm_policies p ON p.policy_id = a.policy_id AND p.enabled = 1
             WHERE a.scope_type = 'global'
                OR (a.scope_type = 'client' AND a.scope_id = ?)
@@ -297,7 +312,7 @@ final class PolicyStore
             $overrides = is_string($r['overrides_json']) && $r['overrides_json'] !== '' ? json_decode($r['overrides_json'], true) : [];
             /** @var array<string,array{mode:string,value:mixed}> $ov */
             $ov = is_array($overrides) ? $overrides : [];
-            $out[] = new PolicyLayer((int) $r['assignment_id'], (int) $r['policy_id'], (string) $r['scope_type'], (int) $r['priority'], (int) $r['enforce'] === 1, PolicyLayer::merge($settings, $ov));
+            $out[] = new PolicyLayer((int) $r['assignment_id'], (int) $r['policy_id'], (string) $r['scope_type'], (int) $r['priority'], (int) $r['enforce'] === 1, PolicyLayer::merge($settings, $ov), $ov, (string) $r['policy_name']);
         }
 
         return $out;
