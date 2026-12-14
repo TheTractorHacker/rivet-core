@@ -520,3 +520,18 @@ func TestUnelevatedCustomPathsAreRefused(t *testing.T) {
 		}
 	}
 }
+
+// VULN-W-6: a quote inside an MSI property value splits into a second copy of a flag; that is refused.
+func TestParseSetupRefusesDuplicatedMSIFlags(t *testing.T) {
+	base := []string{"--silent", "--from-msi", "--server", "https://x.example", "--token", "", "--token-file", "", "--ca-file", ""}
+	if _, code := parseSetup(base); code != 0 {
+		t.Fatalf("template command line refused: %d", code)
+	}
+	inj := append(append([]string{}, base...), "--token-file", "evil")
+	if _, code := parseSetup(inj); code == 0 {
+		t.Fatal("duplicate --token-file accepted")
+	}
+	if _, code := parseSetup(append(append([]string{}, base...), "-server=https://evil")); code == 0 {
+		t.Fatal("duplicate -server= accepted")
+	}
+}

@@ -119,6 +119,29 @@ func (o setupOpts) elevatedArgs() []string {
 	return a
 }
 
+// duplicatedMSIFlag returns the name of the first MSI property-mode flag that appears more than once in args ("" if none).
+func duplicatedMSIFlag(args []string) string {
+	seen := map[string]bool{}
+	for _, a := range args {
+		if a == "--" {
+			break
+		}
+		name := strings.TrimLeft(a, "-")
+		if len(name) == len(a) {
+			continue
+		}
+		name, _, _ = strings.Cut(name, "=")
+		switch name {
+		case "server", "token", "token-file", "ca-file", "payload-from":
+			if seen[name] {
+				return name
+			}
+			seen[name] = true
+		}
+	}
+	return ""
+}
+
 func parseSetup(args []string) (setupOpts, int) {
 	fs, dir := newFlags("setup")
 	var o setupOpts
@@ -141,6 +164,12 @@ func parseSetup(args []string) (setupOpts, int) {
 	}
 	if fs.NArg() > 0 {
 		fmt.Fprintln(os.Stderr, "setup takes no positional arguments")
+		return o, exitBadConfig
+	}
+	// VULN-W-6: the MSI template passes each of these once. A second occurrence can only come from a double quote inside a property value (msiexec
+	// SERVER='x" --token-file "y'), so it is refused instead of letting the last one win.
+	if dup := duplicatedMSIFlag(args); dup != "" {
+		fmt.Fprintf(os.Stderr, "--%s given more than once (a quote character in an MSI property?)\n", dup)
 		return o, exitBadConfig
 	}
 	// The MSI-only options are refused anywhere else, and the two payload sources exclude each other.

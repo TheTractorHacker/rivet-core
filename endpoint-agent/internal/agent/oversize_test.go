@@ -167,3 +167,34 @@ func TestUpdateRetryPauseIsPerVersion(t *testing.T) {
 		t.Fatal("1.2.1 must not inherit the pause of 1.2.0")
 	}
 }
+
+// VULN-L2: a recorded failure blocks that version only for updateFailureMemory; after that the offer is tried again (and the failure re-recorded).
+func TestRecordedUpdateFailureExpires(t *testing.T) {
+	for _, c := range []struct {
+		age     time.Duration
+		retried bool
+	}{{time.Hour, false}, {updateFailureMemory + time.Hour, true}} {
+		r := newRig(t)
+		r.enroll()
+		exe := t.TempDir() + "/rivetit-agent"
+		os.WriteFile(exe, []byte("x"), 0o700)
+		r.a.upd = &update.Manager{Paths: update.PathsFor(exe), Version: "1.0.0", StatePath: r.st.UpdatePath()}
+		old := time.Now().UTC().Add(-c.age)
+		r.st.Update(func(s *store.State) error {
+			s.UpdateFailure = &store.UpdateFailure{Version: "9.9.9", Reason: "earlier", At: old}
+			return nil
+		})
+		r.s.checkinFn = func(int, []byte) (int, any, http.Header) {
+			return 200, map[string]any{"ok": true, "next_check_in_s": 60, "jobs_pending": 0,
+				"update": map[string]any{"version": "9.9.9", "url": r.s.ts.URL + "/bin", "sha256": strings.Repeat("a", 64), "signature": "AAAA", "min_version": "1.0.0"}}, nil
+		}
+		r.a.checkIn(context.Background(), 0)
+		st, _ := r.st.LoadState()
+		if st.UpdateFailure == nil {
+			t.Fatalf("age %v: failure record vanished", c.age)
+		}
+		if got := st.UpdateFailure.At.After(old.Add(time.Minute)); got != c.retried {
+			t.Errorf("age %v: retried=%v want %v (%+v)", c.age, got, c.retried, st.UpdateFailure)
+		}
+	}
+}

@@ -1414,7 +1414,7 @@ func (a *Agent) noteUpdateFailure(version string, err error) (backoff time.Durat
 		a.updTransient, a.updSelfTest = map[string]int{}, map[string]int{}
 	}
 	a.updTransient[version]++
-	if errors.Is(err, update.ErrSelfTestTimeout) {
+	if errors.Is(err, update.ErrSelfTestTimeout) || errors.Is(err, update.ErrSelfTestFailed) {
 		a.updSelfTest[version]++
 		giveUp = a.updSelfTest[version] >= updateTransientLimit
 	}
@@ -1434,6 +1434,9 @@ func updateBackoff(n int) time.Duration {
 
 // updateRetryPause is how long a temporary self-update failure waits before the same version is tried again.
 const updateRetryPause = 10 * time.Minute
+
+// updateFailureMemory is how long a recorded permanent failure of one version blocks it; afterwards the version is tried again (VULN-L2).
+const updateFailureMemory = 24 * time.Hour
 
 // checkinBodyMax is the largest check-in body the agent builds: the request cap minus a margin for the retry-time clock correction fields.
 const checkinBodyMax = api.MaxRequestBytes - 32<<10
@@ -1478,8 +1481,8 @@ func (a *Agent) maybeUpdate(ctx context.Context, man *api.UpdateManifest, st sto
 	if man == nil || a.upd == nil || a.upd.InProbation() || a.updateDisabled() {
 		return
 	}
-	if f := st.UpdateFailure; f != nil && f.Version == man.Version {
-		return // do not retry a version that already failed
+	if f := st.UpdateFailure; f != nil && f.Version == man.Version && a.o.Now().Sub(f.At) < updateFailureMemory {
+		return // do not retry a version that already failed (until updateFailureMemory has passed: VULN-L2)
 	}
 	if a.o.Now().Before(a.updRetryAt[man.Version]) { // per version: a long back-off of 1.2.0 must not delay a newly published 1.2.1
 		return
