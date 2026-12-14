@@ -92,7 +92,7 @@ jobs:
           go vet -tags 'devtools agenttest' ./...
 
       - name: shellcheck (install script, release gate, e2e scripts, package scripts)
-        run: shellcheck -S warning scripts/install-linux.sh scripts/check-release-keys.sh e2e/*.sh packaging/*.sh packaging/msi/*.sh
+        run: shellcheck -S warning scripts/install-linux.sh scripts/check-release-keys.sh scripts/check-agent-vulns.sh e2e/*.sh packaging/*.sh packaging/msi/*.sh
 
       - name: go test -race
         run: go test -race -count=1 ./...
@@ -139,12 +139,13 @@ jobs:
           RELEASE_BUILD: ${{ steps.anchors.outputs.release_build }}
         run: make check-release-keys RELEASE_KEYS="$RELEASE_KEYS" TRUST_KEYS="$TRUST_KEYS" RELEASE_BUILD="$RELEASE_BUILD"
 
-      # A binary is only as patched as the Go toolchain that linked it. Scan the final dist/ (pinned govulncheck, binary mode) and fail on any finding,
-      # so an outdated toolchain can never produce a published agent (agent vuln sweep 2026-12-14). Runs on every build, not only on tags.
-      - name: govulncheck (source for every shipped OS/arch, then the built binaries)
+      # Release guard: a release (agent-v* tag or a dispatch from main) is refused when a binary was built with a Go older than the go.mod floor or
+      # govulncheck finds a reachable vulnerability in any shipped binary. Dev and PR builds are not blocked here: agent-vuln-scan.yml reports on those.
+      - name: Release guard (Go toolchain floor and govulncheck on the built binaries)
+        if: steps.anchors.outputs.release_build == '1'
         run: |
-          make vulncheck
-          make vulncheck-binaries
+          ./scripts/check-agent-vulns.sh toolchain dist
+          ./scripts/check-agent-vulns.sh binary dist
 
       # ---- Authenticode signing: DISABLED by default -------------------------------------------
       # Not performed unless you (1) flip `if: false` to the condition below, (2) add these repository
@@ -255,6 +256,12 @@ jobs:
           TRUST_KEYS: ${{ vars.AGENT_TRUST_KEYS }}
           RELEASE_BUILD: ${{ steps.anchors.outputs.release_build }}
         run: make check-release-keys RELEASE_KEYS="$RELEASE_KEYS" TRUST_KEYS="$TRUST_KEYS" RELEASE_BUILD="$RELEASE_BUILD"
+
+      - name: Release guard (Go toolchain floor and govulncheck on the Windows binaries the MSI wraps)
+        if: steps.anchors.outputs.release_build == '1'
+        run: |
+          ./scripts/check-agent-vulns.sh toolchain dist
+          ./scripts/check-agent-vulns.sh binary dist
 
       - name: Checksum
         run: cd dist && sha256sum rivetit-agent-windows-amd64.msi > SHA256SUMS.msi

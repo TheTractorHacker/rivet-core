@@ -86,19 +86,13 @@ vet:
 	GOOS=windows GOARCH=amd64 $(GO) vet ./...
 	GOOS=windows GOARCH=arm64 $(GO) vet ./...
 
-# govulncheck (pinned) over the source for every shipped OS/arch, and over the BUILT binaries in $(DIST) (the stdlib a binary was linked with is what
-# ships, not what go.mod floors). `make vulncheck-binaries` fails on any finding: it runs in the release workflow and the weekly published-binary scan.
-GOVULNCHECK_VERSION ?= v1.9.0
-GOVULNCHECK = $(GO) run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)
+# govulncheck: one mechanism, scripts/check-agent-vulns.sh (pinned version lives there; see docs/rmm/AGENT_SECURITY_SCANNING.md).
+# `make vulncheck` = source scan for linux+windows; `make vulncheck-binaries` = binary scan of the built binaries in $(DIST).
 vulncheck:
-	$(GOVULNCHECK) ./...
-	GOOS=windows GOARCH=amd64 $(GOVULNCHECK) ./...
-	GOOS=windows GOARCH=arm64 $(GOVULNCHECK) ./...
-	GOOS=linux GOARCH=arm64 $(GOVULNCHECK) ./...
+	./scripts/check-agent-vulns.sh source
 
 vulncheck-binaries:
-	@set -e; for f in $(DIST)/rivetit-agent-windows-amd64.exe $(DIST)/rivetit-agent-windows-arm64.exe $(DIST)/rivetit-agent-linux-amd64 $(DIST)/rivetit-agent-linux-arm64; do \
-	  [ -f "$$f" ] || { echo "missing $$f" >&2; exit 1; }; echo "== govulncheck -mode=binary $$f"; $(GOVULNCHECK) -mode=binary "$$f"; done; echo "all four binaries clean"
+	./scripts/check-agent-vulns.sh binary $(DIST)
 
 # staticcheck is optional: go install honnef.co/go/tools/cmd/staticcheck@latest
 lint:

@@ -76,9 +76,10 @@ func main() {
 			fmt.Printf("release_keys=%d trust_keys=%d release_build=%t\n", len(update.ParseKeys(update.EmbeddedReleaseKeys)), embed.TrustKeyCount(), update.IsReleaseBuild())
 			break
 		}
-		fmt.Printf("rivetit-agent %s (%s) %s/%s\n", version, commit, runtime.GOOS, runtime.GOARCH)
+		// The Go toolchain that built this binary is part of the version line: the vulnerability scan (docs/rmm/AGENT_SECURITY_SCANNING.md) and the release guard read it.
+		fmt.Printf("rivetit-agent %s (%s) %s/%s %s\n", version, commit, runtime.GOOS, runtime.GOARCH, runtime.Version())
 	case "selftest":
-		fmt.Printf("rivetit-agent selftest ok version=%s os=%s arch=%s\n", version, runtime.GOOS, runtime.GOARCH)
+		fmt.Printf("rivetit-agent selftest ok version=%s os=%s arch=%s go=%s\n", version, runtime.GOOS, runtime.GOARCH, runtime.Version())
 	case "-h", "--help", "help":
 		fmt.Printf(usage, version)
 	default:

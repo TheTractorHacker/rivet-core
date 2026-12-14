@@ -42,14 +42,10 @@ jobs:
         run: |
           set -uo pipefail   # the default step shell has no pipefail: without it the `| tee` below hides govulncheck's exit status and no issue is ever opened
           [[ -n "${tag:-}" ]] || exit 0
-          go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
+          # The same pinned govulncheck and the same script as the release guard and the daily source scan (endpoint-agent/scripts/check-agent-vulns.sh).
           status=0
           : > report.txt
-          for f in scan/rivetit-agent-windows-amd64.exe scan/rivetit-agent-windows-arm64.exe scan/rivetit-agent-linux-amd64 scan/rivetit-agent-linux-arm64; do
-            [[ -f "$f" ]] || continue
-            echo "== $f" | tee -a report.txt
-            "$(go env GOPATH)/bin/govulncheck" -mode=binary "$f" 2>&1 | tee -a report.txt || status=1
-          done
+          VULN_REPORT="$PWD/report.txt" endpoint-agent/scripts/check-agent-vulns.sh binary "$PWD/scan" || status=1
           echo "status=$status" >> "$GITHUB_OUTPUT"
 
       - name: Open an issue when the published agent has known vulnerabilities
