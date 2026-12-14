@@ -30,7 +30,7 @@ final class OsvRanges
         foreach ($spec['ranges'] ?? [] as $range) {
             $events = [];
             foreach ($range['events'] ?? [] as $e) {
-                foreach (self::TIE as $kind => $_) {
+                foreach (array_keys(self::TIE) as $kind) {
                     if (isset($e[$kind]) && is_string($e[$kind])) {
                         $events[] = [$kind, $e[$kind]];
                     }

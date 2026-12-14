@@ -15,6 +15,10 @@ namespace RivetCore\Rmm\Vuln;
  */
 final class OsvParser
 {
+    /** A record with more affected packages, or a range with more events, is cut (a hostile or broken feed must not make one record huge). */
+    private const MAX_AFFECTED = 2000;
+    private const MAX_EVENTS = 500;
+
     /**
      * @param array<string,mixed> $doc
      * @return array{id:string,summary:string,severity:string,cvss:?float,published:?string,modified:?string,withdrawn:?string,cves:list<string>,
@@ -45,7 +49,7 @@ final class OsvParser
         }
         $severity = $score !== null ? Severity::fromScore($score) : ($word ?? 'unknown');
         $affected = [];
-        foreach (is_array($doc['affected'] ?? null) ? $doc['affected'] : [] as $a) {
+        foreach (array_slice(is_array($doc['affected'] ?? null) ? $doc['affected'] : [], 0, self::MAX_AFFECTED) as $a) {
             $pkg = is_array($a) ? ($a['package'] ?? null) : null;
             if (!is_array($pkg) || !is_string($pkg['ecosystem'] ?? null) || !is_string($pkg['name'] ?? null) || $pkg['name'] === '' || strlen($pkg['name']) > 200) {
                 continue;
@@ -62,7 +66,7 @@ final class OsvParser
                     continue;
                 }
                 $events = [];
-                foreach ($r['events'] as $e) {
+                foreach (array_slice($r['events'], 0, self::MAX_EVENTS) as $e) {
                     if (!is_array($e)) {
                         continue;
                     }

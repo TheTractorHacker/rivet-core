@@ -102,6 +102,20 @@ final class VulnPureTest extends TestCase
         $this->assertNull(OsvParser::parse(['id' => 'X-3']));
     }
 
+    public function testAHugeRecordIsCutNotRefused(): void
+    {
+        $affected = [];
+        for ($i = 0; $i < 2500; ++$i) {
+            $affected[] = ['package' => ['ecosystem' => 'Debian:12', 'name' => "p$i"], 'ranges' => [['type' => 'ECOSYSTEM', 'events' => [['introduced' => '0']]]]];
+        }
+        $a = OsvParser::parse(['id' => 'BIG-1', 'affected' => $affected]);
+        $this->assertNotNull($a);
+        $this->assertCount(2000, $a['affected']);
+        $events = array_map(static fn (int $i): array => ['fixed' => "1.$i"], range(1, 800));
+        $b = OsvParser::parse(['id' => 'BIG-2', 'affected' => [['package' => ['ecosystem' => 'Debian:12', 'name' => 'x'], 'ranges' => [['type' => 'ECOSYSTEM', 'events' => $events]]]]]);
+        $this->assertCount(500, $b['affected'][0]['spec']['ranges'][0]['events']);
+    }
+
     /** @return array<string,array{0:string,1:bool}> */
     public static function urls(): array
     {

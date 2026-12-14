@@ -163,7 +163,7 @@ final class TenantMatrixEnv
     private function build(): void
     {
         $this->h->enable();
-        $this->features(['remote', 'inventory_software', 'policies', 'scripts', 'patching', 'software', 'software_deploy', 'logs', 'change_monitor', 'hypervisor', 'alerting', 'remote_tools', 'filetransfer', 'storage_scan']);
+        $this->features(['remote', 'inventory_software', 'policies', 'scripts', 'patching', 'software', 'software_deploy', 'logs', 'change_monitor', 'hypervisor', 'alerting', 'remote_tools', 'filetransfer', 'storage_scan', 'vulnerability_scan']);
         $this->h->module->settings()->set(['service_url' => 'https://rmm.example.test']);
         $this->mesh = new MockMeshServer();
         $r = $this->h->module->admin()->saveMesh($this->admin, ['mesh_enabled' => 1, 'mesh_url' => $this->mesh->url(), 'mesh_login_key' => MeshCookie::newLoginKey(), 'mesh_account_template' => 'rivetit-support']);

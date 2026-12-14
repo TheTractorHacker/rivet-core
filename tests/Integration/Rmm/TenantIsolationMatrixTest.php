@@ -50,6 +50,8 @@ final class TenantIsolationMatrixTest extends TestCase
         \RivetCore\Rmm\Http\StarterApi::class, \RivetCore\Rmm\Suspension\SuspensionActions::class, \RivetCore\Rmm\Http\SuspensionApi::class,
         // 1.0.0 lane B3: the execution audit trail reader (filters only, no id parameter; its tenant isolation is ExecAuditReaderTest's)
         \RivetCore\Rmm\Exec\ExecAuditReader::class, \RivetCore\Rmm\Http\ExecAuditApi::class,
+        // application vulnerability scanning: the REST routes (VulnActions is exercised by VulnerabilityApiTest, like StorageScanActions by StorageScanTest)
+        \RivetCore\Rmm\Http\VulnApi::class,
     ];
 
     /**
@@ -96,6 +98,8 @@ final class TenantIsolationMatrixTest extends TestCase
         'assignments', 'resolve', 'remote', 'mesh', 'changes', 'fields', 'patches', 'deployments', 'autoinstall', 'approvals', 'schedules', 'scripts', 'logs', 'files', 'processes', 'services',
         'software_files', 'software_params', 'software_templates', 'software_autoinstall', 'software_assignments', 'software_packages', 'patch_policies', 'escalation_policies', 'maintenance',
         'alerts', 'vms', 'parent', 'verify',
+        // application vulnerability scanning: the fleet routes (a client named in the query is checked by VulnActions::fleet, tested in VulnerabilityApiTest) and the advisory id, which is not a client's
+        'mutes', 'advisories',
         // 1.0.0: the execution-context approval policy; a client named in the BODY is checked by ExecPolicySettingsService (ExecutionApprovalChainTest)
         'exec_policy',
     ];
@@ -1251,6 +1255,8 @@ final class TenantIsolationMatrixTest extends TestCase
             ['RemoteApi', 'POST', '{dq}/mesh/uninstall', ['confirm' => true], [A::REMOTE_MANAGE]],
             ['RemoteApi', 'GET', '{d}/storage', null, [A::REMOTE_MANAGE]],
             ['RemoteApi', 'POST', '{d}/storage/scan', [], [A::REMOTE_MANAGE]],
+            ['VulnApi', 'GET', '{d}/vulnerabilities', null, [A::DEVICE_VIEW, A::SOFTWARE_VIEW]],
+            ['VulnApi', 'POST', '{d}/vulnerabilities/rescan', null, [A::DEVICE_VIEW, A::SOFTWARE_VIEW, A::SOFTWARE_MANAGE]],
             ['RemoteApi', 'GET', '{d}/files', null, [A::REMOTE_MANAGE]],
             ['RemoteApi', 'POST', '{d}/files/download', ['path' => 'C:\\Temp\\r.csv'], [A::REMOTE_MANAGE]],
             ['RemoteApi', 'POST', '{d}/files/upload', ['path' => 'C:\\Temp\\u.txt', 'size' => 5, 'sha256' => hash('sha256', 'hello'), 'confirm' => true], [A::ADMIN]],
