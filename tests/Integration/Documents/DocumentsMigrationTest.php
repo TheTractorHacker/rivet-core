@@ -36,7 +36,7 @@ final class DocumentsMigrationTest extends TestCase
     public function testItIsRegisteredLastWithAUniqueIdAndTheNextNumber(): void
     {
         $ids = array_map(static fn ($m): string => $m->id(), CoreMigrations::all());
-        $this->assertSame('0062_document_templates', end($ids));
+        $this->assertSame('0064_vulnerability_scanning', end($ids), '0062 was last until the vulnerability scanning migration (0063 is reserved for the to-do module)');
         $this->assertCount(1, array_keys($ids, '0062_document_templates', true));
         $this->assertSame(array_values(array_unique($ids)), $ids);
     }

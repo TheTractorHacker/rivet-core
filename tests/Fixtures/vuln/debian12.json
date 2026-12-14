@@ -1,0 +1,250 @@
+[
+ {
+  "schema_version": "1.6.0",
+  "id": "DEBIAN-CVE-2024-6387",
+  "modified": "2024-07-02T10:00:00Z",
+  "published": "2024-07-01T00:00:00Z",
+  "aliases": [
+   "CVE-2024-6387"
+  ],
+  "summary": "openssh: regreSSHion signal handler race",
+  "affected": [
+   {
+    "package": {
+     "ecosystem": "Debian:12",
+     "name": "openssh"
+    },
+    "ranges": [
+     {
+      "type": "ECOSYSTEM",
+      "events": [
+       {
+        "introduced": "0"
+       },
+       {
+        "fixed": "1:9.2p1-2+deb12u3"
+       }
+      ]
+     }
+    ]
+   }
+  ],
+  "severity": [
+   {
+    "type": "CVSS_V3",
+    "score": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:H/A:H"
+   }
+  ]
+ },
+ {
+  "schema_version": "1.6.0",
+  "id": "DEBIAN-CVE-2023-4911",
+  "modified": "2024-07-02T10:00:00Z",
+  "published": "2024-07-01T00:00:00Z",
+  "aliases": [
+   "CVE-2023-4911"
+  ],
+  "summary": "glibc: buffer overflow in ld.so GLIBC_TUNABLES",
+  "affected": [
+   {
+    "package": {
+     "ecosystem": "Debian:12",
+     "name": "glibc"
+    },
+    "ranges": [
+     {
+      "type": "ECOSYSTEM",
+      "events": [
+       {
+        "introduced": "0"
+       },
+       {
+        "fixed": "2.36-9+deb12u3"
+       }
+      ]
+     }
+    ]
+   }
+  ],
+  "severity": [
+   {
+    "type": "CVSS_V3",
+    "score": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H"
+   }
+  ]
+ },
+ {
+  "schema_version": "1.6.0",
+  "id": "DEBIAN-CVE-2023-38545",
+  "modified": "2024-07-02T10:00:00Z",
+  "published": "2024-07-01T00:00:00Z",
+  "aliases": [
+   "CVE-2023-38545"
+  ],
+  "summary": "curl: SOCKS5 heap buffer overflow",
+  "affected": [
+   {
+    "package": {
+     "ecosystem": "Debian:12",
+     "name": "curl"
+    },
+    "ranges": [
+     {
+      "type": "ECOSYSTEM",
+      "events": [
+       {
+        "introduced": "0"
+       },
+       {
+        "fixed": "7.88.1-10+deb12u3"
+       }
+      ]
+     }
+    ]
+   }
+  ],
+  "severity": [
+   {
+    "type": "CVSS_V3",
+    "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
+   }
+  ]
+ },
+ {
+  "schema_version": "1.6.0",
+  "id": "DEBIAN-CVE-2024-9999",
+  "modified": "2024-07-02T10:00:00Z",
+  "published": "2024-07-01T00:00:00Z",
+  "aliases": [
+   "CVE-2024-9999"
+  ],
+  "summary": "tar: unfixed low severity issue",
+  "affected": [
+   {
+    "package": {
+     "ecosystem": "Debian:12",
+     "name": "tar"
+    },
+    "ranges": [
+     {
+      "type": "ECOSYSTEM",
+      "events": [
+       {
+        "introduced": "0"
+       }
+      ]
+     }
+    ]
+   }
+  ],
+  "database_specific": {
+   "severity": "low"
+  }
+ },
+ {
+  "schema_version": "1.6.0",
+  "id": "DEBIAN-CVE-2024-8888",
+  "modified": "2024-07-02T10:00:00Z",
+  "published": "2024-07-01T00:00:00Z",
+  "aliases": [
+   "CVE-2024-8888"
+  ],
+  "summary": "withdrawn advisory",
+  "affected": [
+   {
+    "package": {
+     "ecosystem": "Debian:12",
+     "name": "wget"
+    },
+    "ranges": [
+     {
+      "type": "ECOSYSTEM",
+      "events": [
+       {
+        "introduced": "0"
+       },
+       {
+        "fixed": "9.9"
+       }
+      ]
+     }
+    ]
+   }
+  ],
+  "database_specific": {
+   "severity": "high"
+  },
+  "withdrawn": "2024-08-01T00:00:00Z"
+ },
+ {
+  "schema_version": "1.6.0",
+  "id": "DEBIAN-CVE-2024-6387-OLD",
+  "modified": "2024-07-02T10:00:00Z",
+  "published": "2024-07-01T00:00:00Z",
+  "aliases": [
+   "CVE-2024-6387"
+  ],
+  "summary": "openssh on bullseye",
+  "affected": [
+   {
+    "package": {
+     "ecosystem": "Debian:11",
+     "name": "openssh"
+    },
+    "ranges": [
+     {
+      "type": "ECOSYSTEM",
+      "events": [
+       {
+        "introduced": "0"
+       },
+       {
+        "fixed": "1:8.4p1-5+deb11u9"
+       }
+      ]
+     }
+    ]
+   }
+  ],
+  "severity": [
+   {
+    "type": "CVSS_V3",
+    "score": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:H/A:H"
+   }
+  ]
+ },
+ {
+  "schema_version": "1.6.0",
+  "id": "DEBIAN-CVE-2024-7777",
+  "modified": "2024-07-02T10:00:00Z",
+  "published": "2024-07-01T00:00:00Z",
+  "aliases": [
+   "CVE-2024-7777"
+  ],
+  "summary": "libfoo bounded range",
+  "affected": [
+   {
+    "package": {
+     "ecosystem": "Debian:12",
+     "name": "libfoo"
+    },
+    "ranges": [
+     {
+      "type": "ECOSYSTEM",
+      "events": [
+       {
+        "introduced": "1.2"
+       },
+       {
+        "last_affected": "1.4"
+       }
+      ]
+     }
+    ]
+   }
+  ],
+  "database_specific": {
+   "severity": "medium"
+  }
+ }
+]

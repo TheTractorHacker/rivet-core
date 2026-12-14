@@ -138,6 +138,7 @@ final class TechnicianApi
         private readonly ?\RivetCore\Rmm\Exec\ExecPolicySettingsService $execPolicy = null,
         private readonly ?SuspensionApi $suspensionApi = null,
         private readonly ?ExecAuditApi $execAuditApi = null,
+        private readonly ?VulnApi $vulnApi = null,
     ) {
     }
 
@@ -192,6 +193,9 @@ final class TechnicianApi
             }
             if ($seg !== [] && $this->hypervisorApi !== null && in_array($seg[0], HypervisorApi::FLEET, true)) {
                 return $this->hypervisorApi->fleet($req, $who, $seg);
+            }
+            if ($seg !== [] && $this->vulnApi !== null && in_array($seg[0], VulnApi::FLEET, true)) {
+                return $this->vulnApi->fleet($req, $who, $seg);
             }
             if ($seg !== [] && $this->suspensionApi !== null && in_array($seg[0], SuspensionApi::FLEET, true)) {
                 return $this->suspensionApi->fleet($req, $who, $seg);
@@ -335,6 +339,9 @@ final class TechnicianApi
         }
         if ($what === 'hypervisor' && $this->hypervisorApi !== null && ($routed = $this->hypervisorApi->device($req, $who, $id, $seg)) !== null) {
             return $routed;
+        }
+        if ($what === 'vulnerabilities' && $this->vulnApi !== null) {
+            return $this->vulnApi->device($req, $who, $id, $seg);
         }
         if ($what === 'suspension' && $this->suspensionApi !== null && ($routed = $this->suspensionApi->device($req, $who, $id, $seg)) !== null) {
             return $routed;

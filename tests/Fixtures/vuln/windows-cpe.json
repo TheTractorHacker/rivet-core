@@ -1,0 +1,39 @@
+[
+ {
+  "schema_version": "1.6.0",
+  "id": "CVE-2023-31102",
+  "modified": "2024-07-02T10:00:00Z",
+  "published": "2024-07-01T00:00:00Z",
+  "aliases": [
+   "CVE-2023-31102"
+  ],
+  "summary": "7-Zip integer underflow",
+  "affected": [
+   {
+    "package": {
+     "ecosystem": "CPE",
+     "name": "7-zip:7-zip"
+    },
+    "ranges": [
+     {
+      "type": "ECOSYSTEM",
+      "events": [
+       {
+        "introduced": "0"
+       },
+       {
+        "fixed": "23.01"
+       }
+      ]
+     }
+    ]
+   }
+  ],
+  "severity": [
+   {
+    "type": "CVSS_V3",
+    "score": "CVSS:3.1/AV:L/AC:L/PR:N/UI:R/S:U/C:H/I:H/A:H"
+   }
+  ]
+ }
+]

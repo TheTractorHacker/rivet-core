@@ -61,6 +61,7 @@ use RivetCore\Rmm\Migration\Migration0056ExecutionContext;
 use RivetCore\Rmm\Migration\Migration0057ExecSuspensions;
 use RivetCore\Rmm\Migration\Migration0058RemoteProvider;
 use RivetCore\Rmm\Migration\Migration0060StorageScan;
+use RivetCore\Rmm\Migration\Migration0064VulnerabilityScanning;
 use RivetCore\Reporting\Migration\Migration0047ReportingViews;
 use RivetCore\Reporting\Migration\Migration0061ReportingFeedTokens;
 use RivetCore\Webhooks\Migration\Migration0005WebhookDeliveries;
@@ -137,6 +138,7 @@ final class CoreMigrations
             new Migration0060StorageScan(),
             new Migration0061ReportingFeedTokens(),
             new Migration0062DocumentTemplates(),
+            new Migration0064VulnerabilityScanning(),
         ];
     }
 }

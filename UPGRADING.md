@@ -76,6 +76,18 @@ the public API freeze (docblock `@api`/`@internal` and array-shape annotations, 
 (`docs/security/`), and the adapter conformance kit under `RivetCore\Testing` ([ADR-009](docs/architecture/ADR-009-test-helpers-in-package.md)).
 If a release candidate breaks something that this guide did not warn about, that is a bug in the release candidate: report it.
 
+## Adopting application vulnerability scanning (unreleased; migration 0064; optional, off by default)
+
+Core now ships the engine for "which installed packages and applications have a known vulnerability" (`docs/rmm/VULNERABILITIES.md`). Nothing changes for an edition that does not turn it on, except that migration 0064 must run (nine empty `rmm_vuln_*` tables).
+
+1. **Run the migration.** Add `Migration0064VulnerabilityScanning` to your database-version step (it is in `CoreMigrations::all()`). Number 0063 is skipped in Core on purpose (reserved for the to-do module); your runner must accept gaps, as it already does for 0045.
+2. **Housekeeping.** Nothing to schedule: `RmmModule::housekeeping()` runs the step while the `vulnerability_scan` sub-switch is on. If your edition builds `Housekeeping` itself instead of calling `RmmModule::housekeeping()`, call `$h->setVulnerabilities($module->vulnerabilities())`.
+3. **Network.** While the switch is on and `vuln_feed_offline` is 0 the nightly step downloads public files from `osv-vulnerabilities.storage.googleapis.com` and `www.cisa.gov` over HTTPS (nothing about your devices is sent). Behind a proxy or on an air-gapped host pass your own `VulnFeedFetcherInterface` as the `vuln_fetcher` option of `RmmModule`, or set `vuln_feed_offline` to 1 and import bundles (`VulnActions::importBundle`, `scripts/vuln-feed.php`).
+4. **Abilities.** No new constants: reads need `rmm.device.view` and `rmm.software.view`, mutes and rescans `rmm.software.manage`, sync and import `rmm.admin`. Map your own role names onto those three.
+5. **UI.** Core has none. Build the device tab and fleet page on `RmmModule::vulnerabilityReader()` / `vulnerabilityActions()` (or the REST routes), always show the coverage and confidence next to a count, show the stale-feed state, and give the OSV and CISA attribution. `docs/rmm/VULNERABILITIES.md` lists what an edition adds.
+6. **Settings page.** `RmmSettings::validateFeatures()` refuses `vulnerability_scan` without `inventory_software`; surface that message. Eight new limits (`vuln_*`) are validated by `validateLimits()` like the others.
+7. **Tests.** Your fixtures that assert the list of Core migration ids, `RmmSettings::FEATURES` or the nightly summary keys need the new entries (`0064_vulnerability_scanning`, `vulnerability_scan`).
+
 ## Audit chain start boundary for an edition with sealed history (unreleased; migration 0059; optional, off by default)
 
 Migration `0059_audit_chain_start` adds `audit_chain_head.chain_start_id` (NULL). Add the database-version step that runs it (docs/EDITION_CHECKLIST.md). Nothing changes until an edition records a boundary: `AuditChainResult` gains `chainStartId` and `skippedSealed` (trailing optional constructor arguments), `AuditChainBoundary` is new, and `scripts/audit-verify.php` gains `--start-chain[=ID]`.

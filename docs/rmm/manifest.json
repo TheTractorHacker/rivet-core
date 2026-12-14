@@ -176,6 +176,15 @@
       "raw": "https://raw.githubusercontent.com/TheTractorHacker/rivet-core/main/docs/rmm/STORAGE_TAB.md"
     },
     {
+      "id": "vulnerabilities",
+      "title": "RMM application vulnerability scanning (Core engine)",
+      "summary": "The vulnerability_scan sub-switch (off by default): OSV and CISA KEV feed cache with ETag sync and offline signed bundles, version comparators (dpkg, rpm, apk, semver, windows), the matcher and its confidence levels, findings lifecycle, mute and accept-risk rules, the nightly step, the read model, the read-only REST routes, accuracy limits and what an edition must add",
+      "path": "docs/rmm/VULNERABILITIES.md",
+      "status": "current",
+      "github": "https://github.com/TheTractorHacker/rivet-core/blob/main/docs/rmm/VULNERABILITIES.md",
+      "raw": "https://raw.githubusercontent.com/TheTractorHacker/rivet-core/main/docs/rmm/VULNERABILITIES.md"
+    },
+    {
       "id": "starter-pack",
       "title": "RMM starter pack",
       "summary": "73 ready-made scripts (41 Windows PowerShell, 32 Linux bash) with risk classes and dry-run defaults, 3 check template sets and 3 policy drafts; the install, update and uninstall rules, the pack format for your own packs, the tests and what was executed",

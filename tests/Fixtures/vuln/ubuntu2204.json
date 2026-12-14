@@ -1,0 +1,39 @@
+[
+ {
+  "schema_version": "1.6.0",
+  "id": "UBUNTU-CVE-2024-6387",
+  "modified": "2024-07-02T10:00:00Z",
+  "published": "2024-07-01T00:00:00Z",
+  "aliases": [
+   "CVE-2024-6387"
+  ],
+  "summary": "openssh on jammy",
+  "affected": [
+   {
+    "package": {
+     "ecosystem": "Ubuntu:22.04:LTS",
+     "name": "openssh"
+    },
+    "ranges": [
+     {
+      "type": "ECOSYSTEM",
+      "events": [
+       {
+        "introduced": "0"
+       },
+       {
+        "fixed": "1:8.9p1-3ubuntu0.10"
+       }
+      ]
+     }
+    ]
+   }
+  ],
+  "severity": [
+   {
+    "type": "CVSS_V3",
+    "score": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:H/A:H"
+   }
+  ]
+ }
+]
