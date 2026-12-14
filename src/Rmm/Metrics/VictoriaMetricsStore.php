@@ -226,7 +226,7 @@ final class VictoriaMetricsStore implements ExternalMetricStoreInterface
             $min = $min === null ? $agg['min'][$labels] : min($min, $agg['min'][$labels]);
             $max = $max === null ? $agg['max'][$labels] : max($max, $agg['max'][$labels]);
         }
-        if ($n < 1 || $min === null || $max === null) {
+        if ($n < 1) {
             return null;
         }
         $firstEval = MetricSteps::floor($from, $step) + $step - 1;

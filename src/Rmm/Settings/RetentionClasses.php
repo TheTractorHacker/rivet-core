@@ -66,9 +66,9 @@ final class RetentionClasses
         if ($src === self::SOURCE_RMM) {
             $b = RmmSettings::limitKeys()[$key] ?? null;
         } elseif ($src === self::SOURCE_REMOTE) {
-            $b = RemoteSettings::LIMITS[$key] ?? null;
+            $b = RemoteSettings::LIMITS[$key];
         } else {
-            $b = ChangeSettings::LIMITS[$key] ?? null;
+            $b = ChangeSettings::LIMITS[$key];
         }
 
         return $b === null ? null : [(int) $b[0], (int) $b[1]];
