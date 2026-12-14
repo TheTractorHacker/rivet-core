@@ -256,6 +256,69 @@ func TestCurrentUserRefusesRootAndMismatchedAccounts(t *testing.T) {
 	}
 }
 
+// Red team 2026-12-06 (core-agent Medium, root): a member of a root-equivalent group (docker, lxd, incus-admin, libvirt, disk, or the owner group of a root
+// daemon's socket) holds root through it; no_new_privs does not stop that, so a current_user job for such an account is refused (policy,
+// root_equivalent_group) exactly like gid 0.
+func TestCurrentUserRefusesRootEquivalentGroups(t *testing.T) {
+	needRoot(t)
+	for _, g := range []string{"docker", "lxd", "disk"} {
+		if _, err := user.LookupGroup(g); err != nil {
+			if out, err := exec.Command("/usr/sbin/groupadd", "-r", g).CombinedOutput(); err != nil {
+				t.Fatalf("groupadd %s: %v %s", g, err, out)
+			}
+			g := g
+			t.Cleanup(func() { _ = exec.Command("/usr/sbin/groupdel", g).Run() })
+		}
+		name, uid, _ := mkUser(t, "-G", g)
+		_, err := platformIdentityFor(consoleSession("1", name, uid))
+		if err == nil {
+			t.Errorf("a member of %q was accepted", g)
+			continue
+		}
+		if reason, cause := refusalOf(err); reason != RefusePolicy || cause != "root_equivalent_group" {
+			t.Errorf("%s: %s/%s (%v)", g, reason, cause, err)
+		}
+	}
+	// the group that owns a root daemon's socket counts too, whatever its name
+	sock := filepath.Join(sharedDir(t, 0o755), "docker.sock")
+	l, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	if out, err := exec.Command("/usr/sbin/groupadd", "-r", "ctrsock").CombinedOutput(); err != nil {
+		t.Fatalf("groupadd: %v %s", err, out)
+	}
+	t.Cleanup(func() { _ = exec.Command("/usr/sbin/groupdel", "ctrsock").Run() })
+	cg, err := user.LookupGroup("ctrsock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cgid, _ := strconv.Atoi(cg.Gid)
+	if err := os.Chown(sock, 0, cgid); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(sock, 0o660); err != nil {
+		t.Fatal(err)
+	}
+	old := rootDaemonSockets
+	rootDaemonSockets = []string{sock}
+	t.Cleanup(func() { rootDaemonSockets = old })
+	name, uid, _ := mkUser(t, "-G", "ctrsock")
+	if _, err := platformIdentityFor(consoleSession("1", name, uid)); err == nil {
+		t.Errorf("a member of the socket's group was accepted")
+	} else if reason, cause := refusalOf(err); reason != RefusePolicy || cause != "root_equivalent_group" {
+		t.Errorf("socket group: %s/%s", reason, cause)
+	}
+	// an ordinary supplementary group is fine
+	if _, err := user.LookupGroup("daemon"); err == nil {
+		name, uid, _ := mkUser(t, "-G", "daemon")
+		if id, err := platformIdentityFor(consoleSession("1", name, uid)); err != nil || id == nil {
+			t.Errorf("an ordinary group was refused: %v", err)
+		}
+	}
+}
+
 // ownIdentity is the test process's own account as a current_user identity (no setgroups: an unprivileged test cannot), so the launch path
 // (environment, staging, no_new_privs, tree kill, session watch) is exercised without root.
 func ownIdentity(t *testing.T) func(session.Session) (*Identity, error) {
@@ -307,5 +370,18 @@ func TestCurrentUserLaunchPathUnprivileged(t *testing.T) {
 			t.Fatal("a process the current_user job left running survived the job")
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// Round 2 (code review, Low): microk8s is root-equivalent, and a gid with no resolvable name is refused rather than allowed (no root needed).
+func TestRootEquivalentGroupFailsClosedAndKnowsMicrok8s(t *testing.T) {
+	if !rootEquivalentGroupNames["microk8s"] {
+		t.Errorf("microk8s is not in the deny-list")
+	}
+	if got := rootEquivalentGroup([]uint32{61999}); got != "group_name_unresolved" {
+		t.Errorf("a gid without a name: %q, want its own cause group_name_unresolved (not root_equivalent_group)", got)
+	}
+	if rootEquivalentGroup(nil) != "" {
+		t.Errorf("no groups at all must not be refused")
 	}
 }

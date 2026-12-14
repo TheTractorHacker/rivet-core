@@ -102,6 +102,32 @@ func platformIdentityFor(s session.Session) (*Identity, error) {
 	if tok.IsElevated() {
 		return nil, contextErr(RefusePolicy, "elevated_token", nil)
 	}
+	// Red team 2026-12-06 and round 2 (Windows-unverified): with UAC an administrator's session holds a FILTERED token whose linked token is the full
+	// administrator token, and at the default UAC level the filtered token reaches High integrity (and SYSTEM) through auto-elevation, so a current_user job for
+	// it is a path to SYSTEM without the System approval chain. The token's elevation type decides: a LIMITED token must show its linked token, and the linked
+	// token must not be elevated; a linked token that cannot be read is a refusal, never an allowance. Membership of a group that is administrator-equivalent
+	// (Hyper-V Administrators, docker-users) in either token is refused as well.
+	var elevType, en uint32
+	if err := windows.GetTokenInformation(tok, windows.TokenElevationType, (*byte)(unsafe.Pointer(&elevType)), uint32(unsafe.Sizeof(elevType)), &en); err != nil {
+		return nil, contextErr(RefuseIdentityFailed, "token_elevation_type", err)
+	}
+	checked := []windows.Token{tok}
+	if elevType == 3 { // TokenElevationTypeLimited
+		linked, lerr := tok.GetLinkedToken()
+		if lerr != nil {
+			return nil, contextErr(RefusePolicy, "admin_account_unknown", lerr)
+		}
+		defer linked.Close()
+		if linked.IsElevated() {
+			return nil, contextErr(RefusePolicy, "admin_account", nil)
+		}
+		checked = append(checked, linked)
+	}
+	for _, t := range checked {
+		if adminEquivalentMember(t) {
+			return nil, contextErr(RefusePolicy, "admin_equivalent_group", nil)
+		}
+	}
 	var tsid, n uint32
 	if err := windows.GetTokenInformation(tok, windows.TokenSessionId, (*byte)(unsafe.Pointer(&tsid)), uint32(unsafe.Sizeof(tsid)), &n); err != nil || tsid != sessionID {
 		return nil, contextErr(RefuseIdentityFailed, "token_session", fmt.Errorf("token session %d, want %d (%v)", tsid, sessionID, err))
@@ -140,4 +166,24 @@ func (id *Identity) start(t *proctree.Tree, mk func() *exec.Cmd) (*exec.Cmd, err
 		return nil, errors.New("no user token")
 	}
 	return proctree.StartAdjusted(t, mk, func(c *exec.Cmd) { c.SysProcAttr.Token = syscall.Token(id.plat.token) })
+}
+
+// adminEquivalentMember reports whether the token lists (in any state, a filtered token marks them deny-only) a group whose members can reach administrator rights:
+// BUILTIN\Hyper-V Administrators (S-1-5-32-578) or the local group docker-users.
+func adminEquivalentMember(t windows.Token) bool {
+	groups, err := t.GetTokenGroups()
+	if err != nil {
+		return true // cannot tell: refuse
+	}
+	hv, _ := windows.StringToSid("S-1-5-32-578")
+	var docker *windows.SID
+	if sid, _, _, err := windows.LookupSID("", "docker-users"); err == nil {
+		docker = sid
+	}
+	for _, g := range groups.AllGroups() {
+		if (hv != nil && g.Sid.Equals(hv)) || (docker != nil && g.Sid.Equals(docker)) {
+			return true
+		}
+	}
+	return false
 }

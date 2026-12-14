@@ -81,11 +81,74 @@ func platformIdentityFor(s session.Session) (*Identity, error) {
 			return nil, contextErr(RefusePolicy, "root_group", nil)
 		}
 	}
+	switch rootEquivalentGroup(groups) {
+	case "root_equivalent_group":
+		return nil, contextErr(RefusePolicy, "root_equivalent_group", nil)
+	case "group_name_unresolved":
+		// its own cause: an NSS (AD, SSSD) outage or a gid without a name is not a root-equivalent group, but it cannot be judged either
+		return nil, contextErr(RefuseIdentityFailed, "group_name_unresolved", nil)
+	}
 	env, dir := userEnv(s, acct)
 	return &Identity{
 		User: acct.name, UserID: strconv.Itoa(acct.uid), Env: env, Dir: dir,
 		plat: platformIdentity{uid: uint32(acct.uid), gid: uint32(acct.gid), groups: groups},
 	}, nil
+}
+
+// rootEquivalentGroupNames are groups whose members hold root without being root: they drive a root daemon (docker, lxd, incus, libvirt) or read and write the
+// raw disks. no_new_privs stops setuid programs, not this, so a current_user job for such an account would give its requester root without the System approval
+// chain; the account is refused like one in gid 0 (policy, root_equivalent_group). Resolved by NAME through NSS, so a renumbered group is still caught.
+var rootEquivalentGroupNames = map[string]bool{
+	"docker": true, "dockerroot": true, "lxd": true, "incus": true, "incus-admin": true, "libvirt": true, "libvirtd": true, "disk": true, "microk8s": true,
+}
+
+// rootDaemonSockets are the control sockets of those daemons: whatever group owns one (mode giving that group write access, owner root) is root-equivalent
+// too, so a site that renamed its docker group is still covered. Tests replace the list.
+var rootDaemonSockets = []string{
+	"/var/run/docker.sock", "/run/podman/podman.sock", "/run/libvirt/libvirt-sock", "/var/lib/lxd/unix.socket", "/var/snap/lxd/common/lxd/unix.socket",
+	"/var/lib/incus/unix.socket", "/run/incus/unix.socket",
+}
+
+// groupName is the name of a gid: /etc/group first, then NSS through getent ("" when unknown).
+func groupName(gid uint32) string {
+	if g, err := user.LookupGroupId(strconv.FormatUint(uint64(gid), 10)); err == nil {
+		return g.Name
+	}
+	if out, err := runTool("getent", "group", strconv.FormatUint(uint64(gid), 10)); err == nil {
+		if name, _, ok := strings.Cut(strings.TrimSpace(string(out)), ":"); ok {
+			return name
+		}
+	}
+	return ""
+}
+
+// rootEquivalentGroup returns "root_equivalent_group" when any gid is a root-equivalent group (see rootEquivalentGroupNames and rootDaemonSockets),
+// "group_name_unresolved" when none is but a gid has no resolvable name (the socket-owner check still applied to it), else "".
+func rootEquivalentGroup(groups []uint32) string {
+	unresolved := false
+	sockGroups := map[uint32]bool{}
+	for _, p := range rootDaemonSockets {
+		fi, err := os.Stat(p)
+		if err != nil || fi.Mode()&os.ModeSocket == 0 || fi.Mode().Perm()&0o020 == 0 {
+			continue
+		}
+		if st, ok := fi.Sys().(*syscall.Stat_t); ok && st.Uid == 0 && st.Gid != 0 {
+			sockGroups[st.Gid] = true
+		}
+	}
+	for _, g := range groups {
+		name := groupName(g)
+		if sockGroups[g] || rootEquivalentGroupNames[name] {
+			return "root_equivalent_group"
+		}
+		if name == "" {
+			unresolved = true // cannot be judged by name: refused with its own cause, never allowed
+		}
+	}
+	if unresolved {
+		return "group_name_unresolved"
+	}
+	return ""
 }
 
 // lookupAccount finds the passwd entry of uid: /etc/passwd first (os/user without cgo), then NSS through getent (SSSD, LDAP, winbind users).

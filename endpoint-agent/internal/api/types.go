@@ -405,7 +405,7 @@ type JobReport struct {
 	StartedAt  *string `json:"started_at"`
 	FinishedAt *string `json:"finished_at"`
 	// Reason is sent only with state "refused" (the agent executed nothing): one of the refusal codes of the execution-context contract
-	// (context_unavailable, context_unsupported, session_unavailable, identity_failed, policy). A server that predates "refused" answers 422.
+	// (context_unavailable, context_unsupported, session_unavailable, identity_failed, policy) and start_not_confirmed (the server did not confirm the start). A server that predates "refused" answers 422.
 	Reason string `json:"reason,omitempty"`
 	// What the job ACTUALLY ran as (1.0.0; the server's contract, PROTOCOL.md 3.3, JobService::report()). Sent on every report of a job that ran
 	// in a context other than system, except a refusal: the running report (the server ignores them there) and EVERY final one (succeeded,

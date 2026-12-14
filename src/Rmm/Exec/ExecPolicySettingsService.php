@@ -52,9 +52,12 @@ final class ExecPolicySettingsService
 
     /**
      * Change the modes of one client (`$clientId` > 0; a null mode inherits the instance default, both null remove the row) or of the instance (`$clientId` 0,
-     * then `$allowAdminSelfApproval` and `$execApprovalEnforcement` may be given too; null leaves a switch as it is).
+     * then `$allowAdminSelfApproval` and `$execApprovalEnforcement` may be given too; null leaves a switch as it is). `$keep` names the modes (`restricted`,
+     * `current_user`) the caller did NOT send: on a client row they keep their stored value instead of reverting to inherit (a null that was sent still inherits).
+     *
+     * @param list<string> $keep
      */
-    public function set(RmmPrincipal $who, int $clientId, ?string $restricted, ?string $currentUser, ?bool $allowAdminSelfApproval = null, ?bool $execApprovalEnforcement = null): ActionResult
+    public function set(RmmPrincipal $who, int $clientId, ?string $restricted, ?string $currentUser, ?bool $allowAdminSelfApproval = null, ?bool $execApprovalEnforcement = null, array $keep = []): ActionResult
     {
         $denied = $this->authz->check($who->userId, RmmAbility::ADMIN, $clientId > 0 ? $clientId : 0, false);
         if ($denied === null && $clientId === 0 && $this->authz->visibleClientIds($who->userId) !== null) {
@@ -74,7 +77,11 @@ final class ExecPolicySettingsService
             return ActionResult::fail(422, 'invalid', 'A mode is none, second or chain (or null to inherit); allow_admin_self_approval and exec_approval_enforcement are instance settings.');
         }
         $old = $this->store->row($clientId);
-        $new = ['restricted_approval' => $clientId === 0 ? ($restricted ?? ApprovalChain::MODE_NONE) : $restricted, 'current_user_approval' => $clientId === 0 ? ($currentUser ?? ApprovalChain::MODE_NONE) : $currentUser,
+        if ($clientId > 0) {
+            $restricted ??= in_array('restricted', $keep, true) ? ($old['restricted_approval'] ?? null) : null;
+            $currentUser ??= in_array('current_user', $keep, true) ? ($old['current_user_approval'] ?? null) : null;
+        }
+        $new = ['restricted_approval' => $clientId === 0 ? ($restricted ?? $old['restricted_approval'] ?? ApprovalChain::MODE_NONE) : $restricted, 'current_user_approval' => $clientId === 0 ? ($currentUser ?? $old['current_user_approval'] ?? ApprovalChain::MODE_NONE) : $currentUser,
             'allow_admin_self_approval' => $clientId === 0 ? ($allowAdminSelfApproval ?? ($old['allow_admin_self_approval'] ?? false)) : false,
             'exec_approval_enforcement' => $clientId === 0 ? ($execApprovalEnforcement ?? ($old['exec_approval_enforcement'] ?? false)) : false];
         $was = ['restricted_approval' => $old['restricted_approval'] ?? null, 'current_user_approval' => $old['current_user_approval'] ?? null, 'allow_admin_self_approval' => $old['allow_admin_self_approval'] ?? false,
