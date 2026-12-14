@@ -72,6 +72,7 @@ final class Matcher
         $limit = (int) ($this->settings?->limits()['vuln_max_findings_per_device'] ?? RmmSettings::LIMIT_DEFAULTS_VULN['vuln_max_findings_per_device']);
         $covered = 0;
         $uncovered = 0;
+        $uncoveredKeys = [];   // installed but not covered now (an unrecognised OS name, no alias): "we say nothing", so an earlier finding is left alone, never closed as fixed
         /** @var array<string,array<string,mixed>> $desired software_key|advisory => finding */
         $desired = [];
         foreach ($rows as $r) {
@@ -79,6 +80,7 @@ final class Matcher
             $version = trim((string) $r['version']);
             if ($res === null || $version === '') {
                 ++$uncovered;
+                $uncoveredKeys[(string) $r['software_key']] = true;
                 continue;
             }
             ++$covered;
@@ -89,6 +91,7 @@ final class Matcher
             }
         }
         $truncated = 0;
+        $wanted = $desired;   // everything the scan found: a finding cut by the per device limit is not "fixed"
         if (count($desired) > $limit) {
             uasort($desired, static fn (array $a, array $b): int => [$b['exploited'], Severity::rank($b['severity'])] <=> [$a['exploited'], Severity::rank($a['severity'])]);
             $desired = array_slice($desired, 0, $limit, true);
@@ -102,7 +105,7 @@ final class Matcher
         }
         $counts = ['critical' => 0, 'high' => 0, 'medium' => 0, 'low' => 0, 'unknown' => 0];
         $exploitedOpen = 0;
-        $this->sql->transaction(function () use ($deviceId, $client, $desired, $existing, $now, $dayAgo, &$counts, &$exploitedOpen, &$out): void {
+        $this->sql->transaction(function () use ($deviceId, $client, $desired, $wanted, $uncoveredKeys, $existing, $now, $dayAgo, &$counts, &$exploitedOpen, &$out): void {
             foreach ($desired as $k => $f) {
                 $mute = $this->mutes->match($deviceId, $client, $f['name'], $f['advisory_id']);
                 $status = $mute === null ? 'open' : ($mute['kind'] === 'accepted_risk' ? 'accepted' : 'muted');
@@ -129,7 +132,7 @@ final class Matcher
             }
             $gone = [];
             foreach ($existing as $k => $e) {
-                if (!isset($desired[$k]) && $e['status'] !== 'fixed') {
+                if (!isset($wanted[$k]) && !isset($uncoveredKeys[(string) $e['software_key']]) && $e['status'] !== 'fixed') {
                     $gone[] = (int) $e['id'];
                 }
             }

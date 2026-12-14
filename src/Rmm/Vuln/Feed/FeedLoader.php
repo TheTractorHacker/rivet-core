@@ -13,6 +13,10 @@ final class FeedLoader
     /** Largest single record read from an archive (bytes) and most entries one archive may hold. */
     private const MAX_ENTRY = 4_000_000;
     private const MAX_ENTRIES = 2_000_000;
+    /** The KEV catalogue is a few MB; anything bigger is not it. */
+    public const MAX_KEV_BYTES = 40_000_000;
+    /** A record that cannot be stored is skipped; this many in one archive means something is wrong with the archive or the database. */
+    private const MAX_BAD_RECORDS = 200;
 
     public function __construct(private readonly VulnStore $store)
     {
@@ -51,6 +55,7 @@ final class FeedLoader
             $n = min($zip->numFiles, self::MAX_ENTRIES);
             $changed = 0;
             $seen = 0;
+            $bad = 0;
             for ($i = max(0, $start); $i < $n; ++$i) {
                 if ($timeUp !== null && ($i - $start) % 100 === 99 && $timeUp()) {
                     return ['next' => $i, 'done' => false, 'changed' => $changed, 'seen' => $seen];
@@ -65,7 +70,14 @@ final class FeedLoader
                     continue;
                 }
                 ++$seen;
-                $changed += $this->loadAdvisories([$doc], $source);
+                try {
+                    $changed += $this->loadAdvisories([$doc], $source);
+                } catch (\Throwable $e) {
+                    // one record the database refuses must not stop the feed for good (the cursor would restart at the same record every night)
+                    if (++$bad > self::MAX_BAD_RECORDS) {
+                        throw $e;
+                    }
+                }
             }
 
             return ['next' => $n, 'done' => true, 'changed' => $changed, 'seen' => $seen];
@@ -74,11 +86,22 @@ final class FeedLoader
         }
     }
 
+    /** Read a KEV file from disk with the size cap. */
+    public function loadKevFile(string $path): int
+    {
+        $size = @filesize($path);
+        if ($size === false || $size > self::MAX_KEV_BYTES) {
+            throw new \InvalidArgumentException('The KEV file is missing or larger than any real catalogue.');
+        }
+
+        return $this->loadKev((string) file_get_contents($path));
+    }
+
     /** @return int catalogue entries stored */
     public function loadKev(string $json): int
     {
         $d = json_decode($json, true, 16);
-        if (!is_array($d) || !is_array($d['vulnerabilities'] ?? null)) {
+        if (!is_array($d) || !is_array($d['vulnerabilities'] ?? null) || $d['vulnerabilities'] === []) {
             throw new \InvalidArgumentException('The KEV catalogue has no "vulnerabilities" list.');
         }
         $entries = [];
@@ -89,6 +112,9 @@ final class FeedLoader
             }
             $entries[$cve] = ['cve' => $cve, 'added' => self::day($v['dateAdded'] ?? null), 'due' => self::day($v['dueDate'] ?? null),
                 'ransomware' => strtolower((string) ($v['knownRansomwareCampaignUse'] ?? '')) === 'known'];
+        }
+        if ($entries === []) {
+            throw new \InvalidArgumentException('The KEV catalogue has no usable entry; the cached catalogue is kept.');
         }
         $n = $this->store->replaceKev(array_values($entries));
         $this->store->bumpGeneration();

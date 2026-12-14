@@ -137,7 +137,29 @@ final class VulnActions
     {
         $err = $this->roleGate($who, RmmAbility::SOFTWARE_VIEW);
 
-        return $err ?? ActionResult::ok('ok', 200, 'ok', ['mutes' => $this->read->mutes()]);
+        if ($err !== null) {
+            return $err;
+        }
+        $scope = $this->visible($who);
+        $rules = $this->read->mutes();
+        if ($scope !== null) {
+            // a limited user sees the global rules and the rules of the clients (and their devices) they can see, never another client's reasons
+            $deviceClient = [];
+            $rules = array_values(array_filter($rules, function (array $r) use ($scope, &$deviceClient): bool {
+                if ($r['scope'] === 'global') {
+                    return true;
+                }
+                if ($r['scope'] === 'client') {
+                    return in_array((int) $r['scope_id'], $scope, true);
+                }
+                $id = (int) $r['scope_id'];
+                $deviceClient[$id] ??= (int) (($this->devices->find($id)['client_id'] ?? 0));
+
+                return in_array($deviceClient[$id], $scope, true);
+            }));
+        }
+
+        return ActionResult::ok('ok', 200, 'ok', ['mutes' => $rules]);
     }
 
     /**

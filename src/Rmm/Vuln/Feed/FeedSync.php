@@ -81,7 +81,7 @@ final class FeedSync
             ++$out['fetched'];
             try {
                 if ($source === 'kev') {
-                    $n = $this->loader->loadKev((string) file_get_contents($resp->path));
+                    $n = $this->loader->loadKevFile($resp->path);
                     $this->store->recordSuccess($source, $scope, $resp->etag, $n);
                 } else {
                     $start = is_array($cursor) && ($cursor['etag'] ?? null) === $resp->etag ? (int) ($cursor['index'] ?? 0) : 0;

@@ -118,7 +118,7 @@ final class FeedBundle
             foreach ($m['parts'] as $p) {
                 $t = $paths[$p['name']];
                 if ($p['kind'] === 'kev') {
-                    $kev = $this->loader->loadKev((string) file_get_contents($t));
+                    $kev = $this->loader->loadKevFile($t);
                     $this->store?->recordSuccess('kev', 'catalog', null, $kev);
                 } else {
                     $r = $this->loader->loadOsvArchive($t);

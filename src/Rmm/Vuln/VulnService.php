@@ -124,6 +124,9 @@ final class VulnService
     public function scanDue(int $batch, int $budgetS): array
     {
         $this->matcher->reset();
+        // A rule that has expired since the device was last scanned must stop muting now, not at the next daily pass.
+        $this->sql->run("UPDATE rmm_vuln_device_state SET last_scanned_at = '2000-01-01 00:00:00' WHERE device_id IN (SELECT x.device_id FROM (SELECT DISTINCT f.device_id FROM rmm_vuln_finding f
+            JOIN rmm_vuln_mute m ON m.id = f.mute_rule_id WHERE f.status IN ('muted','accepted') AND m.expires_at IS NOT NULL AND m.expires_at <= ?) x)", [$this->sql->utcNow()]);
         $ids = $this->sql->all('SELECT d.device_id FROM endpoint_agent_devices d JOIN rmm_device_state s ON s.device_id = d.device_id LEFT JOIN rmm_vuln_device_state v ON v.device_id = d.device_id
             WHERE d.retired_at IS NULL AND d.revoked_at IS NULL AND s.software_at IS NOT NULL AND (v.device_id IS NULL OR s.software_at > v.last_scanned_at OR v.last_scanned_at < ?)
             ORDER BY (v.last_scanned_at IS NULL) DESC, v.last_scanned_at ASC, d.device_id ASC LIMIT ?', [$this->sql->utcAt(-86400), $batch + 1]);

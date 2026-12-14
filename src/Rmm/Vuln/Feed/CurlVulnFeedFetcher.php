@@ -78,6 +78,9 @@ final class CurlVulnFeedFetcher implements VulnFeedFetcherInterface
             return new FeedResponse($status, retryAfter: $ra, error: $err !== '' ? mb_substr($err, 0, 200) : ($status === 304 ? '' : 'http_' . $status));
         }
 
-        return new FeedResponse(200, $headers['etag'] ?? null, $path);
+        $tag = $headers['etag'] ?? null;   // stored in a varchar(200): an oversized or odd validator is dropped (the next run just downloads again)
+        $tag = is_string($tag) && preg_match('/^[\x20-\x7e]{1,200}$/D', $tag) === 1 ? $tag : null;
+
+        return new FeedResponse(200, $tag, $path);
     }
 }
