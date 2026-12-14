@@ -1,7 +1,7 @@
 # Build image of the RivetIT Agent MSI template (packaging/msi/build.sh). Nothing here is Windows: msitools' wixl compiles the .wxs on Linux.
 # Base pinned by digest; the tools pinned to the Ubuntu 24.04 release-pocket versions (they stay installable). faketime fixes the clock so the
 # summary-information timestamps and the cabinet's times are constant, which is what makes a second build byte-identical.
-FROM ubuntu:24.04@sha256:fe81560990fae86dc4743202b2cb4d3df98d0bcf949173cecef15ce1127ef852
+FROM ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       wixl=0.103+repack-1build3 wixl-data=0.103+repack-1build3 msitools=0.103+repack-1build3 libmsi-1.0-0=0.103+repack-1build3 \
