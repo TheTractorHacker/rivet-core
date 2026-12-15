@@ -627,10 +627,11 @@ final class TodoService
         }
     }
 
-    /** Finish the open subtasks of a task, stamping them with the same completion time and putting them at the end of the subtask Done column. */
+    /** Finish the open subtasks of a task (call after the task itself is done), stamping them with the task's completion time and putting them at the end of the subtask Done column. */
     private function completeSubtasks(int $owner, int $parent): void
     {
-        $now = $this->now();
+        $stamp = $this->database->fetchOne('SELECT completed_at FROM todo_items WHERE id = ? AND owner_user_id = ? AND deleted_at IS NULL', [$parent, $owner]);
+        $now = isset($stamp['completed_at']) ? (string) $stamp['completed_at'] : $this->now();   // the task's own completion time
         $pos = $this->nextPosition($owner, 'done', $parent);
         $open = $this->database->fetchAll('SELECT id FROM todo_items WHERE owner_user_id = ? AND deleted_at IS NULL AND parent_id = ? AND completed_at IS NULL ORDER BY position ASC, id ASC', [$owner, $parent]);
         foreach ($open as $r) {

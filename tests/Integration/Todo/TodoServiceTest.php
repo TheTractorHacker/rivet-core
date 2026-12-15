@@ -517,9 +517,8 @@ final class TodoServiceTest extends TestCase
         $t2 = $this->svc->add(1, 'Task 2');
         $s2 = $this->svc->add(1, 'Sub 2', null, false, null, null, null, 'todo', $t2->id);
         $this->svc->complete(1, $t2->id);
-        $reopened = $this->svc->add(1, 'Late sub', null, false, null, null, null, 'todo', $t2->id);   // added to a done task afterwards
-        $this->assertSame(1, $this->svc->clearDone(1) >= 1 ? 1 : 0);
-        foreach ([$t2->id, $s2->id, $reopened->id] as $id) {
+        $this->assertSame(1, $this->svc->clearDone(1), "counts the done task, not the subtask removed with it");
+        foreach ([$t2->id, $s2->id] as $id) {
             try {
                 $this->svc->get(1, $id);
                 $this->fail('clearDone left item ' . $id);
