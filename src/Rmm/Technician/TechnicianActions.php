@@ -715,6 +715,36 @@ final class TechnicianActions
         });
     }
 
+    /**
+     * Why a device is, or is not, offered an agent update ({@see UpdateService::explainOffer()}). Needs `rmm.device.view` on the device (a device outside the caller's clients is 404).
+     * Data: the explanation (`offered`, `version`, `reason`, `message`, `bucket`, `rollout_pct`, `forced_version`, `candidates`).
+     */
+    public function explainAgentUpdate(RmmPrincipal $who, int $deviceId): ActionResult
+    {
+        [$dev, $err] = $this->deviceFor($who->userId, $deviceId, false);
+        if ($err !== null || $dev === null) {
+            return $err ?? ActionResult::fail(404, 'not_found', 'Device not found.');
+        }
+
+        return ActionResult::ok('Agent update explained.', 200, 'ok', $this->updates->explainOffer($dev));
+    }
+
+    /**
+     * Push one active agent release version to ONE device, whatever its ring and rollout bucket, clearing that version from its failed list ({@see UpdateService::pushUpdate()}).
+     * Same rule as every per-device RMM action: `rmm.device.manage` on the device's client, a device outside the caller's clients is the same 404 as a missing one.
+     * A refusal is 422 with the reason as its code (no_active_release, no_build_for_os_arch, not_newer, below_min_version, no_https_service_url, no_binary_stored, invalid) or 409 updates_feature_off.
+     * Audited as 'Agent Update Pushed'.
+     */
+    public function pushAgentUpdate(RmmPrincipal $who, int $deviceId, string $version): ActionResult
+    {
+        return $this->manage($who, $deviceId, function (array $dev) use ($who, $version): ActionResult {
+            $r = $this->updates->pushUpdate($dev, trim($version), $who->userName);
+
+            return $r['ok'] ? ActionResult::ok($r['message'], 200, 'ok', ['version' => trim($version)])
+                : ActionResult::fail($r['code'] === 'updates_feature_off' ? 409 : 422, $r['code'], $r['message']);
+        });
+    }
+
     /** Move a device (and its asset) to another client. The caller must be allowed to see the target client too. */
     public function transfer(RmmPrincipal $who, int $deviceId, int $clientId, int $locationId = 0): ActionResult
     {

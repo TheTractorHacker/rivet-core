@@ -611,6 +611,7 @@ MeshCentral does not separate clients: one Mesh account reaches every device of 
 | `TechnicianActions::allowReenroll` | `rmm.device.manage` | yes | manage() |
 | `TechnicianActions::cancelJob` | `rmm.job.run_saved` | yes | deviceFor() (404), then the job is looked up by (job, device); (cross) own device + the job of another client: the job is looked up by (job, device), so it is not found |
 | `TechnicianActions::clearUpdateFailures` | `rmm.device.manage` | yes | manage() |
+| `TechnicianActions::explainAgentUpdate` | `rmm.device.view` | no | deviceFor(): a device of another client is the same 404 as a missing one |
 | `TechnicianActions::createToken` | `rmm.token.manage` | yes | authz->check(TOKEN_MANAGE, client) incl. clientOk -> 403 |
 | `TechnicianActions::meshMapping` | `rmm.device.view` | no | deviceFor(): a device of another client is the same 404 as a missing one |
 | `TechnicianActions::launchRemote` | `rmm.remote.launch`, `rmm.remote.manage` | yes | deviceFor() before any Mesh call, session or token; (forced) deviceFor() (force only skips the offline check); (terminal) deviceFor() before the remote.manage and feature checks; (files) deviceFor() before the remote.manage and feature checks |
@@ -625,6 +626,7 @@ MeshCentral does not separate clients: one Mesh account reaches every device of 
 | `TechnicianActions::setRing` | `rmm.device.manage` | yes | manage() |
 | `TechnicianActions::submitJob` | `rmm.job.run_script`, `rmm.job.run_saved`, `rmm.job.reboot` | yes | deviceFor(): clientOk + DEVICE_VIEW(client) -> 404, then the ability for the client; (saved) deviceFor() as above (saved script path); (reboot) deviceFor() as above (reboot); (library) delegates to ScriptActions::runOnDevice() |
 | `TechnicianActions::transfer` | `rmm.device.manage` | yes | manage() on the device (404): a device of another client is never reached (moving into the device's own client is a no-op, so no change is asserted); (target) manage() on the device, then the TARGET client: clientOk + DEVICE_MANAGE(target) -> 403 (the control moves into the device's own client: a no-op) |
+| `TechnicianActions::pushAgentUpdate` | `rmm.device.manage` | yes | manage() |
 | `TechnicianActions::visibleDevice` | `rmm.device.view` | yes | visibleDevice(): authz->check(DEVICE_VIEW, client) incl. clientOk -> null |
 | `TransferService::find` | none | yes | keyed by (transfer, device): the transfer of another device is never returned for this one |
 | `DeployActions::package` | n/a | no (not client-scoped) | Reads one package of the catalog, which is shared by every client; the installer address is masked for a caller who is not fleet-wide. Writes are in the matrix. |
