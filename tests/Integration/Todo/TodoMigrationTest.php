@@ -9,6 +9,7 @@ use RivetCore\Migration\CoreMigrations;
 use RivetCore\Tests\Support\MysqliDatabase;
 use RivetCore\Tests\Support\ScratchDb;
 use RivetCore\Todo\Migration\Migration0063TodoItems;
+use RivetCore\Todo\Migration\Migration0065TodoBoard;
 use RivetCore\Todo\Migration\TodoSchema;
 
 /** Migration 0063: one table, additive, idempotent, keeps data on a re-run. */
@@ -36,7 +37,7 @@ final class TodoMigrationTest extends TestCase
     {
         $ids = array_map(static fn ($m): string => $m->id(), CoreMigrations::all());
         $this->assertContains('0063_todo_items', $ids);
-        $this->assertSame('0064_vulnerability_scanning', end($ids), '0063 was last until the vulnerability scanning migration');
+        $this->assertSame('0065_todo_board', end($ids), '0063 was last until the vulnerability scanning and to-do board migrations');
         $this->assertCount(1, array_keys($ids, '0063_todo_items', true));
         $this->assertSame(array_values(array_unique($ids)), $ids);
     }
@@ -76,5 +77,26 @@ final class TodoMigrationTest extends TestCase
         $runner = new \RivetCore\Migration\MigrationRunner($this->db, [new Migration0063TodoItems()], new \RivetCore\Tests\Support\FixedClock());
         $this->assertSame(['0063_todo_items'], $runner->run());
         $this->assertSame([], $runner->run());
+    }
+
+    public function testBoardMigrationUpgradesExistingRowsAndIsIdempotent(): void
+    {
+        (new Migration0063TodoItems())->up($this->db);
+        $this->db->execute("INSERT INTO todo_items (owner_user_id, title, completed_at, created_at, updated_at) VALUES (3, 'open', NULL, '2026-01-01 00:00:00', '2026-01-01 00:00:00'), (3, 'finished', '2026-01-02 00:00:00', '2026-01-01 00:00:00', '2026-01-02 00:00:00')");
+        $m = new Migration0065TodoBoard();
+        $m->up($this->db);
+        $rows = $this->db->fetchAll('SELECT title, status, priority, list_name, position, id FROM todo_items ORDER BY id');
+        $this->assertSame(['todo', 'done'], array_column($rows, 'status'));
+        $this->assertSame([0, 0], array_map('intval', array_column($rows, 'priority')));
+        $this->assertSame([null, null], array_column($rows, 'list_name'));
+        $this->assertSame(array_map('intval', array_column($rows, 'id')), array_map('intval', array_column($rows, 'position')), 'position starts in creation order');
+        $this->db->execute("UPDATE todo_items SET position = 7, status = 'doing' WHERE title = 'open'");
+        $shape = $this->columns();
+        $m->up($this->db);
+        $m->up($this->db);
+        $this->assertSame($shape, $this->columns());
+        $this->assertSame('7', (string) $this->db->fetchOne("SELECT position FROM todo_items WHERE title = 'open'")['position'], 're-running rewrites nothing');
+        $this->assertSame('doing', (string) $this->db->fetchOne("SELECT status FROM todo_items WHERE title = 'open'")['status']);
+        $this->assertGreaterThan(0, (int) $this->db->fetchOne("SELECT COUNT(*) AS c FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'todo_items' AND INDEX_NAME = 'idx_todo_owner_board'")['c']);
     }
 }

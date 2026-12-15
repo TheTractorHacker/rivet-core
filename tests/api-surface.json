@@ -11273,7 +11273,7 @@
         "RivetCore\\Todo\\TodoItem": {
             "kind": "final class readonly",
             "methods": {
-                "__construct": "__construct(int $id, int $ownerUserId, string $title, ?string $notes, ?string $dueDate, bool $starred, ?string $completedAt, string $createdAt, string $updatedAt, ?string $deletedAt, string $dueState)",
+                "__construct": "__construct(int $id, int $ownerUserId, string $title, ?string $notes, ?string $dueDate, bool $starred, ?string $completedAt, string $createdAt, string $updatedAt, ?string $deletedAt, string $dueState, string $status = 'todo', int $position = 0, string $priority = 'none', ?string $list = NULL, ?int $parentId = NULL, int $subtaskCount = 0, int $subtasksDone = 0)",
                 "isDeleted": "isDeleted(): bool",
                 "isDone": "isDone(): bool",
                 "toArray": "toArray(): array"
@@ -11285,9 +11285,16 @@
                 "dueDate": "readonly ?string",
                 "dueState": "readonly string",
                 "id": "readonly int",
+                "list": "readonly ?string",
                 "notes": "readonly ?string",
                 "ownerUserId": "readonly int",
+                "parentId": "readonly ?int",
+                "position": "readonly int",
+                "priority": "readonly string",
                 "starred": "readonly bool",
+                "status": "readonly string",
+                "subtaskCount": "readonly int",
+                "subtasksDone": "readonly int",
                 "title": "readonly string",
                 "updatedAt": "readonly string"
             }
@@ -11321,16 +11328,35 @@
             "kind": "final class",
             "constants": {
                 "ABILITY": "todo.use",
+                "MAX_LIST": 100,
                 "MAX_NOTES": 5000,
                 "MAX_OPEN": 2000,
                 "MAX_TITLE": 500,
-                "SETTING_KEY": "core.todo.enabled"
+                "OPEN_STATUSES": [
+                    "todo",
+                    "doing"
+                ],
+                "PRIORITIES": [
+                    "none",
+                    "low",
+                    "medium",
+                    "high"
+                ],
+                "SETTING_KEY": "core.todo.enabled",
+                "STATUSES": [
+                    "todo",
+                    "doing",
+                    "done"
+                ]
             },
             "methods": {
                 "due": "static due(?string $input, string $today): ?string",
                 "dueState": "static dueState(?string $dueDate, string $today): string",
                 "flag": "static flag(mixed $value, string $field): bool",
+                "listName": "static listName(?string $name): ?string",
                 "notes": "static notes(?string $notes): ?string",
+                "priority": "static priority(mixed $value): int",
+                "status": "static status(mixed $value): string",
                 "text": "static text(mixed $value, string $field): string",
                 "title": "static title(string $title): string"
             }
@@ -11342,19 +11368,25 @@
             },
             "methods": {
                 "__construct": "__construct(RivetCore\\Database\\DatabaseInterface $database, RivetCore\\Contracts\\ClockInterface $clock, ?DateTimeZone $timezone = NULL, ?RivetCore\\Contracts\\SettingsInterface $settings = NULL, ?RivetCore\\Contracts\\AccessPolicyInterface $policy = NULL)",
-                "add": "add(int $owner, string $title, ?string $due = NULL, bool $starred = false, ?string $notes = NULL): RivetCore\\Todo\\TodoItem",
+                "add": "add(int $owner, string $title, ?string $due = NULL, bool $starred = false, ?string $notes = NULL, ?string $priority = NULL, ?string $list = NULL, string $status = 'todo', ?int $parent = NULL): RivetCore\\Todo\\TodoItem",
+                "board": "board(int $owner, array $filter = [], int $doneLimit = 50): array",
                 "changedSince": "changedSince(int $owner, DateTimeImmutable $since): array",
+                "children": "children(int $owner, array $parentIds): array",
                 "clearDone": "clearDone(int $owner): int",
                 "complete": "complete(int $owner, int $id): RivetCore\\Todo\\TodoItem",
+                "counts": "counts(int $owner): array",
                 "delete": "delete(int $owner, int $id): void",
-                "done": "done(int $owner): array",
+                "done": "done(int $owner, array $filter = []): array",
                 "get": "get(int $owner, int $id): RivetCore\\Todo\\TodoItem",
                 "isEnabled": "static isEnabled(RivetCore\\Contracts\\SettingsInterface $settings): bool",
-                "open": "open(int $owner): array",
+                "lists": "lists(int $owner): array",
+                "move": "move(int $owner, int $id, string $status, int $position): RivetCore\\Todo\\TodoItem",
+                "open": "open(int $owner, array $filter = []): array",
                 "openCount": "openCount(int $owner): int",
                 "overdueCount": "overdueCount(int $owner): int",
                 "reopen": "reopen(int $owner, int $id): RivetCore\\Todo\\TodoItem",
                 "setStarred": "setStarred(int $owner, int $id, bool $starred): RivetCore\\Todo\\TodoItem",
+                "setStatus": "setStatus(int $owner, int $id, string $status): RivetCore\\Todo\\TodoItem",
                 "today": "today(): string",
                 "update": "update(int $owner, int $id, array $changes): RivetCore\\Todo\\TodoItem"
             }
@@ -11854,6 +11886,7 @@
         "RivetCore\\Testing\\InMemoryTicketGateway",
         "RivetCore\\Testing\\UntypedValues",
         "RivetCore\\Todo\\Migration\\Migration0063TodoItems",
+        "RivetCore\\Todo\\Migration\\Migration0065TodoBoard",
         "RivetCore\\Todo\\Migration\\TodoSchema",
         "RivetCore\\Webhooks\\Migration\\Migration0005WebhookDeliveries",
         "RivetCore\\Workflow\\Migration\\Migration0007WorkflowTables"
@@ -11922,7 +11955,8 @@
         "0061_reporting_feed_tokens",
         "0062_document_templates",
         "0063_todo_items",
-        "0064_vulnerability_scanning"
+        "0064_vulnerability_scanning",
+        "0065_todo_board"
     ],
     "tables": {
         "audit_chain_checkpoint": {
