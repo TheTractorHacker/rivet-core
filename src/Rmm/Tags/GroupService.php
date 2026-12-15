@@ -100,16 +100,49 @@ final class GroupService
 
     /**
      * Every group with its tags and the number of devices in it (static plus tagged, counted once; with $visibleClientIds only the
-     * devices in the caller's clients).
+     * devices in the caller's clients). Four statements however many groups there are: the groups, all their tags, and (unless
+     * $withCounts is false) ONE grouped count of the devices.
      *
      * @param list<int>|null $visibleClientIds
+     * @param bool $withCounts false skips the member counts (`device_count` is then null)
      * @return list<array<string,mixed>>
      */
-    public function all(?array $visibleClientIds = null): array
+    public function all(?array $visibleClientIds = null, bool $withCounts = true): array
     {
+        $rows = $this->sql->all('SELECT g.* FROM rmm_groups g ORDER BY g.name LIMIT ' . self::MAX_GROUPS);
+        if ($rows === []) {
+            return [];
+        }
+        $tags = [];
+        foreach ($this->sql->all('SELECT gt.group_id, t.tag_id, t.name FROM rmm_group_tags gt JOIN rmm_tags t ON t.tag_id = gt.tag_id ORDER BY t.name') as $t) {
+            $tags[(int) $t['group_id']][] = ['tag_id' => (int) $t['tag_id'], 'name' => (string) $t['name']];
+        }
+        $counts = $withCounts ? $this->memberCounts($visibleClientIds) : [];
         $out = [];
-        foreach ($this->sql->all('SELECT g.* FROM rmm_groups g ORDER BY g.name LIMIT ' . self::MAX_GROUPS) as $r) {
-            $out[] = $this->row($r) + ['tags' => $this->tagsOf((int) $r['group_id']), 'device_count' => $this->memberCount((int) $r['group_id'], $visibleClientIds)];
+        foreach ($rows as $r) {
+            $id = (int) $r['group_id'];
+            $out[] = $this->row($r) + ['tags' => $tags[$id] ?? [], 'device_count' => $withCounts ? ($counts[$id] ?? 0) : null];
+        }
+
+        return $out;
+    }
+
+    /**
+     * The member count of every group in one statement (a device in a group both by hand and by tag counts once).
+     *
+     * @param list<int>|null $visibleClientIds
+     * @return array<int,int> group id => devices
+     */
+    private function memberCounts(?array $visibleClientIds): array
+    {
+        [$scope, $params] = TagService::scope($visibleClientIds);
+        $out = [];
+        foreach ($this->sql->all('SELECT m.group_id, COUNT(DISTINCT m.device_id) AS n FROM (
+                SELECT gd.group_id, gd.device_id FROM rmm_group_devices gd
+                UNION
+                SELECT gt.group_id, dt.device_id FROM rmm_group_tags gt JOIN rmm_device_tags dt ON dt.tag_id = gt.tag_id
+            ) m JOIN endpoint_agent_devices d ON d.device_id = m.device_id WHERE d.retired_at IS NULL' . $scope . ' GROUP BY m.group_id', $params) as $r) {
+            $out[(int) $r['group_id']] = (int) $r['n'];
         }
 
         return $out;

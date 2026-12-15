@@ -15,6 +15,7 @@ final class PolicyLayer
     /**
      * @param string $scopeType one of {@see PolicyResolver::SCOPES}
      * @param array<string,array{mode:string,value:mixed}> $settings normalised, see {@see PolicySettings::normalize()}
+     * @param array<string,array{mode:string,value:mixed}> $overrides the assignment's overrides, see {@see PolicySettings::normalize()}
      */
     public function __construct(
         public readonly int $assignmentId,
@@ -23,6 +24,10 @@ final class PolicyLayer
         public readonly int $priority,
         public readonly bool $enforce,
         public readonly array $settings,
+        /** additive: the assignment's own overrides as stored (empty when it has none) */
+        public readonly array $overrides = [],
+        /** additive: the policy's name ('' when the loader did not read it) */
+        public readonly string $policyName = '',
     ) {
     }
 

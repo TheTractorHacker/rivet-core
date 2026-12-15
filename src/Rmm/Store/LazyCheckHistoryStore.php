@@ -10,7 +10,7 @@ namespace RivetCore\Rmm\Store;
  *
  * @internal
  */
-final class LazyCheckHistoryStore implements CheckHistoryStore
+final class LazyCheckHistoryStore implements CheckHistoryStore, CheckHistoryBatchReader
 {
     /** @param \Closure(): RmmDataStores $resolve */
     public function __construct(private readonly \Closure $resolve)
@@ -35,6 +35,37 @@ final class LazyCheckHistoryStore implements CheckHistoryStore
     public function lastBefore(int $deviceId, string $checkKey, string $beforeUtc): ?array
     {
         return $this->inner()->lastBefore($deviceId, $checkKey, $beforeUtc);
+    }
+
+    public function sinceMany(int $deviceId, array $checkKeys, string $sinceUtc, int $limit): array
+    {
+        $in = $this->inner();
+        if ($in instanceof CheckHistoryBatchReader) {
+            return $in->sinceMany($deviceId, $checkKeys, $sinceUtc, $limit);
+        }
+        $out = [];
+        foreach (array_unique($checkKeys) as $k) {
+            $out[$k] = $in->since($deviceId, $k, $sinceUtc, $limit);
+        }
+
+        return $out;
+    }
+
+    public function lastBeforeMany(int $deviceId, array $checkKeys, string $beforeUtc): array
+    {
+        $in = $this->inner();
+        if ($in instanceof CheckHistoryBatchReader) {
+            return $in->lastBeforeMany($deviceId, $checkKeys, $beforeUtc);
+        }
+        $out = [];
+        foreach (array_unique($checkKeys) as $k) {
+            $r = $in->lastBefore($deviceId, $k, $beforeUtc);
+            if ($r !== null) {
+                $out[$k] = $r;
+            }
+        }
+
+        return $out;
     }
 
     public function deleteOlderThan(string $cutoffUtc, int $limit): int

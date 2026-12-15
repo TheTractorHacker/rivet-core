@@ -359,6 +359,7 @@ final class TechnicianApi
             $eff = $this->read->automation()->effectivePolicy($dev);
             if (!$this->mayReadScripts($who->userId)) {
                 $eff['checks'] = \RivetCore\Rmm\Policy\PolicyStore::withoutScriptBodies($eff['checks']);   // CR17 (CORE-DS-37): the merged checks of the device carry the script text too
+                $eff['layers'] = \RivetCore\Rmm\Policy\PolicyStore::withoutScriptBodies($eff['layers']);   // and so do the layers' settings and overrides
             }
 
             return self::json(200, $eff);
@@ -452,7 +453,17 @@ final class TechnicianApi
             $store = $read->policyStore();
             if (!isset($seg[1])) {
                 if ($method === 'GET') {
-                    return self::json(200, ['data' => $this->mayReadScripts($uid) ? $store->all() : \RivetCore\Rmm\Policy\PolicyStore::withoutScriptBodies($store->all())]);   // CORE-DS-37
+                    $list = $store->all();
+                    if (($req->query['assignments'] ?? '') === '1') {
+                        // additive: each policy's assignments (what GET policies/{id} shows) in one read, under the same visibility; `assignments` stays the count
+                        $by = $store->assignmentsByPolicy();
+                        $seen = [];
+                        foreach ($list as $i => $p) {
+                            $list[$i]['assignment_list'] = $this->visibleAssignments($uid, $by[(int) $p['policy_id']] ?? [], $seen);
+                        }
+                    }
+
+                    return self::json(200, ['data' => $this->mayReadScripts($uid) ? $list : \RivetCore\Rmm\Policy\PolicyStore::withoutScriptBodies($list)]);   // CORE-DS-37
                 }
                 if ($method === 'POST' && $this->policies !== null) {
                     [$in, $bad] = $this->jsonBody($req);
@@ -467,7 +478,7 @@ final class TechnicianApi
             }
             if ($sub === null) {
                 if ($method === 'GET') {
-                    $d = $read->policyDetail($rid);
+                    $d = $read->policyDetail($rid, ($req->query['versions'] ?? '') !== '0');
                     $d['assignments'] = $this->visibleAssignments($uid, $d['assignments']);
                     if (!$this->mayReadScripts($uid)) {
                         $d['policy'] = \RivetCore\Rmm\Policy\PolicyStore::withoutScriptBodies($d['policy']);   // CORE-DS-37
@@ -767,19 +778,20 @@ final class TechnicianApi
      * no device and stay visible).
      *
      * @param list<array<string,mixed>> $rows
+     * @param array<int,bool> $deviceSeen device id => visible, shared across calls of one request so a device is checked once
      * @return list<array<string,mixed>>
      */
-    private function visibleAssignments(int $uid, array $rows): array
+    private function visibleAssignments(int $uid, array $rows, array &$deviceSeen = []): array
     {
         $visible = $this->authz->visibleClientIds($uid);
         if ($visible === null) {
             return $rows;
         }
 
-        return array_values(array_filter($rows, function (array $a) use ($uid, $visible): bool {
+        return array_values(array_filter($rows, function (array $a) use ($uid, $visible, &$deviceSeen): bool {
             return match ($a['scope_type']) {
                 'client' => in_array((int) $a['scope_id'], $visible, true),
-                'device' => $this->actions->visibleDevice($uid, (int) $a['scope_id']) !== null,
+                'device' => $deviceSeen[(int) $a['scope_id']] ??= $this->actions->visibleDevice($uid, (int) $a['scope_id']) !== null,   // one check per device however many policies name it
                 default => true,
             };
         }));

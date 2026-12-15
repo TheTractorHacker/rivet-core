@@ -27,9 +27,20 @@ final class EffectivePolicy
      */
     public function forDevice(array $dev, ?array $capabilities = null): array
     {
+        return $this->compose($dev, $capabilities, $this->store->layersFor($dev));
+    }
+
+    /**
+     * @param array<string,mixed> $dev
+     * @param list<string>|null $capabilities
+     * @param list<PolicyLayer> $layers
+     * @return array{applied:bool,checks:list<array<string,mixed>>,check_in_interval_s:int,collect_interval_s:int,features:array<string,bool>,ring:?string,version:string,sources:array<string,array<string,mixed>>}
+     */
+    private function compose(array $dev, ?array $capabilities, array $layers): array
+    {
         $cfg = $this->settings->get();
 
-        return EffectiveConfig::compose(PolicyResolver::resolve($this->store->layersFor($dev)), $this->settings->checks(), (int) $cfg['check_in_interval_s'], (int) $cfg['collect_interval_s'], $capabilities, RmmChecks::deviceOs($dev));
+        return EffectiveConfig::compose(PolicyResolver::resolve($layers), $this->settings->checks(), (int) $cfg['check_in_interval_s'], (int) $cfg['collect_interval_s'], $capabilities, RmmChecks::deviceOs($dev));
     }
 
     /**
@@ -42,11 +53,7 @@ final class EffectivePolicy
     public function explain(array $dev, ?array $capabilities = null): array
     {
         $layers = $this->store->layersFor($dev);
-        $eff = $this->forDevice($dev, $capabilities);
-        $names = [];
-        foreach ($layers as $l) {
-            $names[$l->policyId] ??= (string) ($this->store->find($l->policyId)['name'] ?? '');
-        }
+        $eff = $this->compose($dev, $capabilities, $layers);   // the layers are read once; the names come with them
 
         return [
             'applied' => $eff['applied'],
@@ -57,8 +64,10 @@ final class EffectivePolicy
             'ring' => $eff['ring'],
             'checks' => array_map(static fn (array $c): array => ['key' => $c['key'], 'type' => $c['type'], 'params' => $c['params'], 'interval_s' => $c['interval_s']] + (isset($c['os']) ? ['os' => $c['os']] : []) + ['from' => $eff['sources']['check.' . $c['key']] ?? null], ChecksValidator::toWire($eff['checks'])),
             'sources' => $eff['sources'] === [] ? new \stdClass() : $eff['sources'],
-            'layers' => array_map(static fn (PolicyLayer $l): array => ['assignment_id' => $l->assignmentId, 'policy_id' => $l->policyId, 'policy' => $names[$l->policyId] ?? '',
-                'scope_type' => $l->scopeType, 'priority' => $l->priority, 'enforce' => $l->enforce], $layers),
+            'layers' => array_map(static fn (PolicyLayer $l): array => ['assignment_id' => $l->assignmentId, 'policy_id' => $l->policyId, 'policy' => $l->policyName,
+                'scope_type' => $l->scopeType, 'priority' => $l->priority, 'enforce' => $l->enforce,
+                // additive: what the layer set (policy settings with its overrides laid over) and the overrides alone, so no per-policy read is needed
+                'settings' => $l->settings === [] ? new \stdClass() : $l->settings, 'overrides' => $l->overrides === [] ? new \stdClass() : $l->overrides], $layers),
         ];
     }
 }

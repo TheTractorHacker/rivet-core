@@ -6784,13 +6784,15 @@
         "RivetCore\\Rmm\\Policy\\PolicyLayer": {
             "kind": "final class",
             "methods": {
-                "__construct": "__construct(int $assignmentId, int $policyId, string $scopeType, int $priority, bool $enforce, array $settings)",
+                "__construct": "__construct(int $assignmentId, int $policyId, string $scopeType, int $priority, bool $enforce, array $settings, array $overrides = [], string $policyName = '')",
                 "merge": "static merge(array $policy, array $overrides): array"
             },
             "properties": {
                 "assignmentId": "readonly int",
                 "enforce": "readonly bool",
+                "overrides": "readonly array",
                 "policyId": "readonly int",
+                "policyName": "readonly string",
                 "priority": "readonly int",
                 "scopeType": "readonly string",
                 "settings": "readonly array"
@@ -6850,6 +6852,7 @@
                 "assign": "assign(int $policyId, array $in, int $userId): array",
                 "assignment": "assignment(int $assignmentId): ?array",
                 "assignments": "assignments(?int $policyId = NULL): array",
+                "assignmentsByPolicy": "assignmentsByPolicy(): array",
                 "create": "create(array $in, int $userId): array",
                 "delete": "delete(int $policyId): bool",
                 "dropOrphanAssignments": "dropOrphanAssignments(): int",
@@ -6989,7 +6992,7 @@
                 "deviceFields": "deviceFields(array $dev): array",
                 "effectivePolicy": "effectivePolicy(array $dev): array",
                 "fieldService": "fieldService(): RivetCore\\Rmm\\Fields\\CustomFieldService",
-                "policyDetail": "policyDetail(int $policyId): array",
+                "policyDetail": "policyDetail(int $policyId, bool $withVersions = true): array",
                 "policyStore": "policyStore(): RivetCore\\Rmm\\Policy\\PolicyStore",
                 "scheduleService": "scheduleService(): RivetCore\\Rmm\\Scripts\\ScheduleService",
                 "scriptRuns": "scriptRuns(int $scriptId, int $limit = 50, ?array $visibleClientIds = NULL, int $offset = 0): array",
@@ -6999,6 +7002,7 @@
         "RivetCore\\Rmm\\Read\\RmmReadModel": {
             "kind": "final class",
             "constants": {
+                "CHECK_HISTORY_MANY_MAX_KEYS": 100,
                 "LIVE_POLL_FLOOR_S": 15,
                 "LIVE_POLL_S": 30,
                 "MATCH_REASONS": {
@@ -7024,6 +7028,7 @@
                 "changeStats": "changeStats(?int $deviceId = NULL): array",
                 "changeTimeline": "changeTimeline(int $deviceId, array $filters = [], int $limit = 200): array",
                 "checkHistory": "checkHistory(int $deviceId, string $key, int $hours = 24, int $limit = 500): array",
+                "checkHistoryMany": "checkHistoryMany(int $deviceId, array $keys, int $hours = 24, int $limit = 500): array",
                 "clockOf": "static clockOf(array $d): ?array",
                 "currentBinaries": "currentBinaries(): array",
                 "deploymentReport": "deploymentReport(?array $visibleClientIds, array $filters = []): array",
@@ -7035,7 +7040,7 @@
                 "deviceView": "deviceView(int $deviceId, bool $showJobOutput, int $jobLimit = 15): ?array",
                 "fileTransfers": "fileTransfers(int $deviceId, int $limit = 50): array",
                 "fleetCounts": "fleetCounts(?array $visibleClientIds = NULL): array",
-                "groups": "groups(?array $visibleClientIds = NULL): array",
+                "groups": "groups(?array $visibleClientIds = NULL, bool $withCounts = true): array",
                 "header": "header(array $detail, ?array $thresholds = NULL): array",
                 "job": "job(int $deviceId, string $jobId, RivetCore\\Rmm\\Authz\\RmmPrincipal $who): RivetCore\\Rmm\\Technician\\ActionResult",
                 "jobs": "jobs(int $deviceId, int $limit, bool $withOutput): array",
@@ -7059,7 +7064,7 @@
                 "softwareHistory": "softwareHistory(int $deviceId, ?string $name = NULL, int $limit = 100, int $offset = 0): array",
                 "softwareState": "softwareState(int $deviceId): array",
                 "summary": "summary(array $d, ?array $cfg = NULL): array",
-                "tags": "tags(?array $visibleClientIds = NULL): array",
+                "tags": "tags(?array $visibleClientIds = NULL, bool $withCounts = true): array",
                 "tokens": "tokens(int $limit = 50): array",
                 "uploadLimit": "uploadLimit(): int"
             }
@@ -9245,6 +9250,13 @@
                 "timeline": "timeline(int $deviceId, string $fromUtc, string $toUtc, int $limit): array"
             }
         },
+        "RivetCore\\Rmm\\Store\\CheckHistoryBatchReader": {
+            "kind": "interface",
+            "methods": {
+                "lastBeforeMany": "lastBeforeMany(int $deviceId, array $checkKeys, string $beforeUtc): array",
+                "sinceMany": "sinceMany(int $deviceId, array $checkKeys, string $sinceUtc, int $limit): array"
+            }
+        },
         "RivetCore\\Rmm\\Store\\CheckHistoryStore": {
             "kind": "interface",
             "methods": {
@@ -9970,7 +9982,7 @@
             "methods": {
                 "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql)",
                 "addDevices": "addDevices(int $groupId, array $deviceIds): int",
-                "all": "all(?array $visibleClientIds = NULL): array",
+                "all": "all(?array $visibleClientIds = NULL, bool $withCounts = true): array",
                 "create": "create(string $name, string $description = '', int $userId = 0): array",
                 "delete": "delete(int $groupId): bool",
                 "find": "find(int $groupId): ?array",
@@ -9992,7 +10004,7 @@
             },
             "methods": {
                 "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql)",
-                "all": "all(?array $visibleClientIds = NULL): array",
+                "all": "all(?array $visibleClientIds = NULL, bool $withCounts = true): array",
                 "assign": "assign(int $deviceId, string|int $tag, string $source = 'manual', int $userId = 0): array",
                 "cleanName": "static cleanName(mixed $name): ?string",
                 "create": "create(string $name, string $color = '', string $description = '', int $userId = 0): array",
