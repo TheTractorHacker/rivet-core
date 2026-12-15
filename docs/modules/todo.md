@@ -36,7 +36,7 @@ characters, case-insensitive, no separate lists table) and an optional `parentId
 
 Subtask rules: the parent must be a not-deleted, top-level task of the same owner (`TodoNotFound` otherwise, `InvalidArgumentException` for a
 subtask or for a task that already has subtasks). Completing a task completes its open subtasks too (same completion time); completing the
-last open subtask does NOT complete the task; reopening a task leaves its subtasks alone. Deleting a task soft-deletes its subtasks;
+last open subtask does NOT complete the task; a subtask cannot be added to, moved under, or reopened beneath a done task (`InvalidArgumentException`: reopen the task first); reopening a task leaves its subtasks alone. Deleting a task soft-deletes its subtasks;
 `clearDone()` also removes the subtasks of a done task. Every open row, task or subtask, counts toward the 2000 cap (`openCount()` counts all
 of them; `TodoItem::$subtaskCount` and `$subtasksDone` give "2/5").
 

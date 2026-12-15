@@ -544,4 +544,45 @@ final class TodoServiceTest extends TestCase
         $this->assertSame([], $this->svc->children(2, [$t->id]));
         $this->assertSame([], $this->svc->open(2, ['parent' => $t->id]));
     }
+
+    public function testNoOpenSubtaskUnderADoneTask(): void
+    {
+        $t = $this->svc->add(1, 'Task');
+        $s = $this->svc->add(1, 'Sub', null, false, null, null, null, 'todo', $t->id);
+        $this->svc->complete(1, $t->id);
+        $this->assertTrue($this->svc->get(1, $s->id)->isDone());
+        foreach ([
+            fn () => $this->svc->add(1, 'late', null, false, null, null, null, 'todo', $t->id),
+            fn () => $this->svc->reopen(1, $s->id),
+            fn () => $this->svc->move(1, $s->id, 'doing', 0),
+            fn () => $this->svc->update(1, $this->svc->add(1, 'Loose')->id, ['parent' => $t->id]),
+        ] as $call) {
+            try {
+                $call();
+                $this->fail('an open subtask appeared under a done task');
+            } catch (\InvalidArgumentException) {
+                $this->addToAssertionCount(1);
+            }
+        }
+        $this->svc->reopen(1, $t->id);
+        $this->assertSame('todo', $this->svc->reopen(1, $s->id)->status, 'fine once the task is open again');
+    }
+
+    public function testUpdateIsAllOrNothing(): void
+    {
+        $t = $this->svc->add(1, 'Task');
+        $done = $this->svc->add(1, 'Done one');
+        $this->svc->complete(1, $done->id);
+        for ($n = 0; $n < TodoRules::MAX_OPEN; $n++) {
+            $this->db->execute("INSERT INTO todo_items (owner_user_id, title, created_at, updated_at, status, position) VALUES (1, 'x', '2026-01-01 00:00:00', '2026-01-01 00:00:00', 'todo', $n)");
+        }
+        try {
+            $this->svc->update(1, $done->id, ['title' => 'renamed', 'parent' => $t->id, 'status' => 'todo']);
+            $this->fail('the cap was not enforced');
+        } catch (TodoLimitReached) {
+            $this->addToAssertionCount(1);
+        }
+        $again = $this->svc->get(1, $done->id);
+        $this->assertSame(['Done one', null, 'done'], [$again->title, $again->parentId, $again->status], 'a failed update changed nothing');
+    }
 }

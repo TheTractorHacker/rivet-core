@@ -92,8 +92,10 @@ final class TodoMigrationTest extends TestCase
         $this->assertSame(array_map('intval', array_column($rows, 'id')), array_map('intval', array_column($rows, 'position')), 'position starts in creation order');
         $this->db->execute("UPDATE todo_items SET position = 7, status = 'doing' WHERE title = 'open'");
         $shape = $this->columns();
+        $this->db->execute("UPDATE todo_items SET status = 'todo' WHERE title = 'finished'");   // a run that died after the ALTER
         $m->up($this->db);
         $m->up($this->db);
+        $this->assertSame('done', (string) $this->db->fetchOne("SELECT status FROM todo_items WHERE title = 'finished'")['status'], 'the backfill is repaired by a re-run');
         $this->assertSame($shape, $this->columns());
         $this->assertSame('7', (string) $this->db->fetchOne("SELECT position FROM todo_items WHERE title = 'open'")['position'], 're-running rewrites nothing');
         $this->assertSame('doing', (string) $this->db->fetchOne("SELECT status FROM todo_items WHERE title = 'open'")['status']);

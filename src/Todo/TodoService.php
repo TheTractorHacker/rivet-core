@@ -118,6 +118,15 @@ final class TodoService
     public function update(int $owner, int $id, array $changes): TodoItem
     {
         $this->guard($owner);
+
+        return $this->database->transaction(fn (): TodoItem => $this->applyUpdate($owner, $id, $changes));
+    }
+
+    /**
+     * @param array<string,mixed> $changes
+     */
+    private function applyUpdate(int $owner, int $id, array $changes): TodoItem
+    {
         $sets = [];
         $params = [];
         $newStatus = null;
@@ -162,15 +171,13 @@ final class TodoService
         }
         $current = $this->mustGet($owner, $id);
         if ($reparent && $newParent !== $current->parentId) {
-            $this->database->transaction(function () use ($owner, $id, $newParent, $current): void {
-                if ($newParent !== null) {
-                    $this->assertCanParent($owner, $newParent, $id);
-                }
-                $this->write(
-                    'UPDATE todo_items SET parent_id = ?, position = ?, updated_at = ? WHERE id = ? AND owner_user_id = ? AND deleted_at IS NULL',
-                    [$newParent, $this->nextPosition($owner, $current->status, $newParent), $this->now(), $id, $owner]
-                );
-            });
+            if ($newParent !== null) {
+                $this->assertCanParent($owner, $newParent, $id);
+            }
+            $this->write(
+                'UPDATE todo_items SET parent_id = ?, position = ?, updated_at = ? WHERE id = ? AND owner_user_id = ? AND deleted_at IS NULL',
+                [$newParent, $this->nextPosition($owner, $current->status, $newParent), $this->now(), $id, $owner]
+            );
         }
         if ($sets !== []) {
             $sets[] = 'updated_at = ?';
@@ -178,7 +185,7 @@ final class TodoService
             $this->write(sprintf('UPDATE todo_items SET %s WHERE id = ? AND owner_user_id = ? AND deleted_at IS NULL', implode(', ', $sets)), [...$params, $id, $owner]);
         }
         if ($newStatus !== null) {
-            return $this->setStatus($owner, $id, $newStatus);
+            return $this->applyStatus($owner, $id, $newStatus);
         }
 
         return $this->mustGet($owner, $id);
@@ -233,18 +240,22 @@ final class TodoService
         $this->guard($owner);
         $status = TodoRules::status($status);
 
-        return $this->database->transaction(function () use ($owner, $id, $status): TodoItem {
-            $item = $this->mustGet($owner, $id);
-            if ($item->status === $status) {
-                return $item;
-            }
-            $this->relocate($owner, $item, $status, null);
-            if ($status === 'done' && $item->parentId === null) {
-                $this->completeSubtasks($owner, $id);
-            }
+        return $this->database->transaction(fn (): TodoItem => $this->applyStatus($owner, $id, $status));
+    }
 
-            return $this->mustGet($owner, $id);
-        });
+    /** setStatus() without its own transaction: the caller holds one. */
+    private function applyStatus(int $owner, int $id, string $status): TodoItem
+    {
+        $item = $this->mustGet($owner, $id);
+        if ($item->status === $status) {
+            return $item;
+        }
+        $this->relocate($owner, $item, $status, null);
+        if ($status === 'done' && $item->parentId === null) {
+            $this->completeSubtasks($owner, $id);
+        }
+
+        return $this->mustGet($owner, $id);
     }
 
     /**
@@ -568,6 +579,9 @@ final class TodoService
         $now = $this->now();
         if ($item->isDone() && $status !== 'done') {
             $this->assertRoom($owner);
+            if ($item->parentId !== null && $this->mustGet($owner, $item->parentId)->isDone()) {
+                throw new \InvalidArgumentException('Reopen the task before reopening its subtask.');
+            }
         }
         $others = $this->database->fetchAll(
             'SELECT id, position FROM todo_items WHERE owner_user_id = ? AND deleted_at IS NULL AND status = ? AND parent_id <=> ? AND id <> ? ORDER BY position ASC, id ASC',
@@ -599,6 +613,9 @@ final class TodoService
         $p = $this->mustGet($owner, $parent);
         if ($p->parentId !== null) {
             throw new \InvalidArgumentException('A subtask cannot have subtasks of its own.');
+        }
+        if ($p->isDone()) {
+            throw new \InvalidArgumentException('Reopen the task before adding a subtask to it.');
         }
         if ($child !== null) {
             if ($child === $parent) {
