@@ -6778,7 +6778,8 @@
             "methods": {
                 "__construct": "__construct(RivetCore\\Rmm\\Settings\\RmmSettings $settings, RivetCore\\Rmm\\Policy\\PolicyStore $store)",
                 "explain": "explain(array $dev, ?array $capabilities = NULL): array",
-                "forDevice": "forDevice(array $dev, ?array $capabilities = NULL): array"
+                "forDevice": "forDevice(array $dev, ?array $capabilities = NULL): array",
+                "ringFor": "ringFor(array $dev): ?string"
             }
         },
         "RivetCore\\Rmm\\Policy\\PolicyLayer": {
@@ -10154,7 +10155,7 @@
         "RivetCore\\Rmm\\Update\\UpdateService": {
             "kind": "final class",
             "methods": {
-                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Rmm\\Settings\\RmmSettings $settings, RivetCore\\Rmm\\Contracts\\RmmAuditInterface $audit, ?string $binaryDir = NULL, bool $allowInsecureHttp = false, ?string $hostFallback = NULL, ?RivetCore\\Rmm\\Support\\RmmCache $cache = NULL)",
+                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Rmm\\Settings\\RmmSettings $settings, RivetCore\\Rmm\\Contracts\\RmmAuditInterface $audit, ?string $binaryDir = NULL, bool $allowInsecureHttp = false, ?string $hostFallback = NULL, ?RivetCore\\Rmm\\Support\\RmmCache $cache = NULL, ?RivetCore\\Rmm\\Policy\\EffectivePolicy $policies = NULL)",
                 "addRelease": "addRelease(string $version, string $url, string $sha256, string $minVersion, string $ring, int $pct, string $notes, int $userId, string $os = 'windows'): ?string",
                 "bucket": "static bucket(int $deviceId, string $version): int",
                 "clearFailures": "clearFailures(int $deviceId): void",
@@ -10179,7 +10180,8 @@
                 "serviceBase": "serviceBase(): ?string",
                 "setReleaseRollover": "setReleaseRollover(string $json): ?string",
                 "setReleaseSignature": "setReleaseSignature(int $binaryId, string $signatureB64): ?string",
-                "updateUrl": "updateUrl(string $arch, string $version, string $os = 'windows'): ?string"
+                "updateUrl": "updateUrl(string $arch, string $version, string $os = 'windows'): ?string",
+                "withEffectiveRing": "withEffectiveRing(array $dev, ?string $policyRing = NULL): array"
             }
         },
         "RivetCore\\Rmm\\Vuln\\Feed\\CurlVulnFeedFetcher": {

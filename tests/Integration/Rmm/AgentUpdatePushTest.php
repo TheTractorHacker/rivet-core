@@ -277,4 +277,92 @@ final class AgentUpdatePushTest extends RmmTestCase
         $this->assertCount(1, $rows);
         $this->assertStringContainsString('Admin', array_values($rows)[0]['description']);
     }
+
+    // ------------------------------------------------------------------ the effective ring: check-in, download, explanation and push agree
+
+    private function pinRing(int $deviceId, string $ring): void
+    {
+        $this->assertSame([], $this->h->module->settings()->update(['features_json' => ['monitoring' => true, 'metrics' => true, 'jobs' => true, 'updates' => true, 'policies' => true]]));
+        $p = $this->h->module->policyStore()->create(['name' => "Ring $ring $deviceId", 'settings' => ['agent.ring' => $ring]], 1);
+        $this->h->module->policyStore()->assign((int) $p['policy_id'], ['scope_type' => 'device', 'scope_id' => $deviceId], 1);
+    }
+
+    /** @return array{0:int,1:string} the status of the download and its body ('' when nothing streamed) */
+    private function download(string $version): array
+    {
+        $r = $this->h->call('GET', 'agent_update', null, $this->linTok, ['arch' => 'amd64', 'version' => $version, 'os' => 'linux']);
+
+        return [$r[0], $r[3]->file === null ? '' : (string) file_get_contents($r[3]->file->path)];
+    }
+
+    public function testAPolicyPilotRingIsOfferedAndDownloadsAndExplains(): void
+    {
+        $bin = $this->h->publishBinary('0.9.7', 'amd64', 8192, false, 'pilot', 100, '0.0.0', 'linux');
+        $this->pinRing($this->lin, 'pilot');
+        $this->assertSame('stable', $this->dev($this->lin)['ring'], 'the stored ring is not the policy ring');
+        $c = $this->h->checkin($this->linTok, ['agent_version' => '0.9.6']);
+        $this->assertSame('0.9.7', $c[2]['update']['version'] ?? null, 'the check-in offers the pilot release');
+        [$code, $bytes] = $this->download('0.9.7');
+        $this->assertSame(200, $code, 'and the download streams it');
+        $this->assertSame($bin['bytes'], $bytes);
+        $e = $this->u()->explainOffer($this->dev($this->lin));
+        $this->assertSame([true, 'ok', '0.9.7'], [$e['offered'], $e['reason'], $e['version']]);
+        $this->assertSame('0.9.7', $this->u()->hostedBinaryFor($this->dev($this->lin), 'amd64', '0.9.7', 'linux')['version'] ?? null);
+        // the technician surfaces report the same
+        $admin = $this->h->principal(1, 'Admin');
+        [$tc, $j] = $this->h->tech('GET', [(string) $this->lin, 'agent_update'], $admin);
+        $this->assertSame([200, true, 'ok'], [$tc, $j['data']['offered'], $j['data']['reason']]);
+        // with the policies switch off the check-in ignores the policy, and so do the download and the explanation
+        $this->assertSame([], $this->h->module->settings()->update(['features_json' => ['monitoring' => true, 'metrics' => true, 'jobs' => true, 'updates' => true, 'policies' => false]]));
+        $this->assertSame('wrong_ring', $this->u()->explainOffer($this->dev($this->lin))['reason']);
+        $this->assertSame(404, $this->download('0.9.7')[0]);
+        $this->assertNull($this->h->checkin($this->linTok, ['agent_version' => '0.9.6'])[2]['update'] ?? null, 'and so does the check-in');
+    }
+
+    public function testAStableDeviceWithNoPolicyIsNotOfferedAPilotReleaseAndCannotDownloadIt(): void
+    {
+        $this->h->publishBinary('0.9.7', 'amd64', 8192, false, 'pilot', 100, '0.0.0', 'linux');
+        $c = $this->h->checkin($this->linTok, ['agent_version' => '0.9.6']);
+        $this->assertNull($c[2]['update'] ?? null);
+        $this->assertSame(404, $this->download('0.9.7')[0]);
+        $e = $this->u()->explainOffer($this->dev($this->lin));
+        $this->assertSame([false, 'wrong_ring'], [$e['offered'], $e['reason']]);
+    }
+
+    public function testAPolicyStableRingOverridesAPilotDevice(): void
+    {
+        $this->h->publishBinary('0.9.7', 'amd64', 8192, false, 'pilot', 100, '0.0.0', 'linux');
+        $this->h->q("UPDATE endpoint_agent_devices SET ring = 'pilot' WHERE device_id = {$this->lin}");
+        $this->assertSame('0.9.7', $this->h->checkin($this->linTok, ['agent_version' => '0.9.6'])[2]['update']['version'] ?? null, 'no policy: the device ring pilot is offered the pilot release');
+        $this->assertSame(200, $this->download('0.9.7')[0]);
+        $this->pinRing($this->lin, 'stable');
+        $offered = $this->h->checkin($this->linTok, ['agent_version' => '0.9.6'])[2]['update'] ?? null;
+        $this->assertNull($offered, 'the policy ring stable wins over the device ring, as in the check-in');
+        $this->assertSame(404, $this->download('0.9.7')[0], 'the download agrees');
+        $this->assertSame('wrong_ring', $this->u()->explainOffer($this->dev($this->lin))['reason']);
+    }
+
+    public function testAForcedPushDownloadsWithNoRingInvolved(): void
+    {
+        $bin = $this->h->publishBinary('0.9.7', 'amd64', 8192, false, 'pilot', 0, '0.0.0', 'linux');
+        $this->assertSame('stable', $this->dev($this->lin)['ring']);
+        $this->assertSame(404, $this->download('0.9.7')[0]);
+        $this->assertTrue($this->u()->pushUpdate($this->dev($this->lin), '0.9.7', 'Tech')['ok']);
+        [$code, $bytes] = $this->download('0.9.7');
+        $this->assertSame([200, $bin['bytes']], [$code, $bytes]);
+        $this->assertSame('0.9.7', $this->h->checkin($this->linTok, ['agent_version' => '0.9.6'])[2]['update']['version'] ?? null);
+    }
+
+    public function testAPolicyRingDoesNotLetALimitedUserReachAnotherClientsDevice(): void
+    {
+        $this->h->publishBinary('0.9.7', 'amd64', 8192, false, 'pilot', 0, '0.0.0', 'linux');
+        $this->pinRing($this->lin, 'pilot');
+        $scoped = new \RivetCore\Rmm\Authz\RmmPrincipal(16, 'Scoped');
+        $this->h->tenancy->restrictUser(16, [$this->h->clientB]);
+        [$c] = $this->h->tech('GET', [(string) $this->lin, 'agent_update'], $scoped);
+        $this->assertSame(404, $c);
+        [$c] = $this->h->tech('POST', [(string) $this->lin, 'agent_update_push'], $scoped, ['version' => '0.9.7']);
+        $this->assertSame(404, $c);
+        $this->assertNull($this->dev($this->lin)['update_state_json'] ?? null);
+    }
 }

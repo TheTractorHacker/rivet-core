@@ -31,6 +31,19 @@ final class EffectivePolicy
     }
 
     /**
+     * Only the update ring the policies give this device (`agent.ring`), or null when none sets one. The same decision {@see forDevice()}
+     * reports as `ring`, without composing the check list: one read of the assignment table.
+     *
+     * @param array<string,mixed> $dev the device row
+     */
+    public function ringFor(array $dev): ?string
+    {
+        $d = PolicyResolver::resolve($this->store->layersFor($dev))['agent.ring'] ?? null;
+
+        return $d !== null && $d['mode'] === 'override' && is_string($d['value']) ? $d['value'] : null;
+    }
+
+    /**
      * @param array<string,mixed> $dev
      * @param list<string>|null $capabilities
      * @param list<PolicyLayer> $layers

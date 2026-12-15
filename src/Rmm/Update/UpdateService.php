@@ -7,6 +7,7 @@ namespace RivetCore\Rmm\Update;
 use RivetCore\Rmm\Contracts\RmmAuditInterface;
 use RivetCore\Rmm\Crypto\Signer;
 use RivetCore\Rmm\Enrollment\DeviceValidator;
+use RivetCore\Rmm\Policy\EffectivePolicy;
 use RivetCore\Rmm\Http\RmmFileBody;
 use RivetCore\Rmm\RmmProtocol;
 use RivetCore\Rmm\Settings\RmmSettings;
@@ -40,6 +41,7 @@ final class UpdateService
         private readonly bool $allowInsecureHttp = false,
         private readonly ?string $hostFallback = null,
         private readonly ?RmmCache $cache = null,
+        private readonly ?EffectivePolicy $policies = null,
     ) {
     }
 
@@ -67,6 +69,24 @@ final class UpdateService
         $limits = $this->settings->limits();
 
         return $this->cache->remember(RmmCache::GROUP_RELEASES, 'active', $limits['cache_fresh_s'], $limits['cache_stale_s'], $read);
+    }
+
+    /**
+     * The device row as the update rules must see it: its ring is the EFFECTIVE one, the ring a policy (`agent.ring`) gives it when one is set, else its own. The check-in
+     * offer, the download, "why is it (not) offered" and the push all go through here, so they can never disagree about which releases a device may have.
+     * `$policyRing` is the ring the caller already resolved (the check-in has the whole effective policy); when null the ring is resolved here, but only while the
+     * `policies` sub-switch is on and policies are wired, exactly the condition the check-in applies. A device row is never changed in the database.
+     *
+     * @param array<string,mixed> $dev
+     * @return array<string,mixed> the same row with `ring` replaced
+     */
+    public function withEffectiveRing(array $dev, ?string $policyRing = null): array
+    {
+        if ($policyRing === null && $this->policies !== null && $this->settings->featureOn('policies')) {
+            $policyRing = $this->policies->ringFor($dev);
+        }
+
+        return $policyRing === null ? $dev : ['ring' => $policyRing] + $dev;
     }
 
     /**
@@ -382,6 +402,7 @@ final class UpdateService
      */
     public function explainOffer(array $dev): array
     {
+        $dev = $this->withEffectiveRing($dev);
         $forcedVersion = $this->forcedVersion($dev);
         $verdicts = $this->evaluate($dev, true, true);
         $cands = [];
@@ -712,6 +733,7 @@ final class UpdateService
      */
     public function hostedBinaryFor(array $dev, string $arch, string $version, mixed $requestedOs = null): ?array
     {
+        $dev = $this->withEffectiveRing($dev);   // the ring the check-in offered this device by, not only its own
         $os = AgentOs::forDevice($dev);
         $asked = AgentOs::normalize($requestedOs);
         if ($asked !== null && $asked !== $os) {

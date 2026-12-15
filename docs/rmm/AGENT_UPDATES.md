@@ -9,7 +9,7 @@
 | `ok` | the version is offered at the next check-in |
 | `updates_feature_off` | the `updates` sub-switch is off on this server |
 | `no_build_for_os_arch` | no active release for this device's OS and architecture (or none at all) |
-| `wrong_ring` | the release is in the pilot ring and the device is in stable |
+| `wrong_ring` | the release is in the pilot ring and the device is in stable (the device's EFFECTIVE ring: see below) |
 | `not_newer` | the release is not newer than the running agent |
 | `below_min_version` | the agent is older than the release's `min_version`; an intermediate release must come first |
 | `version_marked_failed` | the version failed on this device earlier; clear it, or push the version |
@@ -33,3 +33,5 @@ Device side. The agent writes an update's story to its ordinary log at info, war
 The result also travels to the server on the next check-in (`update_result`: version, `ok`, `failed` or `rolled_back`, detail up to 300 characters) and is kept in the device's `update_state_json` (`last`, `failed_versions`, `forced_version`).
 
 Server side, audit events: `Agent Update Downloaded` (one per device and release an hour), `Agent Update Failed` (the device reported failed or rolled back), `Agent Update Failures Cleared` (an administrator cleared the failure marks), `Agent Update Pushed` (device id, version and actor).
+
+The ring all of this uses is the device's effective ring: the ring a policy gives it (`agent.ring`, only while the `policies` sub-switch is on) when one is set, else its own stored ring. `UpdateService::withEffectiveRing()` decides it and the check-in manifest, the `agent_update` download, `explainOffer()` and the technician explain endpoint all call it, so a device that is offered a release can always download it. A forced (pushed) version ignores the ring entirely.
