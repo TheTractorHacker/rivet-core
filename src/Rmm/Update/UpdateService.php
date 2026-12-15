@@ -54,13 +54,14 @@ final class UpdateService
     /**
      * The active releases. On a SHARED read cache (cheap to read) they are cached for `cache_fresh_s` seconds: every check-in looks them up, and they change a few times a year.
      * With no shared cache the table is read, as it always was (a database-backed cache would only swap one SELECT for another).
+     * `$fresh` reads the table whatever the cache holds (the download path uses it: see {@see hostedBinaryFor()}).
      *
      * @return list<array<string,mixed>>
      */
-    private function activeReleases(): array
+    private function activeReleases(bool $fresh = false): array
     {
         $read = fn (): array => $this->sql->all('SELECT * FROM endpoint_agent_releases WHERE active = 1 ORDER BY release_id');
-        if ($this->cache === null || !$this->cache->shared()) {
+        if ($fresh || $this->cache === null || !$this->cache->shared()) {
             return $read();
         }
         $limits = $this->settings->limits();
@@ -254,46 +255,253 @@ final class UpdateService
     }
 
     /**
-     * The release row this device is currently offered (same rules as the manifest), or null.
+     * The release row this device is currently offered (same rules as the manifest), or null. The rules live in one evaluator ({@see evaluate()}) that
+     * {@see explainOffer()} reports on.
      *
      * @param array<string,mixed> $dev
      * @return array<string,mixed>|null
      */
     public function offeredRelease(array $dev): ?array
     {
+        return self::best($this->evaluate($dev, false, false))['release'] ?? null;
+    }
+
+    /**
+     * {@see offeredRelease()} with the release table read directly instead of through the shared read cache: what the download endpoint uses, so a device that was
+     * just offered a release can fetch it whatever the cache of this worker holds.
+     *
+     * @param array<string,mixed> $dev
+     * @return array<string,mixed>|null
+     */
+    public function offeredReleaseUncached(array $dev): ?array
+    {
+        return self::best($this->evaluate($dev, true, false))['release'] ?? null;
+    }
+
+    /** The checks of one release against one device, in the order they are explained (an earlier failure is the reason given). */
+    private const CHECK_ORDER = ['no_build_for_os_arch', 'wrong_ring', 'not_newer', 'below_min_version', 'version_marked_failed', 'outside_rollout', 'no_https_service_url', 'no_binary_stored', 'ok'];
+
+    /**
+     * The one evaluator: every active release against this device. A release is offered when it is for the device's ring, operating system and architecture, newer than
+     * the running version, reachable from it (`min_version`), not in the device's failed list and inside its rollout bucket. A release the device was FORCED to
+     * (see {@see pushUpdate()}) ignores ring, rollout and the failed list, but must be hosted, have its stored binary and an https service URL.
+     * `$strict` adds the two storage checks (hosted binary stored and matching, https service URL) to every release: the manifest and the download enforce them
+     * later, so the plain offer leaves them out to stay exactly what it always was.
+     *
+     * @param array<string,mixed> $dev
+     * @return list<array{release:array<string,mixed>,reason:string,bucket:int,forced:bool}>
+     */
+    private function evaluate(array $dev, bool $fresh, bool $strict, ?string $onlyVersion = null): array
+    {
         $current = (string) $dev['agent_version'];
         $failed = $this->failedVersions($dev);
+        $forcedVersion = $this->forcedVersion($dev);
         $rings = $dev['ring'] === 'pilot' ? ['pilot', 'stable'] : ['stable'];
-        $best = null;
         $os = AgentOs::forDevice($dev);
-        foreach ($this->activeReleases() as $r) {
-            if (!in_array($r['ring'], $rings, true)) {
+        $out = [];
+        foreach ($this->activeReleases($fresh) as $r) {
+            if ($onlyVersion !== null && (string) $r['version'] !== $onlyVersion) {
                 continue;
             }
-            if (AgentOs::ofRow($r) !== $os) {
-                continue;   // a release is for one operating system only (a row without the column, from before migration 0037, is a Windows release)
+            $forced = $forcedVersion !== null && (string) $r['version'] === $forcedVersion && $r['binary_id'] !== null;
+            $reason = 'ok';
+            if (AgentOs::ofRow($r) !== $os || ($r['arch'] !== '' && $r['arch'] !== (string) $dev['arch'])) {
+                $reason = 'no_build_for_os_arch';   // a release is for one operating system only (a row without the column, from before migration 0037, is a Windows release); a per-architecture (hosted) one only for that architecture
+            } elseif (!$forced && !in_array($r['ring'], $rings, true)) {
+                $reason = 'wrong_ring';
+            } elseif (version_compare((string) $r['version'], $current, '<=')) {
+                $reason = 'not_newer';   // never offer the same or an older version
+            } elseif (version_compare($current, (string) $r['min_version'], '<')) {
+                $reason = 'below_min_version';   // too old to jump straight to this one; an intermediate release must come first
+            } elseif (!$forced && in_array($r['version'], $failed, true)) {
+                $reason = 'version_marked_failed';
+            } elseif (!$forced && !self::inRollout((int) $dev['device_id'], $r)) {
+                $reason = 'outside_rollout';
+            } elseif (($strict || $forced) && $r['binary_id'] !== null && $this->serviceBase() === null) {
+                $reason = 'no_https_service_url';
+            } elseif (($strict || $forced) && !$this->binaryStored($r, $os)) {
+                $reason = 'no_binary_stored';
             }
-            if ($r['arch'] !== '' && $r['arch'] !== (string) $dev['arch']) {
-                continue;   // a per-architecture (hosted) release is only for devices of that architecture
-            }
-            if (version_compare((string) $r['version'], $current, '<=')) {
-                continue;   // never offer the same or an older version
-            }
-            if (version_compare($current, (string) $r['min_version'], '<')) {
-                continue;   // too old to jump straight to this one; an intermediate release must come first
-            }
-            if (in_array($r['version'], $failed, true)) {
+            $out[] = ['release' => $r, 'reason' => $reason, 'bucket' => self::bucket((int) $dev['device_id'], (string) $r['version']), 'forced' => $forced];
+        }
+
+        return $out;
+    }
+
+    /**
+     * The release to offer out of the verdicts: a forced one first, else the highest version.
+     *
+     * @param list<array{release:array<string,mixed>,reason:string,bucket:int,forced:bool}> $verdicts
+     * @return array{release:array<string,mixed>,reason:string,bucket:int,forced:bool}|null
+     */
+    private static function best(array $verdicts): ?array
+    {
+        $best = null;
+        foreach ($verdicts as $v) {
+            if ($v['reason'] !== 'ok') {
                 continue;
             }
-            if (!self::inRollout((int) $dev['device_id'], $r)) {
-                continue;
-            }
-            if ($best === null || version_compare((string) $r['version'], (string) $best['version'], '>')) {
-                $best = $r;
+            if ($best === null || ($v['forced'] && !$best['forced']) || ($v['forced'] === $best['forced'] && version_compare((string) $v['release']['version'], (string) $best['release']['version'], '>'))) {
+                $best = $v;
             }
         }
 
         return $best;
+    }
+
+    /**
+     * Whether a hosted release has its stored, active binary for this OS and the stored row still matches the release's SHA-256 (what a download needs).
+     *
+     * @param array<string,mixed> $r
+     */
+    private function binaryStored(array $r, string $os): bool
+    {
+        if ($r['binary_id'] === null) {
+            return false;
+        }
+        $bin = $this->sql->one('SELECT * FROM endpoint_agent_binaries WHERE binary_id = ? AND active = 1 AND arch = ? AND version = ?', [(int) $r['binary_id'], (string) $r['arch'], (string) $r['version']]);
+
+        return $bin !== null && AgentOs::ofRow($bin) === $os && hash_equals((string) $r['sha256'], (string) $bin['sha256']);
+    }
+
+    /** The device's 0-99 rollout bucket for a version (raising the percentage only ever adds devices). */
+    public static function bucket(int $deviceId, string $version): int
+    {
+        return crc32($deviceId . '|' . $version) % 100;
+    }
+
+    /**
+     * Why this device is, or is not, offered an agent update, in words. The same evaluator as {@see offeredRelease()}, so the answer cannot drift from what the device
+     * is actually offered. `candidates` has one verdict per active release (`version`, `ring`, `os`, `arch`, `rollout_pct`, `bucket`, `offered`, `reason`, `message`);
+     * the top-level `reason` is that of the candidate that got furthest (the offered one, else the one that failed latest in the check order), and `bucket` and
+     * `rollout_pct` are that candidate's. Reason codes: ok, updates_feature_off, no_https_service_url, wrong_ring, no_build_for_os_arch, not_newer, below_min_version,
+     * version_marked_failed, outside_rollout, no_binary_stored. A device with a forced version (`forced_version`) is flagged `forced`.
+     *
+     * @param array<string,mixed> $dev a device row (endpoint_agent_devices)
+     * @return array{offered:bool,version:?string,reason:string,message:string,bucket:?int,rollout_pct:?int,forced_version:?string,candidates:list<array<string,mixed>>}
+     */
+    public function explainOffer(array $dev): array
+    {
+        $forcedVersion = $this->forcedVersion($dev);
+        $verdicts = $this->evaluate($dev, true, true);
+        $cands = [];
+        foreach ($verdicts as $v) {
+            $r = $v['release'];
+            $cands[] = ['version' => (string) $r['version'], 'ring' => (string) $r['ring'], 'os' => AgentOs::ofRow($r), 'arch' => (string) $r['arch'], 'rollout_pct' => (int) $r['rollout_pct'],
+                'bucket' => $v['bucket'], 'offered' => $v['reason'] === 'ok', 'forced' => $v['forced'], 'reason' => $v['reason'], 'message' => self::reasonText($v['reason'], $dev, $r, $v['bucket'])];
+        }
+        $base = ['offered' => false, 'version' => null, 'bucket' => null, 'rollout_pct' => null, 'forced_version' => $forcedVersion, 'candidates' => $cands];
+        if (!$this->settings->featureOn('updates')) {
+            return ['reason' => 'updates_feature_off', 'message' => self::reasonText('updates_feature_off', $dev, [], 0)] + $base;
+        }
+        $top = self::best($verdicts) ?? self::furthest($verdicts);
+        if ($top === null) {
+            return ['reason' => 'no_build_for_os_arch', 'message' => 'No agent release is published at all.'] + $base;
+        }
+        $r = $top['release'];
+        $ok = $top['reason'] === 'ok';
+
+        return ['offered' => $ok, 'version' => (string) $r['version'], 'reason' => $top['reason'], 'message' => self::reasonText($top['reason'], $dev, $r, $top['bucket']),
+            'bucket' => $top['bucket'], 'rollout_pct' => (int) $r['rollout_pct']] + $base;
+    }
+
+    /**
+     * The verdict that got furthest through the checks (an offered one counts as furthest); the higher version breaks a tie.
+     *
+     * @param list<array{release:array<string,mixed>,reason:string,bucket:int,forced:bool}> $verdicts
+     * @return array{release:array<string,mixed>,reason:string,bucket:int,forced:bool}|null
+     */
+    private static function furthest(array $verdicts): ?array
+    {
+        usort($verdicts, static fn (array $a, array $b): int => [array_search($b['reason'], self::CHECK_ORDER, true), $b['release']['version']] <=> [array_search($a['reason'], self::CHECK_ORDER, true), $a['release']['version']]);
+
+        return $verdicts[0] ?? null;
+    }
+
+    /**
+     * @param array<string,mixed> $dev
+     * @param array<string,mixed> $r a release row (empty for the feature switch)
+     */
+    private static function reasonText(string $reason, array $dev, array $r, int $bucket): string
+    {
+        $v = (string) ($r['version'] ?? '');
+        $os = AgentOs::forDevice($dev);
+
+        return match ($reason) {
+            'ok' => "Version $v is offered to this device at its next check-in.",
+            'updates_feature_off' => 'Agent updates are switched off on this server, so no device is offered one.',
+            'no_https_service_url' => "Version $v is hosted here, but the service URL is not an https address, so the device cannot be given a safe download link.",
+            'wrong_ring' => "Version $v is in the {$r['ring']} ring; this device is in the {$dev['ring']} ring.",
+            'no_build_for_os_arch' => "Version $v is not built for $os {$dev['arch']}.",
+            'not_newer' => "Version $v is not newer than the running agent ({$dev['agent_version']}).",
+            'below_min_version' => "Version $v needs an agent of at least {$r['min_version']}; this device runs {$dev['agent_version']}, so an intermediate release must come first.",
+            'version_marked_failed' => "Version $v failed on this device before and is skipped until the failure is cleared or the update is pushed.",
+            'outside_rollout' => "Version $v is rolling out to {$r['rollout_pct']}% of devices; this device is in bucket $bucket, which is not reached yet.",
+            'no_binary_stored' => "Version $v has no stored, active binary for $os {$dev['arch']} that matches the release, so there is nothing to download.",
+            default => $reason,
+        };
+    }
+
+    /**
+     * Force one active, hosted release version onto ONE device: it is offered whatever its ring or rollout bucket, and the version is cleared from the device's failed list in the
+     * same write. The marker (`forced_version` in update_state_json) is dropped when the device reports that version ok or failed ({@see recordResult()}). Everything else still
+     * applies: an active release for the device's OS and architecture, its stored matching binary, a version newer than the running one, `min_version`, an https service URL.
+     * The caller has already decided the actor may manage the device (TechnicianActions::pushAgentUpdate()).
+     *
+     * @param array<string,mixed> $dev a device row
+     * @param string $actor who pushed it (an audit name)
+     * @return array{ok:bool,code:string,message:string}
+     */
+    public function pushUpdate(array $dev, string $version, string $actor = ''): array
+    {
+        if (!RmmProtocol::matches(RmmProtocol::AGENT_VERSION_RE, $version)) {
+            return ['ok' => false, 'code' => 'invalid', 'message' => 'The version must look like 1.2.3.'];
+        }
+        if (!$this->settings->featureOn('updates')) {
+            return ['ok' => false, 'code' => 'updates_feature_off', 'message' => self::reasonText('updates_feature_off', $dev, [], 0)];
+        }
+        // the same evaluator, for this one version, with the forced marker assumed (so ring, rollout and the failed list are ignored)
+        $probe = $dev;
+        $st = $this->state($dev);
+        $st['forced_version'] = $version;
+        $probe['update_state_json'] = json_encode($st);
+        $verdicts = $this->evaluate($probe, true, true, $version);
+        $chosen = self::best($verdicts) ?? self::furthest($verdicts);
+        if ($chosen === null) {
+            return ['ok' => false, 'code' => 'no_active_release', 'message' => "There is no active release $version."];
+        }
+        if ($chosen['reason'] !== 'ok') {
+            // a legacy (non-hosted) release has no binary here to push: it is only ever offered by its ring and percentage
+            $legacy = $chosen['release']['binary_id'] === null;
+
+            return ['ok' => false, 'code' => $legacy ? 'no_binary_stored' : $chosen['reason'],
+                'message' => $legacy ? "Version $version is not hosted on this server, so it cannot be pushed to one device." : self::reasonText($chosen['reason'], $dev, $chosen['release'], $chosen['bucket'])];
+        }
+        $failed = array_values(array_filter($this->failedVersions($dev), static fn (string $f): bool => $f !== $version));
+        $st['failed_versions'] = $failed;
+        $this->sql->run('UPDATE endpoint_agent_devices SET update_state_json = ? WHERE device_id = ?', [json_encode($st), $dev['device_id']]);
+        $this->audit->record('Agent Update Pushed', "Device {$dev['device_id']}: agent update $version pushed" . ($actor !== '' ? " by $actor" : '') . ' (ring and rollout ignored, failure mark cleared)', (int) $dev['client_id'], (int) ($dev['asset_id'] ?? 0));
+
+        return ['ok' => true, 'code' => 'ok', 'message' => "Version $version will be offered to this device at its next check-in."];
+    }
+
+    /**
+     * @param array<string,mixed> $dev
+     * @return array<string,mixed> the decoded update_state_json
+     */
+    private function state(array $dev): array
+    {
+        $st = !empty($dev['update_state_json']) ? json_decode((string) $dev['update_state_json'], true) : null;
+
+        return is_array($st) ? $st : [];
+    }
+
+    /** @param array<string,mixed> $dev */
+    private function forcedVersion(array $dev): ?string
+    {
+        $v = $this->state($dev)['forced_version'] ?? null;
+
+        return is_string($v) && RmmProtocol::matches(RmmProtocol::AGENT_VERSION_RE, $v) ? $v : null;
     }
 
     /**
@@ -308,7 +516,7 @@ final class UpdateService
             return false;
         }
 
-        return $pct >= 100 || (crc32($deviceId . '|' . $release['version']) % 100) < $pct;
+        return $pct >= 100 || self::bucket($deviceId, (string) $release['version']) < $pct;
     }
 
     /**
@@ -343,8 +551,13 @@ final class UpdateService
         if ($res['state'] !== 'ok' && !in_array($res['version'], $failed, true) && !self::isWrongPlatform($detail)) {
             $failed[] = $res['version'];
         }
+        $old = $st;
         $st = ['failed_versions' => array_slice($failed, -20), 'last' => ['version' => $res['version'], 'state' => $res['state'],
             'detail' => $detail, 'at' => $this->sql->utcNow()]];
+        // a pushed version stays pushed until the device reports THAT version (ok, or failed: then it is in the failed list as always)
+        if (is_array($old) && is_string($old['forced_version'] ?? null) && $old['forced_version'] !== $res['version']) {
+            $st['forced_version'] = $old['forced_version'];
+        }
         $this->sql->run('UPDATE endpoint_agent_devices SET update_state_json = ? WHERE device_id = ?', [json_encode($st), $dev['device_id']]);
         if ($res['state'] !== 'ok') {
             $this->audit->record('Agent Update Failed', "Device {$dev['device_id']} reported update to {$res['version']} as {$res['state']}", (int) $dev['client_id'], (int) $dev['asset_id']);
@@ -504,7 +717,9 @@ final class UpdateService
         if ($asked !== null && $asked !== $os) {
             return null;   // the agent says it is not the platform the device was enrolled as: serve nothing rather than guess
         }
-        $rel = $this->offeredRelease($dev);
+        // Read the releases UNCACHED: the check-in that offered this version may have seen a different cached list (a rollout change moments ago), and a device that was
+        // just offered a release must be able to fetch the very release the table says it may have now.
+        $rel = $this->offeredReleaseUncached($dev);
         if ($rel === null || $rel['binary_id'] === null || $rel['version'] !== $version || (string) $dev['arch'] !== $arch || AgentOs::ofRow($rel) !== $os) {
             return null;
         }

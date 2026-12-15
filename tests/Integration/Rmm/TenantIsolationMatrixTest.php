@@ -304,6 +304,10 @@ final class TenantIsolationMatrixTest extends TestCase
                 }),
             $mk('clearUpdateFailures', [A::DEVICE_MANAGE], 'manage()', false,
                 fn (E $e, string $t, RmmPrincipal $p) => fn () => self::ta($e)->clearUpdateFailures($p, $e->dev($t))),
+            $mk('pushAgentUpdate', [A::DEVICE_MANAGE], 'manage()', false,
+                fn (E $e, string $t, RmmPrincipal $p) => fn () => self::ta($e)->pushAgentUpdate($p, $e->dev($t), '9.9.9'), ['control' => [422]]),
+            $mk('explainAgentUpdate', [A::DEVICE_VIEW], 'deviceFor(): a device of another client is the same 404 as a missing one', false,
+                fn (E $e, string $t, RmmPrincipal $p) => fn () => self::ta($e)->explainAgentUpdate($p, $e->dev($t))),
             $mk('setAutomationDisabledBulk#devices', [A::DEVICE_MANAGE], 'each device must be inside the caller\'s clients and manageable; any other is "skipped" exactly like an unknown id', true,
                 function (E $e, string $t, RmmPrincipal $p) {
                     $d = $e->get($t, 'device');
@@ -1197,6 +1201,8 @@ final class TenantIsolationMatrixTest extends TestCase
             ['TechnicianApi', 'GET', '{d}/software', null, [A::DEVICE_VIEW]],
             ['TechnicianApi', 'POST', '{d}/software/refresh', null, [A::JOB_RUN_SAVED], [200, 202]],
             ['TechnicianApi', 'GET', '{d}/tags', null, [A::DEVICE_VIEW]],
+            ['TechnicianApi', 'GET', '{d}/agent_update', null, [A::DEVICE_VIEW]],
+            ['TechnicianApi', 'POST', '{d}/agent_update_push', ['version' => '9.9.9'], [A::DEVICE_MANAGE], [422], 'no such release: the answer after the authorization check is the refusal', ['w' => false]],
             ['TechnicianApi', 'POST', '{d}/tags', ['tag' => 'matrix-tag'], [A::DEVICE_MANAGE]],
             ['TechnicianApi', 'GET', '{d}/checks/' . E::CHECK_KEY . '/history', null, [A::DEVICE_VIEW]],
             ['TechnicianApi', 'GET', 'policies/{policy}', null, [A::DEVICE_VIEW], null, 'fleet-wide read', ['public' => true]],

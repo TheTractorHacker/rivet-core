@@ -237,6 +237,15 @@
       "status": "draft",
       "github": "https://github.com/TheTractorHacker/rivet-core/blob/main/docs/rmm/EXEC_EDITION_ADOPTION.md",
       "raw": "https://raw.githubusercontent.com/TheTractorHacker/rivet-core/main/docs/rmm/EXEC_EDITION_ADOPTION.md"
+    },
+    {
+      "id": "agent-updates",
+      "title": "Agent updates: why a device is offered one, pushing a version, where the logs are",
+      "summary": "explainOffer reason codes, pushUpdate and the technician routes, the uncached download read, device-side update logs on Linux and Windows and the server audit events",
+      "path": "docs/rmm/AGENT_UPDATES.md",
+      "status": "draft",
+      "github": "https://github.com/TheTractorHacker/rivet-core/blob/main/docs/rmm/AGENT_UPDATES.md",
+      "raw": "https://raw.githubusercontent.com/TheTractorHacker/rivet-core/main/docs/rmm/AGENT_UPDATES.md"
     }
   ]
 }

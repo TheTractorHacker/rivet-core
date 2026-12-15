@@ -25,6 +25,8 @@ use RivetCore\Rmm\Technician\TechnicianActions;
  *   GET  endpoint_devices/{id}/jobs            job history (output only with the run-saved grant)
  *   POST endpoint_devices/{id}/jobs            {type: powershell|reboot|collect, script|script_id, params, timeout_s, destructive, confirm, execution_context?, user_session?}
  *   POST endpoint_devices/{id}/jobs/{job}/cancel
+ *   POST endpoint_devices/{id}/agent_update_push  {version} (manage): offer one active hosted agent release to this device whatever its ring and rollout; clears its failure mark for it
+ *   GET  endpoint_devices/{id}/agent_update    why this device is or is not offered an agent update (reason, message, rollout bucket, a verdict per release)
  *   POST endpoint_devices/{id}/remote          {force?} -> {url, session_id}
  *   POST endpoint_devices/{id}/remote          {console: true, console_kind?, view?, force?} -> {url, session_id, console: {url, fallback_url}} (only with the remote_console switch on and console_public_url set; otherwise the plain result or 409 not_configured)
  *
@@ -115,6 +117,7 @@ final class TechnicianApi
         [['#', 'mesh', 'install'], ['POST'], [RmmAbility::REMOTE_MANAGE]],
         [['#', 'mesh', 'uninstall'], ['POST'], [RmmAbility::REMOTE_MANAGE]],
         [['#', 'tags'], ['POST'], [RmmAbility::DEVICE_MANAGE]],
+        [['#', 'agent_update_push'], ['POST'], [RmmAbility::DEVICE_MANAGE]],
         [['#', 'hypervisor'], ['PUT', 'PATCH'], [RmmAbility::HYPERVISOR_MANAGE]],
         [['exec_policy'], ['PUT', 'PATCH', 'POST'], [RmmAbility::ADMIN]],
     ];
@@ -306,6 +309,26 @@ final class TechnicianApi
             return self::notFound();
         }
 
+        if ($what === 'agent_update' && $job === null && $method === 'GET') {
+            $r = $this->actions->explainAgentUpdate($who, $id);
+
+            return $r->ok ? self::json(200, ['data' => $r->data]) : self::failure($r);
+        }
+        if ($what === 'agent_update_push' && $job === null) {
+            if ($method !== 'POST') {
+                return self::json(405, ['error' => 'Method not allowed', 'code' => 'method_not_allowed']);
+            }
+            [$in, $bad] = $this->jsonBody($req);
+            if ($bad !== null) {
+                return $bad;
+            }
+            if (!is_string($in['version'] ?? null)) {
+                return self::json(422, ['error' => 'version is required (for example 0.9.7).', 'code' => 'invalid']);
+            }
+            $r = $this->actions->pushAgentUpdate($who, $id, $in['version']);
+
+            return $r->ok ? self::json(200, ['ok' => true, 'version' => $r->data['version'] ?? null]) : self::failure($r);
+        }
         if ($this->remoteApi !== null && ($what !== 'remote' || $method !== 'POST' || $job !== null) && in_array($what, ['services', 'processes', 'files', 'logs', 'remote', 'mesh', 'storage'], true)
             && ($routed = $this->remoteApi->device($req, $who, $id, $seg)) !== null) {
             return $routed;
