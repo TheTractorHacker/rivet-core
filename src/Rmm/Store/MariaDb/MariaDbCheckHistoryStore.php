@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace RivetCore\Rmm\Store\MariaDb;
 
+use RivetCore\Rmm\Store\CheckHistoryBatchReader;
 use RivetCore\Rmm\Store\CheckHistoryStore;
 use RivetCore\Rmm\Support\Sql;
 
@@ -12,7 +13,7 @@ use RivetCore\Rmm\Support\Sql;
  *
  * @internal
  */
-final class MariaDbCheckHistoryStore implements CheckHistoryStore
+final class MariaDbCheckHistoryStore implements CheckHistoryStore, CheckHistoryBatchReader
 {
     public function __construct(private readonly Sql $sql)
     {
@@ -47,6 +48,45 @@ final class MariaDbCheckHistoryStore implements CheckHistoryStore
             [$deviceId, $checkKey, $beforeUtc]);
 
         return $r === null ? null : ['status' => (string) $r['status'], 'reported_at' => (string) $r['reported_at']];
+    }
+
+    public function sinceMany(int $deviceId, array $checkKeys, string $sinceUtc, int $limit): array
+    {
+        $keys = array_values(array_unique($checkKeys));
+        $out = [];
+        // One statement: a UNION ALL of the single-key query, so each arm keeps its own index range scan and its own LIMIT.
+        foreach (array_chunk($keys, 100) as $chunk) {
+            $arms = [];
+            $params = [];
+            foreach ($chunk as $k) {
+                $arms[] = '(SELECT check_key, status, detail, reported_at, hist_id FROM endpoint_agent_check_history WHERE device_id = ? AND check_key = ? AND reported_at >= ? ORDER BY reported_at, hist_id LIMIT ' . $limit . ')';
+                array_push($params, $deviceId, $k, $sinceUtc);
+            }
+            foreach ($this->sql->all('SELECT * FROM (' . implode(' UNION ALL ', $arms) . ') u ORDER BY u.check_key, u.reported_at, u.hist_id', $params) as $r) {
+                $out[(string) $r['check_key']][] = ['status' => (string) $r['status'], 'detail' => (string) $r['detail'], 'reported_at' => (string) $r['reported_at']];
+            }
+        }
+
+        return $out;
+    }
+
+    public function lastBeforeMany(int $deviceId, array $checkKeys, string $beforeUtc): array
+    {
+        $keys = array_values(array_unique($checkKeys));
+        $out = [];
+        foreach (array_chunk($keys, 100) as $chunk) {
+            $arms = [];
+            $params = [];
+            foreach ($chunk as $k) {
+                $arms[] = '(SELECT check_key, status, reported_at FROM endpoint_agent_check_history WHERE device_id = ? AND check_key = ? AND reported_at < ? ORDER BY reported_at DESC, hist_id DESC LIMIT 1)';
+                array_push($params, $deviceId, $k, $beforeUtc);
+            }
+            foreach ($this->sql->all(implode(' UNION ALL ', $arms), $params) as $r) {
+                $out[(string) $r['check_key']] = ['status' => (string) $r['status'], 'reported_at' => (string) $r['reported_at']];
+            }
+        }
+
+        return $out;
     }
 
     public function deleteOlderThan(string $cutoffUtc, int $limit): int

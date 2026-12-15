@@ -91,13 +91,13 @@ final class AutomationReader
     }
 
     /**
-     * Devices a policy reaches, with the resolved check count, for the policy page.
+     * Devices a policy reaches, with the resolved check count, for the policy page. With $withVersions false the `versions` list is empty and not read.
      *
      * @return array{policy:array<string,mixed>|null,assignments:list<array<string,mixed>>,versions:list<array<string,mixed>>}
      */
-    public function policyDetail(int $policyId): array
+    public function policyDetail(int $policyId, bool $withVersions = true): array
     {
-        return ['policy' => $this->policies->find($policyId), 'assignments' => $this->policies->assignments($policyId), 'versions' => $this->policies->versions($policyId)];
+        return ['policy' => $this->policies->find($policyId), 'assignments' => $this->policies->assignments($policyId), 'versions' => $withVersions ? $this->policies->versions($policyId) : []];
     }
 
     /**
