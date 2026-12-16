@@ -46,7 +46,7 @@ Blake wants Rivet to be the management plane for endpoint security and configura
 `id()`, `discover($device)`, `version($device|$integration)`, `health(...)`, `configSchema()`, `validate($config)`, `render($config, $os)` (read-only preview), `deployPlan($revision, $device)`, `actions()`, `events($since)`, `upgradeInfo()`. Core decides who may do anything, audits, and records results; the provider never decides authorization.
 
 ### Configuration management (generic, not security-only)
-Profile = provider id + schema version + format (XML/YAML/JSON/native) + body, attached at a layer (global, client, site, group, OS, device override). Lifecycle: draft, validated, published (immutable revision, hash), approval (second person), schedule, stage (test group first), deploy, verify, rollback. Drift = agent reports the hash of the effective config; mismatch is drift, never silently overwritten (unmanaged settings are preserved by managed-block markers or per-key merge, per adapter).
+Profile = provider id + schema version + format (XML/YAML/JSON/native) + body, attached at a layer (global, client, site, group, OS, device override). Lifecycle: draft, validated, published (immutable revision, hash), approval (by a super admin or manager when a technician authored it; none for a super admin; configurable), schedule, stage (test group first), deploy, verify, rollback. Drift = agent reports the hash of the effective config; mismatch is drift, never silently overwritten (unmanaged settings are preserved by managed-block markers or per-key merge, per adapter).
 
 Deployment states: draft, awaiting approval, scheduled, queued, offline, downloading, validating, applying, verifying, successful, failed, rolled back, canceled. "Successful" requires the agent's verification step.
 
@@ -75,5 +75,5 @@ Reimplementing a SIEM/EDR, copying the Wazuh index, unrestricted remote shell, a
 
 ## Open decisions for Blake
 1. ~~Switch granularity~~ Decided: one parent switch with sub-switches.
-2. Whether approval (two-person) is required by default for manager-level Wazuh changes (recommended yes) and for fleet-wide ClamAV config (recommended optional per client).
+2. **Decided by Blake (2026-12-16):** approval rule for configuration and manager-level Wazuh changes. A change made by a super admin needs no second approval. A change made by a technician needs approval from a super admin or a manager. Whether approval is required, and which roles may approve, is configurable (per setting scope), not hard-coded.
 3. When to start: after the 1.0.0 gate (#44) and the agent hardening backlog, per the directive.
