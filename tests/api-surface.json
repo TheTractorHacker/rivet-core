@@ -2785,6 +2785,104 @@
                 "source": "source(): string"
             }
         },
+        "RivetCore\\Navigation\\AssetSources": {
+            "kind": "final class",
+            "methods": {
+                "all": "static all(): array",
+                "offered": "static offered(RivetCore\\Navigation\\ManifestContext $ctx): array"
+            }
+        },
+        "RivetCore\\Navigation\\DeviceTab": {
+            "kind": "final class readonly",
+            "methods": {
+                "__construct": "__construct(string $id, string $label, int $order, string $group = '', ?string $pill = NULL, string $appliesTo = 'any', ?string $switch = NULL, ?string $ability = NULL, ?string $gate = NULL)"
+            },
+            "properties": {
+                "ability": "readonly ?string",
+                "appliesTo": "readonly string",
+                "gate": "readonly ?string",
+                "group": "readonly string",
+                "id": "readonly string",
+                "label": "readonly string",
+                "order": "readonly int",
+                "pill": "readonly ?string",
+                "switch": "readonly ?string"
+            }
+        },
+        "RivetCore\\Navigation\\ManifestContext": {
+            "kind": "final class",
+            "methods": {
+                "__construct": "__construct(string $edition, array $switches, Closure $ability, Closure $gate, array $reservedLabels = [], array $deviceFacts = [])",
+                "hasSwitch": "hasSwitch(string $switch): bool",
+                "passes": "passes(?string $switch, ?string $ability, ?string $gate): bool"
+            },
+            "properties": {
+                "deviceFacts": "readonly array",
+                "edition": "readonly string",
+                "reservedLabels": "readonly array"
+            }
+        },
+        "RivetCore\\Navigation\\NavEntry": {
+            "kind": "final class readonly",
+            "methods": {
+                "__construct": "__construct(string $id, string $hub, string $label, string $icon, int $order = 0, ?string $switch = NULL, ?string $ability = NULL, ?string $gate = NULL, string $editions = 'both', array $tabs = [], array $pages = [], array $redirects = [])"
+            },
+            "properties": {
+                "ability": "readonly ?string",
+                "editions": "readonly string",
+                "gate": "readonly ?string",
+                "hub": "readonly string",
+                "icon": "readonly string",
+                "id": "readonly string",
+                "label": "readonly string",
+                "order": "readonly int",
+                "pages": "readonly array",
+                "redirects": "readonly array",
+                "switch": "readonly ?string",
+                "tabs": "readonly array"
+            }
+        },
+        "RivetCore\\Navigation\\NavTab": {
+            "kind": "final class readonly",
+            "methods": {
+                "__construct": "__construct(string $id, string $label, int $order = 0, ?string $switch = NULL, ?string $ability = NULL, ?string $gate = NULL)"
+            },
+            "properties": {
+                "ability": "readonly ?string",
+                "gate": "readonly ?string",
+                "id": "readonly string",
+                "label": "readonly string",
+                "order": "readonly int",
+                "switch": "readonly ?string"
+            }
+        },
+        "RivetCore\\Navigation\\Navigation": {
+            "kind": "final class",
+            "methods": {
+                "deviceTabs": "static deviceTabs(RivetCore\\Navigation\\ManifestContext $ctx, string $kind): array",
+                "labelClashes": "static labelClashes(RivetCore\\Navigation\\ManifestContext $ctx): array",
+                "redirects": "static redirects(): array",
+                "visible": "static visible(RivetCore\\Navigation\\ManifestContext $ctx): array"
+            }
+        },
+        "RivetCore\\Navigation\\NavigationManifest": {
+            "kind": "final class",
+            "constants": {
+                "HUB_ADMINISTRATION": "administration",
+                "HUB_ALERTS": "alerts",
+                "HUB_CRM": "crm",
+                "HUB_DASHBOARD": "dashboard",
+                "HUB_ENDPOINTS": "endpoints",
+                "HUB_INFRASTRUCTURE": "infrastructure",
+                "HUB_SECURITY": "security",
+                "VERSION": 1
+            },
+            "methods": {
+                "deviceTabs": "static deviceTabs(): array",
+                "entries": "static entries(): array",
+                "hubs": "static hubs(): array"
+            }
+        },
         "RivetCore\\Panel\\Contracts\\PanelTicketGatewayInterface": {
             "kind": "interface",
             "methods": {
@@ -10803,6 +10901,23 @@
                 "testTheDataIsPlainAndHoldsNoSecret": "testTheDataIsPlainAndHoldsNoSecret(): void",
                 "testTheSameCallGivesTheSameAnswer": "testTheSameCallGivesTheSameAnswer(): void",
                 "testUnknownScopesInTheRefsAreIgnored": "testUnknownScopesInTheRefsAreIgnored(): void"
+            }
+        },
+        "RivetCore\\Testing\\NavigationConformanceTestCase": {
+            "kind": "abstract class",
+            "extends": "PHPUnit\\Framework\\TestCase",
+            "implements": [
+                "Countable",
+                "PHPUnit\\Framework\\Reorderable",
+                "PHPUnit\\Framework\\SelfDescribing",
+                "PHPUnit\\Framework\\Test"
+            ],
+            "methods": {
+                "testEveryVisibleEntryMapsToAUrl": "testEveryVisibleEntryMapsToAUrl(): void",
+                "testHubWithNothingVisibleIsAbsent": "testHubWithNothingVisibleIsAbsent(): void",
+                "testNoLabelIsDrawnTwice": "testNoLabelIsDrawnTwice(): void",
+                "testOldPagesStillRedirectToAnExistingEntry": "testOldPagesStillRedirectToAnExistingEntry(): void",
+                "testSecurityAndConfigurationAbsentWhenSwitchesOff": "testSecurityAndConfigurationAbsentWhenSwitchesOff(): void"
             }
         },
         "RivetCore\\Testing\\PackageSourcePolicyConformanceTestCase": {
