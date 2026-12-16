@@ -4,6 +4,7 @@
 
 ## Use
 
+<!-- skip: illustrative, needs an edition context -->
 ```php
 $ctx = new ManifestContext('msp', $enabledSwitches, fn ($a) => $user->can($a), fn ($g) => $gates[$g] ?? false, reservedLabels: ['Clients', 'Tickets'], deviceFacts: ['hypervisor_host' => true]);
 $tree = Navigation::visible($ctx);          // hubs with at least one visible entry
