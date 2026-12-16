@@ -8,7 +8,7 @@ Blake wants Rivet to be the management plane for endpoint security and configura
 
 ## Principles
 
-1. **Modular, off by default.** Every part is a switch in `RmmSettings::FEATURES`; with all of them off, no edition behaviour, menu entry, route, table write, agent capability or cron changes. Turn them on one at a time.
+1. **Modular, off by default.** One parent switch `security_config` (decided by the maintainer 2026-12-16) with sub-switches `security_providers`, `config_management`, `wazuh`, `clamav` in `RmmSettings::FEATURES`; sub-switches do nothing and are not shown while the parent is off; with all of them off, no edition behaviour, menu entry, route, table write, agent capability or cron changes. Turn them on one at a time.
 2. **Reuse, do not duplicate.** Core already has the pieces below; new work extends them.
 3. **One engine in Core, inherited by RivetIT and RivetMSP.** Editions only add tenant scoping, navigation and adapters.
 4. **Honest status.** A deployment is "successful" only after the agent verified the effective configuration and service health.
@@ -18,7 +18,7 @@ Blake wants Rivet to be the management plane for endpoint security and configura
 
 | Need | Existing piece | Plan |
 |---|---|---|
-| Module switches | `RmmSettings::FEATURES` (+ per-client policy of remote tools) | add `security_providers`, `config_management`, `wazuh`, `clamav`; all default off, dependency-checked like `vulnerability_scan` |
+| Module switches | `RmmSettings::FEATURES` (+ per-client policy of remote tools) | add parent `security_config` plus `security_providers`, `config_management`, `wazuh`, `clamav`; all default off, dependency-checked like `vulnerability_scan` |
 | Provider pattern | `Rmm\Remote\Provider\RemoteAccessProvider`, `RemoteProviderRegistry/Resolver/SettingsService` (REMOTE_PROVIDERS.md) | same shape for `SecurityProvider` (id token, registry, per-client resolver, Core owns authz/audit, provider answers a fixed set of questions) |
 | Layered config and inheritance | `Rmm\Policy` (global, client, site, group, device layers with overrides; effective policy; `EffectivePolicy`) | extend with typed provider settings and "which layer supplied this value" explanation; do not write a second inheritance engine |
 | Config delivery | policy delivery in check-in, config seq, signed contracts | add revisions, approval, staging on top |
@@ -74,6 +74,6 @@ One "Security" group visible only when a switch is on; sections: Overview, Endpo
 Reimplementing a SIEM/EDR, copying the Wazuh index, unrestricted remote shell, automatic major upgrades, advertising EDR-grade protection.
 
 ## Open decisions for Blake
-1. Switch granularity: one switch per module as above, or one parent "security" switch with sub-switches (recommended: parent plus sub-switches, matches `vulnerability_scan` style).
+1. ~~Switch granularity~~ Decided: one parent switch with sub-switches.
 2. Whether approval (two-person) is required by default for manager-level Wazuh changes (recommended yes) and for fleet-wide ClamAV config (recommended optional per client).
 3. When to start: after the 1.0.0 gate (#44) and the agent hardening backlog, per the directive.
