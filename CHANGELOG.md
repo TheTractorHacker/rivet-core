@@ -5,6 +5,8 @@ All notable changes to RivetCore. Semantic versioning.
 
 ## [Unreleased]
 
+## 1.0.0-rc.84
+
 - **To-do: board columns, manual order, priority, lists and subtasks (additive; migration `0065_todo_board`; every existing signature and result unchanged for existing data).** `todo_items` gains `status` (todo/doing/done, kept in step with `completed_at`), `position`, `priority`, `list_name` and `parent_id` (one level of subtasks). New `TodoService::setStatus()`, `move()`, `board()`, `children()`, `counts()`, `lists()`; `add()` takes `$priority`, `$list`, `$status`, `$parent`; `update()` takes `priority`, `list`, `status`, `parent`; `open()`/`done()` take a filter (`status`, `list`, `priority`, `parent`, `order`); `TodoItem` gains `status`, `position`, `priority`, `list`, `parentId`, `subtaskCount`, `subtasksDone`. Completing a task completes its open subtasks; deleting a task deletes its subtasks. See docs/modules/todo.md.
 
 ## 1.0.0-rc.83
