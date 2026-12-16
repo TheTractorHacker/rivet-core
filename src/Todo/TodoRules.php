@@ -12,6 +12,12 @@ final class TodoRules
     public const MAX_OPEN = 2000;
     public const MAX_TITLE = 500;
     public const MAX_NOTES = 5000;
+    public const MAX_LIST = 100;
+    /** Board columns. A column is `done` exactly when the item has a completed_at. */
+    public const STATUSES = ['todo', 'doing', 'done'];
+    public const OPEN_STATUSES = ['todo', 'doing'];
+    /** Priority names by stored number (0 to 3). */
+    public const PRIORITIES = ['none', 'low', 'medium', 'high'];
 
     /** A request value that must be text: arrays and objects are refused instead of becoming "Array". */
     public static function text(mixed $value, string $field): string
@@ -61,6 +67,51 @@ final class TodoRules
         }
 
         return $title;
+    }
+
+    /** A board column. */
+    public static function status(mixed $value): string
+    {
+        $v = is_string($value) ? strtolower(trim($value)) : '';
+        if (!in_array($v, self::STATUSES, true)) {
+            throw new \InvalidArgumentException('The status must be todo, doing or done.');
+        }
+
+        return $v;
+    }
+
+    /** Priority name to its stored number; null or "" = none. */
+    public static function priority(mixed $value): int
+    {
+        if ($value === null || $value === '') {
+            return 0;
+        }
+        $n = is_string($value) ? array_search(strtolower(trim($value)), self::PRIORITIES, true) : false;
+        if ($n === false) {
+            throw new \InvalidArgumentException('The priority must be none, low, medium or high.');
+        }
+
+        return (int) $n;
+    }
+
+    /** @return string|null a list name with whitespace collapsed; null when empty */
+    public static function listName(?string $name): ?string
+    {
+        if ($name === null) {
+            return null;
+        }
+        if (!mb_check_encoding($name, 'UTF-8')) {
+            throw new \InvalidArgumentException('The list name is not valid text.');
+        }
+        $name = trim((string) preg_replace('/[\s\p{Cc}]+/u', ' ', $name));
+        if ($name === '') {
+            return null;
+        }
+        if (mb_strlen($name, 'UTF-8') > self::MAX_LIST) {
+            throw new \InvalidArgumentException('The list name is longer than ' . self::MAX_LIST . ' characters.');
+        }
+
+        return $name;
     }
 
     /** @return string|null null when empty (stored as NULL) */

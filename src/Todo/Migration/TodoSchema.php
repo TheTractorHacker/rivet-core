@@ -40,4 +40,21 @@ CREATE TABLE IF NOT EXISTS `todo_items` (
 SQL,
         ];
     }
+
+    /**
+     * The columns migration 0065 adds (name => column definition for ALTER TABLE ... ADD COLUMN). A fresh install gets the table from
+     * 0063 and these from 0065, so there is one definition of the board fields.
+     *
+     * @return array<string,string>
+     */
+    public static function boardColumns(): array
+    {
+        return [
+            'status' => "`status` varchar(8) NOT NULL DEFAULT 'todo'",
+            'position' => '`position` int(11) NOT NULL DEFAULT 0',
+            'priority' => '`priority` tinyint(4) NOT NULL DEFAULT 0',
+            'list_name' => '`list_name` varchar(100) DEFAULT NULL',
+            'parent_id' => '`parent_id` bigint(20) unsigned DEFAULT NULL',
+        ];
+    }
 }

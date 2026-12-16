@@ -12,6 +12,34 @@ due date and a star, a tick that moves an item to a Done section, and "clear don
   view-all for administrators.
 - **Limits:** 2000 open items per owner, title 500 characters, notes 5000 (`TodoRules`).
 
+## Board, ordering, priority, lists and subtasks (migration `0065_todo_board`)
+
+An item has a board column `status` (`todo`, `doing`, `done`; `done` exactly when `completed_at` is set, kept in step by every call), a
+0-based manual `position` inside its column, a `priority` (`none`, `low`, `medium`, `high`), an optional free-text `list` name (max 100
+characters, case-insensitive, no separate lists table) and an optional `parentId` (subtasks, one level). Existing rows become `todo`, or
+`done` when they had a `completed_at`, and keep their creation order. All of it stays owner-scoped.
+
+| Call | Does |
+|---|---|
+| `add($owner, $title, $due, $starred, $notes, $priority, $list, $status = 'todo', $parent = null)` | new item at the end of its column; `$status` is `todo` or `doing`; `$parent` makes it a subtask |
+| `setStatus($owner, $id, $status)` | move to the end of a column; `completed_at` follows; same status = no change |
+| `move($owner, $id, $status, $position)` | drag and drop: column plus 0-based index (past the end = bottom); only rows whose position changes get a new `updated_at` |
+| `update(..., ['priority' => 'high', 'list' => 'Lab', 'status' => 'doing', 'parent' => 12])` | `null`/`""` clears priority, list or parent |
+| `open($owner, $filter)` | top-level tasks in todo and doing. Filter keys: `status` (todo/doing), `list` (`""` = no list), `priority`, `parent` (that task's subtasks), `order` (`default`, `board`, `priority`) |
+| `done($owner, $filter)` | same, minus `status`; default newest completion first |
+| `board($owner, $filter, $doneLimit = 50)` | `['todo' => [...], 'doing' => [...], 'done' => [...], 'children' => [parentId => [...]]]`, columns in position order |
+| `children($owner, $parentIds)` | `parentId => list<TodoItem>` (open subtasks first) |
+| `counts($owner)` | `['todo' => n, 'doing' => n, 'done' => n, 'overdue' => n]`, top-level tasks (overdue counts every open row) |
+| `lists($owner)` | `[['name' => 'Lab', 'open' => 2, 'done' => 1], ...]`, top-level tasks |
+
+`complete()` is `setStatus('done')`; `reopen()` is `setStatus('todo')` on a done item and changes nothing on an open one.
+
+Subtask rules: the parent must be a not-deleted, top-level task of the same owner (`TodoNotFound` otherwise, `InvalidArgumentException` for a
+subtask or for a task that already has subtasks). Completing a task completes its open subtasks too (same completion time); completing the
+last open subtask does NOT complete the task; a subtask cannot be added to, moved under, or reopened beneath a done task (`InvalidArgumentException`: reopen the task first); reopening a task leaves its subtasks alone. Deleting a task soft-deletes its subtasks;
+`clearDone()` also removes the subtasks of a done task. Every open row, task or subtask, counts toward the 2000 cap (`openCount()` counts all
+of them; `TodoItem::$subtaskCount` and `$subtasksDone` give "2/5").
+
 ## Contracts an edition must implement
 
 None new. The edition supplies what the service constructor takes:
@@ -64,8 +92,8 @@ signed-in session, never from a request parameter.
 
 The same in RivetIT and RivetMSP.
 
-1. **Database.** Add a database-version step that runs `RivetCore\Migration\MigrationRunner` (it applies `0063_todo_items`). In `db.sql`
-   add the `todo_items` DDL from `RivetCore\Todo\Migration\TodoSchema::tables()` and the id `0063_todo_items` to the
+1. **Database.** Add a database-version step that runs `RivetCore\Migration\MigrationRunner` (it applies `0063_todo_items` and `0065_todo_board`). In `db.sql`
+   add the `todo_items` DDL from `RivetCore\Todo\Migration\TodoSchema::tables()` plus the board columns from `TodoSchema::boardColumns()` (and the `idx_todo_owner_board` key) and the ids `0063_todo_items` and `0065_todo_board` to the
    `rivet_core_migrations` row list ([EDITION_CHECKLIST.md](../EDITION_CHECKLIST.md) section 2).
 2. **Setting.** A `core.todo.enabled` entry in the module toggles (default off), set from the same admin screen as the other `core.*` switches.
 3. **Ability `todo.use`.** In the edition's `AccessPolicyInterface` adapter: true for technician and administrator accounts, false for
