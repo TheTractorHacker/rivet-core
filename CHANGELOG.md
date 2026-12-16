@@ -5,6 +5,8 @@ All notable changes to RivetCore. Semantic versioning.
 
 ## [Unreleased]
 
+## 1.0.0-rc.85
+
 - **Navigation manifest (additive; no migration).** New `RivetCore\Navigation` (`NavigationManifest`, `Navigation`, `ManifestContext`, `NavEntry`, `NavTab`, `DeviceTab`, `AssetSources`) and `RivetCore\Testing\NavigationConformanceTestCase`: one shared hub/entry/tab structure for both editions, gated by switches, abilities and edition gates; Security and Configuration management stay hidden until their switches exist and are on. See docs/modules/navigation.md.
 
 ## 1.0.0-rc.84
