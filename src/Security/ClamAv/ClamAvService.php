@@ -176,6 +176,32 @@ final class ClamAvService
         return ['ok' => true, 'job_id' => $jobId];
     }
 
+    /**
+     * Cancels a scan of this device that has not started (the job service cancels queued jobs; a scan the agent is already running finishes and reports). Only a
+     * `clamav_scan` of the ledger is cancelled, a quarantine job never. Needs `security.manage`.
+     *
+     * @param array<string,mixed> $dev
+     * @return array{ok:bool,error?:string,code?:string}
+     */
+    public function cancelScan(array $dev, ?int $actorUserId, string $jobId): array
+    {
+        $client = (int) $dev['client_id'];
+        $this->access->require($actorUserId, SecurityAbility::MANAGE, $client);
+        if (!$this->settings->featureOn(ClamAvProtocol::FEATURE)) {
+            return ['ok' => false, 'error' => self::OFF, 'code' => 'feature_disabled'];
+        }
+        $led = $this->sql->one('SELECT job_id FROM clamav_job WHERE job_id = ? AND client_id = ? AND device_id = ? AND type = ? AND applied_at IS NULL', [$jobId, $client, (int) $dev['device_id'], ClamAvProtocol::JOB_SCAN]);
+        if ($led === null) {
+            return ['ok' => false, 'error' => 'That is not a pending scan of this device.', 'code' => 'invalid'];
+        }
+        if (!$this->jobs->cancel($jobId, (int) $dev['device_id'], (int) ($actorUserId ?? 0))) {
+            return ['ok' => false, 'error' => 'The scan has already started or finished and cannot be cancelled.', 'code' => 'not_cancellable'];
+        }
+        $this->audit->record('clamav.scan.cancelled', $actorUserId, 'endpoint_agent_device', (int) $dev['device_id'], 'ClamAV scan cancelled', ['client_id' => $client, 'device_id' => (int) $dev['device_id'], 'job_id' => $jobId]);
+
+        return ['ok' => true];
+    }
+
     /** The id of a status or scan job of this device that is still queued or running (and not older than a day). */
     public function pendingJob(int $deviceId, string $type): ?string
     {

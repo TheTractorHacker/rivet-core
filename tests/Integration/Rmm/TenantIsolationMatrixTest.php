@@ -102,6 +102,8 @@ final class TenantIsolationMatrixTest extends TestCase
         'mutes', 'advisories',
         // Security dashboard: the fleet route takes an optional client_id and the device route resolves the device inside the caller's clients first; both answer 404 while the switch is off. Cross-client behaviour: SecurityDashboardTest::testRoutesAreGatedScopedAndReadOnly
         'security',
+        // Security management routes: every one names its client (client_id, or the device's own client) and SecurityHttp answers 404 for a client outside the caller's, before any service is called; the stores filter on client_id again. Cross-client behaviour: tests/Integration/Security/SecurityWiringApiTest
+        'profiles', 'revisions', 'drift', 'approval_policy', 'deployment_start', 'deployment_promote', 'deployment_cancel', 'deployment_retry', 'deployment_rollback', 'test', 'quarantine', 'sync', 'group',
         // 1.0.0: the execution-context approval policy; a client named in the BODY is checked by ExecPolicySettingsService (ExecutionApprovalChainTest)
         'exec_policy',
     ];

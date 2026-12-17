@@ -284,6 +284,12 @@ final class RmmModule
     private ?\RivetCore\Rmm\Vuln\VulnActions $vulnActions = null;
     private ?\RivetCore\Rmm\Http\VulnApi $vulnApi = null;
     private ?\RivetCore\Rmm\Http\SecurityApi $securityApi = null;
+    private ?\RivetCore\Rmm\Http\SecurityIntegrationApi $securityIntegrationApi = null;
+    private ?\RivetCore\Rmm\Http\SecurityConfigApi $securityConfigApi = null;
+    private ?\RivetCore\Security\ProviderRegistry $securityRegistry = null;
+    private ?\RivetCore\Security\ClamAv\ClamAvService $clamAvService = null;
+    private ?\RivetCore\Security\Config\ConfigApprovalService $configApprovals = null;
+    private ?\RivetCore\Security\Config\ConfigProfileStore $configProfiles = null;
 
     /** The control database as the services use it: reports its transactions to {@see WriteBehind}, which holds a PostgreSQL store's history writes until the commit. */
     private readonly DatabaseInterface $tracked;
@@ -296,7 +302,7 @@ final class RmmModule
     private readonly RmmEventsInterface $events;
 
     /**
-     * @param array{vuln_fetcher?:\RivetCore\Rmm\Vuln\Feed\VulnFeedFetcherInterface,binary_dir?:?string,transfer_dir?:?string,allow_insecure_http?:bool,allow_linux?:bool,host_fallback?:?string,integration_name?:string,installer_prefix?:string,max_upload_bytes?:?int,hosted_max_bytes?:?int,client_label?:string,denial_reasons?:array<string,string>,remote_session_policy?:\RivetCore\Rmm\Contracts\RemoteSessionPolicyStoreInterface,escalation?:RmmEscalationInterface,audit_service?:\RivetCore\Audit\AuditService,threshold_resolver?:ThresholdResolverInterface,cache?:\Psr\SimpleCache\CacheInterface,redis?:\RivetCore\Redis\RedisClientProviderInterface,metric_reader?:RmmMetricReaderInterface,starter_packs?:list<string>,retention_floors?:\RivetCore\Rmm\Settings\RetentionFloorsInterface,postgres?:PostgresConnectionInterface|PostgresConfig|\Closure():(PostgresConnectionInterface|PostgresConfig|null)|null} $options
+     * @param array{vuln_fetcher?:\RivetCore\Rmm\Vuln\Feed\VulnFeedFetcherInterface,binary_dir?:?string,transfer_dir?:?string,allow_insecure_http?:bool,allow_linux?:bool,host_fallback?:?string,integration_name?:string,installer_prefix?:string,max_upload_bytes?:?int,hosted_max_bytes?:?int,client_label?:string,denial_reasons?:array<string,string>,remote_session_policy?:\RivetCore\Rmm\Contracts\RemoteSessionPolicyStoreInterface,escalation?:RmmEscalationInterface,audit_service?:\RivetCore\Audit\AuditService,threshold_resolver?:ThresholdResolverInterface,cache?:\Psr\SimpleCache\CacheInterface,redis?:\RivetCore\Redis\RedisClientProviderInterface,metric_reader?:RmmMetricReaderInterface,starter_packs?:list<string>,retention_floors?:\RivetCore\Rmm\Settings\RetentionFloorsInterface,postgres?:PostgresConnectionInterface|PostgresConfig|\Closure():(PostgresConnectionInterface|PostgresConfig|null)|null,security_envelope?:\RivetCore\Crypto\EnvelopeInterface,security_roles?:\RivetCore\Security\SecurityRoleResolver,wazuh_transport?:\RivetCore\Security\Wazuh\WazuhTransport} $options
      */
     public function __construct(
         private readonly DatabaseInterface $database,
@@ -379,7 +385,9 @@ final class RmmModule
     public function jobs(): JobService
     {
         if ($this->jobs === null) {
-            $this->jobs = new JobService($this->sql(), $this->settings(), $this->registry ?? JobTypeRegistry::withDefaults(), $this->eventPublisher(), $this->jobExtras(), $this->deviceState());
+            $registry = $this->registry ?? JobTypeRegistry::withDefaults();
+            $registry->registerLate(fn (JobTypeRegistry $r) => $this->registerClamAvJobTypes($r));   // decided on first lookup: the check-in of a disabled module reads nothing
+            $this->jobs = new JobService($this->sql(), $this->settings(), $registry, $this->eventPublisher(), $this->jobExtras(), $this->deviceState());
             $this->jobs->setAudit($this->audit);   // EXEC-A1-1: refusals reported by agents are audited
             $this->jobs->setExecOutcomes($this->execOutcomes());   // 1.0.0: a script job's reported outcome goes to the execution audit trail at once
             // Execution hardening P2: the emergency suspension of script execution is enforced when a job is created and when it is offered.
@@ -394,6 +402,13 @@ final class RmmModule
                     $row = $this->sql()->one('SELECT * FROM endpoint_agent_jobs WHERE job_id = ?', [$jobId]);
                     if ($row !== null) {
                         $this->storageScans()->applyJob($dev, $row);
+                    }
+                }
+                // Security: a finished ClamAV job is applied once (device state, findings, quarantine); the housekeeping pass picks up any that is missed here.
+                if (str_starts_with($type, 'clamav_') && $this->settings()->featureOn('clamav') && (int) ($this->settings()->get()['shed_level'] ?? 0) < 2) {
+                    $row = $this->sql()->one('SELECT * FROM endpoint_agent_jobs WHERE job_id = ?', [$jobId]);
+                    if ($row !== null) {
+                        $this->clamAv()->applyJob($dev, $row);
                     }
                 }
                 // Phase 5: the same for a finished software job.
@@ -603,6 +618,196 @@ final class RmmModule
     public function vulnApi(): \RivetCore\Rmm\Http\VulnApi
     {
         return $this->vulnApi ??= new \RivetCore\Rmm\Http\VulnApi($this->vulnerabilityActions());
+    }
+
+    // ------------------------------------------------------------------ Security wiring (docs/modules/security-api.md)
+
+    private function securityAudit(): \RivetCore\Security\SecurityAudit
+    {
+        return new \RivetCore\Security\SecurityAudit($this->structuredAudit());
+    }
+
+    /** The secret envelope of the Security integrations (option `security_envelope`); null without one, and then integrations and Wazuh are unavailable (501), ClamAV is not affected. */
+    private function securityEnvelope(): ?\RivetCore\Crypto\EnvelopeInterface
+    {
+        $e = $this->options['security_envelope'] ?? null;
+
+        return $e instanceof \RivetCore\Crypto\EnvelopeInterface ? $e : null;
+    }
+
+    public function securityIntegrations(): ?\RivetCore\Security\SecurityIntegrationStore
+    {
+        $env = $this->securityEnvelope();
+
+        return $env === null ? null : new \RivetCore\Security\SecurityIntegrationStore($this->sql(), $env, $this->securityAudit(), $this->policy);
+    }
+
+    public function securityFindings(): \RivetCore\Security\SecurityFindingStore
+    {
+        return new \RivetCore\Security\SecurityFindingStore($this->sql(), $this->securityAudit(), $this->policy);
+    }
+
+    /** Device state as the caller sees it: with the edition's policy. */
+    public function securityDeviceStates(): \RivetCore\Security\SecurityDeviceStateStore
+    {
+        return new \RivetCore\Security\SecurityDeviceStateStore($this->sql(), $this->policy);
+    }
+
+    /** Only the providers whose switches are on are registered (and {@see \RivetCore\Security\ProviderRegistry::enabled()} applies the switch rules again on every use). */
+    public function securityProviders(): \RivetCore\Security\ProviderRegistry
+    {
+        if ($this->securityRegistry === null) {
+            $r = new \RivetCore\Security\ProviderRegistry();
+            if ($this->settings()->featureOn('clamav')) {
+                // The provider answers for Core, so its state store has no access policy.
+                $r->register(new \RivetCore\Security\ClamAv\ClamAvProvider($this->sql(), new \RivetCore\Security\SecurityDeviceStateStore($this->sql())));
+            }
+            $wazuh = $this->settings()->featureOn('wazuh') ? $this->wazuhProvider() : null;
+            if ($wazuh !== null) {
+                $r->register($wazuh);
+            }
+            $this->securityRegistry = $r;
+        }
+
+        return $this->securityRegistry;
+    }
+
+    private ?\RivetCore\Security\Wazuh\WazuhProvider $wazuhProviderObj = null;
+
+    private function wazuhResolver(): ?\RivetCore\Security\Wazuh\WazuhConnectionResolver
+    {
+        $store = $this->securityIntegrations();
+
+        // Reads as the system (no actor): the connection of a client is resolved for a request that was already authorized.
+        return $store === null ? null : new \RivetCore\Security\Wazuh\StoreWazuhConnectionResolver(new \RivetCore\Security\SecurityIntegrationStore($this->sql(), $this->securityEnvelope() ?? throw new \LogicException('no envelope'), $this->securityAudit()));
+    }
+
+    private function wazuhTransport(): \RivetCore\Security\Wazuh\WazuhTransport
+    {
+        $t = $this->options['wazuh_transport'] ?? null;
+
+        return $t instanceof \RivetCore\Security\Wazuh\WazuhTransport ? $t : new \RivetCore\Security\Wazuh\CurlWazuhTransport($this->urlPolicy ?? new UrlPolicy(false));
+    }
+
+    public function wazuhProvider(): ?\RivetCore\Security\Wazuh\WazuhProvider
+    {
+        $res = $this->wazuhResolver();
+
+        return $res === null ? null : ($this->wazuhProviderObj ??= new \RivetCore\Security\Wazuh\WazuhProvider($res, $this->wazuhTransport(), new \RivetCore\Security\Wazuh\SqlWazuhDeviceDirectory($this->sql()), $this->clock));
+    }
+
+    /** @param bool $asSystem true for the scheduled pass: no acting user, so no policy question (the sync was authorized when the integration was saved) */
+    public function wazuhManagement(bool $asSystem = false): ?\RivetCore\Security\Wazuh\WazuhManagement
+    {
+        $res = $this->wazuhResolver();
+        if ($res === null) {
+            return null;
+        }
+        $settings = $this->settings();
+
+        return new \RivetCore\Security\Wazuh\WazuhManagement($res, $this->wazuhTransport(), new \RivetCore\Security\Wazuh\SqlWazuhDeviceDirectory($this->sql()), $this->securityAudit(), $asSystem ? null : $this->policy, static fn (string $f): bool => $settings->featureOn($f));
+    }
+
+    /** The ClamAV job types exist only while the `clamav` switch is on (a server that never turns it on has exactly the job types it had). */
+    private function registerClamAvJobTypes(JobTypeRegistry $registry): void
+    {
+        if (!$registry->has(\RivetCore\Security\ClamAv\ClamAvProtocol::JOB_STATUS) && $this->settings()->featureOn('clamav')) {
+            \RivetCore\Security\ClamAv\ClamAvJobTypes::register($registry);
+        }
+    }
+
+    /** The ClamAV service (queues jobs, applies reports). The job types it queues exist only while the `clamav` switch is on. */
+    public function clamAv(): \RivetCore\Security\ClamAv\ClamAvService
+    {
+        $this->registerClamAvJobTypes($this->jobs()->registry());   // the switch may have been turned on after the job service was built
+
+        return $this->clamAvService ??= new \RivetCore\Security\ClamAv\ClamAvService($this->sql(), $this->jobs(), $this->settings(), $this->securityFindings(), new \RivetCore\Security\SecurityDeviceStateStore($this->sql()),
+            new \RivetCore\Security\ClamAv\QuarantineStore($this->sql(), $this->securityAudit()), $this->securityAudit(), $this->policy);
+    }
+
+    private function securityScheduler(): \RivetCore\Security\SecurityScheduler
+    {
+        $devices = fn (int $id): ?array => $this->devices()->find($id);
+
+        return new \RivetCore\Security\SecurityScheduler(
+            $this->sql(),
+            $this->settings(),
+            fn () => $this->clamAv(),
+            fn () => new \RivetCore\Security\ClamAv\ClamAvScheduler($this->sql(), $this->settings(), $this->clamAv(), $this->policy),
+            fn () => new \RivetCore\Security\SecurityHealthMonitor($this->sql(), $this->settings(), $this->securityProviders(), new \RivetCore\Security\SecurityProviderHealthStore($this->sql())),
+            fn () => new \RivetCore\Security\SecurityAlerter($this->sql(), $this->settings(), $this->bridge, $this->eventPublisher()),
+            function (): ?\RivetCore\Security\Wazuh\WazuhScheduledSync {
+                $m = $this->wazuhManagement(true);
+                $p = $this->wazuhProvider();
+
+                return $m === null || $p === null ? null : new \RivetCore\Security\Wazuh\WazuhScheduledSync($this->sql(), $m, $p, $this->securityFindings());
+            },
+            $devices,
+            fn (int $client): int => $this->configDeployments()->releaseDue($client),
+        );
+    }
+
+    public function configApprovals(): \RivetCore\Security\Config\ConfigApprovalService
+    {
+        return $this->configApprovals ??= new \RivetCore\Security\Config\ConfigApprovalService($this->sql(), \RivetCore\Security\Config\ConfigGate::fromSettings($this->settings()), $this->securityAudit(), $this->policy);
+    }
+
+    public function configProfiles(): \RivetCore\Security\Config\ConfigProfileStore
+    {
+        return $this->configProfiles ??= new \RivetCore\Security\Config\ConfigProfileStore($this->sql(), $this->securityProviders(), $this->configApprovals(), \RivetCore\Security\Config\ConfigGate::fromSettings($this->settings()), $this->securityAudit(), $this->policy);
+    }
+
+    public function configDeployments(): \RivetCore\Security\Config\ConfigDeploymentService
+    {
+        $sql = $this->sql();
+        // Core has no device table of its own here: a device belongs to the client when its endpoint row says so.
+        $scope = static function (int $client, array $ids) use ($sql): array {
+            if ($ids === []) {
+                return [];
+            }
+            $rows = $sql->all('SELECT device_id FROM endpoint_agent_devices WHERE client_id = ? AND revoked_at IS NULL AND retired_at IS NULL AND device_id IN (' . implode(',', array_fill(0, count($ids), '?')) . ')', [$client, ...array_map('intval', $ids)]);
+
+            return array_map(static fn (array $r): int => (int) $r['device_id'], $rows);
+        };
+
+        return new \RivetCore\Security\Config\ConfigDeploymentService($sql, $this->configProfiles(), $this->configApprovals(), $this->securityProviders(), $scope, \RivetCore\Security\Config\ConfigGate::fromSettings($this->settings()), $this->securityAudit(), $this->policy);
+    }
+
+    public function configDrift(): \RivetCore\Security\Config\ConfigDriftDetector
+    {
+        return new \RivetCore\Security\Config\ConfigDriftDetector($this->sql(), \RivetCore\Security\Config\ConfigGate::fromSettings($this->settings()), $this->securityAudit(), $this->policy);
+    }
+
+    private function securityHttp(): \RivetCore\Rmm\Http\SecurityHttp
+    {
+        return new \RivetCore\Rmm\Http\SecurityHttp($this->authorizer(), $this->settings(), $this->policy ?? throw new \LogicException('The Security routes need an AccessPolicyInterface.'));
+    }
+
+    /** Integrations, findings, device state, ClamAV and Wazuh routes (mounted by {@see technicianApi()}; 404 while their switch is off). */
+    public function securityIntegrationApi(): \RivetCore\Rmm\Http\SecurityIntegrationApi
+    {
+        return $this->securityIntegrationApi ??= new \RivetCore\Rmm\Http\SecurityIntegrationApi(
+            $this->securityHttp(),
+            $this->settings(),
+            $this->devices(),
+            $this->sql(),
+            fn () => $this->securityProviders(),
+            fn () => $this->securityIntegrations(),
+            fn () => $this->securityFindings(),
+            fn () => $this->securityDeviceStates(),
+            fn () => $this->clamAv(),
+            fn () => new \RivetCore\Security\ClamAv\QuarantineStore($this->sql(), $this->securityAudit(), $this->policy),
+            fn () => $this->wazuhManagement(),
+        );
+    }
+
+    /** Configuration management routes (`security_config/...`; 404 while `config_management` is off). */
+    public function securityConfigApi(): \RivetCore\Rmm\Http\SecurityConfigApi
+    {
+        $roles = $this->options['security_roles'] ?? null;
+
+        return $this->securityConfigApi ??= new \RivetCore\Rmm\Http\SecurityConfigApi($this->securityHttp(), $this->configProfiles(), $this->configApprovals(), $this->configDeployments(), $this->configDrift(),
+            $roles instanceof \RivetCore\Security\SecurityRoleResolver ? $roles : null);
     }
 
     /** The read-only Security dashboard routes (mounted by {@see technicianApi()}; they answer 404 while the `security_config` switch is off). */
@@ -1066,6 +1271,7 @@ final class RmmModule
             $this->dataStores()->checkHistory(), $this->dataStores()->softwareHistory(), $this->metricStore(), $this->dataStores()->maintenance(), $this->dataStores(), $this->remoteSettings(), new \RivetCore\Rmm\Remote\ConsoleRetention($this->sql()), fn () => $this->meshVerifyService());
         $h->setStorageScans($this->storageScans());
         $h->setVulnerabilities($this->vulnerabilities());
+        $h->setSecurity($this->securityScheduler());
         $h->setExecOutcomes($this->execOutcomes());   // 1.0.0: the outcome of every script job in the execution audit trail
 
         return $h;
@@ -1801,7 +2007,7 @@ final class RmmModule
     /** The technician REST API handler (`endpoint_devices`): the edition authenticates and passes the principal. */
     public function technicianApi(): TechnicianApi
     {
-        return new TechnicianApi($this->authorizer(), $this->technician(), $this->readModel(), $this->inventory(), $this->policyActions(), $this->scriptActions(), $this->fieldActions(), $this->alertingApi(), $this->remoteApi(), $this->starterApi(), $this->patchApi(), $this->deployApi(), $this->changeApi(), $this->autoInstallApi(), $this->hypervisorApi(), $this->execPolicySettings(), $this->suspensionApi(), $this->execAuditApi(), $this->vulnApi(), $this->securityApi());
+        return new TechnicianApi($this->authorizer(), $this->technician(), $this->readModel(), $this->inventory(), $this->policyActions(), $this->scriptActions(), $this->fieldActions(), $this->alertingApi(), $this->remoteApi(), $this->starterApi(), $this->patchApi(), $this->deployApi(), $this->changeApi(), $this->autoInstallApi(), $this->hypervisorApi(), $this->execPolicySettings(), $this->suspensionApi(), $this->execAuditApi(), $this->vulnApi(), $this->securityApi(), $this->securityIntegrationApi(), $this->securityConfigApi());
     }
 
     /** The alerts, maintenance windows, escalation policies and thresholds routes (mounted by {@see technicianApi()}). */
