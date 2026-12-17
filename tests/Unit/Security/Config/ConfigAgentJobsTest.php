@@ -81,6 +81,13 @@ final class ConfigAgentJobsTest extends TestCase
         ConfigAgentJobs::clamAvApplyParams(self::REV, ['clamd.VirusEvent' => '/bin/sh'], 'clamd.conf', 'linux');
     }
 
+    public function testClamAvRevisionWithProxyPasswordIsRefused(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('secret');
+        ConfigAgentJobs::clamAvApplyParams(self::REV, ['freshclam.HTTPProxyServer' => 'p.example', 'freshclam.HTTPProxyPassword' => 'x'], 'freshclam.conf', 'linux');
+    }
+
     public function testHashParams(): void
     {
         $p = ConfigAgentJobs::hashParams('clamav', 'freshclam.conf', 'windows');
