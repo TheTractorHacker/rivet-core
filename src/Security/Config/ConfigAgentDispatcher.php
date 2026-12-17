@@ -341,7 +341,7 @@ final class ConfigAgentDispatcher
         $now = $this->sql->utcNow();
         $this->sql->run("UPDATE security_config_job c JOIN endpoint_agent_jobs e ON e.job_id = c.job_id SET c.finished_at = ? WHERE c.finished_at IS NULL AND c.applied_at IS NULL AND e.state IN ('succeeded','failed','timed_out','cancelled','expired','refused')", [$now]);
         $n = 0;
-        foreach ($this->sql->all('SELECT DISTINCT client_id, batch FROM security_config_job WHERE applied_at IS NULL AND finished_at IS NOT NULL ORDER BY created_at LIMIT ' . max(1, min(1000, $limit))) as $b) {
+        foreach ($this->sql->all('SELECT client_id, batch FROM security_config_job WHERE applied_at IS NULL AND finished_at IS NOT NULL GROUP BY client_id, batch ORDER BY MIN(created_at) LIMIT ' . max(1, min(1000, $limit))) as $b) {
             $n += $this->completeBatch((int) $b['client_id'], (string) $b['batch']) ? 1 : 0;
         }
 
