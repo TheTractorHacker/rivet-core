@@ -307,6 +307,28 @@ final class ConfigManagementTest extends TestCase
         $this->assertSame(['successful', 'queued', 'queued'], [$states[1], $states[2], $states[3]]);
     }
 
+    public function testUnpromotedMainWaveDeviceCannotBeQueuedByRetryOrAgent(): void
+    {
+        $rev = $this->publish($this->admin);
+        $dep = $this->deploy->create($this->admin, 5, $rev->id, [1, 2], [1]);
+        $this->deploy->start($this->admin, 5, $dep);
+        foreach ([
+            fn () => $this->deploy->retry($this->admin, 5, $dep, 2),
+            fn () => $this->deploy->advance(5, $dep, 2, DeploymentState::Queued),
+            fn () => $this->deploy->advance(5, $dep, 2, DeploymentState::Downloading),
+            fn () => $this->deploy->advance(5, $dep, 1, DeploymentState::Queued),   // queued test device: not offline
+        ] as $call) {
+            try {
+                $call();
+                $this->fail('the staging was bypassed');
+            } catch (\LogicException) {
+                $this->addToAssertionCount(1);
+            }
+        }
+        $states = array_column($this->deploy->devices(12, 5, $dep), 'state', 'device_id');
+        $this->assertSame(['queued', 'draft'], [$states[1], $states[2]]);
+    }
+
     public function testCancelLeavesAWorkingDeviceAlone(): void
     {
         $rev = $this->publish($this->admin);

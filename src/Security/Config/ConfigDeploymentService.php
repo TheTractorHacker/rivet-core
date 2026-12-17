@@ -205,6 +205,10 @@ final class ConfigDeploymentService
             if ($dep['state'] !== DeploymentState::Queued->value) {
                 throw new \LogicException('Only a started deployment can retry a device.');
             }
+            $row = $this->deviceRow($clientId, $deploymentId, $deviceId);
+            if (!in_array($row['state'], [DeploymentState::Failed->value, DeploymentState::Offline->value], true)) {
+                throw new \LogicException('Only a failed or offline device can be retried (it is ' . $row['state'] . ').');
+            }
             $this->setDevice($clientId, $deploymentId, $deviceId, DeploymentState::Queued, '', $actor->userId);
         });
     }
@@ -258,6 +262,15 @@ final class ConfigDeploymentService
             // a canceled deployment lets a device that was already working finish and report, but starts nothing new
             if (!$running && !($dep['state'] === DeploymentState::Canceled->value && $to !== DeploymentState::Queued)) {
                 throw new \LogicException('The deployment is not running (it is ' . $dep['state'] . ').');
+            }
+            $row = $this->deviceRow($clientId, $deploymentId, $deviceId);
+            // the agent only brings an offline device back; releasing a draft (unpromoted) device or re-queuing a failed one is a person's decision
+            if ($to === DeploymentState::Queued && $row['state'] !== DeploymentState::Offline->value) {
+                throw new \LogicException('The agent can only re-queue an offline device (it is ' . $row['state'] . ').');
+            }
+            if ($row['wave'] === 'main' && $dep['promoted_at'] === null
+                && (int) $this->sql->val("SELECT COUNT(*) FROM security_config_deployment_device WHERE client_id = ? AND deployment_id = ? AND wave = 'test'", [$clientId, $deploymentId]) > 0) {
+                throw new \LogicException('The main wave is not released yet.');
             }
             $this->setDevice($clientId, $deploymentId, $deviceId, $to, $error, null);
         });
