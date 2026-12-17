@@ -5712,6 +5712,7 @@
                 "json": "static json(int $status, array $data): RivetCore\\Rmm\\Http\\RmmResponse",
                 "methodNotAllowed": "static methodNotAllowed(): RivetCore\\Rmm\\Http\\RmmResponse",
                 "notFound": "static notFound(): RivetCore\\Rmm\\Http\\RmmResponse",
+                "paging": "static paging(RivetCore\\Rmm\\Http\\RmmRequest $req): ?array",
                 "scope": "scope(RivetCore\\Rmm\\Authz\\RmmPrincipal $who, int $client, ?string $ability): ?RivetCore\\Rmm\\Http\\RmmResponse",
                 "time": "static time(?DateTimeInterface $t): ?string"
             }
@@ -10616,6 +10617,7 @@
         "RivetCore\\Security\\ClamAv\\ClamAvService": {
             "kind": "final class",
             "constants": {
+                "HISTORY_MAX": 200,
                 "OFF": "The ClamAV integration is switched off on this server."
             },
             "methods": {
@@ -10623,9 +10625,12 @@
                 "applyJob": "applyJob(array $dev, array $job): bool",
                 "applyPending": "applyPending(int $limit, callable $deviceLookup): int",
                 "cancelScan": "cancelScan(array $dev, ?int $actorUserId, string $jobId): array",
+                "history": "history(?int $actorUserId, int $clientId, ?int $deviceId, ?string $kind, ?string $state, int $limit, int $offset): array",
+                "pathOfFinding": "static pathOfFinding(RivetCore\\Security\\SecurityFinding $f): ?array",
                 "pendingJob": "pendingJob(int $deviceId, string $type): ?string",
                 "requestDelete": "requestDelete(array $dev, ?int $actorUserId, int $recordId): array",
                 "requestQuarantine": "requestQuarantine(array $dev, ?int $actorUserId, string $path, string $threat = '', ?int $findingId = NULL): array",
+                "requestQuarantineOfFinding": "requestQuarantineOfFinding(array $dev, ?int $actorUserId, int $findingId): array",
                 "requestRestore": "requestRestore(array $dev, ?int $actorUserId, int $recordId, bool $asFalsePositive = false): array",
                 "requestScan": "requestScan(array $dev, RivetCore\\Security\\ClamAv\\ScanRequest $scan, ?int $actorUserId, string $source = 'manual'): array",
                 "requestScheduledScan": "requestScheduledScan(array $dev, RivetCore\\Security\\ClamAv\\ScanRequest $scan): array",
@@ -10864,6 +10869,7 @@
                 "cancel": "cancel(RivetCore\\Security\\Config\\ConfigActor $actor, int $clientId, int $deploymentId): void",
                 "create": "create(RivetCore\\Security\\Config\\ConfigActor $actor, int $clientId, int $revisionId, array $deviceIds, array $testDeviceIds = [], ?DateTimeImmutable $scheduledAt = NULL): int",
                 "devices": "devices(?int $actorUserId, int $clientId, int $deploymentId): array",
+                "page": "page(?int $actorUserId, int $clientId, ?RivetCore\\Security\\Config\\DeploymentState $state, int $limit, int $offset): array",
                 "plan": "plan(int $clientId, int $deploymentId, int $deviceId): array",
                 "promote": "promote(RivetCore\\Security\\Config\\ConfigActor $actor, int $clientId, int $deploymentId): void",
                 "recordAgentReports": "recordAgentReports(int $clientId, int $deploymentId, int $deviceId, array $outputs): RivetCore\\Security\\Config\\DeploymentState",
@@ -10995,6 +11001,7 @@
             },
             "methods": {
                 "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Security\\ProviderRegistry $providers, RivetCore\\Security\\Config\\ConfigApprovalService $approvals, ?RivetCore\\Security\\Config\\ConfigGate $gate = NULL, RivetCore\\Security\\SecurityAudit $audit = RivetCore\\Security\\SecurityAudit, ?RivetCore\\Contracts\\AccessPolicyInterface $policy = NULL)",
+                "approvalQueue": "approvalQueue(?int $actorUserId, int $clientId, ?string $approval, int $limit, int $offset): array",
                 "create": "create(RivetCore\\Security\\Config\\ConfigActor $actor, int $clientId, string $provider, string $name, RivetCore\\Security\\Config\\ConfigFormat $format, string $layer, string $layerRef, string $body, int $schemaVersion = 1): RivetCore\\Security\\Config\\ConfigProfile",
                 "delete": "delete(RivetCore\\Security\\Config\\ConfigActor $actor, int $clientId, int $id): bool",
                 "get": "get(?int $actorUserId, int $clientId, int $id): ?RivetCore\\Security\\Config\\ConfigProfile",
@@ -11298,11 +11305,16 @@
         },
         "RivetCore\\Security\\SecurityDeviceStateStore": {
             "kind": "final class",
+            "constants": {
+                "PAGE_MAX": 200
+            },
             "methods": {
                 "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, ?RivetCore\\Contracts\\AccessPolicyInterface $policy = NULL)",
+                "coverage": "coverage(?int $actorUserId, int $clientId): array",
                 "forDevice": "forDevice(?int $actorUserId, int $clientId, int $deviceId): array",
                 "forProvider": "forProvider(?int $actorUserId, int $clientId, string $provider, bool $unhealthyOnly = false): array",
                 "get": "get(?int $actorUserId, int $clientId, int $deviceId, string $provider): ?RivetCore\\Security\\SecurityDeviceState",
+                "page": "page(?int $actorUserId, int $clientId, ?string $provider, ?RivetCore\\Security\\HealthStatus $health, int $limit, int $offset): array",
                 "record": "record(RivetCore\\Security\\SecurityDeviceState $s): void"
             }
         },

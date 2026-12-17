@@ -487,6 +487,83 @@ final class ConfigDeploymentService
         return DeploymentState::Canceled;
     }
 
+    /**
+     * A page of the client's deployments, newest first, with the revision's hash and per-state device counts. `$state` filters on the state {@see status()} reports
+     * (the derived one), not only the stored one. `started_at` is when the first device left draft, `finished_at` when the last device settled (null while one
+     * is not settled); the tables hold no separate columns for them.
+     *
+     * @return array{total:int,rows:list<array<string,mixed>>}
+     */
+    public function page(?int $actorUserId, int $clientId, ?DeploymentState $state, int $limit, int $offset): array
+    {
+        $this->gate->require();
+        $this->access->require($actorUserId, SecurityAbility::VIEW, $clientId);
+        $limit = max(1, min(200, $limit));
+        $offset = max(0, $offset);
+        $join = 'FROM security_config_deployment d LEFT JOIN security_config_revision r ON r.client_id = d.client_id AND r.id = d.revision_id WHERE d.client_id = ?';
+        $cols = 'd.id, d.revision_id, r.profile_id, r.content_hash, d.state, d.rollback_of, d.scheduled_at, d.promoted_at, d.created_by, d.created_at, d.updated_at';
+        if ($state === null) {
+            $total = (int) $this->sql->val('SELECT COUNT(*) ' . $join, [$clientId]);
+            $rows = $this->sql->all("SELECT $cols $join ORDER BY d.created_at DESC, d.id DESC LIMIT $limit OFFSET $offset", [$clientId]);
+            $counts = $this->deviceCounts($clientId, array_map(static fn (array $r): int => (int) $r['id'], $rows));
+        } else {
+            // the derived state depends on the devices: take the candidates (stored equal, or queued which derives), derive, then page
+            $cand = $this->sql->all("SELECT $cols $join AND d.state IN (?, 'queued') ORDER BY d.created_at DESC, d.id DESC", [$clientId, $state->value]);
+            $counts = $this->deviceCounts($clientId, array_map(static fn (array $r): int => (int) $r['id'], $cand));
+            $cand = array_values(array_filter($cand, static fn (array $r): bool => self::aggregate(DeploymentState::from((string) $r['state']), $counts[(int) $r['id']] ?? []) === $state));
+            $total = count($cand);
+            $rows = array_slice($cand, $offset, $limit);
+        }
+        $times = $this->deviceTimes($clientId, array_map(static fn (array $r): int => (int) $r['id'], $rows));
+        $out = [];
+        foreach ($rows as $r) {
+            $id = (int) $r['id'];
+            $c = $counts[$id] ?? [];
+            $t = $times[$id] ?? ['started' => null, 'finished' => null];
+            $out[] = $r + ['effective_state' => self::aggregate(DeploymentState::from((string) $r['state']), $c)->value, 'counts' => $c, 'started_at' => $t['started'], 'finished_at' => $t['finished']];
+        }
+
+        return ['total' => $total, 'rows' => $out];
+    }
+
+    /**
+     * @param list<int> $ids
+     * @return array<int,array<string,int>> deployment id => device state => count
+     */
+    private function deviceCounts(int $clientId, array $ids): array
+    {
+        $out = [];
+        foreach (array_chunk($ids, 500) as $chunk) {
+            $in = implode(',', array_fill(0, count($chunk), '?'));
+            foreach ($this->sql->all("SELECT deployment_id, state, COUNT(*) AS n FROM security_config_deployment_device WHERE client_id = ? AND deployment_id IN ($in) GROUP BY deployment_id, state", [$clientId, ...$chunk]) as $r) {
+                $out[(int) $r['deployment_id']][(string) $r['state']] = (int) $r['n'];
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * @param list<int> $ids
+     * @return array<int,array{started:?string,finished:?string}>
+     */
+    private function deviceTimes(int $clientId, array $ids): array
+    {
+        $out = [];
+        $settled = "'successful','failed','rolled_back','canceled'";
+        foreach (array_chunk($ids, 500) as $chunk) {
+            $in = implode(',', array_fill(0, count($chunk), '?'));
+            foreach ($this->sql->all(
+                "SELECT deployment_id, MIN(CASE WHEN state <> 'draft' THEN updated_at END) AS started, MAX(updated_at) AS last, SUM(state NOT IN ($settled)) AS open_n FROM security_config_deployment_device WHERE client_id = ? AND deployment_id IN ($in) GROUP BY deployment_id",
+                [$clientId, ...$chunk]
+            ) as $r) {
+                $out[(int) $r['deployment_id']] = ['started' => $r['started'] === null ? null : (string) $r['started'], 'finished' => (int) $r['open_n'] === 0 ? (string) $r['last'] : null];
+            }
+        }
+
+        return $out;
+    }
+
     /** @return list<array{device_id:int,wave:string,state:string,error:string,verified_hash:?string,previous_revision_id:?int}> */
     public function devices(?int $actorUserId, int $clientId, int $deploymentId): array
     {

@@ -174,6 +174,31 @@ final class ConfigProfileStore
         ));
     }
 
+    /**
+     * The approvals queue: the revisions of every profile of the client, newest first, with the profile's name and the approval record, no body. `$approval` is
+     * pending, approved, rejected or not_required; null lists all (including revisions without a record). A deleted profile leaves its revisions, name null.
+     *
+     * @return array{total:int,rows:list<array<string,mixed>>}
+     */
+    public function approvalQueue(?int $actorUserId, int $clientId, ?string $approval, int $limit, int $offset): array
+    {
+        $this->gate->require();
+        $this->access->require($actorUserId, SecurityAbility::VIEW, $clientId);
+        $from = 'FROM security_config_revision r LEFT JOIN security_config_approval a ON a.client_id = r.client_id AND a.revision_id = r.id'
+            . ' LEFT JOIN security_config_profile p ON p.client_id = r.client_id AND p.id = r.profile_id WHERE r.client_id = ?';
+        $p = [$clientId];
+        if ($approval !== null) {
+            $from .= ' AND a.status = ?';
+            $p[] = $approval;
+        }
+        $total = (int) $this->sql->val('SELECT COUNT(*) ' . $from, $p);
+        $rows = $this->sql->all('SELECT r.id, r.profile_id, p.name AS profile_name, r.provider, r.number, r.content_hash, r.created_by, r.created_by_role, r.created_at, '
+            . 'a.status AS approval_status, a.requested_by, a.requested_role, a.decided_by, a.decided_role, a.reason, a.decided_at '
+            . $from . ' ORDER BY r.created_at DESC, r.id DESC LIMIT ' . max(1, min(self::MAX_LIST, $limit)) . ' OFFSET ' . max(0, $offset), $p);
+
+        return ['total' => $total, 'rows' => $rows];
+    }
+
     /** One revision, no ability check: for the module's own services (deployment, drift), which check theirs. */
     public function revision(int $clientId, int $revisionId): ?ConfigRevision
     {

@@ -14,6 +14,7 @@ use RivetCore\Security\ClamAv\QuarantineStatus;
 use RivetCore\Security\ClamAv\QuarantineStore;
 use RivetCore\Security\ClamAv\ScanRequest;
 use RivetCore\Security\FindingStatus;
+use RivetCore\Security\HealthStatus;
 use RivetCore\Security\ProviderRegistry;
 use RivetCore\Security\SecurityAbility;
 use RivetCore\Security\SecurityDeviceStateStore;
@@ -36,9 +37,12 @@ use RivetCore\Security\Wazuh\WazuhManagement;
  *   GET          security_findings                          list (status, min_severity, device_id, limit)
  *   POST         security_findings/{id}/status              change a finding's status
  *   GET          security_state                             the security state of one device (device_id)
+ *   GET          security_state/devices                     device state per provider across the client (provider, health, limit, offset) with coverage
  *   POST         clamav/devices/{id}/scan|status            queue a scan or a status read
  *   POST         clamav/jobs/{job_id}/cancel                cancel a scan that has not started
  *   GET          clamav/quarantine                          list quarantine records
+ *   GET          clamav/scans                               ClamAV job history (device_id, kind, state, limit, offset)
+ *   POST         clamav/findings/{id}/quarantine            quarantine the file a finding names (the path is the finding's, never the request's)
  *   POST         clamav/quarantine/{id}/restore|false_positive|delete
  *   GET          wazuh/agents|groups                        read the manager (client_id)
  *   POST         wazuh/sync|groups                          link agents to devices, create a group
@@ -49,6 +53,9 @@ use RivetCore\Security\Wazuh\WazuhManagement;
 final class SecurityIntegrationApi
 {
     /** First path segments that are not a device id and belong here. */
+    /** The job states a history filter accepts. */
+    private const JOB_STATES = ['queued', 'running', 'succeeded', 'failed', 'timed_out', 'cancelled', 'expired', 'refused'];
+
     public const FLEET = ['security_integrations', 'security_findings', 'security_state', 'clamav', 'wazuh'];
 
     /**
@@ -364,7 +371,7 @@ final class SecurityIntegrationApi
     private function stateRoute(RmmRequest $req, RmmPrincipal $who, string $method, array $rest): RmmResponse
     {
         $f = ['security_providers'];
-        if ($rest !== []) {
+        if ($rest !== [] && $rest !== ['devices']) {
             return $this->afterGate($who, $f, SecurityHttp::notFound());
         }
         if ($method !== 'GET') {
@@ -373,6 +380,9 @@ final class SecurityIntegrationApi
         [$stop, $client] = $this->http->enter($req, $who, $f, SecurityAbility::VIEW);
         if ($stop !== null) {
             return $stop;
+        }
+        if ($rest === ['devices']) {
+            return $this->listDeviceStates($req, $who, $client);
         }
         $device = SecurityHttp::id((string) ($req->query['device_id'] ?? ''));
         if ($device === null) {
@@ -395,6 +405,39 @@ final class SecurityIntegrationApi
         });
     }
 
+    /** @return list<int>|null [limit, offset] */
+    private static function paging(RmmRequest $req): ?array
+    {
+        return SecurityHttp::paging($req);
+    }
+
+    private function listDeviceStates(RmmRequest $req, RmmPrincipal $who, int $client): RmmResponse
+    {
+        $provider = $req->query['provider'] ?? '';
+        $healthIn = $req->query['health'] ?? '';
+        $health = $healthIn !== '' ? HealthStatus::tryFrom($healthIn) : null;
+        $page = self::paging($req);
+        if ($page === null || ($provider !== '' && preg_match(ProviderRegistry::TOKEN_RE, $provider) !== 1) || ($healthIn !== '' && $health === null)) {
+            return SecurityHttp::json(422, ['error' => 'provider, health, limit or offset is not valid.', 'code' => 'invalid']);
+        }
+
+        return SecurityHttp::guard(function () use ($who, $client, $provider, $health, $page): RmmResponse {
+            $store = ($this->states)();
+            $now = new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
+            $r = $store->page($who->userId, $client, $provider === '' ? null : $provider, $health, $page[0], $page[1]);
+            $items = [];
+            foreach ($r['rows'] as ['state' => $s, 'hostname' => $host]) {
+                $items[] = ['provider' => $s->provider, 'device_id' => $s->deviceId, 'hostname' => $host, 'installed_version' => $s->installedVersion, 'service_health' => $s->serviceHealth->value,
+                    'signatures_updated_at' => SecurityHttp::time($s->signaturesUpdatedAt), 'signatures_age_seconds' => $s->signatureAgeSeconds($now),
+                    'rules_updated_at' => SecurityHttp::time($s->rulesUpdatedAt), 'rules_age_seconds' => $s->rulesAgeSeconds($now), 'last_seen' => SecurityHttp::time($s->lastSeen)];
+            }
+            $cov = $store->coverage($who->userId, $client);
+            $cov['by_provider'] = (object) $cov['by_provider'];
+
+            return SecurityHttp::json(200, ['client_id' => $client, 'total' => $r['total'], 'limit' => $page[0], 'offset' => $page[1], 'items' => $items, 'coverage' => $cov]);
+        });
+    }
+
     // ------------------------------------------------------------------ ClamAV
 
     /** @param list<string> $rest */
@@ -406,6 +449,12 @@ final class SecurityIntegrationApi
         $verb = $rest[2] ?? null;
         if ($a === 'quarantine' && $rest === ['quarantine']) {
             return $method === 'GET' ? $this->listQuarantine($req, $who, $f) : $this->afterGate($who, $f, SecurityHttp::methodNotAllowed());
+        }
+        if ($a === 'scans' && $rest === ['scans']) {
+            return $method === 'GET' ? $this->listScans($req, $who, $f) : $this->afterGate($who, $f, SecurityHttp::methodNotAllowed());
+        }
+        if ($a === 'findings' && SecurityHttp::id($id) !== null && $verb === 'quarantine' && count($rest) === 3) {
+            return $method === 'POST' ? $this->quarantineFinding($req, $who, $f, (int) $id) : $this->afterGate($who, $f, SecurityHttp::methodNotAllowed());
         }
         if ($a === 'devices' && SecurityHttp::id($id) !== null && in_array($verb, ['scan', 'status'], true) && count($rest) === 3) {
             return $method === 'POST' ? $this->deviceJob($req, $who, $f, (int) $id, (string) $verb) : $this->afterGate($who, $f, SecurityHttp::methodNotAllowed());
@@ -434,6 +483,76 @@ final class SecurityIntegrationApi
         }
 
         return SecurityHttp::guard(fn (): RmmResponse => SecurityHttp::json(200, ['items' => array_map(self::quarantine(...), ($this->quarantine)()->list($who->userId, $client, $status, $device, max(1, min(QuarantineStore::MAX_LIST, (int) ($req->query['limit'] ?? 100)))))]));
+    }
+
+    /** @param list<string> $f */
+    private function listScans(RmmRequest $req, RmmPrincipal $who, array $f): RmmResponse
+    {
+        [$stop, $client] = $this->http->enter($req, $who, $f, SecurityAbility::VIEW);
+        if ($stop !== null) {
+            return $stop;
+        }
+        $device = $req->query['device_id'] ?? '';
+        $kind = $req->query['kind'] ?? '';
+        $state = $req->query['state'] ?? '';
+        $page = self::paging($req);
+        if ($page === null || ($device !== '' && SecurityHttp::id($device) === null) || ($kind !== '' && !in_array($kind, ['scan', 'status', 'quarantine'], true))
+            || ($state !== '' && !in_array($state, self::JOB_STATES, true))) {
+            return SecurityHttp::json(422, ['error' => 'device_id, kind, state, limit or offset is not valid.', 'code' => 'invalid']);
+        }
+
+        return SecurityHttp::guard(function () use ($who, $client, $device, $kind, $state, $page): RmmResponse {
+            $r = ($this->clamav)()->history($who->userId, $client, $device === '' ? null : (int) $device, $kind === '' ? null : $kind, $state === '' ? null : $state, $page[0], $page[1]);
+            $items = [];
+            foreach ($r['rows'] as $row) {
+                $items[] = self::scanRow($row);
+            }
+
+            return SecurityHttp::json(200, ['client_id' => $client, 'total' => $r['total'], 'limit' => $page[0], 'offset' => $page[1], 'items' => $items]);
+        });
+    }
+
+    /** @param list<string> $f */
+    private function quarantineFinding(RmmRequest $req, RmmPrincipal $who, array $f, int $findingId): RmmResponse
+    {
+        [$stop, $client, $in] = $this->http->enter($req, $who, $f, SecurityAbility::MANAGE, null, true);
+        if ($stop !== null) {
+            return $stop;
+        }
+        if (array_diff(array_keys($in), ['client_id']) !== []) {
+            return SecurityHttp::json(422, ['error' => 'Only client_id is accepted: the path is the finding\'s own.', 'code' => 'invalid']);
+        }
+
+        return SecurityHttp::guard(function () use ($who, $client, $findingId): RmmResponse {
+            $finding = ($this->findings)()->get($who->userId, $client, $findingId);
+            $dev = $finding === null || $finding->deviceId === null ? null : $this->devices->find($finding->deviceId);
+            if ($finding === null || ($finding->deviceId !== null && ($dev === null || (int) $dev['client_id'] !== $client))) {
+                return SecurityHttp::notFound();
+            }
+            if ($dev === null) {
+                return SecurityHttp::json(422, ['error' => 'That finding is not tied to a device.', 'code' => 'invalid']);
+            }
+
+            return self::queued(($this->clamav)()->requestQuarantineOfFinding($dev, $who->userId, $findingId));
+        });
+    }
+
+    /**
+     * @param array<string,mixed> $r
+     * @return array<string,mixed>
+     */
+    private static function scanRow(array $r): array
+    {
+        $kind = substr((string) $r['type'], 7);
+        $utc = static fn (mixed $v): ?string => is_string($v) && $v !== '' ? gmdate('Y-m-d\TH:i:s\Z', (int) strtotime($v . ' UTC')) : null;
+        $scanned = $r['scanned_files'] === null ? null : (int) $r['scanned_files'];
+        $infected = $r['infected_files'] === null ? null : (int) $r['infected_files'];
+        $state = is_string($r['state'] ?? null) ? $r['state'] : null;
+        $summary = $kind === 'scan' && $scanned !== null ? sprintf('%d files scanned, %d infected', $scanned, $infected ?? 0) : (is_string($r['result'] ?? null) ? (string) $r['result'] : ($state ?? ''));
+
+        return ['id' => (string) $r['job_id'], 'device_id' => (int) $r['device_id'], 'kind' => $kind, 'source' => (string) $r['source'], 'state' => $state, 'result' => $r['result'] ?? null,
+            'requested_at' => $utc($r['created_at'] ?? null), 'started_at' => $utc($r['started_at'] ?? null), 'finished_at' => $utc($r['finished_at'] ?? $r['ended_at'] ?? null),
+            'scanned_files' => $scanned, 'infected_files' => $infected, 'summary' => $summary];
     }
 
     /**
@@ -628,6 +747,7 @@ final class SecurityIntegrationApi
         $status = match ($code) {
             'feature_disabled' => 404,
             'invalid' => 422,
+            'not_found' => 404,
             default => 409,
         };
 
