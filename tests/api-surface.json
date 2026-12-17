@@ -5728,7 +5728,7 @@
                 ]
             },
             "methods": {
-                "__construct": "__construct(RivetCore\\Rmm\\Http\\SecurityHttp $http, RivetCore\\Rmm\\Settings\\RmmSettings $settings, RivetCore\\Rmm\\Device\\DeviceRepository $devices, RivetCore\\Rmm\\Support\\Sql $sql, Closure $registry, Closure $integrations, Closure $findings, Closure $states, Closure $clamav, Closure $quarantine, Closure $wazuh)",
+                "__construct": "__construct(RivetCore\\Rmm\\Http\\SecurityHttp $http, RivetCore\\Rmm\\Settings\\RmmSettings $settings, RivetCore\\Rmm\\Device\\DeviceRepository $devices, RivetCore\\Rmm\\Support\\Sql $sql, Closure $registry, Closure $integrations, Closure $findings, Closure $states, Closure $clamav, Closure $quarantine, Closure $wazuh, ?RivetCore\\Security\\SecurityRoleResolver $roles = NULL)",
                 "fleet": "fleet(RivetCore\\Rmm\\Http\\RmmRequest $req, RivetCore\\Rmm\\Authz\\RmmPrincipal $who, array $seg): RivetCore\\Rmm\\Http\\RmmResponse"
             }
         },
@@ -11635,6 +11635,7 @@
                 "health": "health(int $clientId, ?int $deviceId = NULL): RivetCore\\Security\\ProviderHealth",
                 "id": "id(): string",
                 "label": "label(): string",
+                "queryEvents": "queryEvents(int $clientId, DateTimeImmutable $since): ?array",
                 "render": "render(array $config, string $os): string",
                 "upgradeInfo": "upgradeInfo(): RivetCore\\Security\\UpgradeInfo",
                 "validate": "validate(array $config): array",

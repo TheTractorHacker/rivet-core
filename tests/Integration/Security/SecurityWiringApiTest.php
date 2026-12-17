@@ -371,6 +371,40 @@ final class SecurityWiringApiTest extends TestCase
         $this->assertArrayNotHasKey('security_wazuh_clients', $this->h->module->housekeeping()->run(), 'the slow steps run once per period');
     }
 
+    public function testAllowedNetworksIsSuperAdminOnly(): void
+    {
+        $this->all();
+        $body = ['client_id' => $this->a, 'provider' => 'wazuh', 'settings' => ['manager_url' => 'https://10.1.2.3:55000', 'api_user' => 'wazuh-wui', 'allowed_networks' => ['10.0.0.0/8']], 'secrets' => ['api_password' => 'api-pass']];
+        $this->assertSame(403, $this->call(self::TECH, 'POST', ['security_integrations'], [], $body)[0], 'a technician cannot widen the reachable networks');
+        $this->assertSame(0, (int) $this->h->db->fetchOne("SELECT COUNT(*) c FROM security_integration WHERE provider = 'wazuh' AND client_id = ?", [$this->a])['c']);
+        $this->assertSame(201, $this->call(self::SUPER, 'POST', ['security_integrations'], [], $body)[0]);
+        $upd = ['client_id' => $this->a, 'settings' => ['manager_url' => 'https://10.1.2.3:55000', 'api_user' => 'wazuh-wui', 'allowed_networks' => ['0.0.0.0/0']]];
+        $this->assertSame(403, $this->call(self::TECH, 'PUT', ['security_integrations', 'wazuh'], [], $upd)[0]);
+        $upd['settings']['allowed_networks'] = ['10.0.0.0/8'];
+        $this->assertSame(200, $this->call(self::TECH, 'PUT', ['security_integrations', 'wazuh'], [], $upd)[0], 'an unchanged list is not a change');
+    }
+
+    public function testScheduledSyncResolvesNothingWhenTheIndexerFails(): void
+    {
+        $this->all();
+        $this->device($this->a, 'web01');
+        $this->wazuh->addAgent('001', 'web01', '10.0.0.5')->addVulnerability('001', 'High');
+        $this->call(self::TECH, 'POST', ['security_integrations'], [], ['client_id' => $this->a, 'provider' => 'wazuh', 'settings' => ['manager_url' => 'https://wazuh.example.test:55000', 'api_user' => 'wazuh-wui', 'indexer_url' => 'https://wazuh.example.test:9200', 'indexer_user' => 'admin'], 'secrets' => ['api_password' => 'api-pass', 'indexer_password' => 'idx-pass']]);
+        $this->call(self::TECH, 'POST', ['wazuh', 'sync'], [], ['client_id' => $this->a]);
+        $this->h->module->housekeeping()->run();
+        $open = fn (): int => (int) $this->h->db->fetchOne("SELECT COUNT(*) c FROM security_finding WHERE provider = 'wazuh' AND client_id = ? AND status IN ('open','acknowledged')", [$this->a])['c'];
+        $this->assertGreaterThan(0, $open());
+        $before = $open();
+
+        $this->wazuh->indexerBase = 'https://gone.example.test:9200';   // the manager still answers, the Indexer does not
+        // the system actor is not granted by this test policy, so run the pass with a policy-free store (what an edition's system grant amounts to)
+        $sync = new \RivetCore\Security\Wazuh\WazuhScheduledSync($this->h->module->sql(), $this->h->module->wazuhManagement(true), $this->h->module->wazuhProvider(), new \RivetCore\Security\SecurityFindingStore($this->h->module->sql()));
+        $r = $sync->run();
+        $this->assertSame(0, $r['failed']);
+        $this->assertSame(0, $r['resolved']);
+        $this->assertSame($before, $open(), 'an Indexer outage must not resolve findings');
+    }
+
     // ------------------------------------------------------------------ configuration and the approval rule
 
     /** @return array<string,mixed> */
