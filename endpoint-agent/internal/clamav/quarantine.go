@@ -141,13 +141,16 @@ func (e Engine) quarantineFile(path, threat string) (Record, error) {
 	if err != nil {
 		return Record{}, err
 	}
-	defer f.Close()
 	fi, err := f.Stat()
 	if err != nil || !os.SameFile(li, fi) || !fi.Mode().IsRegular() { // the path was swapped between the check and the open
+		f.Close()
 		return Record{}, errNotRegular
 	}
 	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
+	_, err = io.Copy(h, f)
+	// Close before moving: on Windows an open handle (no FILE_SHARE_DELETE) makes rename and remove fail.
+	f.Close()
+	if err != nil {
 		return Record{}, err
 	}
 	id, err := newID()
@@ -159,31 +162,46 @@ func (e Engine) quarantineFile(path, threat string) (Record, error) {
 	if err := writeJSON(e.sidecar(id), rec); err != nil {
 		return Record{}, err
 	}
-	if err := moveFile(f, path, e.payload(id)); err != nil {
+	if err := moveFile(path, e.payload(id), li); err != nil {
 		_ = os.Remove(e.sidecar(id))
 		return Record{}, err
 	}
 	return rec, nil
 }
 
-// moveFile renames src to dst and, when they are on different file systems, copies the already opened file and removes the original. dst is made
-// mode 0600 (no execute bit) either way.
-func moveFile(open *os.File, src, dst string) error {
+// moveFile renames src to dst and, when they are on different file systems, copies it and removes the original. No handle on src may be open when
+// it is called (Windows refuses to rename or remove an open file). It first re-checks that src is still the file that was inspected (want), so a
+// swap after the hash is refused. dst is made mode 0600 (no execute bit) either way.
+func moveFile(src, dst string, want os.FileInfo) error {
+	cur, err := os.Lstat(src)
+	if err != nil {
+		return err
+	}
+	if !cur.Mode().IsRegular() || !os.SameFile(want, cur) {
+		return errNotRegular
+	}
 	if err := os.Rename(src, dst); err == nil {
 		return os.Chmod(dst, 0o600)
 	}
-	if _, err := open.Seek(0, io.SeekStart); err != nil {
+	open, err := os.Open(src)
+	if err != nil {
 		return err
+	}
+	if fi, err := open.Stat(); err != nil || !os.SameFile(want, fi) {
+		open.Close()
+		return errNotRegular
 	}
 	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
 	if _, err := io.Copy(out, open); err != nil {
+		open.Close()
 		out.Close()
 		_ = os.Remove(dst)
 		return err
 	}
+	open.Close() // release the source before removing it (Windows)
 	if err := out.Close(); err != nil {
 		_ = os.Remove(dst)
 		return err
@@ -250,12 +268,11 @@ func (e Engine) restore(id string) (Record, error) {
 	if _, err := os.Lstat(rec.OriginalPath); err == nil {
 		return Record{}, errExists
 	}
-	src, err := os.Open(e.payload(id))
+	pi, err := os.Lstat(e.payload(id))
 	if err != nil {
 		return Record{}, err
 	}
-	defer src.Close()
-	if err := moveFile(src, e.payload(id), rec.OriginalPath); err != nil {
+	if err := moveFile(e.payload(id), rec.OriginalPath, pi); err != nil {
 		return Record{}, err
 	}
 	_ = os.Chmod(rec.OriginalPath, os.FileMode(rec.Mode)&^0o111) // restored without any execute bit; the owner can set it again

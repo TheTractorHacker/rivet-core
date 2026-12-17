@@ -100,6 +100,7 @@ stderr (cut, single line); cancelled and timed-out scans report `cancelled` and 
 - Secrets only through the sealed integration store; the only secret field is `freshclam.HTTPProxyPassword`, which is masked in every preview and never read back from a device.
 - No path or threat name is written to the audit log. Findings hold a summary (threat and path); the file never leaves the device.
 - The quarantine directory is under the agent's state directory (root or SYSTEM only). Moving a file is a request from a person with `security.manage`; nothing is quarantined automatically.
+- Windows quarantine, restore and delete close every handle on the file before it is renamed or removed (Windows refuses to move an open file) and re-check that the path is still the file that was hashed. This was reasoned from Go's Windows file semantics and compiled with `GOOS=windows` only: it is unverified on a real Windows machine.
 - Out of scope here: Linux real-time (on-access) blocking, automatic remediation, Windows service health, and a user interface.
 
 ## Tests
