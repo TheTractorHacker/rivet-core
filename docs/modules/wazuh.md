@@ -82,7 +82,22 @@ An internal manager (the usual case) needs its network in `allowed_networks`; lo
 ## Settings (`configSchema`)
 
 `manager_url`, `api_user`, `api_password` (secret), `indexer_url`, `indexer_user`, `indexer_password` (secret), `dashboard_url`, `dashboard_link_template`,
-`ca_pem`, `allowed_networks`. One connection per client, so each MSP client brings its own credentials.
+`ca_pem`, `allowed_networks`. A connection per client (each MSP client brings its own credentials), or one **company-wide** connection (see below).
+
+## Company-wide connection
+
+The same settings can be saved once for every client: the row with `client_id` 0 (`SecurityIntegrationStore::GLOBAL_CLIENT_ID`, REST `scope=global`, see
+[security-api.md](security-api.md)). `StoreWazuhConnectionResolver` returns the client's own row when it has one (enabled or not: a disabled own row means "no
+Wazuh for this client"), else the global row. Writing it needs `security.manage` and `wazuh.manager.edit` at the role level (`('client', 0)`) and, in the REST
+layer, the highest role; `allowed_networks` stays super-admin-only.
+
+One manager then serves several clients, which changes three things (resolver implements `WazuhGlobalScope`):
+
+- **Polling.** `WazuhScheduledSync` reads health once and the agent list once per pass (`WazuhManagement::syncGlobalAgents()`), and the health monitor stores that one answer for each served client (`SharedHealthProvider`). Clients with an own Wazuh row keep their own connection and are polled as before. Agent ids are per manager, so only links under the same connection are compared.
+- **Matching.** An agent is linked only when exactly one served client has exactly one matching device (host name, address not contradicting). A name that fits devices of two clients is ambiguous for both and is never linked; each client sees only its own candidate device ids.
+- **Findings.** Findings are written per client from that client's own links, with the client and device id of the linked device; an unlinked agent produces none.
+
+A client user's `syncAgents()` under a global connection links only that client's devices and hides the names of agents that fit no device; `agents()` lists only agents linked to that client's devices. Not filtered per client: the manager's group list (`groups()`, `createGroup()`, `assignDeviceToGroup()`), which is manager-level and behind `wazuh.manager.edit`.
 
 ## Agent sync and groups
 

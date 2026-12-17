@@ -17,7 +17,7 @@ A sub-switch is refused while its parent is off. Turning a switch off hides its 
 
 Requirements: an existing **Wazuh 5.x** deployment (4.x is reported as down; a version newer than the tested 5.0.0 shows degraded). Rivet is an admin and reporting layer over it: it does not copy the Wazuh index.
 
-Connection settings live in Administration (admins only), with a client selector, because each client has its own connection. **Security > Wazuh** is a read-only status page that links there. Fill in:
+Connection settings live in Administration (admins only). **Security > Wazuh** is a read-only status page that links there. Set the connection once for the whole company (a super admin only: pick the company-wide scope; it serves every client that has no connection of its own) or per client with the client selector (a client's own connection overrides the company-wide one). Fill in:
 
 | Field | What to enter |
 |---|---|

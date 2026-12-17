@@ -11,6 +11,7 @@ use RivetCore\Security\ProviderHealth;
 use RivetCore\Security\SecurityDeviceState;
 use RivetCore\Security\SecurityFinding;
 use RivetCore\Security\SecurityProvider;
+use RivetCore\Security\SharedHealthProvider;
 use RivetCore\Security\UpgradeInfo;
 
 /**
@@ -22,7 +23,7 @@ use RivetCore\Security\UpgradeInfo;
  *
  * @api
  */
-final class WazuhProvider implements SecurityProvider
+final class WazuhProvider implements SecurityProvider, SharedHealthProvider
 {
     public const ID = 'wazuh';
     private const CACHE_SECONDS = 60;
@@ -84,11 +85,17 @@ final class WazuhProvider implements SecurityProvider
 
             return $s === null ? ProviderHealth::unknown('No Wazuh agent is linked to this device.') : new ProviderHealth($s->serviceHealth, 'Agent ' . $s->serviceHealth->value . '.', $s->lastSeen);
         }
-        $conn = $this->safeResolve($clientId);
-        if ($conn === null) {
-            return ProviderHealth::unknown('Wazuh is not configured for this client.');
-        }
         $now = $this->now();
+        try {
+            $conn = $clientId > 0 ? $this->connections->resolve($clientId) : null;
+        } catch (\Throwable) {
+            return new ProviderHealth(HealthStatus::Down, 'The Wazuh connection settings could not be read (the stored credentials cannot be opened, or access was refused).', $now);
+        }
+        if ($conn === null) {
+            [$why, $message] = $this->connections instanceof WazuhConnectionDiagnostics ? $this->connections->whyMissing($clientId) : [WazuhConnectionDiagnostics::NONE, 'Wazuh is not configured for this client.'];
+
+            return $why === WazuhConnectionDiagnostics::INCOMPLETE ? new ProviderHealth(HealthStatus::Down, $message, $now) : ProviderHealth::unknown($message);
+        }
         try {
             $version = $this->managerVersion($clientId);
             [$status, $message] = $this->compat()->assess($version);
@@ -242,6 +249,11 @@ final class WazuhProvider implements SecurityProvider
         return $this->compatibility ?? WazuhCompatibility::bundled();
     }
 
+    private function missingMessage(int $clientId): string
+    {
+        return $this->connections instanceof WazuhConnectionDiagnostics ? $this->connections->whyMissing($clientId)[1] : 'Wazuh is not configured for this client.';
+    }
+
     private function safeResolve(int $clientId): ?WazuhConnection
     {
         if ($clientId <= 0) {
@@ -260,9 +272,9 @@ final class WazuhProvider implements SecurityProvider
         if ($c['version'] !== '') {
             return $c['version'];
         }
-        $conn = $this->safeResolve($clientId) ?? throw new WazuhException('Wazuh is not configured for this client.', WazuhException::REFUSED);
+        $conn = $this->safeResolve($clientId) ?? throw new WazuhException($this->missingMessage($clientId), WazuhException::REFUSED);
         $v = (new WazuhManagerClient($conn, $this->transport, $this->clock))->version();
-        $this->cache[$clientId] = ['at' => $this->now()->getTimestamp(), 'version' => $v, 'agents' => $this->cache[$clientId]['agents'] ?? null];
+        $this->cache[$this->cacheKey($clientId)] = ['at' => $this->now()->getTimestamp(), 'version' => $v, 'agents' => $this->cache[$this->cacheKey($clientId)]['agents'] ?? null];
 
         return $v;
     }
@@ -284,7 +296,7 @@ final class WazuhProvider implements SecurityProvider
                     return null;
                 }
                 $agents = (new WazuhManagerClient($conn, $this->transport, $this->clock))->agents();
-                $this->cache[$clientId] = ['at' => $this->now()->getTimestamp(), 'version' => $this->cache[$clientId]['version'] ?? '', 'agents' => $agents];
+                $this->cache[$this->cacheKey($clientId)] = ['at' => $this->now()->getTimestamp(), 'version' => $this->cache[$this->cacheKey($clientId)]['version'] ?? '', 'agents' => $agents];
             }
             foreach ($agents as $a) {
                 if ($a->id === (string) $agentId) {
@@ -301,14 +313,20 @@ final class WazuhProvider implements SecurityProvider
     /** @return array{at:int,version:string,agents:list<WazuhAgent>|null} */
     private function cached(int $clientId): array
     {
-        $c = $this->cache[$clientId] ?? null;
+        $c = $this->cache[$this->cacheKey($clientId)] ?? null;
         if ($c === null || $this->now()->getTimestamp() - $c['at'] >= self::CACHE_SECONDS) {
-            unset($this->cache[$clientId]);
+            unset($this->cache[$this->cacheKey($clientId)]);
 
             return ['at' => 0, 'version' => '', 'agents' => null];
         }
 
         return $c;
+    }
+
+    /** Clients served by one company-wide manager share its cached version and agent list (id 0); others cache under their own id. */
+    private function cacheKey(int $clientId): int
+    {
+        return $this->connections instanceof WazuhGlobalScope && $this->connections->usesGlobal($clientId) ? 0 : $clientId;
     }
 
     private function now(): \DateTimeImmutable

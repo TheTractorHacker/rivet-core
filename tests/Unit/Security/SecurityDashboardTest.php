@@ -76,7 +76,8 @@ final class SecurityDashboardTest extends TestCase
             if (str_contains($c['sql'], 'information_schema')) {
                 continue;
             }
-            $this->assertMatchesRegularExpression('/client_id IN \(\?,\?\)/', $c['sql'], $c['sql']);
+            // the clients in scope, plus (in the providers query only) client 0: the company-wide connection every client without a row of its own uses
+            $this->assertMatchesRegularExpression('/client_id IN \(\?,\?(,\?)?\)/', $c['sql'], $c['sql']);
         }
     }
 

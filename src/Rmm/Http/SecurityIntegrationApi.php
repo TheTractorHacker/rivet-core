@@ -132,6 +132,44 @@ final class SecurityIntegrationApi
         };
     }
 
+    /**
+     * Like {@see SecurityHttp::enter()}, but `?scope=global` (the company-wide connection) needs no client_id and returns client 0. Reading it needs
+     * `security.view` at the role level; writing it needs `security.manage` (and for Wazuh `wazuh.manager.edit`) and the highest role.
+     *
+     * @param list<string> $f
+     * @return array{0:?RmmResponse,1:int,2:array<string,mixed>}
+     */
+    private function begin(RmmRequest $req, RmmPrincipal $who, array $f, string $ability, bool $withBody = false, ?string $provider = null): array
+    {
+        if (($req->query['scope'] ?? '') !== 'global') {
+            return $this->http->enter($req, $who, $f, $ability, null, $withBody);
+        }
+        if (($gate = $this->http->gate($who, $f)) !== null) {
+            return [$gate, 0, []];
+        }
+        $in = [];
+        if ($withBody) {
+            [$in, $bad] = SecurityHttp::body($req);
+            if ($bad !== null) {
+                return [$bad, 0, []];
+            }
+        }
+        $provider ??= is_string($in['provider'] ?? null) ? $in['provider'] : null;
+        if (!$this->http->can($who->userId, $ability, SecurityIntegrationStore::GLOBAL_CLIENT_ID)) {
+            return [SecurityHttp::json(403, ['error' => 'Your role cannot do that.', 'code' => 'forbidden']), 0, []];
+        }
+        if ($ability === SecurityAbility::MANAGE) {
+            if ($provider === 'wazuh' && !$this->http->can($who->userId, SecurityAbility::WAZUH_MANAGER_EDIT, SecurityIntegrationStore::GLOBAL_CLIENT_ID)) {
+                return [SecurityHttp::json(403, ['error' => 'Your role cannot do that.', 'code' => 'forbidden']), 0, []];
+            }
+            if ($this->roles === null || $this->roles->roleOf($who->userId, SecurityIntegrationStore::GLOBAL_CLIENT_ID) !== 'super_admin') {
+                return [SecurityHttp::json(403, ['error' => 'Only a super admin can change the company-wide connection.', 'code' => 'forbidden']), 0, []];
+            }
+        }
+
+        return [null, SecurityIntegrationStore::GLOBAL_CLIENT_ID, $in];
+    }
+
     /** @param list<string> $f */
     private function afterGate(RmmPrincipal $who, array $f, RmmResponse $answer): RmmResponse
     {
@@ -141,7 +179,7 @@ final class SecurityIntegrationApi
     /** @param list<string> $f */
     private function listIntegrations(RmmRequest $req, RmmPrincipal $who, array $f): RmmResponse
     {
-        [$stop, $client] = $this->http->enter($req, $who, $f, SecurityAbility::VIEW);
+        [$stop, $client] = $this->begin($req, $who, $f, SecurityAbility::VIEW);
         if ($stop !== null) {
             return $stop;
         }
@@ -150,13 +188,21 @@ final class SecurityIntegrationApi
             return self::notConfigured();
         }
 
-        return SecurityHttp::guard(fn (): RmmResponse => SecurityHttp::json(200, ['items' => array_map(self::integration(...), $store->list($who->userId, $client))]));
+        return SecurityHttp::guard(function () use ($store, $who, $client): RmmResponse {
+            $body = ['items' => array_map(self::integration(...), $store->list($who->userId, $client))];
+            if ($client > 0) {
+                // the company-wide connections this client uses because it has no row of its own for that provider
+                $body['inherited'] = array_map(self::integration(...), array_values(array_filter($store->listEffective($who->userId, $client), static fn (SecurityIntegration $i): bool => $i->isGlobal())));
+            }
+
+            return SecurityHttp::json(200, $body);
+        });
     }
 
     /** @param list<string> $f */
     private function getIntegration(RmmRequest $req, RmmPrincipal $who, array $f, string $provider): RmmResponse
     {
-        [$stop, $client] = $this->http->enter($req, $who, $f, SecurityAbility::VIEW);
+        [$stop, $client] = $this->begin($req, $who, $f, SecurityAbility::VIEW);
         if ($stop !== null) {
             return $stop;
         }
@@ -165,8 +211,10 @@ final class SecurityIntegrationApi
             return self::notConfigured();
         }
 
-        return SecurityHttp::guard(function () use ($store, $who, $client, $provider): RmmResponse {
-            $i = $store->get($who->userId, $client, $provider);
+        $effective = $client > 0 && ($req->query['effective'] ?? '') === '1';
+
+        return SecurityHttp::guard(function () use ($store, $who, $client, $provider, $effective): RmmResponse {
+            $i = $effective ? $store->forClient($who->userId, $client, $provider) : $store->get($who->userId, $client, $provider);
 
             return $i === null ? SecurityHttp::notFound() : SecurityHttp::json(200, self::integration($i));
         });
@@ -175,7 +223,7 @@ final class SecurityIntegrationApi
     /** @param list<string> $f */
     private function createIntegration(RmmRequest $req, RmmPrincipal $who, array $f): RmmResponse
     {
-        [$stop, $client, $in] = $this->http->enter($req, $who, $f, SecurityAbility::MANAGE, null, true);
+        [$stop, $client, $in] = $this->begin($req, $who, $f, SecurityAbility::MANAGE, true);
         if ($stop !== null) {
             return $stop;
         }
@@ -190,7 +238,7 @@ final class SecurityIntegrationApi
 
         return SecurityHttp::guard(function () use ($store, $who, $client, $provider, $in): RmmResponse {
             if ($store->get($who->userId, $client, $provider) !== null) {
-                return SecurityHttp::json(409, ['error' => 'This client already has that integration; update it instead.', 'code' => 'conflict']);
+                return SecurityHttp::json(409, ['error' => $client === 0 ? 'The company-wide connection for that provider already exists; update it instead.' : 'This client already has that integration; update it instead.', 'code' => 'conflict']);
             }
 
             return $this->save($store, $who, $client, $provider, $in, [], 201);
@@ -200,7 +248,7 @@ final class SecurityIntegrationApi
     /** @param list<string> $f */
     private function updateIntegration(RmmRequest $req, RmmPrincipal $who, array $f, string $provider): RmmResponse
     {
-        [$stop, $client, $in] = $this->http->enter($req, $who, $f, SecurityAbility::MANAGE, null, true);
+        [$stop, $client, $in] = $this->begin($req, $who, $f, SecurityAbility::MANAGE, true, $provider);
         if ($stop !== null) {
             return $stop;
         }
@@ -275,7 +323,7 @@ final class SecurityIntegrationApi
     /** @param list<string> $f */
     private function deleteIntegration(RmmRequest $req, RmmPrincipal $who, array $f, string $provider): RmmResponse
     {
-        [$stop, $client] = $this->http->enter($req, $who, $f, SecurityAbility::MANAGE);
+        [$stop, $client] = $this->begin($req, $who, $f, SecurityAbility::MANAGE, false, $provider);
         if ($stop !== null) {
             return $stop;
         }
@@ -290,7 +338,7 @@ final class SecurityIntegrationApi
     /** @param list<string> $f */
     private function testIntegration(RmmRequest $req, RmmPrincipal $who, array $f, string $provider): RmmResponse
     {
-        [$stop, $client] = $this->http->enter($req, $who, $f, SecurityAbility::MANAGE, null, true);
+        [$stop, $client] = $this->begin($req, $who, $f, SecurityAbility::MANAGE, true, $provider);
         if ($stop !== null) {
             return $stop;
         }
@@ -304,7 +352,17 @@ final class SecurityIntegrationApi
         }
 
         return SecurityHttp::guard(function () use ($store, $p, $who, $client, $provider): RmmResponse {
-            if ($store->get($who->userId, $client, $provider) === null) {
+            if ($client === SecurityIntegrationStore::GLOBAL_CLIENT_ID) {
+                // the company-wide connection is probed through a client it serves (its answer is the same for all of them)
+                $served = $store->get($who->userId, $client, $provider) === null ? null : $store->servedClients($provider);
+                if ($served === null) {
+                    return SecurityHttp::notFound();
+                }
+                if ($served === []) {
+                    return SecurityHttp::json(200, ['provider' => $provider, 'status' => 'unknown', 'ok' => false, 'message' => 'No client uses the company-wide connection yet, so there is nothing to test it with.', 'checked_at' => SecurityHttp::time(new \DateTimeImmutable('now', new \DateTimeZone('UTC')))]);
+                }
+                $client = $served[0];
+            } elseif ($store->forClient($who->userId, $client, $provider) === null) {
                 return SecurityHttp::notFound();
             }
             $h = $p->health($client);
@@ -768,7 +826,7 @@ final class SecurityIntegrationApi
     /** @return array<string,mixed> */
     private static function integration(SecurityIntegration $i): array
     {
-        return ['id' => $i->id, 'client_id' => $i->clientId, 'provider' => $i->provider, 'enabled' => $i->enabled, 'settings' => (object) $i->settings, 'secret_names' => $i->secretNames, 'updated_at' => $i->updatedAt];
+        return ['id' => $i->id, 'client_id' => $i->clientId, 'scope' => $i->isGlobal() ? 'global' : 'client', 'provider' => $i->provider, 'enabled' => $i->enabled, 'settings' => (object) $i->settings, 'secret_names' => $i->secretNames, 'updated_at' => $i->updatedAt];
     }
 
     /** @return array<string,mixed> */

@@ -91,6 +91,21 @@ An integration is one connection of one client to one provider. Fields come from
 
 `status` is `ok`, `degraded`, `down` or `unknown`.
 
+### Company-wide connection
+
+One connection can serve every client: send `scope=global` in the **query string** (also for `POST` and `PUT`; no `client_id`). It is stored as the row with `client_id` 0 (one per provider; a second `POST` is `409 conflict`) and applies to every client that has **no row of its own** for that provider. A client row always wins, even a disabled one (that is how a client opts out); deleting the client row falls back to the company-wide one. Existing per-client installs behave exactly as before; nothing changes until a global row is created.
+
+| Request | Needs |
+|---|---|
+| `GET security_integrations?scope=global`, `GET security_integrations/{provider}?scope=global` | `security.view` at the role level (subject `('client', 0)`) |
+| `POST security_integrations?scope=global`, `PUT\|PATCH` and `DELETE security_integrations/{provider}?scope=global`, `POST security_integrations/{provider}/test?scope=global` | `security.manage` at the role level, plus `wazuh.manager.edit` for `wazuh`, **and** the highest role (`super_admin` from `SecurityRoleResolver`, asked with client 0; with no resolver the answer is `403`) |
+
+Anything else is `403 {"code": "forbidden"}`. `allowed_networks` stays super-admin-only (the same rule, unchanged), and SSRF checks, TLS verification and write-only sealed secrets are unchanged; the global secrets are sealed with context `security_integration:0:<provider>:secrets`, so they open only as the global row. `scope` is `"global"` or `"client"` in every integration object (`client_id` is `0` for the global one). The test route for the global connection probes it through a client it serves (`status: unknown` while no client has an enrolled device).
+
+Reading what a client uses: `GET security_integrations?client_id=1` adds `"inherited": [...]`, the global integrations of providers the client has no row for (the client's own rows stay in `items`); `GET security_integrations/{provider}?client_id=1&effective=1` returns the client's own row, else the global one (`scope` says which; `404` when neither exists). Without `effective=1` only the client's own row counts, as before. A client user sees the global connection's non-secret settings but never its secrets.
+
+What the scheduler does with it: a global Wazuh manager is asked for its health once and its agent list once per pass, the answer being stored for each served client; agents are matched against the devices of **all** served clients and linked only when exactly one client has a single matching device (a host name that fits devices of two clients is `ambiguous` for both and never linked); findings are then imported per client from that client's own linked agents only, so each finding keeps the client of its device and no agent is counted for two clients. `POST wazuh/sync` by a client user under a global connection links only that client's devices and withholds the host names of agents that fit no device (it returns `"unmatched": {"004": ""}`); `GET wazuh/agents` lists only the agents linked to that client's devices. Manager-level `wazuh/groups` are the manager's and are not filtered per client.
+
 ## Findings and device state
 
 `GET security_findings?client_id=1&status=open&min_severity=high&device_id=12&limit=100` (`security.view`; all filters optional; `status` is `open`, `acknowledged`, `resolved` or `ignored`; `min_severity` is `info`, `low`, `medium`, `high` or `critical`; `limit` 1 to 500):
