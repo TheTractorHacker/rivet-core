@@ -93,6 +93,26 @@ final class ConfigDriftDetector
         });
     }
 
+    /**
+     * The drift report from the outputs of a device's finished `sec_config_hash` jobs (one per managed file of the profile): the effective hash is the
+     * last verified one when every file reports it, otherwise a hash no revision has ({@see ConfigAgentJobs::effectiveHash()}). Same result as {@see report()}.
+     *
+     * @param list<string> $outputs
+     */
+    public function reportAgentFiles(int $clientId, int $deviceId, int $profileId, array $outputs): ?int
+    {
+        $this->gate->require();
+        if ($outputs === []) {
+            throw new \InvalidArgumentException('A drift report needs at least one job output.');
+        }
+        $base = $this->sql->one('SELECT content_hash FROM security_config_applied WHERE client_id = ? AND device_id = ? AND profile_id = ?', [$clientId, $deviceId, $profileId]);
+        if ($base === null) {
+            return null;
+        }
+
+        return $this->report($clientId, $deviceId, $profileId, ConfigAgentJobs::effectiveHash(array_map(ConfigAgentJobs::parseReport(...), $outputs), (string) $base['content_hash']));
+    }
+
     /** A person's decision about an open drift: `accepted` (the device's state is intended) or `ignored`. Needs `config.deploy`. */
     public function resolve(ConfigActor $actor, int $clientId, int $driftId, string $decision): void
     {

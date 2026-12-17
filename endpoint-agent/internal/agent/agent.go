@@ -37,6 +37,7 @@ import (
 	"rivetit-agent/internal/mesh"
 	"rivetit-agent/internal/patch"
 	"rivetit-agent/internal/remote"
+	"rivetit-agent/internal/secconfig"
 	"rivetit-agent/internal/store"
 	"rivetit-agent/internal/update"
 )
@@ -385,6 +386,10 @@ func (a *Agent) newExecutor(ctx context.Context) {
 	for typ, h := range (clamav.Engine{StateDir: a.o.Store.Dir}).Handlers() {
 		e.Remote[typ] = h
 	}
+	// Security configuration (sec_config_apply, sec_config_hash): the agent half of a configuration deployment; withdrawn with the remote tools too.
+	for typ, h := range (secconfig.Engine{StateDir: a.o.Store.Dir}).Handlers() {
+		e.Remote[typ] = h
+	}
 	// Patch management (patch_scan, patch_install): withdrawn by config.disable_patching only.
 	for typ, h := range (patch.Engine{}).Handlers() {
 		e.Remote[typ] = h
@@ -626,6 +631,9 @@ func Capabilities() []string {
 	if jobs.SupportsType(jobs.TypeClamavScan) {
 		out = append(out, clamav.CapStatus, clamav.CapScan, clamav.CapQuarantine) // Security: detect ClamAV, scan on demand, quarantine on request (not real-time protection)
 	}
+	if jobs.SupportsType(jobs.TypeSecConfigApply) {
+		out = append(out, secconfig.CapApply, secconfig.CapHash) // Security: apply a signed configuration revision to the allowlisted ClamAV files, report the effective hash
+	}
 	if jobs.SupportsType(jobs.TypeSoftwareDetect) {
 		out = append(out, deploy.CapDetect, deploy.CapInstall) // RMM Phase 5: detect and install software (never reboots)
 	}
@@ -658,7 +666,7 @@ func (a *Agent) capabilities() []string {
 	out := caps[:0:0]
 	for _, c := range caps {
 		switch {
-		case cfg.DisableRemote && (c == api.CapMeshNodeID || c == remote.CapServices || c == remote.CapProcesses || c == remote.CapFiles || c == remote.CapStorage || c == clamav.CapStatus || c == clamav.CapScan || c == clamav.CapQuarantine || (strings.HasPrefix(c, "job:") && (jobs.IsRemoteType(strings.TrimPrefix(c, "job:")) || jobs.IsClamavType(strings.TrimPrefix(c, "job:"))))):
+		case cfg.DisableRemote && (c == api.CapMeshNodeID || c == remote.CapServices || c == remote.CapProcesses || c == remote.CapFiles || c == remote.CapStorage || c == clamav.CapStatus || c == clamav.CapScan || c == clamav.CapQuarantine || c == secconfig.CapApply || c == secconfig.CapHash || (strings.HasPrefix(c, "job:") && (jobs.IsRemoteType(strings.TrimPrefix(c, "job:")) || jobs.IsClamavType(strings.TrimPrefix(c, "job:")) || jobs.IsSecConfigType(strings.TrimPrefix(c, "job:"))))):
 			continue
 		case cfg.DisablePatching && (c == patch.CapScan || c == patch.CapInstall || c == patch.CapConfigure || (strings.HasPrefix(c, "job:") && jobs.IsPatchType(strings.TrimPrefix(c, "job:")))):
 			continue
