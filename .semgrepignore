@@ -137,4 +137,7 @@
 /endpoint-agent/internal/restricted/root_linux_test.go
 
 # Security module store tests: fake values such as hunter2-SECRET are synthetic secrets used to prove they are sealed and never returned. They are not credentials and exist only in unit tests with an in-memory database.
+/tests/Unit/Security/**/*.php
+
+# Security module store tests: fake values such as hunter2-SECRET are synthetic secrets used to prove they are sealed and never returned. They are not credentials and exist only in unit tests with an in-memory database.
 /tests/Unit/Security/*.php
