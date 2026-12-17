@@ -219,6 +219,8 @@ Paths are under `security_config/`; every route needs `client_id` (query for `GE
 | `GET profiles/{id}/revisions` | `security.view` | | `{"items": [revision]}` newest first |
 | `GET revisions/{id}` | `security.view` | | revision with `body` |
 | `POST revisions/{id}/approve` and `/reject` | `config.approve` | `{"client_id", "reason": ""}` | `200` revision |
+| `GET revisions?approval=pending&limit=50&offset=0` | `security.view` | | the approvals queue, see below |
+| `GET deployments?state=queued&limit=50&offset=0` | `security.view` | | the deployment list, see below |
 | `POST deployments` | `config.deploy` | `{"client_id", "revision_id", "device_ids": [12, 15], "test_device_ids": [12], "scheduled_at": "2026-12-18T02:00:00Z"}` (the last two optional) | `201` deployment |
 | `GET deployments/{id}` | `security.view` | | deployment |
 | `POST deployments/{id}/start`, `/promote`, `/cancel` | `config.deploy` | `{"client_id"}` | `200` deployment |
@@ -235,6 +237,35 @@ Deployment JSON (`state` is one of the states in [config-management.md](config-m
 {"id": 8, "client_id": 1, "state": "queued", "counts": {"queued": 1, "draft": 1},
  "devices": [{"device_id": 12, "wave": "test", "state": "queued", "error": "", "verified_hash": null, "previous_revision_id": null}]}
 ```
+
+### Lists: deployments and the approvals queue
+
+Both are `GET`, need `client_id` and `security.view` (the same ability as `GET deployments/{id}`), and run the usual order: switch `404 disabled`, `rmm.device.view` `403`, client scope `404` (another client's id is `404`, never an empty page), ability `403`. Every statement filters on the client. `limit` is 1 to 200 (default 50), `offset` 0 to 1000000 (default 0); a value that is not an integer in range, an unknown `state` or an unknown `approval` is `422 {"error": "...", "code": "invalid"}`. Both are newest first (`created_at`, then `id`, descending) and answer `{"client_id", "total", "limit", "offset", "items"}`; `total` is the number of rows matching the filters.
+
+`GET security_config/deployments?client_id=1&state=queued&limit=2&offset=0`. `state` is one of the thirteen deployment states of [config-management.md](config-management.md) and filters on the state the row reports (the derived one, as on `GET deployments/{id}`: a stored `queued` deployment reports `applying`, `successful`, `failed` ... from its devices), not on the stored column.
+
+```json
+{"client_id": 1, "total": 3, "limit": 2, "offset": 0, "items": [
+  {"id": 8, "client_id": 1, "revision_id": 9, "revision_hash": "ab12...64 hex", "profile_id": 5, "state": "queued", "rollback_of": null,
+   "created_by": 1, "created_at": "2026-12-17 11:00:00", "scheduled_at": null, "promoted_at": null,
+   "started_at": "2026-12-17 11:02:00", "finished_at": null, "updated_at": "2026-12-17 11:02:00",
+   "counts": {"queued": 1, "draft": 1}}
+]}
+```
+
+`counts` is the number of devices per device state (an object, `{}` for none). `started_at` is when the first device left `draft`, `null` before; `finished_at` is the time of the last device update once every device is `successful`, `failed`, `rolled_back` or `canceled`, `null` while one is not (the tables have no separate columns for them). `rollback_of` is the deployment this one rolls back, or `null`. The device rows stay on `GET deployments/{id}`.
+
+`GET security_config/revisions?client_id=1&approval=pending&limit=50&offset=0`: every revision of every profile of the client. `approval` is `pending`, `approved`, `rejected` or `all` (default `all`; `not_required` revisions, a super admin's own, appear only under `all`).
+
+```json
+{"client_id": 1, "total": 1, "limit": 50, "offset": 0, "items": [
+  {"id": 9, "profile_id": 5, "profile_name": "Workstations", "provider": "clamav", "number": 2, "content_hash": "ab12...64 hex",
+   "created_by": 2, "created_by_role": "technician", "created_at": "2026-12-17 10:05:00",
+   "approval": {"status": "pending", "requested_by": 2, "requested_role": "technician", "decided_by": null, "decided_role": null, "decided_at": null, "reason": ""}}
+]}
+```
+
+There is no `body` (it stays on `GET revisions/{id}`). `profile_name` is `null` when the profile was deleted (its revisions stay); `approval` is `null` for a revision without an approval record (not deployable).
 
 Policy JSON: `{"client_id": 1, "enabled": true, "needs": ["technician"], "exempt": ["super_admin"], "approvers": ["super_admin", "manager"], "layers": {}}`.
 

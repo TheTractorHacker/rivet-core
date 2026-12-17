@@ -405,27 +405,10 @@ final class SecurityIntegrationApi
         });
     }
 
-    /**
-     * Parses limit (1 to 200, default 50) and offset (0 or more); null when one is present and not an integer in range.
-     *
-     * @return list<int>|null [limit, offset]
-     */
+    /** @return list<int>|null [limit, offset] */
     private static function paging(RmmRequest $req): ?array
     {
-        $out = [];
-        foreach (['limit' => [50, 1, 200], 'offset' => [0, 0, 1000000]] as $k => [$default, $min, $max]) {
-            $raw = $req->query[$k] ?? '';
-            if ($raw === '') {
-                $out[] = $default;
-                continue;
-            }
-            if (preg_match('/^[0-9]{1,7}$/D', $raw) !== 1 || (int) $raw < $min || (int) $raw > $max) {
-                return null;
-            }
-            $out[] = (int) $raw;
-        }
-
-        return $out;
+        return SecurityHttp::paging($req);
     }
 
     private function listDeviceStates(RmmRequest $req, RmmPrincipal $who, int $client): RmmResponse

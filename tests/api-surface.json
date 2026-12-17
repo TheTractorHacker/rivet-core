@@ -5712,6 +5712,7 @@
                 "json": "static json(int $status, array $data): RivetCore\\Rmm\\Http\\RmmResponse",
                 "methodNotAllowed": "static methodNotAllowed(): RivetCore\\Rmm\\Http\\RmmResponse",
                 "notFound": "static notFound(): RivetCore\\Rmm\\Http\\RmmResponse",
+                "paging": "static paging(RivetCore\\Rmm\\Http\\RmmRequest $req): ?array",
                 "scope": "scope(RivetCore\\Rmm\\Authz\\RmmPrincipal $who, int $client, ?string $ability): ?RivetCore\\Rmm\\Http\\RmmResponse",
                 "time": "static time(?DateTimeInterface $t): ?string"
             }
@@ -10868,6 +10869,7 @@
                 "cancel": "cancel(RivetCore\\Security\\Config\\ConfigActor $actor, int $clientId, int $deploymentId): void",
                 "create": "create(RivetCore\\Security\\Config\\ConfigActor $actor, int $clientId, int $revisionId, array $deviceIds, array $testDeviceIds = [], ?DateTimeImmutable $scheduledAt = NULL): int",
                 "devices": "devices(?int $actorUserId, int $clientId, int $deploymentId): array",
+                "page": "page(?int $actorUserId, int $clientId, ?RivetCore\\Security\\Config\\DeploymentState $state, int $limit, int $offset): array",
                 "plan": "plan(int $clientId, int $deploymentId, int $deviceId): array",
                 "promote": "promote(RivetCore\\Security\\Config\\ConfigActor $actor, int $clientId, int $deploymentId): void",
                 "recordAgentReports": "recordAgentReports(int $clientId, int $deploymentId, int $deviceId, array $outputs): RivetCore\\Security\\Config\\DeploymentState",
@@ -10999,6 +11001,7 @@
             },
             "methods": {
                 "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Security\\ProviderRegistry $providers, RivetCore\\Security\\Config\\ConfigApprovalService $approvals, ?RivetCore\\Security\\Config\\ConfigGate $gate = NULL, RivetCore\\Security\\SecurityAudit $audit = RivetCore\\Security\\SecurityAudit, ?RivetCore\\Contracts\\AccessPolicyInterface $policy = NULL)",
+                "approvalQueue": "approvalQueue(?int $actorUserId, int $clientId, ?string $approval, int $limit, int $offset): array",
                 "create": "create(RivetCore\\Security\\Config\\ConfigActor $actor, int $clientId, string $provider, string $name, RivetCore\\Security\\Config\\ConfigFormat $format, string $layer, string $layerRef, string $body, int $schemaVersion = 1): RivetCore\\Security\\Config\\ConfigProfile",
                 "delete": "delete(RivetCore\\Security\\Config\\ConfigActor $actor, int $clientId, int $id): bool",
                 "get": "get(?int $actorUserId, int $clientId, int $id): ?RivetCore\\Security\\Config\\ConfigProfile",

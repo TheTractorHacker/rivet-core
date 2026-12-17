@@ -15,12 +15,13 @@ use RivetCore\Security\Config\ConfigFormat;
 use RivetCore\Security\Config\ConfigProfile;
 use RivetCore\Security\Config\ConfigProfileStore;
 use RivetCore\Security\Config\ConfigRevision;
+use RivetCore\Security\Config\DeploymentState;
 use RivetCore\Security\SecurityAbility;
 use RivetCore\Security\SecurityRoleResolver;
 
 /**
  * Configuration management routes of the technician REST API (`security_config/...`): profiles, revisions, validate, publish, approve and reject, deployments
- * (create, start, promote, cancel, retry, rollback), drift and the approval policy. Starting, promoting, retrying and rolling back also queue the signed agent jobs
+ * (list, create, start, promote, cancel, retry, rollback), the approvals queue (`GET revisions`), drift and the approval policy. Starting, promoting, retrying and rolling back also queue the signed agent jobs
  * ({@see ConfigAgentDispatcher}); the response is the deployment as before, the devices move on as the agents report. Gated by the `config_management` switch (404 `disabled`), `rmm.device.view`, the client
  * scope (404) and the Security ability of the action (`config.edit`, `config.approve`, `config.deploy`, `security.view`, `security.manage`; 403).
  *
@@ -70,12 +71,14 @@ final class SecurityConfigApi
             $route = ['POST' => [SecurityAbility::CONFIG_EDIT, 'publishProfile']];
         } elseif ($n === 3 && $a === 'profiles' && $id !== null && $verb === 'revisions') {
             $route = ['GET' => [SecurityAbility::VIEW, 'listRevisions']];
+        } elseif ($n === 1 && $a === 'revisions') {
+            $route = ['GET' => [SecurityAbility::VIEW, 'revisionQueue']];
         } elseif ($n === 2 && $a === 'revisions' && $id !== null) {
             $route = ['GET' => [SecurityAbility::VIEW, 'getRevision']];
         } elseif ($n === 3 && $a === 'revisions' && $id !== null && ($verb === 'approve' || $verb === 'reject')) {
             $route = ['POST' => [SecurityAbility::CONFIG_APPROVE, $verb === 'approve' ? 'approve' : 'reject']];
         } elseif ($n === 1 && $a === 'deployments') {
-            $route = ['POST' => [SecurityAbility::CONFIG_DEPLOY, 'createDeployment']];
+            $route = ['GET' => [SecurityAbility::VIEW, 'listDeployments'], 'POST' => [SecurityAbility::CONFIG_DEPLOY, 'createDeployment']];
         } elseif ($n === 2 && $a === 'deployments' && $id !== null) {
             $route = ['GET' => [SecurityAbility::VIEW, 'getDeployment']];
         } elseif ($n === 3 && $a === 'deployments' && $id !== null && in_array($verb, ['start', 'promote', 'cancel', 'retry', 'rollback'], true)) {
@@ -154,6 +157,37 @@ final class SecurityConfigApi
                 return SecurityHttp::json($rev->unchanged ? 200 : 201, $this->revision($rev, false));
             case 'listRevisions':
                 return SecurityHttp::json(200, ['items' => array_map(fn (ConfigRevision $r): array => $this->revision($r, false), $this->profiles->revisions($uid, $client, $id))]);
+            case 'revisionQueue':
+                $ap = $req->query['approval'] ?? '';
+                $page = SecurityHttp::paging($req);
+                if ($page === null || !in_array($ap === '' ? 'all' : $ap, ['pending', 'approved', 'rejected', 'all'], true)) {
+                    return SecurityHttp::json(422, ['error' => 'approval is pending, approved, rejected or all; limit is 1 to 200; offset is 0 or more.', 'code' => 'invalid']);
+                }
+                $q = $this->profiles->approvalQueue($uid, $client, $ap === '' || $ap === 'all' ? null : $ap, $page[0], $page[1]);
+
+                return SecurityHttp::json(200, ['client_id' => $client, 'total' => $q['total'], 'limit' => $page[0], 'offset' => $page[1], 'items' => array_map(static fn (array $r): array => [
+                    'id' => (int) $r['id'], 'profile_id' => (int) $r['profile_id'], 'profile_name' => $r['profile_name'] === null ? null : (string) $r['profile_name'], 'provider' => (string) $r['provider'],
+                    'number' => (int) $r['number'], 'content_hash' => (string) $r['content_hash'], 'created_by' => (int) $r['created_by'], 'created_by_role' => (string) $r['created_by_role'], 'created_at' => (string) $r['created_at'],
+                    'approval' => $r['approval_status'] === null ? null : ['status' => (string) $r['approval_status'], 'requested_by' => (int) $r['requested_by'], 'requested_role' => (string) $r['requested_role'],
+                        'decided_by' => $r['decided_by'] === null ? null : (int) $r['decided_by'], 'decided_role' => $r['decided_role'] === null ? null : (string) $r['decided_role'],
+                        'decided_at' => $r['decided_at'] === null ? null : (string) $r['decided_at'], 'reason' => (string) $r['reason']],
+                ], $q['rows'])]);
+            case 'listDeployments':
+                $st = $req->query['state'] ?? '';
+                $page = SecurityHttp::paging($req);
+                $want = $st === '' ? null : DeploymentState::tryFrom($st);
+                if ($page === null || ($st !== '' && $want === null)) {
+                    return SecurityHttp::json(422, ['error' => 'state is a deployment state; limit is 1 to 200; offset is 0 or more.', 'code' => 'invalid']);
+                }
+                $q = $this->deployments->page($uid, $client, $want, $page[0], $page[1]);
+
+                return SecurityHttp::json(200, ['client_id' => $client, 'total' => $q['total'], 'limit' => $page[0], 'offset' => $page[1], 'items' => array_map(static fn (array $r): array => [
+                    'id' => (int) $r['id'], 'client_id' => $client, 'revision_id' => (int) $r['revision_id'], 'revision_hash' => $r['content_hash'] === null ? null : (string) $r['content_hash'],
+                    'profile_id' => $r['profile_id'] === null ? null : (int) $r['profile_id'], 'state' => (string) $r['effective_state'], 'rollback_of' => $r['rollback_of'] === null ? null : (int) $r['rollback_of'],
+                    'created_by' => (int) $r['created_by'], 'created_at' => (string) $r['created_at'], 'scheduled_at' => $r['scheduled_at'] === null ? null : (string) $r['scheduled_at'],
+                    'promoted_at' => $r['promoted_at'] === null ? null : (string) $r['promoted_at'], 'started_at' => $r['started_at'], 'finished_at' => $r['finished_at'], 'updated_at' => (string) $r['updated_at'],
+                    'counts' => (object) $r['counts'],
+                ], $q['rows'])]);
             case 'getRevision':
                 $r = $this->profiles->revision($client, $id);
 

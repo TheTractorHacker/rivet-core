@@ -151,6 +151,29 @@ final class SecurityHttp
         return [$body, null];
     }
 
+    /**
+     * Parses limit (1 to 200, default 50) and offset (0 to 1000000, default 0); null when one is present and not an integer in range.
+     *
+     * @return list<int>|null [limit, offset]
+     */
+    public static function paging(RmmRequest $req): ?array
+    {
+        $out = [];
+        foreach (['limit' => [50, 1, 200], 'offset' => [0, 0, 1000000]] as $k => [$default, $min, $max]) {
+            $raw = $req->query[$k] ?? '';
+            if ($raw === '') {
+                $out[] = $default;
+                continue;
+            }
+            if (preg_match('/^[0-9]{1,7}$/D', $raw) !== 1 || (int) $raw < $min || (int) $raw > $max) {
+                return null;
+            }
+            $out[] = (int) $raw;
+        }
+
+        return $out;
+    }
+
     public static function notFound(): RmmResponse
     {
         return self::json(404, ['error' => 'Not found', 'code' => 'not_found']);
