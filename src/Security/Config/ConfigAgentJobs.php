@@ -188,6 +188,12 @@ final class ConfigAgentJobs
     public static function clamAvApplyParams(string $revisionHash, array $config, string $file, string $os): array
     {
         $name = preg_replace('/\.conf$/D', '', $file) ?? '';
+        // A secret (the freshclam proxy password) is rendered as a mask and the agent refuses the key: deploying it would fail or write the mask.
+        foreach (ClamAvConfig::schema() as $key => $f) {
+            if (($f['secret'] ?? false) === true && array_key_exists($key, $config)) {
+                throw new \InvalidArgumentException("'$key' is a secret and cannot be deployed by the agent; remove it from the revision.");
+            }
+        }
 
         return self::applyParams('clamav', $file, $os, $revisionHash, ClamAvConfig::render($name, $config, $os));
     }
