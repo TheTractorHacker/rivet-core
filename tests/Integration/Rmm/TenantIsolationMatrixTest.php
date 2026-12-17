@@ -100,6 +100,8 @@ final class TenantIsolationMatrixTest extends TestCase
         'alerts', 'vms', 'parent', 'verify',
         // application vulnerability scanning: the fleet routes (a client named in the query is checked by VulnActions::fleet, tested in VulnerabilityApiTest) and the advisory id, which is not a client's
         'mutes', 'advisories',
+        // Security dashboard: the fleet route takes an optional client_id and the device route resolves the device inside the caller's clients first; both answer 404 while the switch is off. Cross-client behaviour: SecurityDashboardTest::testRoutesAreGatedScopedAndReadOnly
+        'security',
         // 1.0.0: the execution-context approval policy; a client named in the BODY is checked by ExecPolicySettingsService (ExecutionApprovalChainTest)
         'exec_policy',
     ];

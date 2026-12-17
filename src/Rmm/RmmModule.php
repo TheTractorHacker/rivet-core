@@ -283,6 +283,7 @@ final class RmmModule
     private ?\RivetCore\Rmm\Vuln\VulnService $vulnService = null;
     private ?\RivetCore\Rmm\Vuln\VulnActions $vulnActions = null;
     private ?\RivetCore\Rmm\Http\VulnApi $vulnApi = null;
+    private ?\RivetCore\Rmm\Http\SecurityApi $securityApi = null;
 
     /** The control database as the services use it: reports its transactions to {@see WriteBehind}, which holds a PostgreSQL store's history writes until the commit. */
     private readonly DatabaseInterface $tracked;
@@ -602,6 +603,12 @@ final class RmmModule
     public function vulnApi(): \RivetCore\Rmm\Http\VulnApi
     {
         return $this->vulnApi ??= new \RivetCore\Rmm\Http\VulnApi($this->vulnerabilityActions());
+    }
+
+    /** The read-only Security dashboard routes (mounted by {@see technicianApi()}; they answer 404 while the `security_config` switch is off). */
+    public function securityApi(): \RivetCore\Rmm\Http\SecurityApi
+    {
+        return $this->securityApi ??= new \RivetCore\Rmm\Http\SecurityApi($this->authorizer(), new \RivetCore\Security\SecurityOverviewService($this->sql(), $this->policy), $this->settings(), $this->devices());
     }
 
     public function hypervisorApi(): \RivetCore\Rmm\Http\HypervisorApi
@@ -1794,7 +1801,7 @@ final class RmmModule
     /** The technician REST API handler (`endpoint_devices`): the edition authenticates and passes the principal. */
     public function technicianApi(): TechnicianApi
     {
-        return new TechnicianApi($this->authorizer(), $this->technician(), $this->readModel(), $this->inventory(), $this->policyActions(), $this->scriptActions(), $this->fieldActions(), $this->alertingApi(), $this->remoteApi(), $this->starterApi(), $this->patchApi(), $this->deployApi(), $this->changeApi(), $this->autoInstallApi(), $this->hypervisorApi(), $this->execPolicySettings(), $this->suspensionApi(), $this->execAuditApi(), $this->vulnApi());
+        return new TechnicianApi($this->authorizer(), $this->technician(), $this->readModel(), $this->inventory(), $this->policyActions(), $this->scriptActions(), $this->fieldActions(), $this->alertingApi(), $this->remoteApi(), $this->starterApi(), $this->patchApi(), $this->deployApi(), $this->changeApi(), $this->autoInstallApi(), $this->hypervisorApi(), $this->execPolicySettings(), $this->suspensionApi(), $this->execAuditApi(), $this->vulnApi(), $this->securityApi());
     }
 
     /** The alerts, maintenance windows, escalation policies and thresholds routes (mounted by {@see technicianApi()}). */

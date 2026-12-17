@@ -5671,6 +5671,19 @@
                 "emit": "emit(RivetCore\\Rmm\\Http\\RmmResponse $response): void"
             }
         },
+        "RivetCore\\Rmm\\Http\\SecurityApi": {
+            "kind": "final class",
+            "constants": {
+                "FLEET": [
+                    "security"
+                ]
+            },
+            "methods": {
+                "__construct": "__construct(RivetCore\\Rmm\\Authz\\RmmAuthorizer $authz, RivetCore\\Security\\SecurityOverviewService $service, RivetCore\\Rmm\\Settings\\RmmSettings $settings, RivetCore\\Rmm\\Device\\DeviceRepository $devices)",
+                "device": "device(RivetCore\\Rmm\\Http\\RmmRequest $req, RivetCore\\Rmm\\Authz\\RmmPrincipal $who, int $id, array $seg): RivetCore\\Rmm\\Http\\RmmResponse",
+                "fleet": "fleet(RivetCore\\Rmm\\Http\\RmmRequest $req, RivetCore\\Rmm\\Authz\\RmmPrincipal $who, array $seg): RivetCore\\Rmm\\Http\\RmmResponse"
+            }
+        },
         "RivetCore\\Rmm\\Http\\StarterApi": {
             "kind": "final class",
             "constants": {
@@ -5702,7 +5715,7 @@
                 "MAX_BODY": 1048576
             },
             "methods": {
-                "__construct": "__construct(RivetCore\\Rmm\\Authz\\RmmAuthorizer $authz, RivetCore\\Rmm\\Technician\\TechnicianActions $actions, RivetCore\\Rmm\\Read\\RmmReadModel $read, ?RivetCore\\Rmm\\Technician\\InventoryActions $inventory = NULL, ?RivetCore\\Rmm\\Technician\\PolicyActions $policies = NULL, ?RivetCore\\Rmm\\Technician\\ScriptActions $scripts = NULL, ?RivetCore\\Rmm\\Technician\\FieldActions $fields = NULL, ?RivetCore\\Rmm\\Http\\AlertingApi $alerting = NULL, ?RivetCore\\Rmm\\Http\\RemoteApi $remoteApi = NULL, ?RivetCore\\Rmm\\Http\\StarterApi $starterApi = NULL, ?RivetCore\\Rmm\\Http\\PatchApi $patchApi = NULL, ?RivetCore\\Rmm\\Http\\DeployApi $deployApi = NULL, ?RivetCore\\Rmm\\Http\\ChangeApi $changeApi = NULL, ?RivetCore\\Rmm\\Http\\AutoInstallApi $autoInstallApi = NULL, ?RivetCore\\Rmm\\Http\\HypervisorApi $hypervisorApi = NULL, ?RivetCore\\Rmm\\Exec\\ExecPolicySettingsService $execPolicy = NULL, ?RivetCore\\Rmm\\Http\\SuspensionApi $suspensionApi = NULL, ?RivetCore\\Rmm\\Http\\ExecAuditApi $execAuditApi = NULL, ?RivetCore\\Rmm\\Http\\VulnApi $vulnApi = NULL)",
+                "__construct": "__construct(RivetCore\\Rmm\\Authz\\RmmAuthorizer $authz, RivetCore\\Rmm\\Technician\\TechnicianActions $actions, RivetCore\\Rmm\\Read\\RmmReadModel $read, ?RivetCore\\Rmm\\Technician\\InventoryActions $inventory = NULL, ?RivetCore\\Rmm\\Technician\\PolicyActions $policies = NULL, ?RivetCore\\Rmm\\Technician\\ScriptActions $scripts = NULL, ?RivetCore\\Rmm\\Technician\\FieldActions $fields = NULL, ?RivetCore\\Rmm\\Http\\AlertingApi $alerting = NULL, ?RivetCore\\Rmm\\Http\\RemoteApi $remoteApi = NULL, ?RivetCore\\Rmm\\Http\\StarterApi $starterApi = NULL, ?RivetCore\\Rmm\\Http\\PatchApi $patchApi = NULL, ?RivetCore\\Rmm\\Http\\DeployApi $deployApi = NULL, ?RivetCore\\Rmm\\Http\\ChangeApi $changeApi = NULL, ?RivetCore\\Rmm\\Http\\AutoInstallApi $autoInstallApi = NULL, ?RivetCore\\Rmm\\Http\\HypervisorApi $hypervisorApi = NULL, ?RivetCore\\Rmm\\Exec\\ExecPolicySettingsService $execPolicy = NULL, ?RivetCore\\Rmm\\Http\\SuspensionApi $suspensionApi = NULL, ?RivetCore\\Rmm\\Http\\ExecAuditApi $execAuditApi = NULL, ?RivetCore\\Rmm\\Http\\VulnApi $vulnApi = NULL, ?RivetCore\\Rmm\\Http\\SecurityApi $securityApi = NULL)",
                 "handle": "handle(RivetCore\\Rmm\\Http\\RmmRequest $req, ?RivetCore\\Rmm\\Authz\\RmmPrincipal $who): RivetCore\\Rmm\\Http\\RmmResponse"
             }
         },
@@ -7800,6 +7813,8 @@
                 "PATCH_SCAN_COMPLETED": "rmm.patch.scan_completed",
                 "POLICY_ASSIGNED": "rmm.policy.assigned",
                 "SCRIPT_RUN": "rmm.script.run",
+                "SECURITY_ALERT_OPENED": "rmm.security.alert_opened",
+                "SECURITY_ALERT_RESOLVED": "rmm.security.alert_resolved",
                 "SOFTWARE_INSTALLED": "rmm.software.installed",
                 "SOFTWARE_REMOVED": "rmm.software.removed",
                 "STARTER_INSTALLED": "rmm.starter.installed"
@@ -7941,6 +7956,7 @@
                 "scriptActions": "scriptActions(): RivetCore\\Rmm\\Technician\\ScriptActions",
                 "scriptRunner": "scriptRunner(): RivetCore\\Rmm\\Scripts\\ScriptRunner",
                 "scripts": "scripts(): RivetCore\\Rmm\\Scripts\\ScriptService",
+                "securityApi": "securityApi(): RivetCore\\Rmm\\Http\\SecurityApi",
                 "setChangeWatchPolicy": "setChangeWatchPolicy(RivetCore\\Rmm\\Contracts\\ChangeWatchPolicyInterface $policy): void",
                 "setPackageSourcePolicy": "setPackageSourcePolicy(RivetCore\\Rmm\\Contracts\\PackageSourcePolicyInterface $policy): void",
                 "setScheduleGate": "setScheduleGate(RivetCore\\Rmm\\Contracts\\ScheduleGateInterface $gate): void",
@@ -10533,6 +10549,16 @@
                 "denial": "static denial(string $ability): string"
             }
         },
+        "RivetCore\\Security\\SecurityAlerter": {
+            "kind": "final class",
+            "constants": {
+                "MAX_PER_RUN": 200
+            },
+            "methods": {
+                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Rmm\\Settings\\RmmSettings $settings, RivetCore\\Rmm\\Contracts\\RmmBridgeInterface $bridge, ?RivetCore\\Rmm\\Support\\RmmEventPublisher $events = NULL, int $maxAgeSeconds = 604800)",
+                "run": "run(): array"
+            }
+        },
         "RivetCore\\Security\\SecurityAudit": {
             "kind": "final class",
             "constants": {
@@ -10688,6 +10714,13 @@
                 "setStatus": "setStatus(?int $actorUserId, int $clientId, int $id, RivetCore\\Security\\FindingStatus $to): bool"
             }
         },
+        "RivetCore\\Security\\SecurityHealthMonitor": {
+            "kind": "final class",
+            "methods": {
+                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Rmm\\Settings\\RmmSettings $settings, RivetCore\\Security\\ProviderRegistry $registry, RivetCore\\Security\\SecurityProviderHealthStore $store)",
+                "run": "run(): array"
+            }
+        },
         "RivetCore\\Security\\SecurityIntegration": {
             "kind": "final class",
             "methods": {
@@ -10715,6 +10748,31 @@
                 "withSecrets": "withSecrets(?int $actorUserId, int $clientId, string $provider, Closure $use): mixed"
             }
         },
+        "RivetCore\\Security\\SecurityOverviewOptions": {
+            "kind": "final class",
+            "methods": {
+                "__construct": "__construct(int $staleSignaturesSeconds = 259200, int $staleRulesSeconds = 604800, int $healthStaleSeconds = 21600, int $topDevices = 10, int $recentThreats = 10, int $listLimit = 50, array $threatKinds = array, string $deploymentTable = 'security_config_deployment')"
+            },
+            "properties": {
+                "deploymentTable": "readonly string",
+                "healthStaleSeconds": "readonly int",
+                "listLimit": "readonly int",
+                "recentThreats": "readonly int",
+                "staleRulesSeconds": "readonly int",
+                "staleSignaturesSeconds": "readonly int",
+                "threatKinds": "readonly array",
+                "topDevices": "readonly int"
+            }
+        },
+        "RivetCore\\Security\\SecurityOverviewService": {
+            "kind": "final class",
+            "methods": {
+                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, ?RivetCore\\Contracts\\AccessPolicyInterface $policy = NULL, RivetCore\\Security\\SecurityOverviewOptions $options = RivetCore\\Security\\SecurityOverviewOptions)",
+                "deviceSecurity": "deviceSecurity(?int $actorUserId, int $clientId, int $deviceId, int $findingLimit = 50): ?array",
+                "overview": "overview(?int $actorUserId, ?array $visibleClientIds, ?int $clientId = NULL): array",
+                "scope": "scope(?int $actorUserId, ?array $visibleClientIds, ?int $clientId = NULL): array"
+            }
+        },
         "RivetCore\\Security\\SecurityProvider": {
             "kind": "interface",
             "methods": {
@@ -10730,6 +10788,14 @@
                 "upgradeInfo": "upgradeInfo(): RivetCore\\Security\\UpgradeInfo",
                 "validate": "validate(array $config): array",
                 "version": "version(int $clientId, ?int $deviceId = NULL): ?string"
+            }
+        },
+        "RivetCore\\Security\\SecurityProviderHealthStore": {
+            "kind": "final class",
+            "methods": {
+                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql)",
+                "forget": "forget(int $clientId, string $provider): void",
+                "record": "record(int $clientId, string $provider, RivetCore\\Security\\ProviderHealth $health): void"
             }
         },
         "RivetCore\\Security\\Severity": {
@@ -12303,6 +12369,8 @@
         "RivetCore\\Rmm\\Vuln\\Version\\WindowsVersion",
         "RivetCore\\Rmm\\Vuln\\VulnStore",
         "RivetCore\\Security\\Migration\\Migration0066SecurityFoundation",
+        "RivetCore\\Security\\Migration\\Migration0070SecurityDashboard",
+        "RivetCore\\Security\\Migration\\SecurityDashboardSchema",
         "RivetCore\\Security\\Migration\\SecuritySchema",
         "RivetCore\\Security\\SecurityAccess",
         "RivetCore\\Support\\SecretString",
@@ -12392,7 +12460,8 @@
         "0063_todo_items",
         "0064_vulnerability_scanning",
         "0065_todo_board",
-        "0066_security_foundation"
+        "0066_security_foundation",
+        "0070_security_dashboard"
     ],
     "tables": {
         "audit_chain_checkpoint": {
@@ -12719,6 +12788,8 @@
             "rmm.patch.scan_completed",
             "rmm.policy.assigned",
             "rmm.script.run",
+            "rmm.security.alert_opened",
+            "rmm.security.alert_resolved",
             "rmm.software.installed",
             "rmm.software.removed",
             "rmm.starter.installed",

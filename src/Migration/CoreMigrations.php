@@ -66,6 +66,7 @@ use RivetCore\Reporting\Migration\Migration0047ReportingViews;
 use RivetCore\Reporting\Migration\Migration0061ReportingFeedTokens;
 use RivetCore\Todo\Migration\Migration0063TodoItems;
 use RivetCore\Security\Migration\Migration0066SecurityFoundation;
+use RivetCore\Security\Migration\Migration0070SecurityDashboard;
 use RivetCore\Todo\Migration\Migration0065TodoBoard;
 use RivetCore\Webhooks\Migration\Migration0005WebhookDeliveries;
 use RivetCore\Workflow\Migration\Migration0007WorkflowTables;
@@ -145,6 +146,7 @@ final class CoreMigrations
             new Migration0064VulnerabilityScanning(),
             new Migration0065TodoBoard(),
             new Migration0066SecurityFoundation(),
+            new Migration0070SecurityDashboard(),
         ];
     }
 }
