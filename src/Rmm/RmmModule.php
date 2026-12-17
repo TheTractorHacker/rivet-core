@@ -798,6 +798,7 @@ final class RmmModule
             fn () => $this->clamAv(),
             fn () => new \RivetCore\Security\ClamAv\QuarantineStore($this->sql(), $this->securityAudit(), $this->policy),
             fn () => $this->wazuhManagement(),
+            ($r = $this->options['security_roles'] ?? null) instanceof \RivetCore\Security\SecurityRoleResolver ? $r : null,
         );
     }
 

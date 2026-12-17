@@ -12,7 +12,7 @@ use RivetCore\Security\SecurityFindingStore;
 /**
  * The scheduled Wazuh work for every client with an enabled Wazuh integration: link agents to devices ({@see WazuhManagement::syncAgents()}, acting as the
  * system) and write the findings summary ({@see WazuhProvider::events()}) through {@see SecurityFindingStore::record()}. A finding of the client that the
- * summary no longer reports is resolved, but only after a pass whose connection answered `ok` (an outage returns an empty summary and must not resolve
+ * summary no longer reports is resolved, but only after a pass whose manager answered `ok` and whose Indexer query succeeded ({@see WazuhProvider::queryEvents()}; an outage returns an empty summary and must not resolve
  * anything). One client failing never stops the others; nothing a manager returned is logged.
  *
  * @api
@@ -39,8 +39,12 @@ final class WazuhScheduledSync
                 if ($this->provider->health($client)->status !== HealthStatus::Ok) {
                     continue;
                 }
+                $events = $this->provider->queryEvents($client, new \DateTimeImmutable('-1 hour', new \DateTimeZone('UTC')));
+                if ($events === null) {
+                    continue;   // the Indexer could not be read (outage, bad credentials, removed): resolve nothing
+                }
                 $seen = [];
-                foreach ($this->provider->events($client, new \DateTimeImmutable('-1 hour', new \DateTimeZone('UTC'))) as $finding) {
+                foreach ($events as $finding) {
                     $this->findings->record($finding);
                     $seen[$finding->externalId] = true;
                     ++$out['findings'];

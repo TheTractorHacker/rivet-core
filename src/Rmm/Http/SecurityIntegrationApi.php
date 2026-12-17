@@ -72,6 +72,7 @@ final class SecurityIntegrationApi
         private readonly \Closure $clamav,
         private readonly \Closure $quarantine,
         private readonly \Closure $wazuh,
+        private readonly ?\RivetCore\Security\SecurityRoleResolver $roles = null,
     ) {
     }
 
@@ -241,6 +242,12 @@ final class SecurityIntegrationApi
             }
         }
         $newSettings = $settings ?? $currentSettings;
+        // allowed_networks widens the outbound URL policy to private ranges (the test route would then probe them): only a super admin may change it.
+        $norm = static fn (mixed $v): array => is_array($v) ? array_values(array_map('strval', array_filter($v, 'is_scalar'))) : [];
+        if (isset($schema['allowed_networks']) && $norm($newSettings['allowed_networks'] ?? null) !== $norm($currentSettings['allowed_networks'] ?? null)
+            && ($this->roles === null || $this->roles->roleOf($who->userId, $client) !== 'super_admin')) {
+            return SecurityHttp::json(403, ['error' => 'Only a super admin can change the networks an integration may reach.', 'code' => 'forbidden']);
+        }
         $merged = null;
         if ($secrets !== null) {
             $held = [];
