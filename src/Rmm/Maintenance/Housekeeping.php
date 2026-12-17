@@ -129,6 +129,14 @@ final class Housekeeping
         $this->vulnerabilities = $vulnerabilities;
     }
 
+    private ?\RivetCore\Security\SecurityScheduler $security = null;
+
+    /** The Security module's scheduled work ({@see \RivetCore\Security\SecurityScheduler}): ClamAV reports and scans, provider health and alerts, the Wazuh sync. Every step is a no-op while its switch is off. */
+    public function setSecurity(?\RivetCore\Security\SecurityScheduler $security): void
+    {
+        $this->security = $security;
+    }
+
     public function setExecOutcomes(?\RivetCore\Rmm\Exec\ExecOutcomes $outcomes): void
     {
         $this->execOutcomes = $outcomes;
@@ -264,6 +272,14 @@ final class Housekeeping
                 $out += $this->vulnerabilities->housekeeping((int) $out['shed_level']);
             } catch (\Throwable $e) {
                 error_log('rmm housekeeping (vulnerability scan): ' . get_class($e) . ': ' . $e->getMessage());   // e.g. migration 0064 not applied yet
+            }
+        }
+        // Security module: nothing at all while `security_config` is off (no query on a security table); under load the scans wait and, at shed level 2, everything does.
+        if ($this->security !== null) {
+            try {
+                $out += $this->security->run((int) $out['shed_level']);
+            } catch (\Throwable $e) {
+                error_log('rmm housekeeping (security): ' . get_class($e) . ': ' . $e->getMessage());   // e.g. migration 0071 not applied yet
             }
         }
         // Verified Mesh node mapping (rc.67): off unless an administrator turned it on; one Mesh connection per run, at most MAX_DEVICES_PER_RUN devices, never inside a launch.

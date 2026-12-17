@@ -143,6 +143,8 @@ final class TechnicianApi
         private readonly ?ExecAuditApi $execAuditApi = null,
         private readonly ?VulnApi $vulnApi = null,
         private readonly ?SecurityApi $securityApi = null,
+        private readonly ?SecurityIntegrationApi $securityIntegrationApi = null,
+        private readonly ?SecurityConfigApi $securityConfigApi = null,
     ) {
     }
 
@@ -203,6 +205,12 @@ final class TechnicianApi
             }
             if ($seg !== [] && $this->securityApi !== null && in_array($seg[0], SecurityApi::FLEET, true)) {
                 return $this->securityApi->fleet($req, $who, $seg);
+            }
+            if ($seg !== [] && $this->securityIntegrationApi !== null && in_array($seg[0], SecurityIntegrationApi::FLEET, true)) {
+                return $this->securityIntegrationApi->fleet($req, $who, $seg);
+            }
+            if ($seg !== [] && $this->securityConfigApi !== null && in_array($seg[0], SecurityConfigApi::FLEET, true)) {
+                return $this->securityConfigApi->fleet($req, $who, $seg);
             }
             if ($seg !== [] && $this->suspensionApi !== null && in_array($seg[0], SuspensionApi::FLEET, true)) {
                 return $this->suspensionApi->fleet($req, $who, $seg);

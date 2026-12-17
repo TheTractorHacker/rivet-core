@@ -19,10 +19,7 @@ adapter does not offer `OnAccess*` settings, `VirusEvent` or any hook that runs 
 ## Contracts an edition must implement
 
 - Everything the Security foundation needs (access policy for `security.view` and `security.manage`, a secret envelope).
-- **Wiring** (the host, not this library): call `ClamAvJobTypes::register($registry)` on the job registry when the `clamav` switch is on; call
-  `ClamAvService::applyJob($device, $jobRow)` from the `JobService::onJobFinished()` listener for `clamav_*` types and `applyPending()` from
-  housekeeping (a report never applied is picked up there); call `ClamAvScheduler::runDue()` from cron; register `ClamAvProvider` on the
-  `ProviderRegistry`. Build the provider with a `SecurityDeviceStateStore` that has no access policy (the provider answers for Core).
+- **Wiring** (done by `RmmModule` since the Security wiring lane, see [security-api.md](security-api.md)): `ClamAvJobTypes::register()` runs on the first job type lookup while the `clamav` switch is on; the `JobService::onJobFinished()` listener calls `ClamAvService::applyJob()` for `clamav_*` jobs; housekeeping calls `applyPending()` and `ClamAvScheduler::runDue()`; `ClamAvProvider` is on the `ProviderRegistry` (built with a `SecurityDeviceStateStore` that has no access policy: the provider answers for Core). An edition that builds these services itself follows the same recipe. The REST routes are `clamav/...` in [security-api.md](security-api.md).
 - The endpoint agent must be a build that contains `internal/clamav` (it announces `clamav:status`, `clamav:scan`, `clamav:quarantine`).
 
 ## Key classes

@@ -105,6 +105,10 @@ $deploy->start($tech, $clientId, $id);                        // test wave queue
 Bad input throws `InvalidArgumentException`; a refused ability `AccessDenied`; a rule broken (self-approval, illegal transition, promote before the test
 group succeeded, a decision twice, a concurrent change) `LogicException`; the switch off `ConfigDisabled`.
 
+## Wiring and REST routes
+
+`RmmModule` builds these services and mounts `security_config/...` (profiles, revisions, validate, publish, approve, deploy, promote, rollback, cancel, drift, approval policy), and housekeeping releases due scheduled deployments. The approval role of a caller comes from the edition's `SecurityRoleResolver`. All of it is in [security-api.md](security-api.md).
+
 ## Not in this release
 
 The Go agent module, UI, the signed-job delivery of `deployPlan()`, a cross-tenant global layer, per-key merge for YAML/XML, and managed-block markers
