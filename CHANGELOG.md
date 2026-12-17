@@ -5,6 +5,8 @@ All notable changes to RivetCore. Semantic versioning.
 
 ## [Unreleased]
 
+- **Docs.** `docs/guides/security-setup.md`: administrator guide to turning on and first-testing the Security module (Wazuh, ClamAV, configuration management), with what is not yet verified on real systems.
+
 ## 1.0.0-rc.87
 
 - **Security: two list routes for the configuration UI (additive; no migration, no new switch).** `GET security_config/deployments` (`security.view`, as `GET deployments/{id}`) lists the client's configuration deployments, newest first, paged (`limit` 1 to 200, `offset`), filter by `state` (the derived state; `ConfigDeploymentService::page()`): revision id and hash, profile id, state, rollback source, created/scheduled/promoted/started/finished/updated times and per-state device counts. `GET security_config/revisions` (`security.view`) is the approvals queue across all profiles of the client (`ConfigProfileStore::approvalQueue()`), newest first, paged, `approval=pending|approved|rejected|all` (default `all`): profile id and name, revision number, hash, author, the approval record, no body. An invalid `state`, `approval`, `limit` or `offset` is 422; same check order as every Security route. New `SecurityHttp::paging()` (the paging parser of `SecurityIntegrationApi`, now shared). See docs/modules/security-api.md.
