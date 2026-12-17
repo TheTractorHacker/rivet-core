@@ -344,6 +344,76 @@ final class ConfigDeploymentService
     }
 
     /**
+     * Applies what the agent reported for ONE device: the outputs of its finished `sec_config_apply` jobs (one per managed file, see {@see ConfigAgentJobs}).
+     * The host calls it once every file job of the device has finished. States are walked in order (downloading, validating, applying, verifying) through
+     * {@see advance()}; a failure becomes `failed` with the agent's reason and, when every failed file was restored from its backup, `rolled_back` through
+     * {@see recordRollback()}; success goes through {@see recordVerification()} with the one effective hash of the revision's files, so a device is
+     * `successful` only when EVERY file reports exactly the revision's hash and a healthy service. Idempotent for states already passed.
+     * A file that succeeded before another one failed stays as written on the device: the device is then failed or rolled_back for the failed file and the
+     * person is expected to redeploy or roll back (the report says which file).
+     *
+     * @param list<string> $outputs the job outputs, at least one
+     */
+    public function recordAgentReports(int $clientId, int $deploymentId, int $deviceId, array $outputs): DeploymentState
+    {
+        $this->gate->require();
+        if ($outputs === []) {
+            throw new \InvalidArgumentException('An agent report needs at least one job output.');
+        }
+        $reports = array_map(ConfigAgentJobs::parseReport(...), $outputs);
+        $dep = $this->deployment($clientId, $deploymentId);
+        $rev = $this->profiles->revision($clientId, (int) $dep['revision_id']) ?? throw new \LogicException('The deployment\'s revision is missing.');
+        $current = fn (): DeploymentState => DeploymentState::from((string) $this->deviceRow($clientId, $deploymentId, $deviceId)['state']);
+        $walk = [DeploymentState::Downloading, DeploymentState::Validating, DeploymentState::Applying, DeploymentState::Verifying];
+        $failed = array_values(array_filter($reports, static fn (array $r): bool => !$r['ok'] || in_array('failed', $r['states'], true)));
+        $reached = [];
+        foreach ($reports as $r) {
+            foreach ($r['states'] as $s) {
+                $reached[$s] = true;
+            }
+        }
+        foreach ($walk as $i => $s) {
+            $now = $current();
+            $at = array_search($now, $walk, true);
+            if (isset($reached[$s->value]) && ($now === DeploymentState::Queued || $now === DeploymentState::Offline || ($at !== false && $at < $i))) {
+                if ($now === DeploymentState::Offline) {
+                    $this->advance($clientId, $deploymentId, $deviceId, DeploymentState::Queued);
+                }
+                $this->advance($clientId, $deploymentId, $deviceId, $s);
+            }
+        }
+        if ($failed !== []) {
+            if ($current() === DeploymentState::Queued) {
+                $this->advance($clientId, $deploymentId, $deviceId, DeploymentState::Downloading);
+            }
+            $why = trim(($failed[0]['file'] !== '' ? $failed[0]['file'] . ': ' : '') . ($failed[0]['detail'] !== '' ? $failed[0]['detail'] : 'The agent reported a failure.'));
+            if ($current()->inFlight()) {
+                $this->advance($clientId, $deploymentId, $deviceId, DeploymentState::Failed, $why);
+            }
+            $restored = array_filter($failed, static fn (array $r): bool => $r['rolled_back'] && in_array('rolled_back', $r['states'], true));
+            if (count($restored) === count($failed) && $current() === DeploymentState::Failed) {
+                $this->recordRollback($clientId, $deploymentId, $deviceId, $failed[0]['restored_hash'] !== '' ? $failed[0]['restored_hash'] : ConfigAgentJobs::ABSENT_HASH);
+
+                return DeploymentState::RolledBack;
+            }
+
+            return $current();
+        }
+        foreach ($reports as $r) {
+            if (!in_array('successful', $r['states'], true)) {
+                if ($current()->inFlight()) {
+                    $this->advance($clientId, $deploymentId, $deviceId, DeploymentState::Failed, 'The agent report is incomplete.');
+                }
+
+                return $current();
+            }
+        }
+        $healthy = !in_array(false, array_column($reports, 'healthy'), true);
+
+        return $this->recordVerification($clientId, $deploymentId, $deviceId, ConfigAgentJobs::effectiveHash($reports, $rev->contentHash), $healthy, 'agent report');
+    }
+
+    /**
      * The steps the agent runs for one device, from the provider's plan for the revision.
      *
      * @return list<DeployStep>

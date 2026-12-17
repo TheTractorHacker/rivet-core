@@ -9,6 +9,7 @@ use RivetCore\Security\DeployStep;
 use RivetCore\Security\HealthStatus;
 use RivetCore\Security\ProviderHealth;
 use RivetCore\Security\SecurityDeviceState;
+use RivetCore\Security\SecurityFinding;
 use RivetCore\Security\SecurityProvider;
 use RivetCore\Security\UpgradeInfo;
 
@@ -205,16 +206,27 @@ final class WazuhProvider implements SecurityProvider
 
     public function events(int $clientId, \DateTimeImmutable $since): array
     {
+        return $this->queryEvents($clientId, $since) ?? [];
+    }
+
+    /**
+     * The same findings as {@see events()}, but a query that could not run (no Indexer, no directory, the Indexer failed) is `null`, not an empty list, so a
+     * caller can tell "nothing is reported" from "nothing could be read" (the scheduled sync resolves findings only on the former).
+     *
+     * @return list<SecurityFinding>|null
+     */
+    public function queryEvents(int $clientId, \DateTimeImmutable $since): ?array
+    {
         $conn = $this->safeResolve($clientId);
         if ($conn === null || !$conn->hasIndexer() || $this->directory === null) {
-            return [];
+            return null;
         }
         try {
             $links = $this->directory->links($clientId);
             $now = $this->now();
             $found = (new WazuhFindingsSummary())->summarise($clientId, $conn, new WazuhIndexerClient($conn, $this->transport), $links, $now);
         } catch (\Throwable) {
-            return [];
+            return null;
         }
 
         return array_values(array_filter($found, static fn ($f): bool => $f->lastSeen >= $since));

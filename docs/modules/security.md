@@ -6,7 +6,7 @@
 endpoint security tools (Wazuh, ClamAV, later others) without rebuilding them. Rivet orchestrates and records; the tool detects.
 Design: `docs/design/security-config/DESIGN.md` (branch `docs/security-config-design`), epic #191.
 
-This release contains only the foundation: switches, the provider interface and registry, the data stores, the abilities and the audit
+This page describes the foundation (the wiring into `RmmModule` and the REST routes are in [security-api.md](security-api.md)). The foundation release contained only: switches, the provider interface and registry, the data stores, the abilities and the audit
 events. There is no Wazuh or ClamAV provider yet, no configuration profiles, no agent module and no UI.
 
 - **Owns:** `security_integration`, `security_finding`, `security_device_state`, created by migration `0066_security_foundation`

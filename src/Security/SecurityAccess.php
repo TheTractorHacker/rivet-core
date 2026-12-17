@@ -19,10 +19,21 @@ final class SecurityAccess
     {
     }
 
-    public function require(?int $userId, string $ability, int $clientId): void
+    /**
+     * The {@see SecuritySystemActor} (the scheduler's housekeeping) is accepted for `security.manage` only, whatever the policy says about a null user; for any
+     * other ability it is refused like an unauthorised person.
+     */
+    public function require(int|SecuritySystemActor|null $actor, string $ability, int $clientId): void
     {
+        if ($actor instanceof SecuritySystemActor) {
+            if ($ability !== SecurityAbility::MANAGE) {
+                throw new AccessDenied($ability, 'client', $clientId);
+            }
+
+            return;
+        }
         if ($this->policy !== null) {
-            AccessDenied::unless($this->policy, $userId, $ability, 'client', $clientId);
+            AccessDenied::unless($this->policy, $actor, $ability, 'client', $clientId);
         }
     }
 }

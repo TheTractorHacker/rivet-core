@@ -35,6 +35,8 @@ final class DeviceTransferCompletenessTest extends RmmTestCase
         'security_config_applied' => 'what the device was verified to run for a profile of the client that owns the profile: it keeps that client (the new client has none of those profiles)',
         'security_config_deployment_device' => 'ledger row of a configuration deployment of the client that made it: it keeps that client, like the deployment itself',
         'security_config_drift' => 'drift record against a profile of the client that owns the profile: it keeps that client',
+        'security_wazuh_link' => 'the link to an agent of the old client\'s Wazuh: it is deleted by DeviceService::moveCarriedRows() when the device leaves that client, not rewritten',
+        'security_config_job' => 'ledger of the configuration agent jobs of a deployment or drift check of the client that owns the profile: it keeps that client (its reports are applied to that client\'s deployment), like security_config_deployment_device',
         'clamav_job' => 'ledger of ClamAV jobs: it keeps the client the job was queued for, like the security findings it produced',
         'clamav_quarantine' => 'ClamAV quarantine records (an audit trail of a file held on the device): they keep the client they were recorded for',
         'clamav_schedule' => 'a ClamAV scan schedule: it is tied to the client it was created for and stops when the device no longer belongs to it',

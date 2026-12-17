@@ -20,8 +20,31 @@ final class JobTypeRegistry
     /** @var array<string,JobType> */
     private array $types = [];
 
+    /** @var \Closure(self):void|null */
+    private ?\Closure $late = null;
+
     public function __construct()
     {
+    }
+
+    /**
+     * Registers types once, the first time the registry is read ({@see get()}, {@see has()}, {@see types()}), so a decision that needs the database (a switch) costs
+     * nothing on a path that never looks a type up (a disabled module's check-in). One callback; a second call replaces it.
+     *
+     * @param \Closure(self):void $register
+     */
+    public function registerLate(\Closure $register): void
+    {
+        $this->late = $register;
+    }
+
+    private function boot(): void
+    {
+        if ($this->late !== null) {
+            $f = $this->late;
+            $this->late = null;
+            $f($this);
+        }
     }
 
     /** The registry with the three seed types. */
@@ -65,17 +88,23 @@ final class JobTypeRegistry
 
     public function get(string $type): ?JobType
     {
+        $this->boot();
+
         return $this->types[$type] ?? null;
     }
 
     public function has(string $type): bool
     {
+        $this->boot();
+
         return isset($this->types[$type]);
     }
 
     /** @return list<string> */
     public function types(): array
     {
+        $this->boot();
+
         return array_keys($this->types);
     }
 }

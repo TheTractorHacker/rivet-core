@@ -1,0 +1,667 @@
+<?php
+
+declare(strict_types=1);
+
+namespace RivetCore\Rmm\Http;
+
+use RivetCore\Rmm\Authz\RmmPrincipal;
+use RivetCore\Rmm\Device\DeviceRepository;
+use RivetCore\Rmm\Settings\RmmSettings;
+use RivetCore\Rmm\Support\Sql;
+use RivetCore\Security\ClamAv\ClamAvService;
+use RivetCore\Security\ClamAv\QuarantineRecord;
+use RivetCore\Security\ClamAv\QuarantineStatus;
+use RivetCore\Security\ClamAv\QuarantineStore;
+use RivetCore\Security\ClamAv\ScanRequest;
+use RivetCore\Security\FindingStatus;
+use RivetCore\Security\ProviderRegistry;
+use RivetCore\Security\SecurityAbility;
+use RivetCore\Security\SecurityDeviceStateStore;
+use RivetCore\Security\SecurityFinding;
+use RivetCore\Security\SecurityFindingStore;
+use RivetCore\Security\SecurityIntegration;
+use RivetCore\Security\SecurityIntegrationStore;
+use RivetCore\Security\Severity;
+use RivetCore\Security\Wazuh\WazuhManagement;
+
+/**
+ * Security management routes of the technician REST API: provider integrations, findings, device security state, ClamAV and Wazuh. {@see TechnicianApi} hands them
+ * over after its own authentication and module checks. Every route is gated by its switch (404 `disabled`), the caller's `rmm.device.view`, the client scope (404, the
+ * same as a missing client) and the Security ability on the client (403). Secrets are write-only: no response, audit entry or error ever holds one. The exact
+ * request and response JSON of every route is in docs/modules/security-api.md.
+ *
+ *   GET|POST     security_integrations                      list, create (client_id; provider, settings, secrets, enabled)
+ *   GET|PUT|DELETE security_integrations/{provider}         read, update, delete
+ *   POST         security_integrations/{provider}/test      test the connection (the provider's health answer)
+ *   GET          security_findings                          list (status, min_severity, device_id, limit)
+ *   POST         security_findings/{id}/status              change a finding's status
+ *   GET          security_state                             the security state of one device (device_id)
+ *   POST         clamav/devices/{id}/scan|status            queue a scan or a status read
+ *   POST         clamav/jobs/{job_id}/cancel                cancel a scan that has not started
+ *   GET          clamav/quarantine                          list quarantine records
+ *   POST         clamav/quarantine/{id}/restore|false_positive|delete
+ *   GET          wazuh/agents|groups                        read the manager (client_id)
+ *   POST         wazuh/sync|groups                          link agents to devices, create a group
+ *   POST         wazuh/groups/{name}/assign                 put a linked device's agent into a group
+ *
+ * @api
+ */
+final class SecurityIntegrationApi
+{
+    /** First path segments that are not a device id and belong here. */
+    public const FLEET = ['security_integrations', 'security_findings', 'security_state', 'clamav', 'wazuh'];
+
+    /**
+     * @param \Closure():ProviderRegistry $registry
+     * @param \Closure():?SecurityIntegrationStore $integrations null when the edition passed no envelope (secrets cannot be sealed)
+     * @param \Closure():SecurityFindingStore $findings
+     * @param \Closure():SecurityDeviceStateStore $states
+     * @param \Closure():ClamAvService $clamav
+     * @param \Closure():QuarantineStore $quarantine
+     * @param \Closure():?WazuhManagement $wazuh
+     */
+    public function __construct(
+        private readonly SecurityHttp $http,
+        private readonly RmmSettings $settings,
+        private readonly DeviceRepository $devices,
+        private readonly Sql $sql,
+        private readonly \Closure $registry,
+        private readonly \Closure $integrations,
+        private readonly \Closure $findings,
+        private readonly \Closure $states,
+        private readonly \Closure $clamav,
+        private readonly \Closure $quarantine,
+        private readonly \Closure $wazuh,
+        private readonly ?\RivetCore\Security\SecurityRoleResolver $roles = null,
+    ) {
+    }
+
+    /** @param list<string> $seg */
+    public function fleet(RmmRequest $req, RmmPrincipal $who, array $seg): RmmResponse
+    {
+        $method = strtoupper($req->method);
+        $rest = array_slice($seg, 1);
+
+        return match ($seg[0]) {
+            'security_integrations' => $this->integrationRoute($req, $who, $method, $rest),
+            'security_findings' => $this->findingRoute($req, $who, $method, $rest),
+            'security_state' => $this->stateRoute($req, $who, $method, $rest),
+            'clamav' => $this->clamavRoute($req, $who, $method, $rest),
+            'wazuh' => $this->wazuhRoute($req, $who, $method, $rest),
+            default => SecurityHttp::notFound(),
+        };
+    }
+
+    // ------------------------------------------------------------------ integrations
+
+    /** @param list<string> $rest */
+    private function integrationRoute(RmmRequest $req, RmmPrincipal $who, string $method, array $rest): RmmResponse
+    {
+        $f = ['security_providers'];
+        $provider = $rest[0] ?? null;
+        if ($provider !== null && preg_match(ProviderRegistry::TOKEN_RE, $provider) !== 1) {
+            return $this->afterGate($who, $f, SecurityHttp::notFound());
+        }
+        $sub = $rest[1] ?? null;
+        if (count($rest) > 2 || ($sub !== null && $sub !== 'test')) {
+            return $this->afterGate($who, $f, SecurityHttp::notFound());
+        }
+        if ($provider === null) {
+            if ($method === 'GET') {
+                return $this->listIntegrations($req, $who, $f);
+            }
+
+            return $method === 'POST' ? $this->createIntegration($req, $who, $f) : $this->afterGate($who, $f, SecurityHttp::methodNotAllowed());
+        }
+        if ($sub === 'test') {
+            return $method === 'POST' ? $this->testIntegration($req, $who, $f, $provider) : $this->afterGate($who, $f, SecurityHttp::methodNotAllowed());
+        }
+
+        return match ($method) {
+            'GET' => $this->getIntegration($req, $who, $f, $provider),
+            'PUT', 'PATCH' => $this->updateIntegration($req, $who, $f, $provider),
+            'DELETE' => $this->deleteIntegration($req, $who, $f, $provider),
+            default => $this->afterGate($who, $f, SecurityHttp::methodNotAllowed()),
+        };
+    }
+
+    /** @param list<string> $f */
+    private function afterGate(RmmPrincipal $who, array $f, RmmResponse $answer): RmmResponse
+    {
+        return $this->http->gate($who, $f) ?? $answer;
+    }
+
+    /** @param list<string> $f */
+    private function listIntegrations(RmmRequest $req, RmmPrincipal $who, array $f): RmmResponse
+    {
+        [$stop, $client] = $this->http->enter($req, $who, $f, SecurityAbility::VIEW);
+        if ($stop !== null) {
+            return $stop;
+        }
+        $store = ($this->integrations)();
+        if ($store === null) {
+            return self::notConfigured();
+        }
+
+        return SecurityHttp::guard(fn (): RmmResponse => SecurityHttp::json(200, ['items' => array_map(self::integration(...), $store->list($who->userId, $client))]));
+    }
+
+    /** @param list<string> $f */
+    private function getIntegration(RmmRequest $req, RmmPrincipal $who, array $f, string $provider): RmmResponse
+    {
+        [$stop, $client] = $this->http->enter($req, $who, $f, SecurityAbility::VIEW);
+        if ($stop !== null) {
+            return $stop;
+        }
+        $store = ($this->integrations)();
+        if ($store === null) {
+            return self::notConfigured();
+        }
+
+        return SecurityHttp::guard(function () use ($store, $who, $client, $provider): RmmResponse {
+            $i = $store->get($who->userId, $client, $provider);
+
+            return $i === null ? SecurityHttp::notFound() : SecurityHttp::json(200, self::integration($i));
+        });
+    }
+
+    /** @param list<string> $f */
+    private function createIntegration(RmmRequest $req, RmmPrincipal $who, array $f): RmmResponse
+    {
+        [$stop, $client, $in] = $this->http->enter($req, $who, $f, SecurityAbility::MANAGE, null, true);
+        if ($stop !== null) {
+            return $stop;
+        }
+        $store = ($this->integrations)();
+        if ($store === null) {
+            return self::notConfigured();
+        }
+        $provider = $in['provider'] ?? null;
+        if (!is_string($provider) || preg_match(ProviderRegistry::TOKEN_RE, $provider) !== 1) {
+            return SecurityHttp::json(422, ['error' => 'provider is a lower-case token.', 'code' => 'invalid']);
+        }
+
+        return SecurityHttp::guard(function () use ($store, $who, $client, $provider, $in): RmmResponse {
+            if ($store->get($who->userId, $client, $provider) !== null) {
+                return SecurityHttp::json(409, ['error' => 'This client already has that integration; update it instead.', 'code' => 'conflict']);
+            }
+
+            return $this->save($store, $who, $client, $provider, $in, [], 201);
+        });
+    }
+
+    /** @param list<string> $f */
+    private function updateIntegration(RmmRequest $req, RmmPrincipal $who, array $f, string $provider): RmmResponse
+    {
+        [$stop, $client, $in] = $this->http->enter($req, $who, $f, SecurityAbility::MANAGE, null, true);
+        if ($stop !== null) {
+            return $stop;
+        }
+        $store = ($this->integrations)();
+        if ($store === null) {
+            return self::notConfigured();
+        }
+
+        return SecurityHttp::guard(function () use ($store, $who, $client, $provider, $in): RmmResponse {
+            $current = $store->get($who->userId, $client, $provider);
+            if ($current === null) {
+                return SecurityHttp::notFound();
+            }
+
+            return $this->save($store, $who, $client, $provider, $in, $current->settings, 200, $current);
+        });
+    }
+
+    /**
+     * The shared write: split the fields by the provider's schema (a field the schema marks secret is sealed, anything unknown is refused), let the provider
+     * validate, then store. `secrets` on an update is a merge (a name with a null or empty value is removed); the values are only ever held here to be sealed.
+     *
+     * @param array<string,mixed> $in
+     * @param array<string,mixed> $currentSettings
+     */
+    private function save(SecurityIntegrationStore $store, RmmPrincipal $who, int $client, string $provider, array $in, array $currentSettings, int $status, ?SecurityIntegration $current = null): RmmResponse
+    {
+        $p = ($this->registry)()->enabled($this->settings->features())[$provider] ?? null;
+        if ($p === null) {
+            return SecurityHttp::json(404, ['error' => 'That provider is not enabled.', 'code' => 'disabled']);
+        }
+        $schema = $p->configSchema();
+        $settings = $in['settings'] ?? null;
+        $secrets = $in['secrets'] ?? null;
+        if (($settings !== null && !is_array($settings)) || ($secrets !== null && !is_array($secrets)) || (isset($in['enabled']) && !is_bool($in['enabled']))) {
+            return SecurityHttp::json(422, ['error' => 'settings and secrets are objects, enabled is true or false.', 'code' => 'invalid']);
+        }
+        foreach ((array) $settings as $name => $v) {
+            if (!isset($schema[$name]) || !empty($schema[$name]['secret']) || (!is_scalar($v) && !is_array($v) && $v !== null)) {
+                return SecurityHttp::json(422, ['error' => "Unknown or secret setting '" . self::safeName((string) $name) . "'; send secrets in 'secrets'.", 'code' => 'invalid']);
+            }
+        }
+        foreach ((array) $secrets as $name => $v) {
+            if (!isset($schema[$name]) || empty($schema[$name]['secret']) || ($v !== null && !is_string($v))) {
+                return SecurityHttp::json(422, ['error' => "'" . self::safeName((string) $name) . "' is not a secret field of this provider.", 'code' => 'invalid']);
+            }
+        }
+        $newSettings = $settings ?? $currentSettings;
+        // allowed_networks widens the outbound URL policy to private ranges (the test route would then probe them): only a super admin may change it.
+        $norm = static fn (mixed $v): array => is_array($v) ? array_values(array_map('strval', array_filter($v, 'is_scalar'))) : [];
+        if (isset($schema['allowed_networks']) && $norm($newSettings['allowed_networks'] ?? null) !== $norm($currentSettings['allowed_networks'] ?? null)
+            && ($this->roles === null || $this->roles->roleOf($who->userId, $client) !== 'super_admin')) {
+            return SecurityHttp::json(403, ['error' => 'Only a super admin can change the networks an integration may reach.', 'code' => 'forbidden']);
+        }
+        $merged = null;
+        if ($secrets !== null) {
+            $held = [];
+            if ($current !== null) {
+                $held = $store->withSecrets($who->userId, $client, $provider, static fn (array $s): array => $s);
+            }
+            $merged = array_merge($held, $secrets);
+        }
+        $problems = $p->validate($newSettings + (array) $merged);
+        if ($problems !== []) {
+            return SecurityHttp::json(422, ['error' => 'The settings are not valid.', 'code' => 'invalid', 'problems' => $problems]);
+        }
+        $i = $store->save($who->userId, $client, $provider, $newSettings, $merged, isset($in['enabled']) ? (bool) $in['enabled'] : null);
+
+        return SecurityHttp::json($status, self::integration($i));
+    }
+
+    /** @param list<string> $f */
+    private function deleteIntegration(RmmRequest $req, RmmPrincipal $who, array $f, string $provider): RmmResponse
+    {
+        [$stop, $client] = $this->http->enter($req, $who, $f, SecurityAbility::MANAGE);
+        if ($stop !== null) {
+            return $stop;
+        }
+        $store = ($this->integrations)();
+        if ($store === null) {
+            return self::notConfigured();
+        }
+
+        return SecurityHttp::guard(fn (): RmmResponse => $store->delete($who->userId, $client, $provider) ? SecurityHttp::json(200, ['deleted' => true]) : SecurityHttp::notFound());
+    }
+
+    /** @param list<string> $f */
+    private function testIntegration(RmmRequest $req, RmmPrincipal $who, array $f, string $provider): RmmResponse
+    {
+        [$stop, $client] = $this->http->enter($req, $who, $f, SecurityAbility::MANAGE, null, true);
+        if ($stop !== null) {
+            return $stop;
+        }
+        $p = ($this->registry)()->enabled($this->settings->features())[$provider] ?? null;
+        $store = ($this->integrations)();
+        if ($p === null) {
+            return SecurityHttp::json(404, ['error' => 'That provider is not enabled.', 'code' => 'disabled']);
+        }
+        if ($store === null) {
+            return self::notConfigured();
+        }
+
+        return SecurityHttp::guard(function () use ($store, $p, $who, $client, $provider): RmmResponse {
+            if ($store->get($who->userId, $client, $provider) === null) {
+                return SecurityHttp::notFound();
+            }
+            $h = $p->health($client);
+
+            return SecurityHttp::json(200, ['provider' => $provider, 'status' => $h->status->value, 'ok' => $h->isOk(), 'message' => $h->message, 'checked_at' => SecurityHttp::time($h->checkedAt ?? new \DateTimeImmutable('now', new \DateTimeZone('UTC')))]);
+        });
+    }
+
+    // ------------------------------------------------------------------ findings and device state
+
+    /** @param list<string> $rest */
+    private function findingRoute(RmmRequest $req, RmmPrincipal $who, string $method, array $rest): RmmResponse
+    {
+        $f = ['security_providers'];
+        if ($rest === []) {
+            if ($method !== 'GET') {
+                return $this->afterGate($who, $f, SecurityHttp::methodNotAllowed());
+            }
+            [$stop, $client] = $this->http->enter($req, $who, $f, SecurityAbility::VIEW);
+            if ($stop !== null) {
+                return $stop;
+            }
+            $status = $req->query['status'] ?? null;
+            $min = $req->query['min_severity'] ?? null;
+            $device = $req->query['device_id'] ?? null;
+            $status = is_string($status) && $status !== '' ? FindingStatus::tryFrom($status) : null;
+            $min = is_string($min) && $min !== '' ? Severity::tryFrom($min) : null;
+            if ((isset($req->query['status']) && $req->query['status'] !== '' && $status === null) || (isset($req->query['min_severity']) && $req->query['min_severity'] !== '' && $min === null)
+                || ($device !== null && $device !== '' && SecurityHttp::id((string) $device) === null)) {
+                return SecurityHttp::json(422, ['error' => 'status, min_severity or device_id is not valid.', 'code' => 'invalid']);
+            }
+            $limit = max(1, min(SecurityFindingStore::MAX_LIST, (int) ($req->query['limit'] ?? 100)));
+
+            return SecurityHttp::guard(fn (): RmmResponse => SecurityHttp::json(200, ['items' => array_map(self::finding(...), ($this->findings)()->list($who->userId, $client, $status, $min, $device === null || $device === '' ? null : (int) $device, $limit))]));
+        }
+        $id = SecurityHttp::id($rest[0]);
+        if ($id === null || ($rest[1] ?? null) !== 'status' || count($rest) > 2) {
+            return $this->afterGate($who, $f, SecurityHttp::notFound());
+        }
+        if ($method !== 'POST') {
+            return $this->afterGate($who, $f, SecurityHttp::methodNotAllowed());
+        }
+        [$stop, $client, $in] = $this->http->enter($req, $who, $f, SecurityAbility::MANAGE, null, true);
+        if ($stop !== null) {
+            return $stop;
+        }
+        $to = is_string($in['status'] ?? null) ? FindingStatus::tryFrom($in['status']) : null;
+        if ($to === null) {
+            return SecurityHttp::json(422, ['error' => 'status is one of open, acknowledged, resolved, ignored.', 'code' => 'invalid']);
+        }
+
+        return SecurityHttp::guard(function () use ($who, $client, $id, $to): RmmResponse {
+            $store = ($this->findings)();
+            if ($store->get($who->userId, $client, $id) === null) {
+                return SecurityHttp::notFound();
+            }
+            $changed = $store->setStatus($who->userId, $client, $id, $to);
+
+            return SecurityHttp::json(200, ['id' => $id, 'status' => $to->value, 'changed' => $changed]);
+        });
+    }
+
+    /** @param list<string> $rest */
+    private function stateRoute(RmmRequest $req, RmmPrincipal $who, string $method, array $rest): RmmResponse
+    {
+        $f = ['security_providers'];
+        if ($rest !== []) {
+            return $this->afterGate($who, $f, SecurityHttp::notFound());
+        }
+        if ($method !== 'GET') {
+            return $this->afterGate($who, $f, SecurityHttp::methodNotAllowed());
+        }
+        [$stop, $client] = $this->http->enter($req, $who, $f, SecurityAbility::VIEW);
+        if ($stop !== null) {
+            return $stop;
+        }
+        $device = SecurityHttp::id((string) ($req->query['device_id'] ?? ''));
+        if ($device === null) {
+            return SecurityHttp::json(422, ['error' => 'device_id is required.', 'code' => 'invalid']);
+        }
+        if ($this->sql->val('SELECT device_id FROM endpoint_agent_devices WHERE device_id = ? AND client_id = ?', [$device, $client]) === null) {
+            return SecurityHttp::notFound();   // a device of another client is the same answer as a missing one
+        }
+
+        return SecurityHttp::guard(function () use ($who, $client, $device): RmmResponse {
+            $now = new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
+            $items = [];
+            foreach (($this->states)()->forDevice($who->userId, $client, $device) as $s) {
+                $items[] = ['provider' => $s->provider, 'installed_version' => $s->installedVersion, 'service_health' => $s->serviceHealth->value,
+                    'signatures_updated_at' => SecurityHttp::time($s->signaturesUpdatedAt), 'signatures_age_seconds' => $s->signatureAgeSeconds($now),
+                    'rules_updated_at' => SecurityHttp::time($s->rulesUpdatedAt), 'rules_age_seconds' => $s->rulesAgeSeconds($now), 'last_seen' => SecurityHttp::time($s->lastSeen)];
+            }
+
+            return SecurityHttp::json(200, ['client_id' => $client, 'device_id' => $device, 'items' => $items]);
+        });
+    }
+
+    // ------------------------------------------------------------------ ClamAV
+
+    /** @param list<string> $rest */
+    private function clamavRoute(RmmRequest $req, RmmPrincipal $who, string $method, array $rest): RmmResponse
+    {
+        $f = ['clamav'];
+        $a = $rest[0] ?? null;
+        $id = $rest[1] ?? null;
+        $verb = $rest[2] ?? null;
+        if ($a === 'quarantine' && $rest === ['quarantine']) {
+            return $method === 'GET' ? $this->listQuarantine($req, $who, $f) : $this->afterGate($who, $f, SecurityHttp::methodNotAllowed());
+        }
+        if ($a === 'devices' && SecurityHttp::id($id) !== null && in_array($verb, ['scan', 'status'], true) && count($rest) === 3) {
+            return $method === 'POST' ? $this->deviceJob($req, $who, $f, (int) $id, (string) $verb) : $this->afterGate($who, $f, SecurityHttp::methodNotAllowed());
+        }
+        if ($a === 'jobs' && $id !== null && preg_match('/^[0-9a-f-]{36}$/D', $id) === 1 && $verb === 'cancel' && count($rest) === 3) {
+            return $method === 'POST' ? $this->cancelScan($req, $who, $f, $id) : $this->afterGate($who, $f, SecurityHttp::methodNotAllowed());
+        }
+        if ($a === 'quarantine' && SecurityHttp::id($id) !== null && in_array($verb, ['restore', 'false_positive', 'delete'], true) && count($rest) === 3) {
+            return $method === 'POST' ? $this->quarantineAction($req, $who, $f, (int) $id, (string) $verb) : $this->afterGate($who, $f, SecurityHttp::methodNotAllowed());
+        }
+
+        return $this->afterGate($who, $f, SecurityHttp::notFound());
+    }
+
+    /** @param list<string> $f */
+    private function listQuarantine(RmmRequest $req, RmmPrincipal $who, array $f): RmmResponse
+    {
+        [$stop, $client] = $this->http->enter($req, $who, $f, SecurityAbility::VIEW);
+        if ($stop !== null) {
+            return $stop;
+        }
+        $status = isset($req->query['status']) && $req->query['status'] !== '' ? QuarantineStatus::tryFrom((string) $req->query['status']) : null;
+        $device = isset($req->query['device_id']) && $req->query['device_id'] !== '' ? SecurityHttp::id((string) $req->query['device_id']) : null;
+        if ((isset($req->query['status']) && $req->query['status'] !== '' && $status === null) || (isset($req->query['device_id']) && $req->query['device_id'] !== '' && $device === null)) {
+            return SecurityHttp::json(422, ['error' => 'status or device_id is not valid.', 'code' => 'invalid']);
+        }
+
+        return SecurityHttp::guard(fn (): RmmResponse => SecurityHttp::json(200, ['items' => array_map(self::quarantine(...), ($this->quarantine)()->list($who->userId, $client, $status, $device, max(1, min(QuarantineStore::MAX_LIST, (int) ($req->query['limit'] ?? 100)))))]));
+    }
+
+    /**
+     * The device row of a path id inside the caller's scope, or the 404 / 403 that refuses it.
+     *
+     * @return array{0:?RmmResponse,1:array<string,mixed>}
+     */
+    private function deviceFor(RmmPrincipal $who, int $deviceId, string $ability): array
+    {
+        $dev = $this->devices->find($deviceId);
+        $client = $dev === null ? 0 : (int) $dev['client_id'];
+
+        return [$this->http->scope($who, $client, $ability), $dev ?? []];
+    }
+
+    /** @param list<string> $f */
+    private function deviceJob(RmmRequest $req, RmmPrincipal $who, array $f, int $deviceId, string $verb): RmmResponse
+    {
+        if (($gate = $this->http->gate($who, $f)) !== null) {
+            return $gate;
+        }
+        [$bodyIn, $bad] = SecurityHttp::body($req);
+        if ($bad !== null) {
+            return $bad;
+        }
+        [$stop, $dev] = $this->deviceFor($who, $deviceId, $verb === 'scan' ? SecurityAbility::MANAGE : SecurityAbility::VIEW);
+        if ($stop !== null) {
+            return $stop;
+        }
+
+        return SecurityHttp::guard(function () use ($who, $dev, $verb, $bodyIn): RmmResponse {
+            $svc = ($this->clamav)();
+            if ($verb === 'status') {
+                return self::queued($svc->requestStatus($dev, $who->userId));
+            }
+            $paths = $bodyIn['paths'] ?? null;
+            $paths = is_array($paths) ? implode("\n", array_map('strval', $paths)) : $paths;
+            $int = static fn (string $k, int $d): int => isset($bodyIn[$k]) && is_int($bodyIn[$k]) ? $bodyIn[$k] : $d;
+            if (!is_string($paths) || (isset($bodyIn['recursive']) && !is_bool($bodyIn['recursive']))) {
+                return SecurityHttp::json(422, ['error' => 'paths is a list of absolute paths; recursive is true or false.', 'code' => 'invalid']);
+            }
+            $scan = ScanRequest::fromLines($paths, (bool) ($bodyIn['recursive'] ?? true), $int('max_findings', \RivetCore\Security\ClamAv\ClamAvProtocol::FINDINGS_DEFAULT), $int('max_minutes', \RivetCore\Security\ClamAv\ClamAvProtocol::MINUTES_DEFAULT));
+
+            return self::queued($svc->requestScan($dev, $scan, $who->userId));
+        });
+    }
+
+    /** @param list<string> $f */
+    private function cancelScan(RmmRequest $req, RmmPrincipal $who, array $f, string $jobId): RmmResponse
+    {
+        if (($gate = $this->http->gate($who, $f)) !== null) {
+            return $gate;
+        }
+        $row = $this->sql->one('SELECT device_id FROM clamav_job WHERE job_id = ?', [$jobId]);
+        [$stop, $dev] = $this->deviceFor($who, $row === null ? 0 : (int) $row['device_id'], SecurityAbility::MANAGE);
+        if ($stop !== null || $row === null) {
+            return $stop ?? SecurityHttp::notFound();
+        }
+
+        return SecurityHttp::guard(function () use ($who, $dev, $jobId): RmmResponse {
+            $r = ($this->clamav)()->cancelScan($dev, $who->userId, $jobId);
+
+            return $r['ok'] ? SecurityHttp::json(200, ['cancelled' => true, 'job_id' => $jobId]) : self::refused($r);
+        });
+    }
+
+    /** @param list<string> $f */
+    private function quarantineAction(RmmRequest $req, RmmPrincipal $who, array $f, int $recordId, string $verb): RmmResponse
+    {
+        [$stop, $client] = $this->http->enter($req, $who, $f, SecurityAbility::MANAGE, null, true);
+        if ($stop !== null) {
+            return $stop;
+        }
+
+        return SecurityHttp::guard(function () use ($who, $client, $recordId, $verb): RmmResponse {
+            $rec = ($this->quarantine)()->get($who->userId, $client, $recordId);
+            $dev = $rec === null ? null : $this->devices->find($rec->deviceId);
+            if ($rec === null || $dev === null || (int) $dev['client_id'] !== $client) {
+                return SecurityHttp::notFound();
+            }
+            $svc = ($this->clamav)();
+            $r = match ($verb) {
+                'delete' => $svc->requestDelete($dev, $who->userId, $recordId),
+                default => $svc->requestRestore($dev, $who->userId, $recordId, $verb === 'false_positive'),
+            };
+
+            return self::queued($r);
+        });
+    }
+
+    // ------------------------------------------------------------------ Wazuh
+
+    /** @param list<string> $rest */
+    private function wazuhRoute(RmmRequest $req, RmmPrincipal $who, string $method, array $rest): RmmResponse
+    {
+        $f = ['wazuh'];
+        $key = $rest === ['agents'] || $rest === ['groups'] || $rest === ['sync'] ? $rest[0] : (count($rest) === 3 && $rest[0] === 'groups' && $rest[2] === 'assign' ? 'assign' : '');
+        if ($key === '') {
+            return $this->afterGate($who, $f, SecurityHttp::notFound());
+        }
+        if ($key === 'groups' && $method === 'POST') {
+            return $this->wazuhWrite($req, $who, $f, SecurityAbility::WAZUH_MANAGER_EDIT, 'group');
+        }
+        $expect = $key === 'sync' || $key === 'assign' ? 'POST' : 'GET';
+        if ($method !== $expect) {
+            return $this->afterGate($who, $f, SecurityHttp::methodNotAllowed());
+        }
+        if ($key === 'sync') {
+            return $this->wazuhWrite($req, $who, $f, SecurityAbility::MANAGE, 'sync');
+        }
+        if ($key === 'assign') {
+            return $this->wazuhWrite($req, $who, $f, SecurityAbility::WAZUH_MANAGER_EDIT, 'assign', $rest[1]);
+        }
+        $ability = SecurityAbility::VIEW;
+        [$stop, $client] = $this->http->enter($req, $who, $f, $ability);
+        if ($stop !== null) {
+            return $stop;
+        }
+        $m = ($this->wazuh)();
+        if ($m === null) {
+            return self::notConfigured();
+        }
+
+        return SecurityHttp::guard(function () use ($m, $who, $client, $key): RmmResponse {
+            if ($key === 'groups') {
+                return SecurityHttp::json(200, ['items' => array_map(static fn ($g): array => ['name' => $g->name, 'agent_count' => $g->agentCount], $m->groups($who->userId, $client))]);
+            }
+            $items = [];
+            foreach ($m->agents($who->userId, $client) as $row) {
+                $a = $row['agent'];
+                $items[] = ['id' => $a->id, 'name' => $a->name, 'ip' => $a->ip, 'status' => $a->status, 'version' => $a->version, 'groups' => $a->groups, 'os' => $a->osName,
+                    'last_keep_alive' => SecurityHttp::time($a->lastKeepAlive), 'device_id' => $row['device_id']];
+            }
+
+            return SecurityHttp::json(200, ['items' => $items]);
+        });
+    }
+
+    /** @param list<string> $f */
+    private function wazuhWrite(RmmRequest $req, RmmPrincipal $who, array $f, string $ability, string $what, ?string $group = null): RmmResponse
+    {
+        [$stop, $client, $in] = $this->http->enter($req, $who, $f, $ability, null, true);
+        if ($stop !== null) {
+            return $stop;
+        }
+        $m = ($this->wazuh)();
+        if ($m === null) {
+            return self::notConfigured();
+        }
+
+        return SecurityHttp::guard(function () use ($m, $who, $client, $in, $what, $group): RmmResponse {
+            if ($what === 'sync') {
+                $r = $m->syncAgents($who->userId, $client);
+
+                return SecurityHttp::json(200, ['linked' => (object) $r->linked, 'already_linked' => $r->alreadyLinked, 'ambiguous' => (object) $r->ambiguous, 'unmatched' => (object) $r->unmatched]);
+            }
+            if ($what === 'group') {
+                $name = $in['name'] ?? null;
+                if (!is_string($name)) {
+                    return SecurityHttp::json(422, ['error' => 'name is required.', 'code' => 'invalid']);
+                }
+                $m->createGroup($who->userId, $client, $name);
+
+                return SecurityHttp::json(201, ['name' => $name]);
+            }
+            $device = $in['device_id'] ?? null;
+            if (!is_int($device) || $device <= 0 || $this->sql->val('SELECT device_id FROM endpoint_agent_devices WHERE device_id = ? AND client_id = ?', [$device, $client]) === null) {
+                return SecurityHttp::json(422, ['error' => 'device_id is a device of this client.', 'code' => 'invalid']);
+            }
+            $m->assignDeviceToGroup($who->userId, $client, $device, (string) $group);
+
+            return SecurityHttp::json(200, ['device_id' => $device, 'group' => $group]);
+        });
+    }
+
+    // ------------------------------------------------------------------ shapes
+
+    /** @param array{ok:bool,job_id?:string,skipped?:string,error?:string,code?:string} $r */
+    private static function queued(array $r): RmmResponse
+    {
+        if (!$r['ok']) {
+            return self::refused($r);
+        }
+
+        return SecurityHttp::json(202, ['job_id' => $r['job_id'] ?? null, 'skipped' => $r['skipped'] ?? null]);
+    }
+
+    /** @param array{ok:bool,error?:string,code?:string} $r */
+    private static function refused(array $r): RmmResponse
+    {
+        $code = (string) ($r['code'] ?? 'invalid');
+        $status = match ($code) {
+            'feature_disabled' => 404,
+            'invalid' => 422,
+            default => 409,
+        };
+
+        return SecurityHttp::json($status, ['error' => (string) ($r['error'] ?? 'Refused.'), 'code' => $code === 'feature_disabled' ? 'disabled' : $code]);
+    }
+
+    private static function notConfigured(): RmmResponse
+    {
+        return SecurityHttp::json(501, ['error' => 'This server has no secret envelope configured for Security integrations.', 'code' => 'not_configured']);
+    }
+
+    /** A field name echoed back in an error: letters, digits, dots and underscores only, cut short. */
+    private static function safeName(string $n): string
+    {
+        return substr((string) preg_replace('/[^A-Za-z0-9_.]/', '', $n), 0, 40);
+    }
+
+    /** @return array<string,mixed> */
+    private static function integration(SecurityIntegration $i): array
+    {
+        return ['id' => $i->id, 'client_id' => $i->clientId, 'provider' => $i->provider, 'enabled' => $i->enabled, 'settings' => (object) $i->settings, 'secret_names' => $i->secretNames, 'updated_at' => $i->updatedAt];
+    }
+
+    /** @return array<string,mixed> */
+    private static function finding(SecurityFinding $f): array
+    {
+        return ['id' => $f->id, 'client_id' => $f->clientId, 'device_id' => $f->deviceId, 'provider' => $f->provider, 'severity' => $f->severity->value, 'kind' => $f->kind, 'title' => $f->title,
+            'ref' => $f->ref, 'status' => $f->status->value, 'first_seen' => SecurityHttp::time($f->firstSeen), 'last_seen' => SecurityHttp::time($f->lastSeen)];
+    }
+
+    /** @return array<string,mixed> */
+    private static function quarantine(QuarantineRecord $q): array
+    {
+        return ['id' => $q->id, 'client_id' => $q->clientId, 'device_id' => $q->deviceId, 'original_path' => $q->originalPath, 'sha256' => $q->sha256, 'size_bytes' => $q->sizeBytes, 'threat' => $q->threat,
+            'status' => $q->status->value, 'finding_id' => $q->findingId, 'quarantined_at' => SecurityHttp::time($q->quarantinedAt)];
+    }
+}

@@ -95,7 +95,7 @@ All thresholds and list sizes are `SecurityOverviewOptions` (an edition may expo
 
 <!-- skip: illustration of wiring, needs a database and an edition bridge -->
 ```php
-// Cron, every few minutes: refresh health, then alert.
+// RmmModule::housekeeping() does this every 5 minutes (SecurityScheduler, see security-api.md). By hand: refresh health, then alert.
 (new SecurityHealthMonitor($sql, $rmmSettings, $registry, new SecurityProviderHealthStore($sql)))->run();   // ['checked' => n, 'failed' => n]
 (new SecurityAlerter($sql, $rmmSettings, $bridge, $eventPublisher))->run();                                 // ['opened' => n, 'resolved' => n, 'failed' => n]
 ```

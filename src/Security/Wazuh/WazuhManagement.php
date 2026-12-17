@@ -8,6 +8,7 @@ use RivetCore\Contracts\AccessPolicyInterface;
 use RivetCore\Security\SecurityAbility;
 use RivetCore\Security\SecurityAccess;
 use RivetCore\Security\SecurityAudit;
+use RivetCore\Security\SecuritySystemActor;
 
 /**
  * The actions Rivet takes on a client's Wazuh manager. Each checks the ability on `('client', $clientId)` with the edition's policy and is audited
@@ -41,10 +42,11 @@ final class WazuhManagement
     }
 
     /** @throws WazuhException when there is no connection or Wazuh fails */
-    public function syncAgents(?int $actorUserId, int $clientId): WazuhSyncResult
+    public function syncAgents(int|SecuritySystemActor|null $actor, int $clientId): WazuhSyncResult
     {
         $this->requireSwitches();
-        $this->access->require($actorUserId, SecurityAbility::MANAGE, $clientId);
+        $this->access->require($actor, SecurityAbility::MANAGE, $clientId);
+        $actorUserId = is_int($actor) ? $actor : null;
         $api = $this->api($clientId);
         $agents = $api->agents();
         $result = WazuhAgentMatcher::match($agents, $this->directory->candidates($clientId), $this->directory->links($clientId));
@@ -60,6 +62,35 @@ final class WazuhManagement
         ]);
 
         return $result;
+    }
+
+    /**
+     * The manager's agents with the device each is linked to (null when none). Needs `security.view`.
+     *
+     * @return list<array{agent:WazuhAgent,device_id:?int}>
+     * @throws WazuhException when there is no connection or Wazuh fails
+     */
+    public function agents(?int $actorUserId, int $clientId): array
+    {
+        $this->requireSwitches();
+        $this->access->require($actorUserId, SecurityAbility::VIEW, $clientId);
+        $links = $this->directory->links($clientId);
+
+        return array_map(static fn (WazuhAgent $a): array => ['agent' => $a, 'device_id' => $links[$a->id] ?? null], $this->api($clientId)->agents());
+    }
+
+    /**
+     * The manager's groups. Needs `security.view`.
+     *
+     * @return list<WazuhGroup>
+     * @throws WazuhException when there is no connection or Wazuh fails
+     */
+    public function groups(?int $actorUserId, int $clientId): array
+    {
+        $this->requireSwitches();
+        $this->access->require($actorUserId, SecurityAbility::VIEW, $clientId);
+
+        return $this->api($clientId)->groups();
     }
 
     /** @throws WazuhException|\InvalidArgumentException */

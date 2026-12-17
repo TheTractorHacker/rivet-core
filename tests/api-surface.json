@@ -4621,7 +4621,7 @@
                 "VALUE": "([\"']?\\s*[:=]\\s*)(?:(\")(?:[^\"\\\\\\r\\n]|\\\\.)*(\"?)|(')(?:[^'\\\\\\r\\n]|\\\\.)*('?)|[^\\s\"',;]+)"
             },
             "methods": {
-                "redact": "static redact(string $s, bool $passwordToEndOfLine = true): string"
+                "redact": "static redact(string $s, bool $passwordToEndOfLine = true, bool $maskBareHex = true): string"
             }
         },
         "RivetCore\\Rmm\\Crypto\\Signer": {
@@ -5684,6 +5684,54 @@
                 "fleet": "fleet(RivetCore\\Rmm\\Http\\RmmRequest $req, RivetCore\\Rmm\\Authz\\RmmPrincipal $who, array $seg): RivetCore\\Rmm\\Http\\RmmResponse"
             }
         },
+        "RivetCore\\Rmm\\Http\\SecurityConfigApi": {
+            "kind": "final class",
+            "constants": {
+                "FLEET": [
+                    "security_config"
+                ]
+            },
+            "methods": {
+                "__construct": "__construct(RivetCore\\Rmm\\Http\\SecurityHttp $http, RivetCore\\Security\\Config\\ConfigProfileStore $profiles, RivetCore\\Security\\Config\\ConfigApprovalService $approvals, RivetCore\\Security\\Config\\ConfigDeploymentService $deployments, RivetCore\\Security\\Config\\ConfigDriftDetector $drift, ?RivetCore\\Security\\SecurityRoleResolver $roles = NULL, ?RivetCore\\Security\\Config\\ConfigAgentDispatcher $agent = NULL)",
+                "fleet": "fleet(RivetCore\\Rmm\\Http\\RmmRequest $req, RivetCore\\Rmm\\Authz\\RmmPrincipal $who, array $seg): RivetCore\\Rmm\\Http\\RmmResponse"
+            }
+        },
+        "RivetCore\\Rmm\\Http\\SecurityHttp": {
+            "kind": "final class",
+            "constants": {
+                "MAX_BODY": 2097152
+            },
+            "methods": {
+                "__construct": "__construct(RivetCore\\Rmm\\Authz\\RmmAuthorizer $authz, RivetCore\\Rmm\\Settings\\RmmSettings $settings, RivetCore\\Contracts\\AccessPolicyInterface $policy)",
+                "body": "static body(RivetCore\\Rmm\\Http\\RmmRequest $req): array",
+                "can": "can(int $userId, string $ability, int $client): bool",
+                "enter": "enter(RivetCore\\Rmm\\Http\\RmmRequest $req, RivetCore\\Rmm\\Authz\\RmmPrincipal $who, array $features, ?string $ability, ?int $client = NULL, bool $withBody = false): array",
+                "gate": "gate(RivetCore\\Rmm\\Authz\\RmmPrincipal $who, array $features): ?RivetCore\\Rmm\\Http\\RmmResponse",
+                "guard": "static guard(Closure $do): RivetCore\\Rmm\\Http\\RmmResponse",
+                "id": "static id(?string $seg): ?int",
+                "json": "static json(int $status, array $data): RivetCore\\Rmm\\Http\\RmmResponse",
+                "methodNotAllowed": "static methodNotAllowed(): RivetCore\\Rmm\\Http\\RmmResponse",
+                "notFound": "static notFound(): RivetCore\\Rmm\\Http\\RmmResponse",
+                "scope": "scope(RivetCore\\Rmm\\Authz\\RmmPrincipal $who, int $client, ?string $ability): ?RivetCore\\Rmm\\Http\\RmmResponse",
+                "time": "static time(?DateTimeInterface $t): ?string"
+            }
+        },
+        "RivetCore\\Rmm\\Http\\SecurityIntegrationApi": {
+            "kind": "final class",
+            "constants": {
+                "FLEET": [
+                    "security_integrations",
+                    "security_findings",
+                    "security_state",
+                    "clamav",
+                    "wazuh"
+                ]
+            },
+            "methods": {
+                "__construct": "__construct(RivetCore\\Rmm\\Http\\SecurityHttp $http, RivetCore\\Rmm\\Settings\\RmmSettings $settings, RivetCore\\Rmm\\Device\\DeviceRepository $devices, RivetCore\\Rmm\\Support\\Sql $sql, Closure $registry, Closure $integrations, Closure $findings, Closure $states, Closure $clamav, Closure $quarantine, Closure $wazuh, ?RivetCore\\Security\\SecurityRoleResolver $roles = NULL)",
+                "fleet": "fleet(RivetCore\\Rmm\\Http\\RmmRequest $req, RivetCore\\Rmm\\Authz\\RmmPrincipal $who, array $seg): RivetCore\\Rmm\\Http\\RmmResponse"
+            }
+        },
         "RivetCore\\Rmm\\Http\\StarterApi": {
             "kind": "final class",
             "constants": {
@@ -5715,7 +5763,7 @@
                 "MAX_BODY": 1048576
             },
             "methods": {
-                "__construct": "__construct(RivetCore\\Rmm\\Authz\\RmmAuthorizer $authz, RivetCore\\Rmm\\Technician\\TechnicianActions $actions, RivetCore\\Rmm\\Read\\RmmReadModel $read, ?RivetCore\\Rmm\\Technician\\InventoryActions $inventory = NULL, ?RivetCore\\Rmm\\Technician\\PolicyActions $policies = NULL, ?RivetCore\\Rmm\\Technician\\ScriptActions $scripts = NULL, ?RivetCore\\Rmm\\Technician\\FieldActions $fields = NULL, ?RivetCore\\Rmm\\Http\\AlertingApi $alerting = NULL, ?RivetCore\\Rmm\\Http\\RemoteApi $remoteApi = NULL, ?RivetCore\\Rmm\\Http\\StarterApi $starterApi = NULL, ?RivetCore\\Rmm\\Http\\PatchApi $patchApi = NULL, ?RivetCore\\Rmm\\Http\\DeployApi $deployApi = NULL, ?RivetCore\\Rmm\\Http\\ChangeApi $changeApi = NULL, ?RivetCore\\Rmm\\Http\\AutoInstallApi $autoInstallApi = NULL, ?RivetCore\\Rmm\\Http\\HypervisorApi $hypervisorApi = NULL, ?RivetCore\\Rmm\\Exec\\ExecPolicySettingsService $execPolicy = NULL, ?RivetCore\\Rmm\\Http\\SuspensionApi $suspensionApi = NULL, ?RivetCore\\Rmm\\Http\\ExecAuditApi $execAuditApi = NULL, ?RivetCore\\Rmm\\Http\\VulnApi $vulnApi = NULL, ?RivetCore\\Rmm\\Http\\SecurityApi $securityApi = NULL)",
+                "__construct": "__construct(RivetCore\\Rmm\\Authz\\RmmAuthorizer $authz, RivetCore\\Rmm\\Technician\\TechnicianActions $actions, RivetCore\\Rmm\\Read\\RmmReadModel $read, ?RivetCore\\Rmm\\Technician\\InventoryActions $inventory = NULL, ?RivetCore\\Rmm\\Technician\\PolicyActions $policies = NULL, ?RivetCore\\Rmm\\Technician\\ScriptActions $scripts = NULL, ?RivetCore\\Rmm\\Technician\\FieldActions $fields = NULL, ?RivetCore\\Rmm\\Http\\AlertingApi $alerting = NULL, ?RivetCore\\Rmm\\Http\\RemoteApi $remoteApi = NULL, ?RivetCore\\Rmm\\Http\\StarterApi $starterApi = NULL, ?RivetCore\\Rmm\\Http\\PatchApi $patchApi = NULL, ?RivetCore\\Rmm\\Http\\DeployApi $deployApi = NULL, ?RivetCore\\Rmm\\Http\\ChangeApi $changeApi = NULL, ?RivetCore\\Rmm\\Http\\AutoInstallApi $autoInstallApi = NULL, ?RivetCore\\Rmm\\Http\\HypervisorApi $hypervisorApi = NULL, ?RivetCore\\Rmm\\Exec\\ExecPolicySettingsService $execPolicy = NULL, ?RivetCore\\Rmm\\Http\\SuspensionApi $suspensionApi = NULL, ?RivetCore\\Rmm\\Http\\ExecAuditApi $execAuditApi = NULL, ?RivetCore\\Rmm\\Http\\VulnApi $vulnApi = NULL, ?RivetCore\\Rmm\\Http\\SecurityApi $securityApi = NULL, ?RivetCore\\Rmm\\Http\\SecurityIntegrationApi $securityIntegrationApi = NULL, ?RivetCore\\Rmm\\Http\\SecurityConfigApi $securityConfigApi = NULL)",
                 "handle": "handle(RivetCore\\Rmm\\Http\\RmmRequest $req, ?RivetCore\\Rmm\\Authz\\RmmPrincipal $who): RivetCore\\Rmm\\Http\\RmmResponse"
             }
         },
@@ -5998,7 +6046,7 @@
                 "pendingCount": "pendingCount(int $deviceId): int",
                 "registry": "registry(): RivetCore\\Rmm\\Job\\JobTypeRegistry",
                 "report": "report(array $dev, array $b): void",
-                "sanitizeOutput": "static sanitizeOutput(string $out, int $cap): array",
+                "sanitizeOutput": "static sanitizeOutput(string $out, int $cap, bool $maskBareHex = true): array",
                 "setAudit": "setAudit(?RivetCore\\Rmm\\Contracts\\RmmAuditInterface $audit): void",
                 "setExecOutcomes": "setExecOutcomes(?RivetCore\\Rmm\\Exec\\ExecOutcomes $outcomes): void",
                 "setExecutionGate": "setExecutionGate(?RivetCore\\Rmm\\Suspension\\ExecutionGate $gate): void",
@@ -6036,6 +6084,7 @@
                 "get": "get(string $type): ?RivetCore\\Rmm\\Job\\JobType",
                 "has": "has(string $type): bool",
                 "register": "register(RivetCore\\Rmm\\Job\\JobType $type): void",
+                "registerLate": "registerLate(Closure $register): void",
                 "types": "types(): array",
                 "withDefaults": "static withDefaults(): RivetCore\\Rmm\\Job\\JobTypeRegistry"
             }
@@ -6126,6 +6175,7 @@
                 "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Rmm\\Settings\\RmmSettings $settings, RivetCore\\Rmm\\Contracts\\RmmBridgeInterface $bridge, RivetCore\\Rmm\\Job\\JobService $jobs, ?Closure $pause = NULL, ?RivetCore\\Rmm\\Capacity\\LoadShedder $shedder = NULL, ?RivetCore\\Rmm\\Capacity\\IngestQueue $ingest = NULL, ?RivetCore\\Rmm\\Support\\RmmEventPublisher $events = NULL, ?RivetCore\\Rmm\\Device\\DeviceState $deviceState = NULL, ?RivetCore\\Rmm\\Support\\DatabaseMetricSink $metricSink = NULL, ?RivetCore\\Rmm\\Scripts\\ScheduleRunner $schedules = NULL, ?RivetCore\\Rmm\\Approvals\\ApprovalService $approvals = NULL, ?RivetCore\\Rmm\\Scripts\\ApprovedRunExecutor $approvedRuns = NULL, ?RivetCore\\Rmm\\Job\\JobExtras $extras = NULL, ?RivetCore\\Rmm\\Policy\\PolicyStore $policies = NULL, ?RivetCore\\Rmm\\Alerting\\AlertingHousekeeping $alerting = NULL, ?RivetCore\\Rmm\\Storage\\StorageMaintenance $storage = NULL, ?RivetCore\\Rmm\\Support\\RmmCache $cache = NULL, ?RivetCore\\Rmm\\Metrics\\ExternalMetricSink $external = NULL, ?RivetCore\\Rmm\\Logs\\LogService $logs = NULL, ?RivetCore\\Rmm\\Logs\\LogRuleService $logRules = NULL, ?RivetCore\\Rmm\\Remote\\TransferService $transfers = NULL, ?RivetCore\\Rmm\\Patch\\PatchScheduler $patches = NULL, ?RivetCore\\Rmm\\Deploy\\DeployScheduler $deploy = NULL, ?RivetCore\\Rmm\\Change\\ChangeService $changes = NULL, ?RivetCore\\Rmm\\Change\\ChangeRuleService $changeRules = NULL, ?RivetCore\\Rmm\\Hypervisor\\HypervisorService $hypervisor = NULL, ?RivetCore\\Rmm\\Store\\CheckHistoryStore $checkHistory = NULL, ?RivetCore\\Rmm\\Store\\SoftwareHistoryStore $softwareHistory = NULL, ?RivetCore\\Rmm\\Store\\MetricStore $metricStore = NULL, ?RivetCore\\Rmm\\Store\\StoreMaintenance $storeMaintenance = NULL, ?RivetCore\\Rmm\\Store\\RmmDataStores $stores = NULL, ?RivetCore\\Rmm\\Remote\\RemoteSettings $remoteSettings = NULL, ?RivetCore\\Rmm\\Remote\\ConsoleRetention $console = NULL, ?Closure $meshVerify = NULL)",
                 "run": "run(): array",
                 "setExecOutcomes": "setExecOutcomes(?RivetCore\\Rmm\\Exec\\ExecOutcomes $outcomes): void",
+                "setSecurity": "setSecurity(?RivetCore\\Security\\SecurityScheduler $security): void",
                 "setStorageScans": "setStorageScans(?RivetCore\\Rmm\\StorageScan\\StorageScanService $scans): void",
                 "setVulnerabilities": "setVulnerabilities(?RivetCore\\Rmm\\Vuln\\VulnService $vulnerabilities): void"
             }
@@ -7852,8 +7902,14 @@
                 "checkEval": "checkEval(): RivetCore\\Rmm\\Alerting\\CheckEvalStore",
                 "checkin": "checkin(): RivetCore\\Rmm\\Checkin\\CheckinService",
                 "checks": "checks(): RivetCore\\Rmm\\Checks\\CheckEvaluator",
+                "clamAv": "clamAv(): RivetCore\\Security\\ClamAv\\ClamAvService",
                 "clearDataStoreFaults": "clearDataStoreFaults(): void",
                 "clientLabel": "clientLabel(): string",
+                "configAgent": "configAgent(): RivetCore\\Security\\Config\\ConfigAgentDispatcher",
+                "configApprovals": "configApprovals(): RivetCore\\Security\\Config\\ConfigApprovalService",
+                "configDeployments": "configDeployments(): RivetCore\\Security\\Config\\ConfigDeploymentService",
+                "configDrift": "configDrift(): RivetCore\\Security\\Config\\ConfigDriftDetector",
+                "configProfiles": "configProfiles(): RivetCore\\Security\\Config\\ConfigProfileStore",
                 "consoleApi": "consoleApi(Closure $rateLimit, ?bool $allowInsecureHttp = NULL): RivetCore\\Rmm\\Http\\ConsoleApi",
                 "consoleSessions": "consoleSessions(): RivetCore\\Rmm\\Remote\\ConsoleSessionService",
                 "consoleSettings": "consoleSettings(): RivetCore\\Rmm\\Remote\\ConsoleSettings",
@@ -7957,6 +8013,12 @@
                 "scriptRunner": "scriptRunner(): RivetCore\\Rmm\\Scripts\\ScriptRunner",
                 "scripts": "scripts(): RivetCore\\Rmm\\Scripts\\ScriptService",
                 "securityApi": "securityApi(): RivetCore\\Rmm\\Http\\SecurityApi",
+                "securityConfigApi": "securityConfigApi(): RivetCore\\Rmm\\Http\\SecurityConfigApi",
+                "securityDeviceStates": "securityDeviceStates(): RivetCore\\Security\\SecurityDeviceStateStore",
+                "securityFindings": "securityFindings(): RivetCore\\Security\\SecurityFindingStore",
+                "securityIntegrationApi": "securityIntegrationApi(): RivetCore\\Rmm\\Http\\SecurityIntegrationApi",
+                "securityIntegrations": "securityIntegrations(): ?RivetCore\\Security\\SecurityIntegrationStore",
+                "securityProviders": "securityProviders(): RivetCore\\Security\\ProviderRegistry",
                 "setChangeWatchPolicy": "setChangeWatchPolicy(RivetCore\\Rmm\\Contracts\\ChangeWatchPolicyInterface $policy): void",
                 "setPackageSourcePolicy": "setPackageSourcePolicy(RivetCore\\Rmm\\Contracts\\PackageSourcePolicyInterface $policy): void",
                 "setScheduleGate": "setScheduleGate(RivetCore\\Rmm\\Contracts\\ScheduleGateInterface $gate): void",
@@ -7986,7 +8048,9 @@
                 "vulnApi": "vulnApi(): RivetCore\\Rmm\\Http\\VulnApi",
                 "vulnerabilities": "vulnerabilities(): RivetCore\\Rmm\\Vuln\\VulnService",
                 "vulnerabilityActions": "vulnerabilityActions(): RivetCore\\Rmm\\Vuln\\VulnActions",
-                "vulnerabilityReader": "vulnerabilityReader(): RivetCore\\Rmm\\Vuln\\VulnReadModel"
+                "vulnerabilityReader": "vulnerabilityReader(): RivetCore\\Rmm\\Vuln\\VulnReadModel",
+                "wazuhManagement": "wazuhManagement(bool $asSystem = false): ?RivetCore\\Security\\Wazuh\\WazuhManagement",
+                "wazuhProvider": "wazuhProvider(): ?RivetCore\\Security\\Wazuh\\WazuhProvider"
             }
         },
         "RivetCore\\Rmm\\RmmProtocol": {
@@ -10558,6 +10622,7 @@
                 "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Rmm\\Job\\JobService $jobs, RivetCore\\Rmm\\Settings\\RmmSettings $settings, RivetCore\\Security\\SecurityFindingStore $findings, RivetCore\\Security\\SecurityDeviceStateStore $states, RivetCore\\Security\\ClamAv\\QuarantineStore $quarantine, RivetCore\\Security\\SecurityAudit $audit = RivetCore\\Security\\SecurityAudit, ?RivetCore\\Contracts\\AccessPolicyInterface $policy = NULL)",
                 "applyJob": "applyJob(array $dev, array $job): bool",
                 "applyPending": "applyPending(int $limit, callable $deviceLookup): int",
+                "cancelScan": "cancelScan(array $dev, ?int $actorUserId, string $jobId): array",
                 "pendingJob": "pendingJob(int $deviceId, string $type): ?string",
                 "requestDelete": "requestDelete(array $dev, ?int $actorUserId, int $recordId): array",
                 "requestQuarantine": "requestQuarantine(array $dev, ?int $actorUserId, string $path, string $threat = '', ?int $findingId = NULL): array",
@@ -10687,6 +10752,66 @@
                 "userId": "readonly int"
             }
         },
+        "RivetCore\\Security\\Config\\ConfigAgentDispatcher": {
+            "kind": "final class",
+            "methods": {
+                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Security\\Config\\ConfigGate $gate, RivetCore\\Rmm\\Job\\JobService $jobs, RivetCore\\Security\\Config\\ConfigProfileStore $profiles, RivetCore\\Security\\Config\\ConfigDeploymentService $deployments, RivetCore\\Security\\Config\\ConfigDriftDetector $drift, Closure $deviceLookup, RivetCore\\Security\\SecurityAudit $audit = RivetCore\\Security\\SecurityAudit)",
+                "cancelQueued": "cancelQueued(int $clientId, int $deploymentId, int $byUserId): int",
+                "checkAllDrift": "checkAllDrift(int $clientLimit = 200): int",
+                "checkDrift": "checkDrift(int $clientId, ?int $deviceId = NULL, int $limit = 200): array",
+                "dispatchDeployment": "dispatchDeployment(int $clientId, int $deploymentId, ?int $byUserId = NULL): array",
+                "dispatchQueued": "dispatchQueued(int $limit = 200): int",
+                "onJobFinished": "onJobFinished(array $dev, string $jobId, string $type, string $state): bool",
+                "sweep": "sweep(int $limit = 200): int"
+            }
+        },
+        "RivetCore\\Security\\Config\\ConfigAgentJobs": {
+            "kind": "final class",
+            "constants": {
+                "ABSENT_HASH": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                "CAP_APPLY": "securitycfg:apply",
+                "CAP_HASH": "securitycfg:hash",
+                "CHUNK_BYTES": 1024,
+                "FILES": {
+                    "clamav": [
+                        "clamd.conf",
+                        "freshclam.conf"
+                    ]
+                },
+                "JOB_APPLY": "sec_config_apply",
+                "JOB_HASH": "sec_config_hash",
+                "JOB_TYPES": [
+                    "sec_config_apply",
+                    "sec_config_hash"
+                ],
+                "MAX_BODY_BYTES": 12288,
+                "MAX_CHUNKS": 12,
+                "OSES": [
+                    "linux",
+                    "windows"
+                ],
+                "STATES": [
+                    "downloading",
+                    "validating",
+                    "applying",
+                    "verifying",
+                    "successful",
+                    "failed",
+                    "rolled_back"
+                ]
+            },
+            "methods": {
+                "apply": "static apply(array $p): array",
+                "applyParams": "static applyParams(string $provider, string $file, string $os, string $revisionHash, string $body): array",
+                "clamAvApplyParams": "static clamAvApplyParams(string $revisionHash, array $config, string $file, string $os): array",
+                "effectiveHash": "static effectiveHash(array $reports, string $baseline): string",
+                "hash": "static hash(array $p): array",
+                "hashParams": "static hashParams(string $provider, string $file, string $os): array",
+                "isConfigJob": "static isConfigJob(string $type): bool",
+                "parseReport": "static parseReport(string $output): array",
+                "register": "static register(RivetCore\\Rmm\\Job\\JobTypeRegistry $r, RivetCore\\Security\\Config\\ConfigGate $gate): bool"
+            }
+        },
         "RivetCore\\Security\\Config\\ConfigApprovalService": {
             "kind": "final class",
             "constants": {
@@ -10741,6 +10866,7 @@
                 "devices": "devices(?int $actorUserId, int $clientId, int $deploymentId): array",
                 "plan": "plan(int $clientId, int $deploymentId, int $deviceId): array",
                 "promote": "promote(RivetCore\\Security\\Config\\ConfigActor $actor, int $clientId, int $deploymentId): void",
+                "recordAgentReports": "recordAgentReports(int $clientId, int $deploymentId, int $deviceId, array $outputs): RivetCore\\Security\\Config\\DeploymentState",
                 "recordRollback": "recordRollback(int $clientId, int $deploymentId, int $deviceId, string $reportedHash): void",
                 "recordVerification": "recordVerification(int $clientId, int $deploymentId, int $deviceId, string $reportedHash, bool $healthy, string $detail = ''): RivetCore\\Security\\Config\\DeploymentState",
                 "releaseDue": "releaseDue(int $clientId): int",
@@ -10773,6 +10899,7 @@
                 "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, ?RivetCore\\Security\\Config\\ConfigGate $gate = NULL, RivetCore\\Security\\SecurityAudit $audit = RivetCore\\Security\\SecurityAudit, ?RivetCore\\Contracts\\AccessPolicyInterface $policy = NULL)",
                 "list": "list(?int $actorUserId, int $clientId, ?string $status = 'open', int $limit = 100): array",
                 "report": "report(int $clientId, int $deviceId, int $profileId, string $reportedHash): ?int",
+                "reportAgentFiles": "reportAgentFiles(int $clientId, int $deviceId, int $profileId, array $outputs): ?int",
                 "resolve": "resolve(RivetCore\\Security\\Config\\ConfigActor $actor, int $clientId, int $driftId, string $decision): void"
             }
         },
@@ -11209,7 +11336,7 @@
                 "get": "get(?int $actorUserId, int $clientId, int $id): ?RivetCore\\Security\\SecurityFinding",
                 "list": "list(?int $actorUserId, int $clientId, ?RivetCore\\Security\\FindingStatus $status = NULL, ?RivetCore\\Security\\Severity $atLeast = NULL, ?int $deviceId = NULL, int $limit = 100): array",
                 "record": "record(RivetCore\\Security\\SecurityFinding $f): int",
-                "setStatus": "setStatus(?int $actorUserId, int $clientId, int $id, RivetCore\\Security\\FindingStatus $to): bool"
+                "setStatus": "setStatus(RivetCore\\Security\\SecuritySystemActor|int|null $actor, int $clientId, int $id, RivetCore\\Security\\FindingStatus $to): bool"
             }
         },
         "RivetCore\\Security\\SecurityHealthMonitor": {
@@ -11296,6 +11423,19 @@
                 "record": "record(int $clientId, string $provider, RivetCore\\Security\\ProviderHealth $health): void"
             }
         },
+        "RivetCore\\Security\\SecurityRoleResolver": {
+            "kind": "interface",
+            "methods": {
+                "roleOf": "roleOf(int $userId, int $clientId): string"
+            }
+        },
+        "RivetCore\\Security\\SecurityScheduler": {
+            "kind": "final class",
+            "methods": {
+                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Rmm\\Settings\\RmmSettings $settings, Closure $clamav, Closure $clamavScans, Closure $monitor, Closure $alerter, Closure $wazuh, Closure $deviceLookup, Closure $releaseDue, Closure $configAgent, int $healthEvery = 300, int $wazuhEvery = 900, int $driftEvery = 21600)",
+                "run": "run(int $shedLevel = 0): array"
+            }
+        },
         "RivetCore\\Security\\Severity": {
             "kind": "enum",
             "implements": [
@@ -11341,6 +11481,18 @@
             "methods": {
                 "__construct": "__construct(?RivetCore\\Webhooks\\UrlPolicy $policy = NULL, int $timeoutSeconds = 20)",
                 "send": "send(RivetCore\\Security\\Wazuh\\WazuhRequest $request): RivetCore\\Security\\Wazuh\\WazuhResponse"
+            }
+        },
+        "RivetCore\\Security\\Wazuh\\SqlWazuhDeviceDirectory": {
+            "kind": "final class",
+            "implements": [
+                "RivetCore\\Security\\Wazuh\\WazuhDeviceDirectory"
+            ],
+            "methods": {
+                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql)",
+                "candidates": "candidates(int $clientId): array",
+                "link": "link(int $clientId, int $deviceId, string $agentId): void",
+                "links": "links(int $clientId): array"
             }
         },
         "RivetCore\\Security\\Wazuh\\StoreWazuhConnectionResolver": {
@@ -11494,9 +11646,11 @@
             },
             "methods": {
                 "__construct": "__construct(RivetCore\\Security\\Wazuh\\WazuhConnectionResolver $connections, RivetCore\\Security\\Wazuh\\WazuhTransport $transport, RivetCore\\Security\\Wazuh\\WazuhDeviceDirectory $directory, RivetCore\\Security\\SecurityAudit $audit = RivetCore\\Security\\SecurityAudit, ?RivetCore\\Contracts\\AccessPolicyInterface $policy = NULL, ?Closure $featureOn = NULL)",
+                "agents": "agents(?int $actorUserId, int $clientId): array",
                 "assignDeviceToGroup": "assignDeviceToGroup(?int $actorUserId, int $clientId, int $deviceId, string $group): void",
                 "createGroup": "createGroup(?int $actorUserId, int $clientId, string $name): void",
-                "syncAgents": "syncAgents(?int $actorUserId, int $clientId): RivetCore\\Security\\Wazuh\\WazuhSyncResult"
+                "groups": "groups(?int $actorUserId, int $clientId): array",
+                "syncAgents": "syncAgents(RivetCore\\Security\\SecuritySystemActor|int|null $actor, int $clientId): RivetCore\\Security\\Wazuh\\WazuhSyncResult"
             }
         },
         "RivetCore\\Security\\Wazuh\\WazuhManagerApi": {
@@ -11544,6 +11698,7 @@
                 "health": "health(int $clientId, ?int $deviceId = NULL): RivetCore\\Security\\ProviderHealth",
                 "id": "id(): string",
                 "label": "label(): string",
+                "queryEvents": "queryEvents(int $clientId, DateTimeImmutable $since): ?array",
                 "render": "render(array $config, string $os): string",
                 "upgradeInfo": "upgradeInfo(): RivetCore\\Security\\UpgradeInfo",
                 "validate": "validate(array $config): array",
@@ -11573,6 +11728,13 @@
             "properties": {
                 "body": "readonly string",
                 "status": "readonly int"
+            }
+        },
+        "RivetCore\\Security\\Wazuh\\WazuhScheduledSync": {
+            "kind": "final class",
+            "methods": {
+                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Security\\Wazuh\\WazuhManagement $management, RivetCore\\Security\\Wazuh\\WazuhProvider $provider, RivetCore\\Security\\SecurityFindingStore $findings)",
+                "run": "run(): array"
             }
         },
         "RivetCore\\Security\\Wazuh\\WazuhSyncResult": {
@@ -13183,9 +13345,14 @@
         "RivetCore\\Security\\Config\\Migration0069ConfigManagement",
         "RivetCore\\Security\\Migration\\Migration0066SecurityFoundation",
         "RivetCore\\Security\\Migration\\Migration0070SecurityDashboard",
+        "RivetCore\\Security\\Migration\\Migration0071SecurityWiring",
+        "RivetCore\\Security\\Migration\\Migration0072SecurityConfigJobs",
+        "RivetCore\\Security\\Migration\\SecurityConfigJobSchema",
         "RivetCore\\Security\\Migration\\SecurityDashboardSchema",
         "RivetCore\\Security\\Migration\\SecuritySchema",
+        "RivetCore\\Security\\Migration\\SecurityWiringSchema",
         "RivetCore\\Security\\SecurityAccess",
+        "RivetCore\\Security\\SecuritySystemActor",
         "RivetCore\\Support\\SecretString",
         "RivetCore\\Testing\\InMemoryIncidentStore",
         "RivetCore\\Testing\\InMemoryMonitorClientMap",
@@ -13276,7 +13443,9 @@
         "0066_security_foundation",
         "0068_clamav",
         "0069_config_management",
-        "0070_security_dashboard"
+        "0070_security_dashboard",
+        "0071_security_wiring",
+        "0072_security_config_jobs"
     ],
     "tables": {
         "audit_chain_checkpoint": {
