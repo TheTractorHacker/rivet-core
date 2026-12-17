@@ -10437,6 +10437,206 @@
             ],
             "methods": []
         },
+        "RivetCore\\Security\\ClamAv\\ClamAvConfig": {
+            "kind": "final class",
+            "constants": {
+                "FILES": [
+                    "clamd",
+                    "freshclam"
+                ],
+                "SECRET_MASK": "********"
+            },
+            "methods": {
+                "parse": "static parse(string $file, string $text): array",
+                "render": "static render(string $file, array $config, string $os = 'linux'): string",
+                "schema": "static schema(): array",
+                "validate": "static validate(array $config): array"
+            }
+        },
+        "RivetCore\\Security\\ClamAv\\ClamAvJobTypes": {
+            "kind": "final class",
+            "methods": {
+                "quarantine": "static quarantine(array $p): array",
+                "register": "static register(RivetCore\\Rmm\\Job\\JobTypeRegistry $r): void",
+                "scan": "static scan(array $p): array",
+                "status": "static status(array $p): array"
+            }
+        },
+        "RivetCore\\Security\\ClamAv\\ClamAvProtocol": {
+            "kind": "final class",
+            "constants": {
+                "ACTIONS": [
+                    "quarantine",
+                    "restore",
+                    "delete",
+                    "list"
+                ],
+                "CAP_QUARANTINE": "clamav:quarantine",
+                "CAP_SCAN": "clamav:scan",
+                "CAP_STATUS": "clamav:status",
+                "FEATURE": "clamav",
+                "FINDINGS_DEFAULT": 200,
+                "FINDINGS_MAX": 500,
+                "ITEM_ID_RE": "/^[0-9a-f]{32}$/D",
+                "JOB_QUARANTINE": "clamav_quarantine",
+                "JOB_SCAN": "clamav_scan",
+                "JOB_STATUS": "clamav_status",
+                "JOB_TYPES": [
+                    "clamav_status",
+                    "clamav_scan",
+                    "clamav_quarantine"
+                ],
+                "MINUTES_DEFAULT": 60,
+                "MINUTES_MAX": 480,
+                "PATHS_MAX": 20,
+                "PATHS_MAX_CHARS": 1024,
+                "PROVIDER": "clamav",
+                "SIGNATURES_STALE_AFTER_S": 259200
+            },
+            "methods": {
+                "isClamAvJob": "static isClamAvJob(string $type): bool",
+                "isCleanAbsolutePath": "static isCleanAbsolutePath(string $p): bool"
+            }
+        },
+        "RivetCore\\Security\\ClamAv\\ClamAvProvider": {
+            "kind": "final class",
+            "implements": [
+                "RivetCore\\Security\\SecurityProvider"
+            ],
+            "methods": {
+                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Security\\SecurityDeviceStateStore $states)",
+                "actions": "actions(): array",
+                "configSchema": "configSchema(): array",
+                "deployPlan": "deployPlan(string $revisionHash, array $config, int $deviceId): array",
+                "deviceHealth": "static deviceHealth(RivetCore\\Security\\SecurityDeviceState $s, DateTimeImmutable $now): RivetCore\\Security\\ProviderHealth",
+                "discover": "discover(int $clientId, int $deviceId): ?RivetCore\\Security\\SecurityDeviceState",
+                "events": "events(int $clientId, DateTimeImmutable $since): array",
+                "health": "health(int $clientId, ?int $deviceId = NULL): RivetCore\\Security\\ProviderHealth",
+                "id": "id(): string",
+                "label": "label(): string",
+                "render": "render(array $config, string $os): string",
+                "upgradeInfo": "upgradeInfo(): RivetCore\\Security\\UpgradeInfo",
+                "validate": "validate(array $config): array",
+                "version": "version(int $clientId, ?int $deviceId = NULL): ?string"
+            }
+        },
+        "RivetCore\\Security\\ClamAv\\ClamAvScheduler": {
+            "kind": "final class",
+            "constants": {
+                "MAX_INTERVAL_HOURS": 2160
+            },
+            "methods": {
+                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Rmm\\Settings\\RmmSettings $settings, RivetCore\\Security\\ClamAv\\ClamAvService $service, ?RivetCore\\Contracts\\AccessPolicyInterface $policy = NULL)",
+                "create": "create(?int $actorUserId, int $clientId, int $deviceId, RivetCore\\Security\\ClamAv\\ScanRequest $scan, int $intervalHours = 24): int",
+                "delete": "delete(?int $actorUserId, int $clientId, int $id): bool",
+                "runDue": "runDue(callable $deviceLookup, int $limit = 50): int",
+                "setEnabled": "setEnabled(?int $actorUserId, int $clientId, int $id, bool $enabled): bool"
+            }
+        },
+        "RivetCore\\Security\\ClamAv\\ClamAvService": {
+            "kind": "final class",
+            "constants": {
+                "OFF": "The ClamAV integration is switched off on this server."
+            },
+            "methods": {
+                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Rmm\\Job\\JobService $jobs, RivetCore\\Rmm\\Settings\\RmmSettings $settings, RivetCore\\Security\\SecurityFindingStore $findings, RivetCore\\Security\\SecurityDeviceStateStore $states, RivetCore\\Security\\ClamAv\\QuarantineStore $quarantine, RivetCore\\Security\\SecurityAudit $audit = RivetCore\\Security\\SecurityAudit, ?RivetCore\\Contracts\\AccessPolicyInterface $policy = NULL)",
+                "applyJob": "applyJob(array $dev, array $job): bool",
+                "applyPending": "applyPending(int $limit, callable $deviceLookup): int",
+                "pendingJob": "pendingJob(int $deviceId, string $type): ?string",
+                "requestDelete": "requestDelete(array $dev, ?int $actorUserId, int $recordId): array",
+                "requestQuarantine": "requestQuarantine(array $dev, ?int $actorUserId, string $path, string $threat = '', ?int $findingId = NULL): array",
+                "requestRestore": "requestRestore(array $dev, ?int $actorUserId, int $recordId, bool $asFalsePositive = false): array",
+                "requestScan": "requestScan(array $dev, RivetCore\\Security\\ClamAv\\ScanRequest $scan, ?int $actorUserId, string $source = 'manual'): array",
+                "requestScheduledScan": "requestScheduledScan(array $dev, RivetCore\\Security\\ClamAv\\ScanRequest $scan): array",
+                "requestStatus": "requestStatus(array $dev, ?int $actorUserId, string $source = 'manual'): array"
+            }
+        },
+        "RivetCore\\Security\\ClamAv\\QuarantineRecord": {
+            "kind": "final class",
+            "methods": {
+                "__construct": "__construct(int $id, int $clientId, int $deviceId, string $itemId, string $originalPath, string $sha256, int $sizeBytes, string $threat, RivetCore\\Security\\ClamAv\\QuarantineStatus $status, ?int $findingId, DateTimeImmutable $quarantinedAt)"
+            },
+            "properties": {
+                "clientId": "readonly int",
+                "deviceId": "readonly int",
+                "findingId": "readonly ?int",
+                "id": "readonly int",
+                "itemId": "readonly string",
+                "originalPath": "readonly string",
+                "quarantinedAt": "readonly DateTimeImmutable",
+                "sha256": "readonly string",
+                "sizeBytes": "readonly int",
+                "status": "readonly RivetCore\\Security\\ClamAv\\QuarantineStatus",
+                "threat": "readonly string"
+            }
+        },
+        "RivetCore\\Security\\ClamAv\\QuarantineStatus": {
+            "kind": "enum",
+            "implements": [
+                "BackedEnum",
+                "UnitEnum"
+            ],
+            "constants": {
+                "Deleted": "RivetCore\\Security\\ClamAv\\QuarantineStatus:deleted",
+                "FalsePositive": "RivetCore\\Security\\ClamAv\\QuarantineStatus:false_positive",
+                "Quarantined": "RivetCore\\Security\\ClamAv\\QuarantineStatus:quarantined",
+                "Restored": "RivetCore\\Security\\ClamAv\\QuarantineStatus:restored"
+            },
+            "methods": {
+                "cases": "static cases(): array",
+                "from": "static from(string|int $value): static",
+                "tryFrom": "static tryFrom(string|int $value): ?static"
+            },
+            "properties": {
+                "name": "readonly string",
+                "value": "readonly string"
+            }
+        },
+        "RivetCore\\Security\\ClamAv\\QuarantineStore": {
+            "kind": "final class",
+            "constants": {
+                "MAX_LIST": 500
+            },
+            "methods": {
+                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Security\\SecurityAudit $audit = RivetCore\\Security\\SecurityAudit, ?RivetCore\\Contracts\\AccessPolicyInterface $policy = NULL)",
+                "get": "get(?int $actorUserId, int $clientId, int $id): ?RivetCore\\Security\\ClamAv\\QuarantineRecord",
+                "list": "list(?int $actorUserId, int $clientId, ?RivetCore\\Security\\ClamAv\\QuarantineStatus $status = NULL, ?int $deviceId = NULL, int $limit = 100): array",
+                "record": "record(int $clientId, int $deviceId, string $itemId, string $path, string $sha256, int $size, string $threat, ?int $findingId, ?int $by, ?DateTimeImmutable $at = NULL): int",
+                "setStatus": "setStatus(?int $actorUserId, int $clientId, int $id, RivetCore\\Security\\ClamAv\\QuarantineStatus $to, bool $checkAbility = true): bool"
+            }
+        },
+        "RivetCore\\Security\\ClamAv\\ScanRequest": {
+            "kind": "final class",
+            "methods": {
+                "__construct": "__construct(array $paths, bool $recursive = true, int $maxFindings = 200, int $maxMinutes = 60)",
+                "fromLines": "static fromLines(string $lines, bool $recursive = true, int $maxFindings = 200, int $maxMinutes = 60): RivetCore\\Security\\ClamAv\\ScanRequest",
+                "toParams": "toParams(): array"
+            },
+            "properties": {
+                "maxFindings": "readonly int",
+                "maxMinutes": "readonly int",
+                "paths": "readonly array",
+                "recursive": "readonly bool"
+            }
+        },
+        "RivetCore\\Security\\ClamAv\\ScanResult": {
+            "kind": "final class",
+            "methods": {
+                "__construct": "__construct(string $scanner, int $scannedFiles, int $infectedFiles, int $errorFiles, bool $truncated, array $findings, ?DateTimeImmutable $startedAt, ?DateTimeImmutable $endedAt)",
+                "fromReport": "static fromReport(mixed $raw): RivetCore\\Security\\ClamAv\\ScanResult|string",
+                "state": "state(): string"
+            },
+            "properties": {
+                "endedAt": "readonly ?DateTimeImmutable",
+                "errorFiles": "readonly int",
+                "findings": "readonly array",
+                "infectedFiles": "readonly int",
+                "scannedFiles": "readonly int",
+                "scanner": "readonly string",
+                "startedAt": "readonly ?DateTimeImmutable",
+                "truncated": "readonly bool"
+            }
+        },
         "RivetCore\\Security\\Config\\ApprovalPolicy": {
             "kind": "final class",
             "constants": {
@@ -12909,6 +13109,8 @@
         "RivetCore\\Rmm\\Vuln\\Version\\SemverVersion",
         "RivetCore\\Rmm\\Vuln\\Version\\WindowsVersion",
         "RivetCore\\Rmm\\Vuln\\VulnStore",
+        "RivetCore\\Security\\ClamAv\\Migration\\ClamAvSchema",
+        "RivetCore\\Security\\ClamAv\\Migration\\Migration0068ClamAv",
         "RivetCore\\Security\\Config\\ConfigSchema",
         "RivetCore\\Security\\Config\\Migration0069ConfigManagement",
         "RivetCore\\Security\\Migration\\Migration0066SecurityFoundation",
@@ -13002,6 +13204,7 @@
         "0064_vulnerability_scanning",
         "0065_todo_board",
         "0066_security_foundation",
+        "0068_clamav",
         "0069_config_management"
     ],
     "tables": {
