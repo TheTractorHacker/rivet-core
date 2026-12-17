@@ -1,0 +1,316 @@
+<?php
+
+declare(strict_types=1);
+
+namespace RivetCore\Security\Wazuh;
+
+use RivetCore\Contracts\ClockInterface;
+use RivetCore\Security\DeployStep;
+use RivetCore\Security\HealthStatus;
+use RivetCore\Security\ProviderHealth;
+use RivetCore\Security\SecurityDeviceState;
+use RivetCore\Security\SecurityProvider;
+use RivetCore\Security\UpgradeInfo;
+
+/**
+ * Wazuh 5.x as a {@see SecurityProvider}: it answers from the client's Manager API (agents, version, health) and Indexer (finding counts). It never
+ * decides authorization, never throws for an unreachable manager (it answers `down`), and keeps no copy of Wazuh data beyond a 60 second in-memory
+ * cache of the version and agent list. TLS verification is always on. The `wazuh` switch is checked by {@see \RivetCore\Security\ProviderRegistry}.
+ *
+ * Devices are mapped to agents through the edition's {@see WazuhDeviceDirectory}; without one, per-device questions answer null/unknown.
+ *
+ * @api
+ */
+final class WazuhProvider implements SecurityProvider
+{
+    public const ID = 'wazuh';
+    private const CACHE_SECONDS = 60;
+
+    /** @var array<int,array{at:int,version:string,agents:list<WazuhAgent>|null}> */
+    private array $cache = [];
+
+    public function __construct(
+        private readonly WazuhConnectionResolver $connections,
+        private readonly WazuhTransport $transport,
+        private readonly ?WazuhDeviceDirectory $directory = null,
+        private readonly ?ClockInterface $clock = null,
+        private readonly ?WazuhCompatibility $compatibility = null,
+    ) {
+    }
+
+    public function id(): string
+    {
+        return self::ID;
+    }
+
+    public function label(): string
+    {
+        return 'Wazuh';
+    }
+
+    public function discover(int $clientId, int $deviceId): ?SecurityDeviceState
+    {
+        $agent = $this->agentFor($clientId, $deviceId);
+        if ($agent === null) {
+            return null;
+        }
+        $health = match ($agent->status) {
+            'active' => HealthStatus::Ok,
+            'disconnected' => HealthStatus::Down,
+            'pending' => HealthStatus::Degraded,
+            default => HealthStatus::Unknown,
+        };
+
+        return new SecurityDeviceState(self::ID, $clientId, $deviceId, $agent->version, $health, null, null, $agent->lastKeepAlive);
+    }
+
+    public function version(int $clientId, ?int $deviceId = null): ?string
+    {
+        if ($deviceId !== null) {
+            return $this->agentFor($clientId, $deviceId)?->version;
+        }
+        try {
+            return $this->managerVersion($clientId);
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
+    public function health(int $clientId, ?int $deviceId = null): ProviderHealth
+    {
+        if ($deviceId !== null) {
+            $s = $this->discover($clientId, $deviceId);
+
+            return $s === null ? ProviderHealth::unknown('No Wazuh agent is linked to this device.') : new ProviderHealth($s->serviceHealth, 'Agent ' . $s->serviceHealth->value . '.', $s->lastSeen);
+        }
+        $conn = $this->safeResolve($clientId);
+        if ($conn === null) {
+            return ProviderHealth::unknown('Wazuh is not configured for this client.');
+        }
+        $now = $this->now();
+        try {
+            $version = $this->managerVersion($clientId);
+            [$status, $message] = $this->compat()->assess($version);
+            $summary = (new WazuhManagerClient($conn, $this->transport, $this->clock))->agentStatusSummary();
+            $message .= ' ' . ($summary['active'] ?? 0) . ' of ' . ($summary['total'] ?? array_sum($summary)) . ' agents active.';
+            if ($conn->hasIndexer() === false) {
+                $message .= ' No Indexer configured: findings are unavailable.';
+            }
+
+            return new ProviderHealth($status, $message, $now);
+        } catch (WazuhException $e) {
+            return new ProviderHealth(HealthStatus::Down, $e->getMessage(), $now);
+        } catch (\Throwable) {
+            return new ProviderHealth(HealthStatus::Down, 'The Wazuh check failed.', $now);
+        }
+    }
+
+    public function configSchema(): array
+    {
+        return [
+            'manager_url' => ['type' => 'string', 'required' => true, 'secret' => false, 'label' => 'Manager API URL (https, port 55000)'],
+            'api_user' => ['type' => 'string', 'required' => true, 'secret' => false, 'label' => 'Manager API user'],
+            'api_password' => ['type' => 'string', 'required' => true, 'secret' => true, 'label' => 'Manager API password'],
+            'indexer_url' => ['type' => 'string', 'required' => false, 'secret' => false, 'label' => 'Indexer URL (https, port 9200)'],
+            'indexer_user' => ['type' => 'string', 'required' => false, 'secret' => false, 'label' => 'Indexer user'],
+            'indexer_password' => ['type' => 'string', 'required' => false, 'secret' => true, 'label' => 'Indexer password'],
+            'dashboard_url' => ['type' => 'string', 'required' => false, 'secret' => false, 'label' => 'Dashboard URL (for links)'],
+            'dashboard_link_template' => ['type' => 'string', 'required' => false, 'secret' => false, 'label' => 'Dashboard link template ({agent_id}, {kind})'],
+            'ca_pem' => ['type' => 'string', 'required' => false, 'secret' => false, 'label' => 'Pinned CA certificate (PEM); empty uses the system store'],
+            'allowed_networks' => ['type' => 'list', 'required' => false, 'secret' => false, 'label' => 'Internal networks the manager may live in (CIDR)'],
+        ];
+    }
+
+    public function validate(array $config): array
+    {
+        $errors = [];
+        $text = static fn (string $k): ?string => isset($config[$k]) && is_string($config[$k]) ? trim($config[$k]) : null;
+        foreach (['manager_url' => 'Manager API URL', 'api_user' => 'Manager API user'] as $k => $label) {
+            if (($text($k) ?? '') === '') {
+                $errors[] = "$label is required.";
+            }
+        }
+        if (array_key_exists('api_password', $config) && (!is_string($config['api_password']) || $config['api_password'] === '')) {
+            $errors[] = 'Manager API password must be a non-empty text.';
+        }
+        foreach (['manager_url', 'indexer_url', 'dashboard_url'] as $k) {
+            $v = $text($k);
+            if ($v !== null && $v !== '' && !self::goodHttpsUrl($v)) {
+                $errors[] = "$k must be an https:// URL without a user name or password.";
+            }
+        }
+        $indexerUrl = $text('indexer_url') ?? '';
+        if ($indexerUrl !== '' && (($text('indexer_user') ?? '') === '' || (array_key_exists('indexer_password', $config) && (!is_string($config['indexer_password']) || $config['indexer_password'] === '')))) {
+            $errors[] = 'An Indexer needs a user and a password.';
+        }
+        $pem = $text('ca_pem');
+        if ($pem !== null && $pem !== '' && (strlen($pem) > 65536 || !str_contains($pem, '-----BEGIN CERTIFICATE-----') || @openssl_x509_read($pem) === false)) {
+            $errors[] = 'ca_pem must be a PEM certificate.';
+        }
+        $tpl = $text('dashboard_link_template');
+        if ($tpl !== null && $tpl !== '' && !self::goodHttpsUrl(strtr($tpl, ['{agent_id}' => '000', '{kind}' => 'sca']))) {
+            $errors[] = 'dashboard_link_template must be an https:// URL.';
+        }
+        if (isset($config['allowed_networks'])) {
+            if (!is_array($config['allowed_networks'])) {
+                $errors[] = 'allowed_networks must be a list.';
+            } else {
+                foreach ($config['allowed_networks'] as $n) {
+                    if (!is_string($n) || preg_match('#^[0-9a-fA-F:.]{2,45}(/\d{1,3})?$#D', $n) !== 1) {
+                        $errors[] = 'allowed_networks entries must be addresses or CIDRs.';
+                        break;
+                    }
+                }
+            }
+        }
+        foreach ($config as $v) {
+            if (is_string($v) && strlen($v) > 70000) {
+                $errors[] = 'A value is too long.';
+                break;
+            }
+        }
+
+        return $errors;
+    }
+
+    public function render(array $config, string $os): string
+    {
+        $v = static fn (string $k): string => isset($config[$k]) && is_string($config[$k]) ? preg_replace('/[\r\n]+/', ' ', trim($config[$k])) ?? '' : '';
+        $set = static fn (string $k): string => isset($config[$k]) && is_string($config[$k]) && $config[$k] !== '' ? '[set]' : '[not set]';
+
+        return "# Wazuh connection (preview, read only; nothing is written to a device)\n"
+            . 'manager_url=' . $v('manager_url') . "\n"
+            . 'api_user=' . $v('api_user') . "\n"
+            . 'api_password=' . $set('api_password') . "\n"
+            . 'indexer_url=' . $v('indexer_url') . "\n"
+            . 'indexer_password=' . $set('indexer_password') . "\n"
+            . 'tls_verification=on' . "\n"
+            . 'pinned_ca=' . ($v('ca_pem') !== '' ? 'yes' : 'no') . "\n"
+            . 'os=' . preg_replace('/[^a-z]/', '', strtolower($os)) . "\n";
+    }
+
+    public function deployPlan(string $revisionHash, array $config, int $deviceId): array
+    {
+        // Centrally managed agent configuration (agent.conf per group) is applied by assigning the agent to a group; local-only settings come with the agent module.
+        return [
+            new DeployStep('assign_group', 'Assign the Wazuh agent to the configured group', ['revision' => $revisionHash, 'device_id' => $deviceId]),
+            new DeployStep('verify', 'Verify the agent is active and reports the group'),
+        ];
+    }
+
+    public function actions(): array
+    {
+        return ['sync_agents' => 'Synchronise Wazuh agents', 'create_group' => 'Create a Wazuh group', 'assign_group' => 'Assign an agent to a group'];
+    }
+
+    public function events(int $clientId, \DateTimeImmutable $since): array
+    {
+        $conn = $this->safeResolve($clientId);
+        if ($conn === null || !$conn->hasIndexer() || $this->directory === null) {
+            return [];
+        }
+        try {
+            $links = $this->directory->links($clientId);
+            $now = $this->now();
+            $found = (new WazuhFindingsSummary())->summarise($clientId, $conn, new WazuhIndexerClient($conn, $this->transport), $links, $now);
+        } catch (\Throwable) {
+            return [];
+        }
+
+        return array_values(array_filter($found, static fn ($f): bool => $f->lastSeen >= $since));
+    }
+
+    public function upgradeInfo(): UpgradeInfo
+    {
+        return $this->compat()->info();
+    }
+
+    private function compat(): WazuhCompatibility
+    {
+        return $this->compatibility ?? WazuhCompatibility::bundled();
+    }
+
+    private function safeResolve(int $clientId): ?WazuhConnection
+    {
+        if ($clientId <= 0) {
+            return null;
+        }
+        try {
+            return $this->connections->resolve($clientId);
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
+    private function managerVersion(int $clientId): string
+    {
+        $c = $this->cached($clientId);
+        if ($c['version'] !== '') {
+            return $c['version'];
+        }
+        $conn = $this->safeResolve($clientId) ?? throw new WazuhException('Wazuh is not configured for this client.', WazuhException::REFUSED);
+        $v = (new WazuhManagerClient($conn, $this->transport, $this->clock))->version();
+        $this->cache[$clientId] = ['at' => $this->now()->getTimestamp(), 'version' => $v, 'agents' => $this->cache[$clientId]['agents'] ?? null];
+
+        return $v;
+    }
+
+    private function agentFor(int $clientId, int $deviceId): ?WazuhAgent
+    {
+        if ($this->directory === null || $clientId <= 0) {
+            return null;
+        }
+        try {
+            $agentId = array_search($deviceId, $this->directory->links($clientId), true);
+            if ($agentId === false) {
+                return null;
+            }
+            $agents = $this->cached($clientId)['agents'];
+            if ($agents === null) {
+                $conn = $this->safeResolve($clientId);
+                if ($conn === null) {
+                    return null;
+                }
+                $agents = (new WazuhManagerClient($conn, $this->transport, $this->clock))->agents();
+                $this->cache[$clientId] = ['at' => $this->now()->getTimestamp(), 'version' => $this->cache[$clientId]['version'] ?? '', 'agents' => $agents];
+            }
+            foreach ($agents as $a) {
+                if ($a->id === (string) $agentId) {
+                    return $a;
+                }
+            }
+        } catch (\Throwable) {
+            return null;
+        }
+
+        return null;
+    }
+
+    /** @return array{at:int,version:string,agents:list<WazuhAgent>|null} */
+    private function cached(int $clientId): array
+    {
+        $c = $this->cache[$clientId] ?? null;
+        if ($c === null || $this->now()->getTimestamp() - $c['at'] >= self::CACHE_SECONDS) {
+            unset($this->cache[$clientId]);
+
+            return ['at' => 0, 'version' => '', 'agents' => null];
+        }
+
+        return $c;
+    }
+
+    private function now(): \DateTimeImmutable
+    {
+        return $this->clock?->now() ?? new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
+    }
+
+    private static function goodHttpsUrl(string $url): bool
+    {
+        if (strlen($url) > 500 || preg_match('/[\x00-\x20\x7f\\\\]/', $url) === 1) {
+            return false;
+        }
+        $p = parse_url($url);
+
+        return is_array($p) && ($p['scheme'] ?? '') === 'https' && ($p['host'] ?? '') !== '' && !isset($p['user']) && !isset($p['pass']);
+    }
+}
