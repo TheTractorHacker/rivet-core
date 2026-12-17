@@ -318,13 +318,14 @@ final class ConfigAgentDispatcher
         if (!$this->gate->isOn() || !ConfigAgentJobs::isConfigJob($type) || !in_array($state, self::FINAL, true)) {
             return false;
         }
-        $row = $this->sql->one('SELECT batch FROM security_config_job WHERE job_id = ? AND client_id = ? AND device_id = ?', [$jobId, (int) $dev['client_id'], (int) $dev['device_id']]);
+        // The ledger row decides the client (a device moved to another client meanwhile still answers the deployment of the client that sent the job); the device must be the one the job was queued for.
+        $row = $this->sql->one('SELECT batch, client_id FROM security_config_job WHERE job_id = ? AND device_id = ?', [$jobId, (int) $dev['device_id']]);
         if ($row === null) {
             return false;
         }
-        $this->sql->run('UPDATE security_config_job SET finished_at = COALESCE(finished_at, ?) WHERE job_id = ?', [$this->sql->utcNow(), $jobId]);
+        $this->sql->run('UPDATE security_config_job SET finished_at = COALESCE(finished_at, ?) WHERE job_id = ? AND client_id = ?', [$this->sql->utcNow(), $jobId, (int) $row['client_id']]);
 
-        return $this->completeBatch((int) $dev['client_id'], (string) $row['batch']);
+        return $this->completeBatch((int) $row['client_id'], (string) $row['batch']);
     }
 
     /**
