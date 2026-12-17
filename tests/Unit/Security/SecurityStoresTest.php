@@ -91,6 +91,15 @@ final class SecurityStoresTest extends TestCase
         $env->open($enc, SecurityIntegrationStore::context(4, 'wazuh'));
     }
 
+    public function testSaveWithoutEnabledKeepsAnAdminDisabledIntegrationDisabled(): void
+    {
+        $this->db->rows = [['id' => 1, 'client_id' => 3, 'provider' => 'wazuh', 'enabled' => 0, 'settings_json' => '{}', 'secrets_enc' => null, 'updated_at' => 'x']];
+        $got = (new SecurityIntegrationStore($this->sql(), $this->envelope()))->save(null, 3, 'wazuh', ['url' => 'u']);
+        $this->assertFalse($got->enabled);
+        $updates = array_values(array_filter($this->db->calls, static fn (array $c): bool => str_starts_with($c['sql'], 'UPDATE security_integration')));
+        $this->assertSame(0, $updates[0]['params'][0]);
+    }
+
     public function testASecretCannotBeMovedToAnotherClientRow(): void
     {
         $env = $this->envelope();

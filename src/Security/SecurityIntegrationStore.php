@@ -32,17 +32,17 @@ final class SecurityIntegrationStore
     }
 
     /**
-     * Creates or updates the connection. `$secrets` null keeps the stored secrets; an array replaces them (a name with value null or '' is removed).
+     * Creates or updates the connection. `$enabled` null keeps the stored state (a new integration starts enabled); `$secrets` null keeps the stored secrets; an array replaces them (a name with value null or '' is removed).
      *
      * @param array<string,mixed> $settings non-secret
      * @param array<string,string|null>|null $secrets
      */
-    public function save(?int $actorUserId, int $clientId, string $provider, array $settings, ?array $secrets = null, bool $enabled = true): SecurityIntegration
+    public function save(?int $actorUserId, int $clientId, string $provider, array $settings, ?array $secrets = null, ?bool $enabled = null): SecurityIntegration
     {
         $this->access->require($actorUserId, SecurityAbility::MANAGE, $clientId);
         $this->assertKey($clientId, $provider);
         $now = $this->sql->utcNow();
-        $row = $this->sql->one('SELECT id, secrets_enc FROM security_integration WHERE client_id = ? AND provider = ?', [$clientId, $provider]);
+        $row = $this->sql->one('SELECT id, enabled, secrets_enc FROM security_integration WHERE client_id = ? AND provider = ?', [$clientId, $provider]);
         $settingsJson = (string) json_encode($settings === [] ? new \stdClass() : $settings, JSON_UNESCAPED_SLASHES);
         $secretNames = [];
         if ($secrets !== null) {
@@ -54,6 +54,7 @@ final class SecurityIntegrationStore
             $secretNames = $this->namesOf(is_string($enc) ? $enc : null, $clientId, $provider);
         }
         if ($row === null) {
+            $enabled ??= true;
             $id = $this->sql->insert(
                 'INSERT INTO security_integration (client_id, provider, enabled, settings_json, secrets_enc, created_by, updated_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
                 [$clientId, $provider, $enabled ? 1 : 0, $settingsJson, $enc, $actorUserId, $actorUserId, $now, $now]
@@ -61,11 +62,13 @@ final class SecurityIntegrationStore
             $this->audit->record(SecurityAudit::INTEGRATION_CREATED, $actorUserId, 'security_integration', $id, "Security integration $provider created", ['client_id' => $clientId, 'provider' => $provider, 'secret_names' => $secretNames]);
         } else {
             $id = (int) $row['id'];
+            $was = (int) ($row['enabled'] ?? 1) === 1;
+            $enabled ??= $was;
             $this->sql->run(
                 'UPDATE security_integration SET enabled = ?, settings_json = ?, secrets_enc = ?, updated_by = ?, updated_at = ? WHERE id = ? AND client_id = ?',
                 [$enabled ? 1 : 0, $settingsJson, $enc, $actorUserId, $now, $id, $clientId]
             );
-            $this->audit->record(SecurityAudit::INTEGRATION_UPDATED, $actorUserId, 'security_integration', $id, "Security integration $provider updated", ['client_id' => $clientId, 'provider' => $provider, 'secrets_replaced' => $secrets !== null, 'secret_names' => $secretNames]);
+            $this->audit->record(SecurityAudit::INTEGRATION_UPDATED, $actorUserId, 'security_integration', $id, "Security integration $provider updated", ['client_id' => $clientId, 'provider' => $provider, 'secrets_replaced' => $secrets !== null, 'secret_names' => $secretNames, 'enabled' => $enabled] + ($was !== $enabled ? ['enabled_changed' => true, 'enabled_was' => $was] : []));
         }
 
         return new SecurityIntegration($id, $clientId, $provider, $enabled, $settings, $secretNames, $now);

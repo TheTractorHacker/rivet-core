@@ -62,6 +62,9 @@ final class SecurityStoresTest extends TestCase
         $s->save(1, 10, 'wazuh', ['url' => 'https://w2']);
         $this->assertSame(['password'], $s->get(null, 10, 'wazuh')?->secretNames, 'null secrets keep the stored ones');
         $this->assertSame('p-SECRET', $s->withSecrets(null, 10, 'wazuh', static fn (array $x): string => $x['password']));
+        $s->save(1, 10, 'wazuh', [], [], false);
+        $s->save(1, 10, 'wazuh', ['url' => 'x']);
+        $this->assertFalse($s->get(null, 10, 'wazuh')?->enabled, 'an update without $enabled keeps it disabled');
         $s->save(1, 10, 'wazuh', [], []);
         $this->assertSame([], $s->get(null, 10, 'wazuh')?->secretNames);
         $this->assertFalse($s->delete(1, 12, 'wazuh'));

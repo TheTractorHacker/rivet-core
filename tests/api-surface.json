@@ -10711,7 +10711,7 @@
                 "delete": "delete(?int $actorUserId, int $clientId, string $provider): bool",
                 "get": "get(?int $actorUserId, int $clientId, string $provider): ?RivetCore\\Security\\SecurityIntegration",
                 "list": "list(?int $actorUserId, int $clientId): array",
-                "save": "save(?int $actorUserId, int $clientId, string $provider, array $settings, ?array $secrets = NULL, bool $enabled = true): RivetCore\\Security\\SecurityIntegration",
+                "save": "save(?int $actorUserId, int $clientId, string $provider, array $settings, ?array $secrets = NULL, ?bool $enabled = NULL): RivetCore\\Security\\SecurityIntegration",
                 "withSecrets": "withSecrets(?int $actorUserId, int $clientId, string $provider, Closure $use): mixed"
             }
         },
