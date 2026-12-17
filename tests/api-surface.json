@@ -10437,6 +10437,302 @@
             ],
             "methods": []
         },
+        "RivetCore\\Security\\Config\\ApprovalPolicy": {
+            "kind": "final class",
+            "constants": {
+                "MANAGER": "manager",
+                "ROLE_RE": "/^[a-z][a-z0-9_]{0,31}$/D",
+                "SUPER_ADMIN": "super_admin",
+                "TECHNICIAN": "technician"
+            },
+            "methods": {
+                "__construct": "__construct(bool $enabled = true, array $needs = array, array $exempt = array, array $approvers = array, array $layers = [])",
+                "forLayer": "forLayer(string $layer): RivetCore\\Security\\Config\\ApprovalPolicy",
+                "fromArray": "static fromArray(array $a): RivetCore\\Security\\Config\\ApprovalPolicy",
+                "mayApprove": "mayApprove(string $role, string $layer = 'client'): bool",
+                "needsApproval": "needsApproval(string $role, string $layer = 'client'): bool",
+                "toArray": "toArray(): array"
+            },
+            "properties": {
+                "approvers": "readonly array",
+                "enabled": "readonly bool",
+                "exempt": "readonly array",
+                "layers": "readonly array",
+                "needs": "readonly array"
+            }
+        },
+        "RivetCore\\Security\\Config\\ConfigActor": {
+            "kind": "final class",
+            "methods": {
+                "__construct": "__construct(int $userId, string $role)"
+            },
+            "properties": {
+                "role": "readonly string",
+                "userId": "readonly int"
+            }
+        },
+        "RivetCore\\Security\\Config\\ConfigApprovalService": {
+            "kind": "final class",
+            "constants": {
+                "APPROVED": "approved",
+                "NOT_REQUIRED": "not_required",
+                "PENDING": "pending",
+                "REJECTED": "rejected"
+            },
+            "methods": {
+                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, ?RivetCore\\Security\\Config\\ConfigGate $gate = NULL, RivetCore\\Security\\SecurityAudit $audit = RivetCore\\Security\\SecurityAudit, ?RivetCore\\Contracts\\AccessPolicyInterface $policy = NULL)",
+                "approve": "approve(RivetCore\\Security\\Config\\ConfigActor $actor, int $clientId, int $revisionId, string $reason = ''): void",
+                "isDeployable": "isDeployable(int $clientId, int $revisionId): bool",
+                "open": "open(RivetCore\\Security\\Config\\ConfigActor $author, RivetCore\\Security\\Config\\ConfigRevision $rev): string",
+                "policy": "policy(int $clientId): RivetCore\\Security\\Config\\ApprovalPolicy",
+                "record": "record(int $clientId, int $revisionId): ?array",
+                "reject": "reject(RivetCore\\Security\\Config\\ConfigActor $actor, int $clientId, int $revisionId, string $reason = ''): void",
+                "setPolicy": "setPolicy(RivetCore\\Security\\Config\\ConfigActor $actor, int $clientId, RivetCore\\Security\\Config\\ApprovalPolicy $p): void"
+            }
+        },
+        "RivetCore\\Security\\Config\\ConfigAudit": {
+            "kind": "final class",
+            "constants": {
+                "APPROVAL_APPROVED": "security.config.approval_approved",
+                "APPROVAL_POLICY_CHANGED": "security.config.approval_policy_changed",
+                "APPROVAL_REJECTED": "security.config.approval_rejected",
+                "APPROVAL_REQUESTED": "security.config.approval_requested",
+                "DEPLOYMENT_CREATED": "security.config.deployment_created",
+                "DEPLOYMENT_STATE_CHANGED": "security.config.deployment_state_changed",
+                "DEVICE_STATE_CHANGED": "security.config.device_state_changed",
+                "DRIFT_DETECTED": "security.config.drift_detected",
+                "DRIFT_RESOLVED": "security.config.drift_resolved",
+                "PROFILE_CREATED": "security.config.profile_created",
+                "PROFILE_DELETED": "security.config.profile_deleted",
+                "PROFILE_UPDATED": "security.config.profile_updated",
+                "REVISION_PUBLISHED": "security.config.revision_published"
+            },
+            "methods": {
+                "all": "static all(): array"
+            }
+        },
+        "RivetCore\\Security\\Config\\ConfigDeploymentService": {
+            "kind": "final class",
+            "constants": {
+                "MAX_DEVICES": 1000
+            },
+            "methods": {
+                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Security\\Config\\ConfigProfileStore $profiles, RivetCore\\Security\\Config\\ConfigApprovalService $approvals, RivetCore\\Security\\ProviderRegistry $providers, Closure $deviceScope, ?RivetCore\\Security\\Config\\ConfigGate $gate = NULL, RivetCore\\Security\\SecurityAudit $audit = RivetCore\\Security\\SecurityAudit, ?RivetCore\\Contracts\\AccessPolicyInterface $policy = NULL)",
+                "advance": "advance(int $clientId, int $deploymentId, int $deviceId, RivetCore\\Security\\Config\\DeploymentState $to, string $error = ''): void",
+                "aggregate": "static aggregate(RivetCore\\Security\\Config\\DeploymentState $stored, array $counts): RivetCore\\Security\\Config\\DeploymentState",
+                "cancel": "cancel(RivetCore\\Security\\Config\\ConfigActor $actor, int $clientId, int $deploymentId): void",
+                "create": "create(RivetCore\\Security\\Config\\ConfigActor $actor, int $clientId, int $revisionId, array $deviceIds, array $testDeviceIds = [], ?DateTimeImmutable $scheduledAt = NULL): int",
+                "devices": "devices(?int $actorUserId, int $clientId, int $deploymentId): array",
+                "plan": "plan(int $clientId, int $deploymentId, int $deviceId): array",
+                "promote": "promote(RivetCore\\Security\\Config\\ConfigActor $actor, int $clientId, int $deploymentId): void",
+                "recordRollback": "recordRollback(int $clientId, int $deploymentId, int $deviceId, string $reportedHash): void",
+                "recordVerification": "recordVerification(int $clientId, int $deploymentId, int $deviceId, string $reportedHash, bool $healthy, string $detail = ''): RivetCore\\Security\\Config\\DeploymentState",
+                "releaseDue": "releaseDue(int $clientId): int",
+                "requestRollback": "requestRollback(RivetCore\\Security\\Config\\ConfigActor $actor, int $clientId, int $deploymentId, int $deviceId): int",
+                "retry": "retry(RivetCore\\Security\\Config\\ConfigActor $actor, int $clientId, int $deploymentId, int $deviceId): void",
+                "start": "start(RivetCore\\Security\\Config\\ConfigActor $actor, int $clientId, int $deploymentId): RivetCore\\Security\\Config\\DeploymentState",
+                "status": "status(?int $actorUserId, int $clientId, int $deploymentId): array"
+            }
+        },
+        "RivetCore\\Security\\Config\\ConfigDisabled": {
+            "kind": "final class",
+            "extends": "RuntimeException",
+            "implements": [
+                "Stringable",
+                "Throwable"
+            ],
+            "methods": {
+                "__construct": "__construct()"
+            }
+        },
+        "RivetCore\\Security\\Config\\ConfigDriftDetector": {
+            "kind": "final class",
+            "constants": {
+                "ACCEPTED": "accepted",
+                "IGNORED": "ignored",
+                "OPEN": "open",
+                "RESOLVED": "resolved"
+            },
+            "methods": {
+                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, ?RivetCore\\Security\\Config\\ConfigGate $gate = NULL, RivetCore\\Security\\SecurityAudit $audit = RivetCore\\Security\\SecurityAudit, ?RivetCore\\Contracts\\AccessPolicyInterface $policy = NULL)",
+                "list": "list(?int $actorUserId, int $clientId, ?string $status = 'open', int $limit = 100): array",
+                "report": "report(int $clientId, int $deviceId, int $profileId, string $reportedHash): ?int",
+                "resolve": "resolve(RivetCore\\Security\\Config\\ConfigActor $actor, int $clientId, int $driftId, string $decision): void"
+            }
+        },
+        "RivetCore\\Security\\Config\\ConfigFormat": {
+            "kind": "enum",
+            "implements": [
+                "BackedEnum",
+                "UnitEnum"
+            ],
+            "constants": {
+                "Json": "RivetCore\\Security\\Config\\ConfigFormat:json",
+                "Native": "RivetCore\\Security\\Config\\ConfigFormat:native",
+                "Xml": "RivetCore\\Security\\Config\\ConfigFormat:xml",
+                "Yaml": "RivetCore\\Security\\Config\\ConfigFormat:yaml"
+            },
+            "methods": {
+                "cases": "static cases(): array",
+                "from": "static from(string|int $value): static",
+                "tryFrom": "static tryFrom(string|int $value): ?static"
+            },
+            "properties": {
+                "name": "readonly string",
+                "value": "readonly string"
+            }
+        },
+        "RivetCore\\Security\\Config\\ConfigGate": {
+            "kind": "final class",
+            "methods": {
+                "closed": "static closed(): RivetCore\\Security\\Config\\ConfigGate",
+                "fromClosure": "static fromClosure(Closure $on): RivetCore\\Security\\Config\\ConfigGate",
+                "fromSettings": "static fromSettings(RivetCore\\Rmm\\Settings\\RmmSettings $settings): RivetCore\\Security\\Config\\ConfigGate",
+                "isOn": "isOn(): bool",
+                "open": "static open(): RivetCore\\Security\\Config\\ConfigGate",
+                "require": "require(): void"
+            }
+        },
+        "RivetCore\\Security\\Config\\ConfigInheritance": {
+            "kind": "final class",
+            "methods": {
+                "resolve": "static resolve(array $revisions, array $device): ?array"
+            }
+        },
+        "RivetCore\\Security\\Config\\ConfigLayer": {
+            "kind": "final class",
+            "constants": {
+                "CLIENT": "client",
+                "DEVICE": "device",
+                "GROUP": "group",
+                "OS": "os",
+                "OS_TOKENS": [
+                    "windows",
+                    "linux",
+                    "macos"
+                ],
+                "RANK": {
+                    "client": 1,
+                    "site": 2,
+                    "group": 3,
+                    "os": 4,
+                    "device": 5
+                },
+                "SITE": "site"
+            },
+            "methods": {
+                "checkRef": "static checkRef(string $layer, string $ref): void",
+                "valid": "static valid(string $layer): bool"
+            }
+        },
+        "RivetCore\\Security\\Config\\ConfigProfile": {
+            "kind": "final class",
+            "methods": {
+                "__construct": "__construct(int $id, int $clientId, string $provider, string $name, int $schemaVersion, RivetCore\\Security\\Config\\ConfigFormat $format, string $layer, string $layerRef, string $body, string $status, ?int $updatedBy, string $updatedAt)"
+            },
+            "properties": {
+                "body": "readonly string",
+                "clientId": "readonly int",
+                "format": "readonly RivetCore\\Security\\Config\\ConfigFormat",
+                "id": "readonly int",
+                "layer": "readonly string",
+                "layerRef": "readonly string",
+                "name": "readonly string",
+                "provider": "readonly string",
+                "schemaVersion": "readonly int",
+                "status": "readonly string",
+                "updatedAt": "readonly string",
+                "updatedBy": "readonly ?int"
+            }
+        },
+        "RivetCore\\Security\\Config\\ConfigProfileStore": {
+            "kind": "final class",
+            "constants": {
+                "MAX_LIST": 500
+            },
+            "methods": {
+                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Security\\ProviderRegistry $providers, RivetCore\\Security\\Config\\ConfigApprovalService $approvals, ?RivetCore\\Security\\Config\\ConfigGate $gate = NULL, RivetCore\\Security\\SecurityAudit $audit = RivetCore\\Security\\SecurityAudit, ?RivetCore\\Contracts\\AccessPolicyInterface $policy = NULL)",
+                "create": "create(RivetCore\\Security\\Config\\ConfigActor $actor, int $clientId, string $provider, string $name, RivetCore\\Security\\Config\\ConfigFormat $format, string $layer, string $layerRef, string $body, int $schemaVersion = 1): RivetCore\\Security\\Config\\ConfigProfile",
+                "delete": "delete(RivetCore\\Security\\Config\\ConfigActor $actor, int $clientId, int $id): bool",
+                "get": "get(?int $actorUserId, int $clientId, int $id): ?RivetCore\\Security\\Config\\ConfigProfile",
+                "list": "list(?int $actorUserId, int $clientId, ?string $provider = NULL, int $limit = 100): array",
+                "publish": "publish(RivetCore\\Security\\Config\\ConfigActor $actor, int $clientId, int $id): RivetCore\\Security\\Config\\ConfigRevision",
+                "revision": "revision(int $clientId, int $revisionId): ?RivetCore\\Security\\Config\\ConfigRevision",
+                "revisions": "revisions(?int $actorUserId, int $clientId, int $profileId, int $limit = 50): array",
+                "updateBody": "updateBody(RivetCore\\Security\\Config\\ConfigActor $actor, int $clientId, int $id, string $body): RivetCore\\Security\\Config\\ConfigProfile",
+                "validate": "validate(RivetCore\\Security\\Config\\ConfigActor $actor, int $clientId, int $id): array"
+            }
+        },
+        "RivetCore\\Security\\Config\\ConfigRevision": {
+            "kind": "final class",
+            "methods": {
+                "__construct": "__construct(int $id, int $clientId, int $profileId, int $number, string $provider, int $schemaVersion, RivetCore\\Security\\Config\\ConfigFormat $format, string $layer, string $layerRef, string $body, string $contentHash, int $createdBy, string $createdByRole, string $createdAt)",
+                "hashOf": "static hashOf(string $provider, int $schemaVersion, RivetCore\\Security\\Config\\ConfigFormat $format, string $body): string",
+                "intact": "intact(): bool"
+            },
+            "properties": {
+                "body": "readonly string",
+                "clientId": "readonly int",
+                "contentHash": "readonly string",
+                "createdAt": "readonly string",
+                "createdBy": "readonly int",
+                "createdByRole": "readonly string",
+                "format": "readonly RivetCore\\Security\\Config\\ConfigFormat",
+                "id": "readonly int",
+                "layer": "readonly string",
+                "layerRef": "readonly string",
+                "number": "readonly int",
+                "profileId": "readonly int",
+                "provider": "readonly string",
+                "schemaVersion": "readonly int"
+            }
+        },
+        "RivetCore\\Security\\Config\\ConfigValidator": {
+            "kind": "final class",
+            "constants": {
+                "MAX_BYTES": 1048576
+            },
+            "methods": {
+                "cleanName": "static cleanName(string $name): string",
+                "validate": "static validate(RivetCore\\Security\\SecurityProvider $provider, RivetCore\\Security\\Config\\ConfigFormat $format, string $body): array"
+            }
+        },
+        "RivetCore\\Security\\Config\\DeploymentState": {
+            "kind": "enum",
+            "implements": [
+                "BackedEnum",
+                "UnitEnum"
+            ],
+            "constants": {
+                "Applying": "RivetCore\\Security\\Config\\DeploymentState:applying",
+                "AwaitingApproval": "RivetCore\\Security\\Config\\DeploymentState:awaiting_approval",
+                "Canceled": "RivetCore\\Security\\Config\\DeploymentState:canceled",
+                "Downloading": "RivetCore\\Security\\Config\\DeploymentState:downloading",
+                "Draft": "RivetCore\\Security\\Config\\DeploymentState:draft",
+                "Failed": "RivetCore\\Security\\Config\\DeploymentState:failed",
+                "Offline": "RivetCore\\Security\\Config\\DeploymentState:offline",
+                "Queued": "RivetCore\\Security\\Config\\DeploymentState:queued",
+                "RolledBack": "RivetCore\\Security\\Config\\DeploymentState:rolled_back",
+                "Scheduled": "RivetCore\\Security\\Config\\DeploymentState:scheduled",
+                "Successful": "RivetCore\\Security\\Config\\DeploymentState:successful",
+                "Validating": "RivetCore\\Security\\Config\\DeploymentState:validating",
+                "Verifying": "RivetCore\\Security\\Config\\DeploymentState:verifying"
+            },
+            "methods": {
+                "assertCanGoTo": "assertCanGoTo(RivetCore\\Security\\Config\\DeploymentState $to): void",
+                "canGoTo": "canGoTo(RivetCore\\Security\\Config\\DeploymentState $to): bool",
+                "cases": "static cases(): array",
+                "from": "static from(string|int $value): static",
+                "inFlight": "inFlight(): bool",
+                "isTerminal": "isTerminal(): bool",
+                "next": "next(): array",
+                "tryFrom": "static tryFrom(string|int $value): ?static"
+            },
+            "properties": {
+                "name": "readonly string",
+                "value": "readonly string"
+            }
+        },
         "RivetCore\\Security\\DeployStep": {
             "kind": "final class",
             "methods": {
@@ -12613,6 +12909,8 @@
         "RivetCore\\Rmm\\Vuln\\Version\\SemverVersion",
         "RivetCore\\Rmm\\Vuln\\Version\\WindowsVersion",
         "RivetCore\\Rmm\\Vuln\\VulnStore",
+        "RivetCore\\Security\\Config\\ConfigSchema",
+        "RivetCore\\Security\\Config\\Migration0069ConfigManagement",
         "RivetCore\\Security\\Migration\\Migration0066SecurityFoundation",
         "RivetCore\\Security\\Migration\\SecuritySchema",
         "RivetCore\\Security\\SecurityAccess",
@@ -12703,7 +13001,8 @@
         "0063_todo_items",
         "0064_vulnerability_scanning",
         "0065_todo_board",
-        "0066_security_foundation"
+        "0066_security_foundation",
+        "0069_config_management"
     ],
     "tables": {
         "audit_chain_checkpoint": {
