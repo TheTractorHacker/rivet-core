@@ -28,6 +28,7 @@ import (
 	"rivetit-agent/internal/api"
 	"rivetit-agent/internal/buffer"
 	"rivetit-agent/internal/change"
+	"rivetit-agent/internal/clamav"
 	"rivetit-agent/internal/collect"
 	"rivetit-agent/internal/deploy"
 	"rivetit-agent/internal/hypervisor"
@@ -380,6 +381,10 @@ func (a *Agent) newExecutor(ctx context.Context) {
 		e.Remote[typ] = h
 	}
 	e.DisableRemote = cfg.DisableRemote
+	// ClamAV (clamav_status, clamav_scan, clamav_quarantine): withdrawn with the remote tools (disable_remote).
+	for typ, h := range (clamav.Engine{StateDir: a.o.Store.Dir}).Handlers() {
+		e.Remote[typ] = h
+	}
 	// Patch management (patch_scan, patch_install): withdrawn by config.disable_patching only.
 	for typ, h := range (patch.Engine{}).Handlers() {
 		e.Remote[typ] = h
@@ -618,6 +623,9 @@ func Capabilities() []string {
 	if jobs.SupportsType(jobs.TypePatchConfigure) {
 		out = append(out, patch.CapConfigure) // Windows Update control: sets/restores only the policy values it owns, reports externally_managed instead of fighting a GPO/WSUS/MDM
 	}
+	if jobs.SupportsType(jobs.TypeClamavScan) {
+		out = append(out, clamav.CapStatus, clamav.CapScan, clamav.CapQuarantine) // Security: detect ClamAV, scan on demand, quarantine on request (not real-time protection)
+	}
 	if jobs.SupportsType(jobs.TypeSoftwareDetect) {
 		out = append(out, deploy.CapDetect, deploy.CapInstall) // RMM Phase 5: detect and install software (never reboots)
 	}
@@ -650,7 +658,7 @@ func (a *Agent) capabilities() []string {
 	out := caps[:0:0]
 	for _, c := range caps {
 		switch {
-		case cfg.DisableRemote && (c == api.CapMeshNodeID || c == remote.CapServices || c == remote.CapProcesses || c == remote.CapFiles || c == remote.CapStorage || (strings.HasPrefix(c, "job:") && jobs.IsRemoteType(strings.TrimPrefix(c, "job:")))):
+		case cfg.DisableRemote && (c == api.CapMeshNodeID || c == remote.CapServices || c == remote.CapProcesses || c == remote.CapFiles || c == remote.CapStorage || c == clamav.CapStatus || c == clamav.CapScan || c == clamav.CapQuarantine || (strings.HasPrefix(c, "job:") && (jobs.IsRemoteType(strings.TrimPrefix(c, "job:")) || jobs.IsClamavType(strings.TrimPrefix(c, "job:"))))):
 			continue
 		case cfg.DisablePatching && (c == patch.CapScan || c == patch.CapInstall || c == patch.CapConfigure || (strings.HasPrefix(c, "job:") && jobs.IsPatchType(strings.TrimPrefix(c, "job:")))):
 			continue

@@ -1,0 +1,109 @@
+# ClamAV provider
+
+## Overview
+
+`RivetCore\Security\ClamAv` is the ClamAV provider of the Security module (lane #209 to #213, agent side #202 and #203). ClamAV is an open
+source scanner that stays a **separate program** on each device (it is GPL): Rivet only starts `clamscan`, `clamdscan` and `freshclam` (and reads
+`systemctl is-active` on Linux). Nothing is linked, no socket protocol is spoken and no ClamAV code is bundled.
+
+**What it is not.** It is not an EDR. Scans are on demand or scheduled; there is no real-time blocking, no on-access scanning, no behavioural
+detection and no automatic response. The one response is moving a file into the agent's quarantine when a person asks for it. The configuration
+adapter does not offer `OnAccess*` settings, `VirusEvent` or any hook that runs a program.
+
+- **Owns:** `clamav_job`, `clamav_quarantine`, `clamav_schedule`, created by migration `0068_clamav` (additive, idempotent, writes no row).
+- **Off by default:** the `clamav` switch needs `security_config` and `security_providers`. With any of them off, `ClamAvService` queues nothing,
+  `ClamAvScheduler::runDue()` does nothing and no query is made. The job types exist only when the host calls `ClamAvJobTypes::register()`, so a
+  server that never does has exactly the job types it had.
+- **Tenant-scoped:** every statement filters on `client_id`; a device or item of another client is refused as "not held".
+
+## Contracts an edition must implement
+
+- Everything the Security foundation needs (access policy for `security.view` and `security.manage`, a secret envelope).
+- **Wiring** (the host, not this library): call `ClamAvJobTypes::register($registry)` on the job registry when the `clamav` switch is on; call
+  `ClamAvService::applyJob($device, $jobRow)` from the `JobService::onJobFinished()` listener for `clamav_*` types and `applyPending()` from
+  housekeeping (a report never applied is picked up there); call `ClamAvScheduler::runDue()` from cron; register `ClamAvProvider` on the
+  `ProviderRegistry`. Build the provider with a `SecurityDeviceStateStore` that has no access policy (the provider answers for Core).
+- The endpoint agent must be a build that contains `internal/clamav` (it announces `clamav:status`, `clamav:scan`, `clamav:quarantine`).
+
+## Key classes
+
+| Class | Job |
+|---|---|
+| `ClamAvProvider` | implements `SecurityProvider`: discover, version, health (per device, and a summary per client), config schema, render, deploy plan, actions, events (findings), upgrade info |
+| `ClamAvJobTypes`, `ClamAvProtocol` | the job types `clamav_status`, `clamav_scan`, `clamav_quarantine`, strict parameter allow-lists, limits and the capability names |
+| `ClamAvService` | queues the jobs, applies reports (device state, findings, quarantine records), ledger in `clamav_job` |
+| `ClamAvScheduler` | recurring scans, one row per device |
+| `QuarantineStore`, `QuarantineRecord`, `QuarantineStatus` | quarantine metadata; status `quarantined`, `restored`, `false_positive`, `deleted` |
+| `ScanRequest`, `ScanResult` | what to scan, and the validated report |
+| `ClamAvConfig` | adapter for `clamd.conf` and `freshclam.conf`: closed list of settings, validation, renderer, tolerant parser |
+
+## How it works
+
+**Signed jobs.** Every action is one of three job types in the existing signed job contract (see [jobs.md](jobs.md) and `docs/rmm`): no shell, no
+script, no free-form command. Parameters are flat scalars checked twice (`ClamAvJobTypes` on the server, `internal/clamav/params.go` in the
+agent, which refuses unknown keys, relative paths, `..`, doubled separators and ids that are not 32 hex characters). A list of paths travels as one
+string with one path per line. `clamav_quarantine` is `destructive`: offered at most once and never re-sent after a lost acknowledgement. The
+agent runs them under `disable_remote` (a local switch off withdraws them and their capabilities).
+
+| Job | Params | Agent does |
+|---|---|---|
+| `clamav_status` | none | finds the programs in fixed directories, `clamscan --version` (version, signature number and date), service state of the daemon and freshclam |
+| `clamav_scan` | `paths`, `recursive`, `max_findings`, `max_minutes` | `clamdscan` when the daemon is up and the scan is recursive, else `clamscan`; never `--remove`, `--move` or `--copy`; symbolic links are not followed; cancelling the job stops the process tree |
+| `clamav_quarantine` | `action` (`quarantine`, `restore`, `delete`, `list`) with `path` or `id` | moves one regular file (never a link or directory) into `<state dir>/quarantine` (mode 0700, payload 0600, no execute bit) with a sidecar holding the original path, size, SHA-256 and mode |
+
+Restore goes only to the original path: there is no destination parameter. It refuses to overwrite, never creates a directory, and refuses when
+the payload's hash differs from the sidecar (tampering). A restored file never has an execute bit.
+
+**Reports.** `ClamAvService::applyJob()` applies a finished job once:
+
+- `clamav_status`: `SecurityDeviceState` (installed version, service health, signature date as `signaturesUpdatedAt`). Not installed is an answer: version null, health unknown.
+  `ClamAvProvider::deviceHealth()` says Down when not installed, Degraded when a service is not running or signatures are older than three days.
+- `clamav_scan`: each infected file becomes a `SecurityFinding` (severity high, kind `malware`, the same file and threat on a later scan is the same finding); counters go to `clamav_job`. A scan never resolves findings by itself.
+- `clamav_quarantine`: a record in `clamav_quarantine`; the finding it answers is resolved. A restore marked as false positive ends in `false_positive`, a plain one in `restored`, a delete in `deleted`. A failed job changes nothing.
+
+**Schedules.** `ClamAvScheduler::create()` stores a device, paths and an interval in hours; `runDue()` queues at most `$limit` scans per pass and skips a
+device that already has one waiting or running.
+
+**Configuration adapter.** `ClamAvConfig` manages a closed list (`clamd.MaxThreads`, `clamd.ExcludePath`, `freshclam.Checks`, `freshclam.DatabaseMirror`,
+and so on, see `schema()`). Anything else, including `Include`, `User`, `TCPSocket`, `VirusEvent`, `OnUpdateExecute` and `OnAccess*`, is refused. Values are
+typed and single line. `render()` is deterministic and masks the proxy password; `parse()` reads a file from a device, keeps known settings typed and
+only names the unknown ones (their values are dropped). The provider's `deployPlan()` is a list of steps (backup, write, validate, reload, verify)
+that the configuration phase turns into jobs; it queues nothing itself.
+
+## Audit
+
+Through `SecurityAudit`: `clamav.<scan|status|quarantine|restore|delete|false_positive>.requested` when a job is queued and
+`clamav.quarantine.<quarantined|restored|false_positive|deleted>` when a record changes. Metadata holds ids and job types, never a path, a threat
+name or a secret.
+
+## Configuration
+
+Switches `security_config`, `security_providers`, `clamav` in the RMM `features_json`; `jobs` must be on to queue anything. Abilities are the foundation's:
+`security.view` (status), `security.manage` (scan, quarantine, restore, delete, schedules).
+
+## Agent (Go, `endpoint-agent/internal/clamav`)
+
+Linux and Windows. Programs are looked up only in fixed directories (Linux `/usr/bin`, `/usr/local/bin`, `/usr/sbin`, `/usr/local/sbin`,
+`/opt/clamav/bin`; Windows `Program Files\ClamAV`, `Program Files\ClamWin\bin` and the x86 variants), never through the environment's PATH. Windows detection
+is best effort and only reports the installation and version: there is no Windows service query. The signature date printed by ClamAV has no time
+zone and is taken as UTC, so it can be off by the machine's offset (it is a freshness indicator). One scan runs at a time per machine (`busy`).
+
+## Fails how
+
+Bad parameters: the agent refuses before anything runs (`invalid_params`); not installed: `not_installed`; a scan error (exit 2) fails with the first line of
+stderr (cut, single line); cancelled and timed-out scans report `cancelled` and `timeout`. On the server, a refused request returns
+`['ok' => false, 'error', 'code']` (`feature_disabled`, `invalid`, or the job service's own code); a refused ability is `AccessDenied`; bad input to
+`ScanRequest` or `ClamAvConfig::render()` throws `InvalidArgumentException`.
+
+## Security notes
+
+- Secrets only through the sealed integration store; the only secret field is `freshclam.HTTPProxyPassword`, which is masked in every preview and never read back from a device.
+- No path or threat name is written to the audit log. Findings hold a summary (threat and path); the file never leaves the device.
+- The quarantine directory is under the agent's state directory (root or SYSTEM only). Moving a file is a request from a person with `security.manage`; nothing is quarantined automatically.
+- Out of scope here: Linux real-time (on-access) blocking, automatic remediation, Windows service health, and a user interface.
+
+## Tests
+
+`tests/Unit/Security/ClamAv/*` (parameters, config adapter, result parsing, provider, no database), `tests/Integration/Security/ClamAvServiceTest.php`
+(migration, switches, jobs, reports, quarantine lifecycle, schedules; needs a scratch database) and `endpoint-agent/internal/clamav/*_test.go` (temp
+directories, a fake runner and a fake `clamscan` shell script; no ClamAV needed).
