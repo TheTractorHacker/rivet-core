@@ -83,12 +83,24 @@ final class WazuhFindingsSummary
         }
         if ($conn->dashboardLinkTemplate !== null && $conn->dashboardLinkTemplate !== '') {
             $url = strtr($conn->dashboardLinkTemplate, ['{agent_id}' => rawurlencode($agentId), '{kind}' => rawurlencode($kind)]);
-            if (self::isHttps($url) && str_starts_with($url, rtrim($base, '/'))) {
+            if (self::isHttps($url) && self::sameOrigin($url, $base)) {
                 return $url;
             }
         }
 
         return $base;
+    }
+
+    /** Same scheme, host and port, compared as parsed values (a string prefix would accept `https://wazuh.example.com.evil.test/`). */
+    private static function sameOrigin(string $url, string $base): bool
+    {
+        $a = parse_url($url);
+        $b = parse_url($base);
+        if (!is_array($a) || !is_array($b) || !isset($a['host'], $b['host']) || isset($a['user']) || isset($a['pass'])) {
+            return false;
+        }
+
+        return strtolower((string) $a['host']) === strtolower((string) $b['host']) && ($a['port'] ?? 443) === ($b['port'] ?? 443);
     }
 
     private static function isHttps(string $url): bool

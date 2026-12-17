@@ -15,6 +15,8 @@ use RivetCore\Security\SecurityAudit;
  *  - {@see syncAgents()} needs `security.manage`: maps agents to existing devices, creates no device, never links an ambiguous match.
  *  - {@see createGroup()} and {@see assignDeviceToGroup()} are manager-level and need `wazuh.manager.edit`. Whether a technician's change needs a
  *    second approval, and from which role, is configuration of the edition and is not decided here (Core only names the ability).
+ * Every action needs the `wazuh` and `security_providers` switches on ($featureOn receives a switch name, e.g. `fn ($f) => $settings->featureOn($f)`); a
+ * service built without one refuses everything (closed by default, like the other Security gates).
  * Group assignment is by device: the device must be linked to a Wazuh agent of this client, so one client can not touch another client's agent.
  *
  * @api
@@ -33,6 +35,7 @@ final class WazuhManagement
         private readonly WazuhDeviceDirectory $directory,
         private readonly SecurityAudit $audit = new SecurityAudit(),
         ?AccessPolicyInterface $policy = null,
+        private readonly ?\Closure $featureOn = null,
     ) {
         $this->access = new SecurityAccess($policy);
     }
@@ -40,6 +43,7 @@ final class WazuhManagement
     /** @throws WazuhException when there is no connection or Wazuh fails */
     public function syncAgents(?int $actorUserId, int $clientId): WazuhSyncResult
     {
+        $this->requireSwitches();
         $this->access->require($actorUserId, SecurityAbility::MANAGE, $clientId);
         $api = $this->api($clientId);
         $agents = $api->agents();
@@ -61,6 +65,7 @@ final class WazuhManagement
     /** @throws WazuhException|\InvalidArgumentException */
     public function createGroup(?int $actorUserId, int $clientId, string $name): void
     {
+        $this->requireSwitches();
         $this->access->require($actorUserId, SecurityAbility::WAZUH_MANAGER_EDIT, $clientId);
         WazuhManagerClient::assertGroupName($name);
         $this->api($clientId)->createGroup($name);
@@ -70,6 +75,7 @@ final class WazuhManagement
     /** @throws WazuhException|\InvalidArgumentException */
     public function assignDeviceToGroup(?int $actorUserId, int $clientId, int $deviceId, string $group): void
     {
+        $this->requireSwitches();
         $this->access->require($actorUserId, SecurityAbility::WAZUH_MANAGER_EDIT, $clientId);
         WazuhManagerClient::assertGroupName($group);
         $agentId = array_search($deviceId, $this->directory->links($clientId), true);
@@ -78,6 +84,14 @@ final class WazuhManagement
         }
         $this->api($clientId)->assignAgentToGroup((string) $agentId, $group);
         $this->audit->record(self::AUDIT_GROUP_ASSIGNED, $actorUserId, 'client', $clientId, 'Wazuh agent assigned to a group', ['client_id' => $clientId, 'device_id' => $deviceId, 'agent_id' => (string) $agentId, 'group' => $group]);
+    }
+
+    private function requireSwitches(): void
+    {
+        $on = $this->featureOn;
+        if ($on === null || !$on('wazuh') || !$on('security_providers')) {
+            throw new WazuhException('The Wazuh integration is switched off on this server.', WazuhException::REFUSED);
+        }
     }
 
     private function api(int $clientId): WazuhManagerApi

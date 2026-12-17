@@ -122,7 +122,7 @@ final class ConfigProfileStore
             $hash = ConfigRevision::hashOf($p->provider, $p->schemaVersion, $p->format, $p->body);
             $last = $this->sql->one('SELECT * FROM security_config_revision WHERE client_id = ? AND profile_id = ? ORDER BY number DESC LIMIT 1', [$clientId, $id]);
             if ($last !== null && hash_equals((string) $last['content_hash'], $hash)) {
-                return self::hydrateRevision($last);
+                return self::hydrateRevision($last)->asUnchanged();   // nothing new: the caller can see it through ->unchanged
             }
             $number = $last === null ? 1 : (int) $last['number'] + 1;
             $revId = $this->sql->insert(

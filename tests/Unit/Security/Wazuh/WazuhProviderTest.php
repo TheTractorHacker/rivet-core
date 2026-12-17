@@ -145,7 +145,7 @@ final class WazuhProviderTest extends TestCase
     {
         $dir = (new InMemoryWazuhDeviceDirectory())->addDevice(1, 7, 'web01');
         $policy = new AllowUsersPolicy([10 => [SecurityAbility::MANAGE]]);
-        $m = new WazuhManagement(new StaticWazuhConnectionResolver([1 => $this->conn()]), $this->server(), $dir, new SecurityAudit(), $policy);
+        $m = new WazuhManagement(new StaticWazuhConnectionResolver([1 => $this->conn()]), $this->server(), $dir, new SecurityAudit(), $policy, static fn (string $f): bool => true);
         $first = $m->syncAgents(10, 1);
         $this->assertSame(['001' => 7], $first->linked);
         $this->assertArrayHasKey('002', $first->unmatched);
@@ -158,13 +158,32 @@ final class WazuhProviderTest extends TestCase
         $m->syncAgents(11, 1);
     }
 
+    public function testManagementRefusesWhenTheSwitchesAreOff(): void
+    {
+        $dir = (new InMemoryWazuhDeviceDirectory())->addDevice(1, 7, 'web01');
+        $policy = new AllowUsersPolicy([10 => [SecurityAbility::MANAGE, SecurityAbility::WAZUH_MANAGER_EDIT]]);
+        $resolver = new StaticWazuhConnectionResolver([1 => $this->conn()]);
+        foreach ([null, static fn (string $f): bool => $f !== 'wazuh', static fn (string $f): bool => $f !== 'security_providers'] as $on) {
+            $m = new WazuhManagement($resolver, $this->server(), $dir, new SecurityAudit(), $policy, $on);
+            foreach ([fn () => $m->syncAgents(10, 1), fn () => $m->createGroup(10, 1, 'servers'), fn () => $m->assignDeviceToGroup(10, 1, 7, 'servers')] as $call) {
+                try {
+                    $call();
+                    $this->fail('a switched-off integration must refuse');
+                } catch (WazuhException $e) {
+                    $this->assertSame(WazuhException::REFUSED, $e->getCode());
+                }
+            }
+        }
+        $this->assertSame(0, $dir->linkCalls);
+    }
+
     public function testGroupChangesNeedTheManagerAbilityAndAKnownLinkedDevice(): void
     {
         $s = $this->server();
         $dir = (new InMemoryWazuhDeviceDirectory())->addDevice(1, 7, 'web01')->addDevice(1, 9, 'unlinked');
         $dir->link(1, 7, '001');
         $policy = new AllowUsersPolicy([10 => [SecurityAbility::MANAGE], 20 => [SecurityAbility::WAZUH_MANAGER_EDIT]]);
-        $m = new WazuhManagement(new StaticWazuhConnectionResolver([1 => $this->conn()]), $s, $dir, new SecurityAudit(), $policy);
+        $m = new WazuhManagement(new StaticWazuhConnectionResolver([1 => $this->conn()]), $s, $dir, new SecurityAudit(), $policy, static fn (string $f): bool => true);
         try {
             $m->createGroup(10, 1, 'servers');
             $this->fail('manage alone must not edit the manager');
@@ -214,6 +233,14 @@ final class WazuhProviderTest extends TestCase
         }
         // only aggregations are requested, never documents
         $this->assertSame([], $p->events(2, new \DateTimeImmutable('2000-01-01')));
+    }
+
+    public function testDashboardLinkMustBeOnTheDashboardHostNotJustItsPrefix(): void
+    {
+        foreach (['https://dash.example.test.evil.test/x/{agent_id}', 'https://dash.example.test@evil.test/{agent_id}', 'https://dash.example.test:8443/{agent_id}'] as $tpl) {
+            $this->assertSame('https://dash.example.test', \RivetCore\Security\Wazuh\WazuhFindingsSummary::link($this->conn(['tpl' => $tpl]), '001', 'sca'), $tpl);
+        }
+        $this->assertSame('https://DASH.example.test/x/001', \RivetCore\Security\Wazuh\WazuhFindingsSummary::link($this->conn(['tpl' => 'https://DASH.example.test/x/{agent_id}']), '001', 'sca'));
     }
 
     public function testFindingsEmptyWithoutIndexerOrWhenIndexerFails(): void

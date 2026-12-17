@@ -341,8 +341,18 @@ final class SecurityOverviewService
             if ($this->sql->val('SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?', [$table]) < 1) {
                 return $none;
             }
-            $sql = "SELECT * FROM `$table` WHERE client_id IN ($in)" . ($deviceId !== null ? ' AND device_id = ?' : '') . ' ORDER BY id DESC LIMIT ' . max(1, $this->options->listLimit);
-            $rows = $this->sql->all($sql, $deviceId !== null ? [...$clients, $deviceId] : $clients);
+            $filter = '';
+            $args = $clients;
+            if ($deviceId !== null) {
+                if ($this->sql->val("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = 'device_id'", [$table]) > 0) {
+                    $filter = ' AND device_id = ?';
+                } else {
+                    // The configuration lane keeps devices in `<table>_device` (one row per deployment and device).
+                    $filter = " AND id IN (SELECT deployment_id FROM `{$table}_device` WHERE device_id = ?)";
+                }
+                $args[] = $deviceId;
+            }
+            $rows = $this->sql->all("SELECT * FROM `$table` WHERE client_id IN ($in)" . $filter . ' ORDER BY id DESC LIMIT ' . max(1, $this->options->listLimit), $args);
         } catch (\Throwable) {
             return $none;
         }

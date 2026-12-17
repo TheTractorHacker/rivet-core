@@ -51,11 +51,23 @@ final class ConfigApprovalService
         }
     }
 
-    /** Changing who needs and who gives approval is a management act (`security.manage`) and is audited. */
+    /**
+     * Changing who needs and who gives approval is a management act (`security.manage`) and is audited. The actor also has to stand outside the rule it is
+     * changing: a role the current policy makes wait for approval (and that is not an approver) can not rewrite that rule, otherwise it could simply switch
+     * the approval off for itself.
+     *
+     * @throws \LogicException
+     */
     public function setPolicy(ConfigActor $actor, int $clientId, ApprovalPolicy $p): void
     {
         $this->gate->require();
         $this->access->require($actor->userId, SecurityAbility::MANAGE, $clientId);
+        $current = $this->policy($clientId);
+        foreach (array_unique(array_merge([ConfigLayer::CLIENT], array_keys($current->layers), array_keys($p->layers))) as $layer) {
+            if ($current->needsApproval($actor->role, (string) $layer) && !$current->mayApprove($actor->role, (string) $layer)) {
+                throw new \LogicException('A role whose own changes need approval may not change the approval policy.');
+            }
+        }
         $now = $this->sql->utcNow();
         $this->sql->run(
             "INSERT INTO security_config_setting (client_id, name, value_json, updated_by, updated_at) VALUES (?, 'approval_policy', ?, ?, ?) ON DUPLICATE KEY UPDATE value_json = VALUES(value_json), updated_by = VALUES(updated_by), updated_at = VALUES(updated_at)",

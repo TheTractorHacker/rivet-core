@@ -27,7 +27,14 @@ final class ConfigRevision
         public readonly int $createdBy,
         public readonly string $createdByRole,
         public readonly string $createdAt,
+        /** True when {@see ConfigProfileStore::publish()} found the body identical to the latest revision and returned that one instead of creating a new number. */
+        public readonly bool $unchanged = false,
     ) {
+    }
+
+    public function asUnchanged(): self
+    {
+        return new self($this->id, $this->clientId, $this->profileId, $this->number, $this->provider, $this->schemaVersion, $this->format, $this->layer, $this->layerRef, $this->body, $this->contentHash, $this->createdBy, $this->createdByRole, $this->createdAt, true);
     }
 
     public static function hashOf(string $provider, int $schemaVersion, ConfigFormat $format, string $body): string

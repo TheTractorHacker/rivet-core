@@ -150,7 +150,8 @@ final class SecurityDashboardTest extends TestCase
         $this->assertCount(1, $o['recent_threats']);
         $this->assertSame('threat', $o['recent_threats'][0]['kind']);
         $this->assertSame(['ok' => 0, 'degraded' => 1, 'down' => 0, 'unknown' => 0], $o['provider_summary']);
-        $this->assertFalse($o['deployments']['available']);
+        $this->assertTrue($o['deployments']['available'], 'the configuration lane table is part of the schema now');
+        $this->assertSame([], $o['deployments']['items']);
         $this->assertStringNotContainsString('other', (string) json_encode($o));
 
         $all = $svc->overview(7, null);
@@ -174,6 +175,24 @@ final class SecurityDashboardTest extends TestCase
         $this->assertSame([2], $svc->overview(5, null)['client_ids']);
         $this->assertSame([], $svc->overview(5, [1, 2], 1)['client_ids']);
         $this->assertNull($svc->deviceSecurity(5, 1, $this->device(1, 'h')));
+    }
+
+    public function testDeviceDeploymentsReadTheConfigurationLanesDeviceTable(): void
+    {
+        $d = $this->device(1, 'alpha');
+        $now = $this->sql->utcNow();
+        $this->db->execute('DELETE FROM security_config_deployment');
+        $this->db->execute('DELETE FROM security_config_deployment_device');
+        $this->db->execute("INSERT INTO security_config_deployment (id, client_id, revision_id, state, created_by, created_at, updated_at) VALUES (1, 1, 1, 'verifying', 1, ?, ?), (2, 1, 1, 'draft', 1, ?, ?)", [$now, $now, $now, $now]);
+        $this->db->execute("INSERT INTO security_config_deployment_device (client_id, deployment_id, device_id, updated_at) VALUES (1, 1, $d, ?)", [$now]);
+        $svc = new SecurityOverviewService($this->sql, null);
+        $this->assertCount(2, $svc->overview(1, [1])['deployments']['items']);
+        $items = $svc->deviceSecurity(1, 1, $d)['deployments'];
+        $this->assertTrue($items['available']);
+        $this->assertCount(1, $items['items']);
+        $this->assertSame('verifying', $items['items'][0]['state']);
+        $this->db->execute('DELETE FROM security_config_deployment');
+        $this->db->execute('DELETE FROM security_config_deployment_device');
     }
 
     public function testDeployments_AppearOnlyWhenTheTableExists(): void
@@ -293,6 +312,19 @@ final class SecurityDashboardTest extends TestCase
         $this->assertSame(1, $alerter->run()['opened']);
         $this->assertSame(3, (int) $this->db->fetchOne('SELECT COUNT(*) c FROM security_alert_state')['c']);
         $this->assertSame(2, (int) $this->db->fetchOne("SELECT MAX(episode) m FROM security_alert_state WHERE dedupe_key = 'provider:wazuh'")['m']);
+    }
+
+    public function testAFindingOrProviderOfADisabledIntegrationDoesNotAlert(): void
+    {
+        $this->features(['security_config' => true, 'security_providers' => true]);
+        $alerter = new SecurityAlerter($this->sql, $this->settings, $this->bridge);
+        $d = $this->device(1, 'alpha', 55);
+        $this->integration(1, 'wazuh', false);
+        $this->finding(1, 'wazuh', 'a', Severity::Critical, $d);
+        (new SecurityProviderHealthStore($this->sql))->record(1, 'wazuh', new ProviderHealth(HealthStatus::Down, 'refused'));
+        $this->assertSame(['opened' => 0, 'resolved' => 0, 'failed' => 0], $alerter->run());
+        $this->db->execute('UPDATE security_integration SET enabled = 1');
+        $this->assertSame(2, $alerter->run()['opened']);
     }
 
     public function testAcknowledgedFindingKeepsItsAlertAndABridgeFailureIsRetried(): void

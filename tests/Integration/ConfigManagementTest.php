@@ -147,6 +147,8 @@ final class ConfigManagementTest extends TestCase
         $this->assertTrue($r1->intact());
         $same = $this->profiles->publish($this->admin, 5, $r1->profileId);
         $this->assertSame($r1->id, $same->id, 'an unchanged body publishes nothing new');
+        $this->assertTrue($same->unchanged);
+        $this->assertFalse($r1->unchanged);
         $this->profiles->updateBody($this->admin, 5, $r1->profileId, '{"interval":9}');
         $r2 = $this->profiles->publish($this->admin, 5, $r1->profileId);
         $this->assertSame(2, $r2->number);
@@ -215,6 +217,19 @@ final class ConfigManagementTest extends TestCase
         $t2 = $this->publish($this->tech, '{"interval":7}', 'x');
         $this->expectException(\LogicException::class);
         $this->approvals->approve($this->manager, 5, $t2->id);   // managers no longer approve
+    }
+
+    public function testARoleThatNeedsApprovalCannotWeakenTheApprovalPolicy(): void
+    {
+        $mgrTech = new ConfigActor(15, 'technician');
+        $this->policy->grant(15, [SecurityAbility::MANAGE]);
+        try {
+            $this->approvals->setPolicy($mgrTech, 5, new ApprovalPolicy(false));
+            $this->fail('a technician switched approval off');
+        } catch (\LogicException $e) {
+            $this->assertStringContainsString('approval policy', $e->getMessage());
+        }
+        $this->assertTrue($this->approvals->policy(5)->enabled);
     }
 
     public function testDeploymentHappyPathNeedsVerificationAndRecordsEveryTransition(): void

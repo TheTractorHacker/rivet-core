@@ -91,6 +91,7 @@ final class SecurityAlerter
              LEFT JOIN security_alert_state a ON a.client_id = f.client_id AND a.kind = 'finding' AND a.finding_id = f.id AND a.resolved_at IS NULL
              LEFT JOIN endpoint_agent_devices d ON d.device_id = f.device_id AND d.client_id = f.client_id
              WHERE f.status = 'open' AND f.severity IN ('high','critical') AND f.last_seen >= ? AND a.id IS NULL
+               AND NOT EXISTS (SELECT 1 FROM security_integration i WHERE i.client_id = f.client_id AND i.provider = f.provider AND i.enabled = 0)
              ORDER BY f.id LIMIT " . self::MAX_PER_RUN,
             [$this->sql->utcAt(-$this->maxAgeSeconds)]
         );
@@ -116,7 +117,8 @@ final class SecurityAlerter
         $rows = $this->sql->all(
             "SELECT h.client_id, h.provider, h.status, h.message FROM security_provider_health h
              LEFT JOIN security_alert_state a ON a.client_id = h.client_id AND a.kind = 'provider' AND a.provider = h.provider AND a.resolved_at IS NULL
-             WHERE h.status IN ('down','degraded') AND a.id IS NULL ORDER BY h.client_id, h.provider LIMIT " . self::MAX_PER_RUN
+             WHERE h.status IN ('down','degraded') AND a.id IS NULL
+               AND NOT EXISTS (SELECT 1 FROM security_integration i WHERE i.client_id = h.client_id AND i.provider = h.provider AND i.enabled = 0) ORDER BY h.client_id, h.provider LIMIT " . self::MAX_PER_RUN
         );
         foreach ($rows as $r) {
             $client = (int) $r['client_id'];

@@ -10882,7 +10882,8 @@
         "RivetCore\\Security\\Config\\ConfigRevision": {
             "kind": "final class",
             "methods": {
-                "__construct": "__construct(int $id, int $clientId, int $profileId, int $number, string $provider, int $schemaVersion, RivetCore\\Security\\Config\\ConfigFormat $format, string $layer, string $layerRef, string $body, string $contentHash, int $createdBy, string $createdByRole, string $createdAt)",
+                "__construct": "__construct(int $id, int $clientId, int $profileId, int $number, string $provider, int $schemaVersion, RivetCore\\Security\\Config\\ConfigFormat $format, string $layer, string $layerRef, string $body, string $contentHash, int $createdBy, string $createdByRole, string $createdAt, bool $unchanged = false)",
+                "asUnchanged": "asUnchanged(): RivetCore\\Security\\Config\\ConfigRevision",
                 "hashOf": "static hashOf(string $provider, int $schemaVersion, RivetCore\\Security\\Config\\ConfigFormat $format, string $body): string",
                 "intact": "intact(): bool"
             },
@@ -10900,7 +10901,8 @@
                 "number": "readonly int",
                 "profileId": "readonly int",
                 "provider": "readonly string",
-                "schemaVersion": "readonly int"
+                "schemaVersion": "readonly int",
+                "unchanged": "readonly bool"
             }
         },
         "RivetCore\\Security\\Config\\ConfigValidator": {
@@ -11491,7 +11493,7 @@
                 "AUDIT_GROUP_CREATED": "security.wazuh.group_created"
             },
             "methods": {
-                "__construct": "__construct(RivetCore\\Security\\Wazuh\\WazuhConnectionResolver $connections, RivetCore\\Security\\Wazuh\\WazuhTransport $transport, RivetCore\\Security\\Wazuh\\WazuhDeviceDirectory $directory, RivetCore\\Security\\SecurityAudit $audit = RivetCore\\Security\\SecurityAudit, ?RivetCore\\Contracts\\AccessPolicyInterface $policy = NULL)",
+                "__construct": "__construct(RivetCore\\Security\\Wazuh\\WazuhConnectionResolver $connections, RivetCore\\Security\\Wazuh\\WazuhTransport $transport, RivetCore\\Security\\Wazuh\\WazuhDeviceDirectory $directory, RivetCore\\Security\\SecurityAudit $audit = RivetCore\\Security\\SecurityAudit, ?RivetCore\\Contracts\\AccessPolicyInterface $policy = NULL, ?Closure $featureOn = NULL)",
                 "assignDeviceToGroup": "assignDeviceToGroup(?int $actorUserId, int $clientId, int $deviceId, string $group): void",
                 "createGroup": "createGroup(?int $actorUserId, int $clientId, string $name): void",
                 "syncAgents": "syncAgents(?int $actorUserId, int $clientId): RivetCore\\Security\\Wazuh\\WazuhSyncResult"
