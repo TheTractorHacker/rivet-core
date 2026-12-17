@@ -20,7 +20,7 @@ final class DeviceTransferCompletenessTest extends RmmTestCase
     /** Tables with a device_id and a client_id that a transfer rewrites in full. Kept in step with DeviceService::CLIENT_CARRYING_TABLES by testEveryClientCarryingTableIsHandled(). */
     private const MOVED = [
         'endpoint_agent_jobs', 'endpoint_agent_transfers', 'rmm_deploy_state', 'rmm_device_apps', 'rmm_package_installs', 'rmm_package_jobs', 'rmm_package_history',
-        'rmm_patch_available', 'rmm_patch_jobs', 'rmm_patch_history', 'rmm_patch_scans', 'rmm_storage_scans',
+        'rmm_patch_available', 'rmm_patch_jobs', 'rmm_patch_history', 'rmm_patch_scans', 'rmm_storage_scans', 'security_device_state', 'security_finding',
     ];
     /** Tables with device_id + client_id that are deliberately not rewritten by the SQL in DeviceService::transfer() (and why). */
     private const OTHER = [

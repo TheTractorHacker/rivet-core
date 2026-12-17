@@ -37,7 +37,7 @@ final class TodoMigrationTest extends TestCase
     {
         $ids = array_map(static fn ($m): string => $m->id(), CoreMigrations::all());
         $this->assertContains('0063_todo_items', $ids);
-        $this->assertSame('0065_todo_board', end($ids), '0063 was last until the vulnerability scanning and to-do board migrations');
+        $this->assertContains('0065_todo_board', $ids, 'later migrations may follow; this only pins that the to-do board migration is registered');
         $this->assertCount(1, array_keys($ids, '0063_todo_items', true));
         $this->assertSame(array_values(array_unique($ids)), $ids);
     }

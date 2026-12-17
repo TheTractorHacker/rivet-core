@@ -162,6 +162,7 @@ final class DeviceService
     private const CLIENT_CARRYING_TABLES = [
         'endpoint_agent_jobs', 'endpoint_agent_transfers', 'rmm_deploy_state', 'rmm_device_apps', 'rmm_package_installs', 'rmm_package_jobs', 'rmm_package_history',
         'rmm_patch_available', 'rmm_patch_jobs', 'rmm_patch_history', 'rmm_patch_scans', 'rmm_storage_scans',
+        'security_device_state', 'security_finding',
     ];
 
     /**
