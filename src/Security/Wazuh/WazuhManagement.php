@@ -1,0 +1,92 @@
+<?php
+
+declare(strict_types=1);
+
+namespace RivetCore\Security\Wazuh;
+
+use RivetCore\Contracts\AccessPolicyInterface;
+use RivetCore\Security\SecurityAbility;
+use RivetCore\Security\SecurityAccess;
+use RivetCore\Security\SecurityAudit;
+
+/**
+ * The actions Rivet takes on a client's Wazuh manager. Each checks the ability on `('client', $clientId)` with the edition's policy and is audited
+ * (ids and names only, never a credential):
+ *  - {@see syncAgents()} needs `security.manage`: maps agents to existing devices, creates no device, never links an ambiguous match.
+ *  - {@see createGroup()} and {@see assignDeviceToGroup()} are manager-level and need `wazuh.manager.edit`. Whether a technician's change needs a
+ *    second approval, and from which role, is configuration of the edition and is not decided here (Core only names the ability).
+ * Group assignment is by device: the device must be linked to a Wazuh agent of this client, so one client can not touch another client's agent.
+ *
+ * @api
+ */
+final class WazuhManagement
+{
+    public const AUDIT_AGENTS_SYNCED = 'security.wazuh.agents_synced';
+    public const AUDIT_GROUP_CREATED = 'security.wazuh.group_created';
+    public const AUDIT_GROUP_ASSIGNED = 'security.wazuh.group_assigned';
+
+    private readonly SecurityAccess $access;
+
+    public function __construct(
+        private readonly WazuhConnectionResolver $connections,
+        private readonly WazuhTransport $transport,
+        private readonly WazuhDeviceDirectory $directory,
+        private readonly SecurityAudit $audit = new SecurityAudit(),
+        ?AccessPolicyInterface $policy = null,
+    ) {
+        $this->access = new SecurityAccess($policy);
+    }
+
+    /** @throws WazuhException when there is no connection or Wazuh fails */
+    public function syncAgents(?int $actorUserId, int $clientId): WazuhSyncResult
+    {
+        $this->access->require($actorUserId, SecurityAbility::MANAGE, $clientId);
+        $api = $this->api($clientId);
+        $agents = $api->agents();
+        $result = WazuhAgentMatcher::match($agents, $this->directory->candidates($clientId), $this->directory->links($clientId));
+        foreach ($result->linked as $agentId => $deviceId) {
+            $this->directory->link($clientId, $deviceId, (string) $agentId);
+        }
+        $this->audit->record(self::AUDIT_AGENTS_SYNCED, $actorUserId, 'client', $clientId, 'Wazuh agents synchronised', [
+            'client_id' => $clientId,
+            'linked' => count($result->linked),
+            'already_linked' => count($result->alreadyLinked),
+            'ambiguous' => count($result->ambiguous),
+            'unmatched' => count($result->unmatched),
+        ]);
+
+        return $result;
+    }
+
+    /** @throws WazuhException|\InvalidArgumentException */
+    public function createGroup(?int $actorUserId, int $clientId, string $name): void
+    {
+        $this->access->require($actorUserId, SecurityAbility::WAZUH_MANAGER_EDIT, $clientId);
+        WazuhManagerClient::assertGroupName($name);
+        $this->api($clientId)->createGroup($name);
+        $this->audit->record(self::AUDIT_GROUP_CREATED, $actorUserId, 'client', $clientId, 'Wazuh group created', ['client_id' => $clientId, 'group' => $name]);
+    }
+
+    /** @throws WazuhException|\InvalidArgumentException */
+    public function assignDeviceToGroup(?int $actorUserId, int $clientId, int $deviceId, string $group): void
+    {
+        $this->access->require($actorUserId, SecurityAbility::WAZUH_MANAGER_EDIT, $clientId);
+        WazuhManagerClient::assertGroupName($group);
+        $agentId = array_search($deviceId, $this->directory->links($clientId), true);
+        if ($agentId === false) {
+            throw new \InvalidArgumentException('That device is not linked to a Wazuh agent of this client.');
+        }
+        $this->api($clientId)->assignAgentToGroup((string) $agentId, $group);
+        $this->audit->record(self::AUDIT_GROUP_ASSIGNED, $actorUserId, 'client', $clientId, 'Wazuh agent assigned to a group', ['client_id' => $clientId, 'device_id' => $deviceId, 'agent_id' => (string) $agentId, 'group' => $group]);
+    }
+
+    private function api(int $clientId): WazuhManagerApi
+    {
+        $conn = $this->connections->resolve($clientId);
+        if ($conn === null) {
+            throw new WazuhException('Wazuh is not configured for this client.', WazuhException::REFUSED);
+        }
+
+        return new WazuhManagerClient($conn, $this->transport);
+    }
+}

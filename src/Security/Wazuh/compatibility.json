@@ -1,0 +1,8 @@
+{
+  "provider": "wazuh",
+  "min": "5.0.0",
+  "tested": "5.0.0",
+  "latest_seen": "5.0.0",
+  "eol": [],
+  "notes": "5.x only. 4.x is not supported: the Manager API moved (no /manager/*, /syscheck, /sca or /vulnerability paths) and vulnerability, SCA and FIM data live in the Indexer wazuh-states-* indices. A version becomes 'tested' only after the conformance suite passed against it in CI."
+}

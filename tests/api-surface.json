@@ -10769,6 +10769,266 @@
                 "tested": "readonly string"
             }
         },
+        "RivetCore\\Security\\Wazuh\\CurlWazuhTransport": {
+            "kind": "final class",
+            "implements": [
+                "RivetCore\\Security\\Wazuh\\WazuhTransport"
+            ],
+            "methods": {
+                "__construct": "__construct(?RivetCore\\Webhooks\\UrlPolicy $policy = NULL, int $timeoutSeconds = 20)",
+                "send": "send(RivetCore\\Security\\Wazuh\\WazuhRequest $request): RivetCore\\Security\\Wazuh\\WazuhResponse"
+            }
+        },
+        "RivetCore\\Security\\Wazuh\\StoreWazuhConnectionResolver": {
+            "kind": "final class",
+            "implements": [
+                "RivetCore\\Security\\Wazuh\\WazuhConnectionResolver"
+            ],
+            "methods": {
+                "__construct": "__construct(RivetCore\\Security\\SecurityIntegrationStore $store, ?int $actorUserId = NULL)",
+                "resolve": "resolve(int $clientId): ?RivetCore\\Security\\Wazuh\\WazuhConnection"
+            }
+        },
+        "RivetCore\\Security\\Wazuh\\WazuhAgent": {
+            "kind": "final class",
+            "methods": {
+                "__construct": "__construct(string $id, string $name, ?string $ip, ?string $registerIp, string $status, ?string $version, array $groups, ?string $osName, ?string $osPlatform, ?DateTimeImmutable $lastKeepAlive)",
+                "fromApi": "static fromApi(array $a): ?RivetCore\\Security\\Wazuh\\WazuhAgent",
+                "isManager": "isManager(): bool"
+            },
+            "properties": {
+                "groups": "readonly array",
+                "id": "readonly string",
+                "ip": "readonly ?string",
+                "lastKeepAlive": "readonly ?DateTimeImmutable",
+                "name": "readonly string",
+                "osName": "readonly ?string",
+                "osPlatform": "readonly ?string",
+                "registerIp": "readonly ?string",
+                "status": "readonly string",
+                "version": "readonly ?string"
+            }
+        },
+        "RivetCore\\Security\\Wazuh\\WazuhAgentMatcher": {
+            "kind": "final class",
+            "methods": {
+                "match": "static match(array $agents, array $devices, array $links): RivetCore\\Security\\Wazuh\\WazuhSyncResult"
+            }
+        },
+        "RivetCore\\Security\\Wazuh\\WazuhCompatibility": {
+            "kind": "final class",
+            "methods": {
+                "__construct": "__construct(RivetCore\\Security\\UpgradeInfo $info)",
+                "assess": "assess(string $version): array",
+                "bundled": "static bundled(): RivetCore\\Security\\Wazuh\\WazuhCompatibility",
+                "info": "info(): RivetCore\\Security\\UpgradeInfo"
+            }
+        },
+        "RivetCore\\Security\\Wazuh\\WazuhConnection": {
+            "kind": "final class",
+            "methods": {
+                "__construct": "__construct(string $managerUrl, string $apiUser, string $apiPassword, ?string $indexerUrl = NULL, ?string $indexerUser = NULL, ?string $indexerPassword = NULL, ?string $dashboardUrl = NULL, ?string $dashboardLinkTemplate = NULL, ?string $caPem = NULL, array $allowedNetworks = [])",
+                "apiPassword": "apiPassword(): string",
+                "fromParts": "static fromParts(array $settings, array $secrets): ?RivetCore\\Security\\Wazuh\\WazuhConnection",
+                "hasIndexer": "hasIndexer(): bool",
+                "indexerPassword": "indexerPassword(): ?string"
+            },
+            "properties": {
+                "allowedNetworks": "readonly array",
+                "apiUser": "readonly string",
+                "caPem": "readonly ?string",
+                "dashboardLinkTemplate": "readonly ?string",
+                "dashboardUrl": "readonly ?string",
+                "indexerUrl": "readonly ?string",
+                "indexerUser": "readonly ?string",
+                "managerUrl": "readonly string"
+            }
+        },
+        "RivetCore\\Security\\Wazuh\\WazuhConnectionResolver": {
+            "kind": "interface",
+            "methods": {
+                "resolve": "resolve(int $clientId): ?RivetCore\\Security\\Wazuh\\WazuhConnection"
+            }
+        },
+        "RivetCore\\Security\\Wazuh\\WazuhDeviceCandidate": {
+            "kind": "final class",
+            "methods": {
+                "__construct": "__construct(int $deviceId, string $hostname, array $ips = [])"
+            },
+            "properties": {
+                "deviceId": "readonly int",
+                "hostname": "readonly string",
+                "ips": "readonly array"
+            }
+        },
+        "RivetCore\\Security\\Wazuh\\WazuhDeviceDirectory": {
+            "kind": "interface",
+            "methods": {
+                "candidates": "candidates(int $clientId): array",
+                "link": "link(int $clientId, int $deviceId, string $agentId): void",
+                "links": "links(int $clientId): array"
+            }
+        },
+        "RivetCore\\Security\\Wazuh\\WazuhException": {
+            "kind": "final class",
+            "extends": "RuntimeException",
+            "implements": [
+                "Stringable",
+                "Throwable"
+            ],
+            "constants": {
+                "AUTH": 3,
+                "PROTOCOL": 5,
+                "REFUSED": 4,
+                "TLS": 2,
+                "UNREACHABLE": 1
+            },
+            "methods": []
+        },
+        "RivetCore\\Security\\Wazuh\\WazuhFindingsSummary": {
+            "kind": "final class",
+            "constants": {
+                "KIND_FIM": "fim",
+                "KIND_SCA": "sca",
+                "KIND_VULNERABILITY": "vulnerability"
+            },
+            "methods": {
+                "link": "static link(RivetCore\\Security\\Wazuh\\WazuhConnection $conn, string $agentId, string $kind): string",
+                "summarise": "summarise(int $clientId, RivetCore\\Security\\Wazuh\\WazuhConnection $conn, RivetCore\\Security\\Wazuh\\WazuhIndexerClient $indexer, array $links, DateTimeImmutable $now, bool $includeFim = true): array"
+            }
+        },
+        "RivetCore\\Security\\Wazuh\\WazuhGroup": {
+            "kind": "final class",
+            "methods": {
+                "__construct": "__construct(string $name, int $agentCount)"
+            },
+            "properties": {
+                "agentCount": "readonly int",
+                "name": "readonly string"
+            }
+        },
+        "RivetCore\\Security\\Wazuh\\WazuhIndexerClient": {
+            "kind": "final class",
+            "constants": {
+                "INDEX_FIM_FILES": "wazuh-states-fim-files",
+                "INDEX_SCA": "wazuh-states-sca",
+                "INDEX_VULNERABILITIES": "wazuh-states-vulnerabilities"
+            },
+            "methods": {
+                "__construct": "__construct(RivetCore\\Security\\Wazuh\\WazuhConnection $conn, RivetCore\\Security\\Wazuh\\WazuhTransport $transport)",
+                "fimFilesByAgent": "fimFilesByAgent(array $agentIds): array",
+                "scaFailedByAgent": "scaFailedByAgent(array $agentIds): array",
+                "vulnerabilitiesBySeverity": "vulnerabilitiesBySeverity(array $agentIds): array"
+            }
+        },
+        "RivetCore\\Security\\Wazuh\\WazuhManagement": {
+            "kind": "final class",
+            "constants": {
+                "AUDIT_AGENTS_SYNCED": "security.wazuh.agents_synced",
+                "AUDIT_GROUP_ASSIGNED": "security.wazuh.group_assigned",
+                "AUDIT_GROUP_CREATED": "security.wazuh.group_created"
+            },
+            "methods": {
+                "__construct": "__construct(RivetCore\\Security\\Wazuh\\WazuhConnectionResolver $connections, RivetCore\\Security\\Wazuh\\WazuhTransport $transport, RivetCore\\Security\\Wazuh\\WazuhDeviceDirectory $directory, RivetCore\\Security\\SecurityAudit $audit = RivetCore\\Security\\SecurityAudit, ?RivetCore\\Contracts\\AccessPolicyInterface $policy = NULL)",
+                "assignDeviceToGroup": "assignDeviceToGroup(?int $actorUserId, int $clientId, int $deviceId, string $group): void",
+                "createGroup": "createGroup(?int $actorUserId, int $clientId, string $name): void",
+                "syncAgents": "syncAgents(?int $actorUserId, int $clientId): RivetCore\\Security\\Wazuh\\WazuhSyncResult"
+            }
+        },
+        "RivetCore\\Security\\Wazuh\\WazuhManagerApi": {
+            "kind": "interface",
+            "methods": {
+                "agentStatusSummary": "agentStatusSummary(): array",
+                "agents": "agents(): array",
+                "assignAgentToGroup": "assignAgentToGroup(string $agentId, string $group): void",
+                "createGroup": "createGroup(string $name): void",
+                "groups": "groups(): array",
+                "version": "version(): string"
+            }
+        },
+        "RivetCore\\Security\\Wazuh\\WazuhManagerClient": {
+            "kind": "final class",
+            "implements": [
+                "RivetCore\\Security\\Wazuh\\WazuhManagerApi"
+            ],
+            "methods": {
+                "__construct": "__construct(RivetCore\\Security\\Wazuh\\WazuhConnection $conn, RivetCore\\Security\\Wazuh\\WazuhTransport $transport, ?RivetCore\\Contracts\\ClockInterface $clock = NULL)",
+                "agentStatusSummary": "agentStatusSummary(): array",
+                "agents": "agents(): array",
+                "assertGroupName": "static assertGroupName(string $name): void",
+                "assignAgentToGroup": "assignAgentToGroup(string $agentId, string $group): void",
+                "createGroup": "createGroup(string $name): void",
+                "groups": "groups(): array",
+                "version": "version(): string"
+            }
+        },
+        "RivetCore\\Security\\Wazuh\\WazuhProvider": {
+            "kind": "final class",
+            "implements": [
+                "RivetCore\\Security\\SecurityProvider"
+            ],
+            "constants": {
+                "ID": "wazuh"
+            },
+            "methods": {
+                "__construct": "__construct(RivetCore\\Security\\Wazuh\\WazuhConnectionResolver $connections, RivetCore\\Security\\Wazuh\\WazuhTransport $transport, ?RivetCore\\Security\\Wazuh\\WazuhDeviceDirectory $directory = NULL, ?RivetCore\\Contracts\\ClockInterface $clock = NULL, ?RivetCore\\Security\\Wazuh\\WazuhCompatibility $compatibility = NULL)",
+                "actions": "actions(): array",
+                "configSchema": "configSchema(): array",
+                "deployPlan": "deployPlan(string $revisionHash, array $config, int $deviceId): array",
+                "discover": "discover(int $clientId, int $deviceId): ?RivetCore\\Security\\SecurityDeviceState",
+                "events": "events(int $clientId, DateTimeImmutable $since): array",
+                "health": "health(int $clientId, ?int $deviceId = NULL): RivetCore\\Security\\ProviderHealth",
+                "id": "id(): string",
+                "label": "label(): string",
+                "render": "render(array $config, string $os): string",
+                "upgradeInfo": "upgradeInfo(): RivetCore\\Security\\UpgradeInfo",
+                "validate": "validate(array $config): array",
+                "version": "version(int $clientId, ?int $deviceId = NULL): ?string"
+            }
+        },
+        "RivetCore\\Security\\Wazuh\\WazuhRequest": {
+            "kind": "final class",
+            "methods": {
+                "__construct": "__construct(string $method, string $url, array $headers = [], ?string $body = NULL, ?string $caPem = NULL, array $allowedNetworks = [])",
+                "headers": "headers(): array"
+            },
+            "properties": {
+                "allowedNetworks": "readonly array",
+                "body": "readonly ?string",
+                "caPem": "readonly ?string",
+                "method": "readonly string",
+                "url": "readonly string"
+            }
+        },
+        "RivetCore\\Security\\Wazuh\\WazuhResponse": {
+            "kind": "final class",
+            "methods": {
+                "__construct": "__construct(int $status, string $body)",
+                "json": "json(): ?array"
+            },
+            "properties": {
+                "body": "readonly string",
+                "status": "readonly int"
+            }
+        },
+        "RivetCore\\Security\\Wazuh\\WazuhSyncResult": {
+            "kind": "final class",
+            "methods": {
+                "__construct": "__construct(array $linked = [], array $alreadyLinked = [], array $ambiguous = [], array $unmatched = [])"
+            },
+            "properties": {
+                "alreadyLinked": "readonly array",
+                "ambiguous": "readonly array",
+                "linked": "readonly array",
+                "unmatched": "readonly array"
+            }
+        },
+        "RivetCore\\Security\\Wazuh\\WazuhTransport": {
+            "kind": "interface",
+            "methods": {
+                "send": "send(RivetCore\\Security\\Wazuh\\WazuhRequest $request): RivetCore\\Security\\Wazuh\\WazuhResponse"
+            }
+        },
         "RivetCore\\Support\\AllowAllPolicy": {
             "kind": "final class",
             "implements": [
@@ -11059,6 +11319,32 @@
                 "testWrittenPointsReadBackAsSeries": "testWrittenPointsReadBackAsSeries(): void"
             }
         },
+        "RivetCore\\Testing\\FakeWazuhServer": {
+            "kind": "final class",
+            "implements": [
+                "RivetCore\\Security\\Wazuh\\WazuhTransport"
+            ],
+            "methods": {
+                "__construct": "__construct(string $managerBase = 'https://wazuh.example.test:55000', string $indexerBase = 'https://wazuh.example.test:9200', string $user = 'wazuh-wui', string $password = 'api-pass', string $indexerUser = 'admin', string $indexerPassword = 'idx-pass', string $apiVersion = 'v5.0.0')",
+                "addAgent": "addAgent(string $id, string $name, string $ip, string $status = 'active', string $version = 'Wazuh v5.0.0', array $groups = array): RivetCore\\Testing\\FakeWazuhServer",
+                "addFimFile": "addFimFile(string $agent): RivetCore\\Testing\\FakeWazuhServer",
+                "addScaCheck": "addScaCheck(string $agent, string $result): RivetCore\\Testing\\FakeWazuhServer",
+                "addVulnerability": "addVulnerability(string $agent, string $severity): RivetCore\\Testing\\FakeWazuhServer",
+                "agentGroups": "agentGroups(string $id): array",
+                "expireTokens": "expireTokens(): void",
+                "groupNames": "groupNames(): array",
+                "send": "send(RivetCore\\Security\\Wazuh\\WazuhRequest $request): RivetCore\\Security\\Wazuh\\WazuhResponse"
+            },
+            "properties": {
+                "apiVersion": "string",
+                "failWith": "?string",
+                "indexerBase": "string",
+                "lastCaPem": "?string",
+                "log": "array",
+                "logins": "int",
+                "managerBase": "string"
+            }
+        },
         "RivetCore\\Testing\\FixtureVulnFeedFetcher": {
             "kind": "final class",
             "implements": [
@@ -11156,6 +11442,21 @@
                 "upgradeInfo": "upgradeInfo(): RivetCore\\Security\\UpgradeInfo",
                 "validate": "validate(array $config): array",
                 "version": "version(int $clientId, ?int $deviceId = NULL): ?string"
+            }
+        },
+        "RivetCore\\Testing\\InMemoryWazuhDeviceDirectory": {
+            "kind": "final class",
+            "implements": [
+                "RivetCore\\Security\\Wazuh\\WazuhDeviceDirectory"
+            ],
+            "methods": {
+                "addDevice": "addDevice(int $clientId, int $deviceId, string $hostname, array $ips = []): RivetCore\\Testing\\InMemoryWazuhDeviceDirectory",
+                "candidates": "candidates(int $clientId): array",
+                "link": "link(int $clientId, int $deviceId, string $agentId): void",
+                "links": "links(int $clientId): array"
+            },
+            "properties": {
+                "linkCalls": "int"
             }
         },
         "RivetCore\\Testing\\IncidentStoreConformanceTestCase": {
@@ -11606,6 +11907,16 @@
                 "testStoredValueDoesNotDependOnTheDefaultPassedIn": "testStoredValueDoesNotDependOnTheDefaultPassedIn(): void",
                 "testStoredValuesAreReturnedEvenWhenFalsy": "testStoredValuesAreReturnedEvenWhenFalsy(): void",
                 "testUnknownKeyReturnsTheDefaultUnchanged": "testUnknownKeyReturnsTheDefaultUnchanged(mixed $default): void"
+            }
+        },
+        "RivetCore\\Testing\\StaticWazuhConnectionResolver": {
+            "kind": "final class",
+            "implements": [
+                "RivetCore\\Security\\Wazuh\\WazuhConnectionResolver"
+            ],
+            "methods": {
+                "__construct": "__construct(array $byClient)",
+                "resolve": "resolve(int $clientId): ?RivetCore\\Security\\Wazuh\\WazuhConnection"
             }
         },
         "RivetCore\\Testing\\TicketGatewayConformanceTestCase": {
