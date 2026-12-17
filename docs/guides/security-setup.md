@@ -13,11 +13,11 @@ Open the edition's Security module switches (RivetMSP: Administration > Endpoint
 
 A sub-switch is refused while its parent is off. Turning a switch off hides its pages and stops its scheduled work; stored data stays.
 
-## 2. Connect Wazuh (Security > Wazuh)
+## 2. Connect Wazuh (Administration > Endpoint agent > Security module > Security connections)
 
 Requirements: an existing **Wazuh 5.x** deployment (4.x is reported as down; a version newer than the tested 5.0.0 shows degraded). Rivet is an admin and reporting layer over it: it does not copy the Wazuh index.
 
-Per client, or once for the whole company (a super admin only: pick the company-wide scope; it serves every client that has no connection of its own, and a client's own connection overrides it), fill in:
+Connection settings live in Administration (admins only). **Security > Wazuh** is a read-only status page that links there. Set the connection once for the whole company (a super admin only: pick the company-wide scope; it serves every client that has no connection of its own) or per client with the client selector (a client's own connection overrides the company-wide one). Fill in:
 
 | Field | What to enter |
 |---|---|
@@ -28,7 +28,7 @@ Per client, or once for the whole company (a super admin only: pick the company-
 | CA certificate (PEM) | only if the manager uses a private CA; TLS verification cannot be turned off |
 | Allowed networks | internal managers need their network listed here; **only a super admin can change it** (loopback, link-local and cloud-metadata addresses are never allowed) |
 
-Then press **Test connection**. Expected: healthy with the manager version. Next, **Managed agents**: **Link agents to computers** matches Wazuh agents to existing computers by host name (unmatched agents are listed, never created as new computers). Group create/assign needs the administrator-level `wazuh.manager.edit` ability.
+Then press **Test connection** (and **Remove connection** to delete it). Expected: healthy with the manager version. Next, **Managed agents**: **Link agents to computers** matches Wazuh agents to existing computers by host name (unmatched agents are listed, never created as new computers). Group create/assign needs the administrator-level `wazuh.manager.edit` ability.
 
 Not yet confirmed against a real 5.x manager: the exact Wazuh API role the user needs (a 403 shows "the API user is not allowed"), the Indexer query shape, and the dashboard link pattern.
 
