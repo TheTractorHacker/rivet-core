@@ -10687,6 +10687,53 @@
                 "userId": "readonly int"
             }
         },
+        "RivetCore\\Security\\Config\\ConfigAgentJobs": {
+            "kind": "final class",
+            "constants": {
+                "ABSENT_HASH": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                "CAP_APPLY": "securitycfg:apply",
+                "CAP_HASH": "securitycfg:hash",
+                "CHUNK_BYTES": 1024,
+                "FILES": {
+                    "clamav": [
+                        "clamd.conf",
+                        "freshclam.conf"
+                    ]
+                },
+                "JOB_APPLY": "sec_config_apply",
+                "JOB_HASH": "sec_config_hash",
+                "JOB_TYPES": [
+                    "sec_config_apply",
+                    "sec_config_hash"
+                ],
+                "MAX_BODY_BYTES": 12288,
+                "MAX_CHUNKS": 12,
+                "OSES": [
+                    "linux",
+                    "windows"
+                ],
+                "STATES": [
+                    "downloading",
+                    "validating",
+                    "applying",
+                    "verifying",
+                    "successful",
+                    "failed",
+                    "rolled_back"
+                ]
+            },
+            "methods": {
+                "apply": "static apply(array $p): array",
+                "applyParams": "static applyParams(string $provider, string $file, string $os, string $revisionHash, string $body): array",
+                "clamAvApplyParams": "static clamAvApplyParams(string $revisionHash, array $config, string $file, string $os): array",
+                "effectiveHash": "static effectiveHash(array $reports, string $baseline): string",
+                "hash": "static hash(array $p): array",
+                "hashParams": "static hashParams(string $provider, string $file, string $os): array",
+                "isConfigJob": "static isConfigJob(string $type): bool",
+                "parseReport": "static parseReport(string $output): array",
+                "register": "static register(RivetCore\\Rmm\\Job\\JobTypeRegistry $r, RivetCore\\Security\\Config\\ConfigGate $gate): bool"
+            }
+        },
         "RivetCore\\Security\\Config\\ConfigApprovalService": {
             "kind": "final class",
             "constants": {
@@ -10741,6 +10788,7 @@
                 "devices": "devices(?int $actorUserId, int $clientId, int $deploymentId): array",
                 "plan": "plan(int $clientId, int $deploymentId, int $deviceId): array",
                 "promote": "promote(RivetCore\\Security\\Config\\ConfigActor $actor, int $clientId, int $deploymentId): void",
+                "recordAgentReports": "recordAgentReports(int $clientId, int $deploymentId, int $deviceId, array $outputs): RivetCore\\Security\\Config\\DeploymentState",
                 "recordRollback": "recordRollback(int $clientId, int $deploymentId, int $deviceId, string $reportedHash): void",
                 "recordVerification": "recordVerification(int $clientId, int $deploymentId, int $deviceId, string $reportedHash, bool $healthy, string $detail = ''): RivetCore\\Security\\Config\\DeploymentState",
                 "releaseDue": "releaseDue(int $clientId): int",
@@ -10773,6 +10821,7 @@
                 "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, ?RivetCore\\Security\\Config\\ConfigGate $gate = NULL, RivetCore\\Security\\SecurityAudit $audit = RivetCore\\Security\\SecurityAudit, ?RivetCore\\Contracts\\AccessPolicyInterface $policy = NULL)",
                 "list": "list(?int $actorUserId, int $clientId, ?string $status = 'open', int $limit = 100): array",
                 "report": "report(int $clientId, int $deviceId, int $profileId, string $reportedHash): ?int",
+                "reportAgentFiles": "reportAgentFiles(int $clientId, int $deviceId, int $profileId, array $outputs): ?int",
                 "resolve": "resolve(RivetCore\\Security\\Config\\ConfigActor $actor, int $clientId, int $driftId, string $decision): void"
             }
         },

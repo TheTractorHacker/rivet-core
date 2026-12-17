@@ -100,6 +100,26 @@ func IsClamavType(typ string) bool {
 	return false
 }
 
+// Security configuration (Security, configuration management lane): the agent half of a deployment (internal/secconfig). Handler jobs like ClamAV's, withdrawn
+// by config.disable_remote because they write a configuration file and restart a service. The names are at most 20 characters (the server registry's limit).
+const (
+	TypeSecConfigApply = "sec_config_apply"
+	TypeSecConfigHash  = "sec_config_hash"
+)
+
+// SecConfigTypes are the security configuration job types.
+var SecConfigTypes = []string{TypeSecConfigApply, TypeSecConfigHash}
+
+// IsSecConfigType reports whether typ is a security configuration job type.
+func IsSecConfigType(typ string) bool {
+	for _, t := range SecConfigTypes {
+		if t == typ {
+			return true
+		}
+	}
+	return false
+}
+
 // IsRemoteType reports whether typ is one of the remote tool job types.
 func IsRemoteType(typ string) bool {
 	for _, t := range RemoteTypes {
@@ -113,7 +133,7 @@ func IsRemoteType(typ string) bool {
 // IsHandlerType reports whether typ is run by an injected handler (Executor.Remote): a remote tool, patch or software job. Verify and process both
 // decide with it, so a type cannot be dispatched by one and refused by the other.
 func IsHandlerType(typ string) bool {
-	return IsRemoteType(typ) || IsPatchType(typ) || IsSoftwareType(typ) || IsClamavType(typ)
+	return IsRemoteType(typ) || IsPatchType(typ) || IsSoftwareType(typ) || IsClamavType(typ) || IsSecConfigType(typ)
 }
 
 // ReasonUnsupportedPlatform is the local reason (and the output prefix) of a
@@ -127,7 +147,7 @@ func supportedOn(goos, typ string) bool {
 		return true
 	case TypePatchConfigure:
 		return goos == "windows"
-	case TypePatchScan, TypePatchInstall, TypeSoftwareDetect, TypeSoftwareInstall, TypeClamavStatus, TypeClamavScan, TypeClamavQuarantine:
+	case TypePatchScan, TypePatchInstall, TypeSoftwareDetect, TypeSoftwareInstall, TypeClamavStatus, TypeClamavScan, TypeClamavQuarantine, TypeSecConfigApply, TypeSecConfigHash:
 		return goos == "windows" || goos == "linux"
 	case TypePowerShell:
 		return goos == "windows"
@@ -151,7 +171,7 @@ func ScriptType() string {
 // JobTypes lists the job types this agent runs, sorted.
 func JobTypes() []string {
 	var out []string
-	for _, t := range append(append([]string{TypePowerShell, TypeShell, TypePython, TypeCollect, TypeReboot}, RemoteTypes...), append(append(append([]string{}, PatchTypes...), SoftwareTypes...), ClamavTypes...)...) {
+	for _, t := range append(append([]string{TypePowerShell, TypeShell, TypePython, TypeCollect, TypeReboot}, RemoteTypes...), append(append(append(append([]string{}, PatchTypes...), SoftwareTypes...), ClamavTypes...), SecConfigTypes...)...) {
 		if t == TypePython && !pythonAvailable() {
 			continue
 		}
