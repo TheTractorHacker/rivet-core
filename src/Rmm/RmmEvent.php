@@ -55,6 +55,11 @@ final class RmmEvent
     /** A maintenance window closed. Fields: window_id, name, mode, scope_type, scope_id. Same device_id / client_id / hostname rule as MAINTENANCE_STARTED. */
     public const MAINTENANCE_ENDED = 'rmm.maintenance.ended';
 
+    /** The Security module raised an alert (`security_providers` switch): a high or critical finding, or a provider connection that is down or degraded. Fields: kind ("finding" or "provider"), provider, severity ("warning" or "error"), alert_id, dedupe_key, title (no secret). */
+    public const SECURITY_ALERT_OPENED = 'rmm.security.alert_opened';
+    /** A Security alert cleared: the finding was resolved or ignored, or the provider is healthy again. Fields: kind, provider, alert_id, dedupe_key. */
+    public const SECURITY_ALERT_RESOLVED = 'rmm.security.alert_resolved';
+
     /**
      * A file transfer finished (Phase 6, `filetransfer` switch). Fields: transfer_id, direction ("download" is device to server, "upload" server to device), path,
      * state ("complete", "delivered" for an upload the device read to the end, or "failed"), size_bytes, sha256 (null when it failed). Never the file's content.

@@ -2288,6 +2288,39 @@ paths:
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFoundOrDisabled'}
         '422': {$ref: '#/components/responses/Invalid'}
+  /endpoint_devices/security:
+    get:
+      tags: [Technician]
+      operationId: getSecurityOverview
+      summary: Security overview (provider health, coverage, open findings, stale signatures, recent threats) for every client the caller may see, or one
+      description: |
+        Read only. Needs `rmm.device.view` and the `security.view` ability on each client shown, and the `security_config` switch (`404 disabled` while it is off). Reads stored data only: it never
+        calls a security provider. A client outside the caller's clients, or one it may not view security for, is the same 404 as a missing one. See docs/modules/security-dashboard.md for every field.
+      security: [{userToken: []}]
+      parameters:
+        - {name: client_id, in: query, required: false, schema: {type: integer}}
+      responses:
+        '200': {description: "{generated_at, client_ids, providers, provider_summary, coverage, findings, top_devices, stale, recent_threats, deployments}", content: {application/json: {schema: {type: object}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFoundOrDisabled'}
+  /endpoint_devices/{id}/security:
+    get:
+      tags: [Technician]
+      operationId: getDeviceSecurity
+      summary: Security tab of one device (providers, health, versions, signature age, open findings)
+      description: |
+        Read only. Needs `rmm.device.view` and `security.view` for the device's client, and the `security_config` switch (`404 disabled` while it is off). A device outside the caller's clients is the same 404
+        as a missing one. See docs/modules/security-dashboard.md.
+      security: [{userToken: []}]
+      parameters:
+        - {$ref: '#/components/parameters/DeviceId'}
+        - {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 200, default: 50}}
+      responses:
+        '200': {description: "{generated_at, device, covered, providers, findings, deployments}", content: {application/json: {schema: {type: object}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFoundOrDisabled'}
   /endpoint_devices/vulnerabilities:
     get:
       tags: [Technician]

@@ -93,8 +93,11 @@ final class RemoteSessionStorageTest extends TestCase
                 '0064_vulnerability_scanning',
                 '0065_todo_board',
                 '0066_security_foundation',
+                '0068_clamav',
+                '0069_config_management',
+                '0070_security_dashboard',
             ],
-            array_slice($ids, -13),
+            array_slice($ids, -16),
             'update this when a later migration is added',
         );
         $this->assertSame($ids, array_values(array_unique($ids)));

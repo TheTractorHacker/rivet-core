@@ -1,0 +1,110 @@
+<?php
+
+declare(strict_types=1);
+
+namespace RivetCore\Security\Wazuh;
+
+use RivetCore\Security\FindingStatus;
+use RivetCore\Security\SecurityFinding;
+use RivetCore\Security\Severity;
+
+/**
+ * Turns Wazuh's current counts (vulnerabilities by severity, failed SCA checks, files in the FIM state) into at most one {@see SecurityFinding} per
+ * linked agent and kind. A finding is a count and a link to the Wazuh dashboard, nothing more: no vulnerability, check or file record is read or kept.
+ * Counts of zero produce no finding. `ref` is the connection's dashboard link (its `dashboard_link_template` with `{agent_id}` and `{kind}` replaced, else
+ * the dashboard URL), or an empty string when none is configured.
+ *
+ * External ids are `agent:<id>:vulnerability`, `agent:<id>:sca` and `agent:<id>:fim`, so a repeated run refreshes the same findings.
+ *
+ * @api
+ */
+final class WazuhFindingsSummary
+{
+    public const KIND_VULNERABILITY = 'vulnerability';
+    public const KIND_SCA = 'sca';
+    public const KIND_FIM = 'fim';
+
+    /**
+     * @param array<string,int> $links Wazuh agent id => device id (only linked agents are summarised)
+     * @return list<SecurityFinding>
+     */
+    public function summarise(int $clientId, WazuhConnection $conn, WazuhIndexerClient $indexer, array $links, \DateTimeImmutable $now, bool $includeFim = true): array
+    {
+        $ids = array_map('strval', array_keys($links));
+        if ($ids === []) {
+            return [];
+        }
+        $out = [];
+        foreach ($indexer->vulnerabilitiesBySeverity($ids) as $agent => $bySev) {
+            $total = array_sum($bySev);
+            if ($total <= 0) {
+                continue;
+            }
+            $worst = Severity::Info;
+            $parts = [];
+            foreach (['critical', 'high', 'medium', 'low'] as $s) {
+                if (($bySev[$s] ?? 0) > 0) {
+                    $parts[] = $bySev[$s] . ' ' . $s;
+                    $sev = Severity::from($s);
+                    if ($sev->rank() > $worst->rank()) {
+                        $worst = $sev;
+                    }
+                }
+            }
+            $out[] = $this->finding($clientId, $conn, (string) $agent, $links, self::KIND_VULNERABILITY, $worst, $total . ' ' . ($total === 1 ? 'vulnerability' : 'vulnerabilities') . ($parts === [] ? '' : ' (' . implode(', ', $parts) . ')'), $now);
+        }
+        foreach ($indexer->scaFailedByAgent($ids) as $agent => $n) {
+            if ($n > 0) {
+                $out[] = $this->finding($clientId, $conn, (string) $agent, $links, self::KIND_SCA, Severity::Medium, $n . ' failed SCA ' . ($n === 1 ? 'check' : 'checks'), $now);
+            }
+        }
+        if ($includeFim) {
+            foreach ($indexer->fimFilesByAgent($ids) as $agent => $n) {
+                if ($n > 0) {
+                    $out[] = $this->finding($clientId, $conn, (string) $agent, $links, self::KIND_FIM, Severity::Info, $n . ' ' . ($n === 1 ? 'file' : 'files') . ' under file integrity monitoring', $now);
+                }
+            }
+        }
+
+        return $out;
+    }
+
+    /** @param array<string,int> $links */
+    private function finding(int $clientId, WazuhConnection $conn, string $agent, array $links, string $kind, Severity $sev, string $title, \DateTimeImmutable $now): SecurityFinding
+    {
+        return new SecurityFinding(WazuhProvider::ID, $clientId, $links[$agent] ?? null, $sev, $kind, $title . ' (Wazuh agent ' . $agent . ')', self::link($conn, $agent, $kind), $now, $now, 'agent:' . $agent . ':' . $kind, FindingStatus::Open);
+    }
+
+    public static function link(WazuhConnection $conn, string $agentId, string $kind): string
+    {
+        $base = $conn->dashboardUrl;
+        if ($base === null || !self::isHttps($base)) {
+            return '';
+        }
+        if ($conn->dashboardLinkTemplate !== null && $conn->dashboardLinkTemplate !== '') {
+            $url = strtr($conn->dashboardLinkTemplate, ['{agent_id}' => rawurlencode($agentId), '{kind}' => rawurlencode($kind)]);
+            if (self::isHttps($url) && self::sameOrigin($url, $base)) {
+                return $url;
+            }
+        }
+
+        return $base;
+    }
+
+    /** Same scheme, host and port, compared as parsed values (a string prefix would accept `https://wazuh.example.com.evil.test/`). */
+    private static function sameOrigin(string $url, string $base): bool
+    {
+        $a = parse_url($url);
+        $b = parse_url($base);
+        if (!is_array($a) || !is_array($b) || !isset($a['host'], $b['host']) || isset($a['user']) || isset($a['pass'])) {
+            return false;
+        }
+
+        return strtolower((string) $a['host']) === strtolower((string) $b['host']) && ($a['port'] ?? 443) === ($b['port'] ?? 443);
+    }
+
+    private static function isHttps(string $url): bool
+    {
+        return preg_match('#^https://[^\s\\\\]+$#iD', $url) === 1;
+    }
+}

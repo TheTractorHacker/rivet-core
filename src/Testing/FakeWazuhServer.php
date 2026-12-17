@@ -1,0 +1,258 @@
+<?php
+
+declare(strict_types=1);
+
+namespace RivetCore\Testing;
+
+use RivetCore\Security\Wazuh\WazuhException;
+use RivetCore\Security\Wazuh\WazuhRequest;
+use RivetCore\Security\Wazuh\WazuhResponse;
+use RivetCore\Security\Wazuh\WazuhTransport;
+
+/**
+ * An in-process fake of a Wazuh 5.x Manager API (JWT login, `GET /`, agents, status summary, groups) and Indexer (`_search` with terms aggregations on the
+ * state indices), shaped after the endpoints documented in docs/modules/wazuh.md. No socket is opened: it is a {@see WazuhTransport}, so tests never reach
+ * a real Wazuh. It records every request (without header values) so a test can check what was called, and it can expire tokens, refuse credentials or
+ * simulate an unreachable or untrusted server.
+ *
+ * @api
+ */
+final class FakeWazuhServer implements WazuhTransport
+{
+    /** @var list<array<string,mixed>> */
+    private array $agents = [];
+    /** @var array<string,int> */
+    private array $groups = ['default' => 0];
+    /** @var list<array{agent:string,severity:string}> */
+    private array $vulns = [];
+    /** @var list<array{agent:string,result:string}> */
+    private array $sca = [];
+    /** @var list<string> */
+    private array $fim = [];
+    /** @var array<string,true> */
+    private array $tokens = [];
+    /** @var list<string> "METHOD path" of every request */
+    public array $log = [];
+    public int $logins = 0;
+    public ?string $failWith = null; // 'unreachable' or 'tls'
+    public ?string $lastCaPem = null;
+
+    public function __construct(
+        public string $managerBase = 'https://wazuh.example.test:55000',
+        public string $indexerBase = 'https://wazuh.example.test:9200',
+        private readonly string $user = 'wazuh-wui',
+        private readonly string $password = 'api-pass',
+        private readonly string $indexerUser = 'admin',
+        private readonly string $indexerPassword = 'idx-pass',
+        public string $apiVersion = 'v5.0.0',
+    ) {
+        $this->addAgent('000', 'wazuh-manager', '127.0.0.1');
+    }
+
+    /** @param list<string> $groups */
+    public function addAgent(string $id, string $name, string $ip, string $status = 'active', string $version = 'Wazuh v5.0.0', array $groups = ['default']): self
+    {
+        $this->agents[] = ['id' => $id, 'name' => $name, 'ip' => $ip, 'registerIP' => $ip, 'status' => $status, 'version' => $version, 'group' => $groups, 'os' => ['name' => 'Ubuntu', 'platform' => 'ubuntu'], 'lastKeepAlive' => '2026-12-16T10:00:00Z'];
+
+        return $this;
+    }
+
+    public function addVulnerability(string $agent, string $severity): self
+    {
+        $this->vulns[] = ['agent' => $agent, 'severity' => $severity];
+
+        return $this;
+    }
+
+    public function addScaCheck(string $agent, string $result): self
+    {
+        $this->sca[] = ['agent' => $agent, 'result' => $result];
+
+        return $this;
+    }
+
+    public function addFimFile(string $agent): self
+    {
+        $this->fim[] = $agent;
+
+        return $this;
+    }
+
+    /** @return list<string> group names */
+    public function groupNames(): array
+    {
+        return array_keys($this->groups);
+    }
+
+    /** @return list<string> the groups of an agent */
+    public function agentGroups(string $id): array
+    {
+        foreach ($this->agents as $a) {
+            if ($a['id'] === $id) {
+                return $a['group'];
+            }
+        }
+
+        return [];
+    }
+
+    /** Makes every issued token invalid (as after a security config change). */
+    public function expireTokens(): void
+    {
+        $this->tokens = [];
+    }
+
+    public function send(WazuhRequest $request): WazuhResponse
+    {
+        $this->log[] = $request->method . ' ' . (string) preg_replace('#^https://[^/]+#', '', $request->url);
+        $this->lastCaPem = $request->caPem;
+        if ($this->failWith === 'unreachable') {
+            throw new WazuhException('The Wazuh server could not be reached.', WazuhException::UNREACHABLE);
+        }
+        if ($this->failWith === 'tls') {
+            throw new WazuhException('TLS verification failed: the certificate is not trusted or does not match the host.', WazuhException::TLS);
+        }
+        $p = parse_url($request->url);
+        $origin = ($p['scheme'] ?? '') . '://' . ($p['host'] ?? '') . (isset($p['port']) ? ':' . $p['port'] : '');
+        $path = $p['path'] ?? '/';
+        parse_str($p['query'] ?? '', $q);
+        $auth = $request->headers()['Authorization'] ?? '';
+        if ($origin === $this->indexerBase) {
+            return $this->indexer($request, $path, $auth);
+        }
+        if ($origin !== $this->managerBase) {
+            throw new WazuhException('The Wazuh server could not be reached.', WazuhException::UNREACHABLE);
+        }
+        if ($path === '/security/user/authenticate' && $request->method === 'POST') {
+            if ($auth !== 'Basic ' . base64_encode($this->user . ':' . $this->password)) {
+                return new WazuhResponse(401, '{"title":"Unauthorized","detail":"Invalid credentials"}');
+            }
+            $this->logins++;
+            $tok = 'eyJhbGciOiJFUzUxMiJ9.' . rtrim(strtr(base64_encode(random_bytes(24)), '+/', '-_'), '=') . '.' . rtrim(strtr(base64_encode(random_bytes(16)), '+/', '-_'), '=');
+            $this->tokens[$tok] = true;
+            if (($q['raw'] ?? '') === 'true') {
+                return new WazuhResponse(200, $tok);
+            }
+
+            return new WazuhResponse(200, (string) json_encode(['data' => ['token' => $tok], 'error' => 0]));
+        }
+        if (!str_starts_with($auth, 'Bearer ') || !isset($this->tokens[substr($auth, 7)])) {
+            return new WazuhResponse(401, '{"title":"Unauthorized","detail":"Invalid token"}');
+        }
+
+        return $this->manager($request, $path, $q);
+    }
+
+    /** @param array<string,mixed> $q */
+    private function manager(WazuhRequest $r, string $path, array $q): WazuhResponse
+    {
+        if ($path === '/' && $r->method === 'GET') {
+            return $this->ok(['title' => 'Wazuh API REST', 'api_version' => $this->apiVersion, 'revision' => '1', 'license_name' => 'GPL 2.0', 'license_url' => 'https://example.test/', 'hostname' => 'wazuh', 'timestamp' => '2026-12-16T10:00:00Z']);
+        }
+        if ($path === '/agents' && $r->method === 'GET') {
+            $limit = max(1, min(500, (int) ($q['limit'] ?? 500)));
+            $offset = max(0, (int) ($q['offset'] ?? 0));
+
+            return $this->items(array_slice($this->agents, $offset, $limit), count($this->agents));
+        }
+        if ($path === '/agents/summary/status' && $r->method === 'GET') {
+            $c = ['active' => 0, 'disconnected' => 0, 'never_connected' => 0, 'pending' => 0, 'total' => 0];
+            foreach ($this->agents as $a) {
+                $c[$a['status']] = ($c[$a['status']] ?? 0) + 1;
+                $c['total']++;
+            }
+
+            return new WazuhResponse(200, (string) json_encode(['data' => ['connection' => $c], 'error' => 0]));
+        }
+        if ($path === '/groups' && $r->method === 'GET') {
+            $items = [];
+            foreach ($this->groups as $name => $_) {
+                $count = 0;
+                foreach ($this->agents as $a) {
+                    $count += in_array($name, $a['group'], true) ? 1 : 0;
+                }
+                $items[] = ['name' => $name, 'count' => $count];
+            }
+
+            return $this->items($items, count($items));
+        }
+        if ($path === '/groups' && $r->method === 'POST') {
+            $b = json_decode((string) $r->body, true);
+            $name = is_array($b) && is_string($b['group_id'] ?? null) ? $b['group_id'] : '';
+            if (preg_match('/^[A-Za-z0-9_.-]{1,128}$/D', $name) !== 1 || isset($this->groups[$name])) {
+                return new WazuhResponse(400, '{"title":"Bad Request","detail":"invalid or existing group"}');
+            }
+            $this->groups[$name] = 0;
+
+            return new WazuhResponse(200, '{"message":"Group created","error":0}');
+        }
+        if ($r->method === 'PUT' && preg_match('#^/agents/(\d{3,})/group/([^/]+)$#D', $path, $m) === 1) {
+            $group = rawurldecode($m[2]);
+            if (!isset($this->groups[$group])) {
+                return new WazuhResponse(404, '{"title":"Not Found","detail":"group does not exist"}');
+            }
+            foreach ($this->agents as $i => $a) {
+                if ($a['id'] === $m[1]) {
+                    $this->agents[$i]['group'] = array_values(array_unique([...$a['group'], $group]));
+
+                    return $this->items([$m[1]], 1);
+                }
+            }
+
+            return new WazuhResponse(404, '{"title":"Not Found","detail":"agent does not exist"}');
+        }
+
+        return new WazuhResponse(404, '{"title":"Not Found"}');
+    }
+
+    private function indexer(WazuhRequest $r, string $path, string $auth): WazuhResponse
+    {
+        if ($auth !== 'Basic ' . base64_encode($this->indexerUser . ':' . $this->indexerPassword)) {
+            return new WazuhResponse(401, '{"error":"Unauthorized"}');
+        }
+        if ($r->method !== 'POST' || preg_match('#^/(wazuh-states-[a-z-]+)/_search$#D', $path, $m) !== 1) {
+            return new WazuhResponse(404, '{"error":"no such index"}');
+        }
+        $b = json_decode((string) $r->body, true);
+        $ids = $b['query']['bool']['filter'][0]['terms']['wazuh.agent.id'] ?? [];
+        $sub = $b['aggs']['by_agent']['aggs']['sub']['terms']['field'] ?? null;
+        $failedOnly = isset($b['query']['bool']['filter'][1]['term']['check.result']);
+        $rows = match ($m[1]) {
+            'wazuh-states-vulnerabilities' => array_map(static fn (array $v): array => ['agent' => $v['agent'], 'sub' => $v['severity']], $this->vulns),
+            'wazuh-states-sca' => array_map(static fn (array $v): array => ['agent' => $v['agent'], 'sub' => $v['result']], array_values(array_filter($this->sca, static fn (array $s): bool => !$failedOnly || strtolower($s['result']) === 'failed'))),
+            'wazuh-states-fim-files' => array_map(static fn (string $a): array => ['agent' => $a, 'sub' => ''], $this->fim),
+            default => null,
+        };
+        if ($rows === null) {
+            return new WazuhResponse(404, '{"error":"no such index"}');
+        }
+        $by = [];
+        foreach ($rows as $row) {
+            if (is_array($ids) && in_array($row['agent'], $ids, true)) {
+                $by[$row['agent']][$row['sub']] = ($by[$row['agent']][$row['sub']] ?? 0) + 1;
+            }
+        }
+        $buckets = [];
+        foreach ($by as $agent => $subs) {
+            $bucket = ['key' => (string) $agent, 'doc_count' => array_sum($subs)];
+            if ($sub !== null) {
+                $bucket['sub'] = ['buckets' => array_map(static fn ($k, $n): array => ['key' => (string) $k, 'doc_count' => $n], array_keys($subs), array_values($subs))];
+            }
+            $buckets[] = $bucket;
+        }
+
+        return new WazuhResponse(200, (string) json_encode(['took' => 1, 'hits' => ['hits' => []], 'aggregations' => ['by_agent' => ['buckets' => $buckets]]]));
+    }
+
+    /** @param array<string,mixed> $data */
+    private function ok(array $data): WazuhResponse
+    {
+        return new WazuhResponse(200, (string) json_encode(['data' => $data, 'error' => 0]));
+    }
+
+    /** @param list<mixed> $items */
+    private function items(array $items, int $total): WazuhResponse
+    {
+        return $this->ok(['affected_items' => $items, 'total_affected_items' => $total, 'total_failed_items' => 0, 'failed_items' => []]);
+    }
+}

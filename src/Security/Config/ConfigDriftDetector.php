@@ -1,0 +1,125 @@
+<?php
+
+declare(strict_types=1);
+
+namespace RivetCore\Security\Config;
+
+use RivetCore\Contracts\AccessPolicyInterface;
+use RivetCore\Rmm\Support\Sql;
+use RivetCore\Security\SecurityAbility;
+use RivetCore\Security\SecurityAccess;
+use RivetCore\Security\SecurityAudit;
+
+/**
+ * Drift: the agent reports the hash of the effective configuration it runs; when it differs from the revision last VERIFIED on that device, a drift record is
+ * kept. Nothing here ever writes to a device or redeploys: correcting drift is a person's new deployment, accepting it or ignoring it is a person's decision
+ * ({@see resolve()}). With no verified baseline (nothing was ever successfully deployed for the profile) there is nothing to drift from and nothing is recorded.
+ *
+ * @api
+ */
+final class ConfigDriftDetector
+{
+    public const OPEN = 'open';
+    public const ACCEPTED = 'accepted';
+    public const IGNORED = 'ignored';
+    public const RESOLVED = 'resolved';
+
+    private readonly SecurityAccess $access;
+    private readonly ConfigGate $gate;
+
+    public function __construct(
+        private readonly Sql $sql,
+        ?ConfigGate $gate = null,
+        private readonly SecurityAudit $audit = new SecurityAudit(),
+        ?AccessPolicyInterface $policy = null,
+    ) {
+        $this->gate = $gate ?? ConfigGate::closed();
+        $this->access = new SecurityAccess($policy);
+    }
+
+    /**
+     * The agent's report. Returns the open drift id, or null when the device matches (an earlier drift is then closed as `resolved`) or has no baseline.
+     * A drift a person already accepted or ignored stays decided while the same hash is reported; a different hash opens it again.
+     */
+    public function report(int $clientId, int $deviceId, int $profileId, string $reportedHash): ?int
+    {
+        $this->gate->require();
+        $reported = strtolower(trim($reportedHash));
+        if ($clientId <= 0 || $deviceId <= 0 || $profileId <= 0 || preg_match('/^[0-9a-f]{64}$/D', $reported) !== 1) {
+            throw new \InvalidArgumentException('A drift report needs a client, a device, a profile and a SHA-256 hash.');
+        }
+
+        return $this->sql->transaction(function () use ($clientId, $deviceId, $profileId, $reported): ?int {
+            $base = $this->sql->one('SELECT revision_id, content_hash FROM security_config_applied WHERE client_id = ? AND device_id = ? AND profile_id = ?', [$clientId, $deviceId, $profileId]);
+            if ($base === null) {
+                return null;
+            }
+            $now = $this->sql->utcNow();
+            $cur = $this->sql->one('SELECT id, status, reported_hash, expected_hash FROM security_config_drift WHERE client_id = ? AND device_id = ? AND profile_id = ?', [$clientId, $deviceId, $profileId]);
+            if (hash_equals((string) $base['content_hash'], $reported)) {
+                if ($cur !== null && in_array($cur['status'], [self::OPEN, self::ACCEPTED, self::IGNORED], true)) {
+                    $this->sql->run("UPDATE security_config_drift SET status = 'resolved', resolved_at = ?, last_seen = ? WHERE client_id = ? AND id = ?", [$now, $now, $clientId, (int) $cur['id']]);
+                    $this->audit->record(ConfigAudit::DRIFT_RESOLVED, null, 'security_config_drift', (int) $cur['id'], 'Drift ended: the device matches again.', ['client_id' => $clientId, 'device' => $deviceId, 'profile' => $profileId]);
+                }
+
+                return null;
+            }
+            if ($cur === null) {
+                $id = $this->sql->insert(
+                    "INSERT INTO security_config_drift (client_id, device_id, profile_id, revision_id, expected_hash, reported_hash, status, first_seen, last_seen) VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?)",
+                    [$clientId, $deviceId, $profileId, (int) $base['revision_id'], $base['content_hash'], $reported, $now, $now]
+                );
+                $this->audit->record(ConfigAudit::DRIFT_DETECTED, null, 'security_config_drift', $id, 'Configuration drift detected.', ['client_id' => $clientId, 'device' => $deviceId, 'profile' => $profileId, 'expected' => $base['content_hash'], 'reported' => $reported]);
+
+                return $id;
+            }
+            $id = (int) $cur['id'];
+            $same = hash_equals((string) $cur['reported_hash'], $reported) && hash_equals((string) $cur['expected_hash'], (string) $base['content_hash']);
+            $decided = in_array($cur['status'], [self::ACCEPTED, self::IGNORED], true) && $same;
+            $status = $decided ? (string) $cur['status'] : self::OPEN;
+            if ($decided) {
+                $this->sql->run('UPDATE security_config_drift SET last_seen = ? WHERE client_id = ? AND id = ?', [$now, $clientId, $id]);
+            } else {
+                $this->sql->run(
+                    "UPDATE security_config_drift SET revision_id = ?, expected_hash = ?, reported_hash = ?, status = 'open', last_seen = ?, resolved_by = NULL, resolved_at = NULL WHERE client_id = ? AND id = ?",
+                    [(int) $base['revision_id'], $base['content_hash'], $reported, $now, $clientId, $id]
+                );
+            }
+            if ($status === self::OPEN && ($cur['status'] !== self::OPEN || !$same)) {
+                $this->audit->record(ConfigAudit::DRIFT_DETECTED, null, 'security_config_drift', $id, 'Configuration drift detected.', ['client_id' => $clientId, 'device' => $deviceId, 'profile' => $profileId, 'expected' => $base['content_hash'], 'reported' => $reported]);
+            }
+
+            return $status === self::OPEN ? $id : null;
+        });
+    }
+
+    /** A person's decision about an open drift: `accepted` (the device's state is intended) or `ignored`. Needs `config.deploy`. */
+    public function resolve(ConfigActor $actor, int $clientId, int $driftId, string $decision): void
+    {
+        $this->gate->require();
+        $this->access->require($actor->userId, SecurityAbility::CONFIG_DEPLOY, $clientId);
+        if (!in_array($decision, [self::ACCEPTED, self::IGNORED], true)) {
+            throw new \InvalidArgumentException('A decision is accepted or ignored.');
+        }
+        $n = $this->sql->run("UPDATE security_config_drift SET status = ?, resolved_by = ?, resolved_at = ? WHERE client_id = ? AND id = ? AND status = 'open'", [$decision, $actor->userId, $this->sql->utcNow(), $clientId, $driftId]);
+        if ($n !== 1) {
+            throw new \LogicException('No such open drift for this client.');
+        }
+        $this->audit->record(ConfigAudit::DRIFT_RESOLVED, $actor->userId, 'security_config_drift', $driftId, 'Drift ' . $decision . '.', ['client_id' => $clientId, 'decision' => $decision, 'role' => $actor->role]);
+    }
+
+    /** @return list<array<string,mixed>> */
+    public function list(?int $actorUserId, int $clientId, ?string $status = self::OPEN, int $limit = 100): array
+    {
+        $this->gate->require();
+        $this->access->require($actorUserId, SecurityAbility::VIEW, $clientId);
+        $sql = 'SELECT id, device_id, profile_id, revision_id, expected_hash, reported_hash, status, first_seen, last_seen FROM security_config_drift WHERE client_id = ?';
+        $p = [$clientId];
+        if ($status !== null) {
+            $sql .= ' AND status = ?';
+            $p[] = $status;
+        }
+
+        return $this->sql->all($sql . ' ORDER BY last_seen DESC, id DESC LIMIT ' . max(1, min(500, $limit)), $p);
+    }
+}
