@@ -7,6 +7,7 @@ namespace RivetCore\Rmm\Http;
 use RivetCore\Rmm\Authz\RmmPrincipal;
 use RivetCore\Security\Config\ApprovalPolicy;
 use RivetCore\Security\Config\ConfigActor;
+use RivetCore\Security\Config\ConfigAgentDispatcher;
 use RivetCore\Security\Config\ConfigApprovalService;
 use RivetCore\Security\Config\ConfigDeploymentService;
 use RivetCore\Security\Config\ConfigDriftDetector;
@@ -19,7 +20,8 @@ use RivetCore\Security\SecurityRoleResolver;
 
 /**
  * Configuration management routes of the technician REST API (`security_config/...`): profiles, revisions, validate, publish, approve and reject, deployments
- * (create, start, promote, cancel, retry, rollback), drift and the approval policy. Gated by the `config_management` switch (404 `disabled`), `rmm.device.view`, the client
+ * (create, start, promote, cancel, retry, rollback), drift and the approval policy. Starting, promoting, retrying and rolling back also queue the signed agent jobs
+ * ({@see ConfigAgentDispatcher}); the response is the deployment as before, the devices move on as the agents report. Gated by the `config_management` switch (404 `disabled`), `rmm.device.view`, the client
  * scope (404) and the Security ability of the action (`config.edit`, `config.approve`, `config.deploy`, `security.view`, `security.manage`; 403).
  *
  * The approval rule is the services' own ({@see ConfigApprovalService}), applied to the role the edition reports for the caller ({@see SecurityRoleResolver}):
@@ -42,6 +44,7 @@ final class SecurityConfigApi
         private readonly ConfigDeploymentService $deployments,
         private readonly ConfigDriftDetector $drift,
         private readonly ?SecurityRoleResolver $roles = null,
+        private readonly ?ConfigAgentDispatcher $agent = null,
     ) {
     }
 
@@ -188,14 +191,17 @@ final class SecurityConfigApi
                 return SecurityHttp::json(200, $this->deployment($uid, $client, $id));
             case 'deployment_start':
                 $this->deployments->start($actor, $client, $id);
+                $this->agent?->dispatchDeployment($client, $id, $uid);   // the signed apply jobs of the devices that are now queued
 
                 return SecurityHttp::json(200, $this->deployment($uid, $client, $id));
             case 'deployment_promote':
                 $this->deployments->promote($actor, $client, $id);
+                $this->agent?->dispatchDeployment($client, $id, $uid);
 
                 return SecurityHttp::json(200, $this->deployment($uid, $client, $id));
             case 'deployment_cancel':
                 $this->deployments->cancel($actor, $client, $id);
+                $this->agent?->cancelQueued($client, $id, $uid);
 
                 return SecurityHttp::json(200, $this->deployment($uid, $client, $id));
             case 'deployment_retry':
@@ -206,10 +212,12 @@ final class SecurityConfigApi
                 }
                 if ($h === 'deployment_retry') {
                     $this->deployments->retry($actor, $client, $id, $device);
+                    $this->agent?->dispatchDeployment($client, $id, $uid);
 
                     return SecurityHttp::json(200, $this->deployment($uid, $client, $id));
                 }
                 $new = $this->deployments->requestRollback($actor, $client, $id, $device);
+                $this->agent?->dispatchDeployment($client, $new, $uid);
 
                 return SecurityHttp::json(201, ['rollback_deployment_id' => $new, 'deployment' => $this->deployment($uid, $client, $new)]);
             case 'listDrift':

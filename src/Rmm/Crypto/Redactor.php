@@ -45,8 +45,11 @@ final class Redactor
      * @param bool $passwordToEndOfLine CORE-DATA-2: mask the unquoted value of a password-like name to the end of its line (`password: correct horse battery staple`),
      *        not only to the first space. On by default (job output, logs). The change monitor turns it off ({@see \RivetCore\Rmm\Change\ChangeProtocol::redact()}):
      *        the frozen rc.38 vectors it shares with the Go agent's hardenRedact keep the rest of such a line, and both sides must give the same text.
+     * @param bool $maskBareHex mask a bare 64-hex-digit word (a SHA-256 or a key that looks like one). On by default; the output of the configuration jobs
+     *        (`sec_config_apply`, `sec_config_hash`) is the one place that turns it off: their report is a closed JSON document whose whole point is a file hash,
+     *        and the other rules still apply to it.
      */
-    public static function redact(string $s, bool $passwordToEndOfLine = true): string
+    public static function redact(string $s, bool $passwordToEndOfLine = true, bool $maskBareHex = true): string
     {
         $m = self::MASK;
         $toEol = '/((?:passw[o0]rd|passwd|passphrase|pwd)[A-Za-z0-9_.-]{0,128}+)' . self::VALUE_TO_EOL . '/i';
@@ -106,6 +109,9 @@ final class Redactor
         ];
         if (!$passwordToEndOfLine) {
             unset($rules[$toEol]);
+        }
+        if (!$maskBareHex) {
+            unset($rules['/\b[0-9a-f]{64}\b/']);
         }
         foreach ($rules as $re => $to) {
             $r = preg_replace($re, $to, $s);

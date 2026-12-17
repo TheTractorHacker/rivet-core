@@ -77,10 +77,14 @@ final class SecurityFindingStore
         return array_map(self::hydrate(...), $this->sql->all($sql, $p));
     }
 
-    /** Moves a finding to a status. False when the finding is not this client's or already has that status. Audited. */
-    public function setStatus(?int $actorUserId, int $clientId, int $id, FindingStatus $to): bool
+    /**
+     * Moves a finding to a status. False when the finding is not this client's or already has that status. Audited. The scheduler's housekeeping passes
+     * {@see SecuritySystemActor::instance()}: the row then carries no user (`status_by` NULL) and the audit entry no actor.
+     */
+    public function setStatus(int|SecuritySystemActor|null $actor, int $clientId, int $id, FindingStatus $to): bool
     {
-        $this->access->require($actorUserId, SecurityAbility::MANAGE, $clientId);
+        $this->access->require($actor, SecurityAbility::MANAGE, $clientId);
+        $actorUserId = is_int($actor) ? $actor : null;
         $row = $this->sql->one('SELECT status FROM security_finding WHERE client_id = ? AND id = ?', [$clientId, $id]);
         if ($row === null || $row['status'] === $to->value) {
             return false;

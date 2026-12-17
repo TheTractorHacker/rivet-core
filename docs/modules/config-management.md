@@ -124,11 +124,20 @@ then `recordVerification()` with one effective hash (the revision's only when EV
 agent's reason, and `recordRollback()` when every failed file was restored. `ConfigDriftDetector::reportAgentFiles()` does the same for the outputs of
 `sec_config_hash` jobs and ends in `report()`; a missing file reports a hash no revision has. `ConfigAgentJobs::parseReport()` type checks and clips the output.
 
+**Core, queuing the jobs.** `ConfigAgentDispatcher` (built by `RmmModule::configAgent()`) is the host side: `dispatchDeployment()` queues one `sec_config_apply` job per
+managed file for every `queued` device of a started deployment (called by the start, promote, retry and rollback routes, and by the housekeeping pass through
+`dispatchQueued()`), `checkDrift()` / `checkAllDrift()` queue the `sec_config_hash` jobs (a scheduled pass every 6 hours on the `config_drift` slot of
+`security_job_run`), and `onJobFinished()` / `sweep()` apply the reports once every job of a device's batch has finished. The ledger is `security_config_job`
+(migration 0072). A job that ended without a report of the agent (timed out, expired, cancelled, refused) fails the deployment device with that reason; for a drift
+check it reports nothing, because a silent device is not drift. The job output of these two types keeps its 64-digit hashes (the generic redaction of job output masks
+them, which would fail every verification); all other redaction rules apply.
+
 <!-- skip: needs a database, a job registry and the edition's job queue -->
 ```php
 ConfigAgentJobs::register($jobTypes, $gate);                       // only when config_management is on
-$params = ConfigAgentJobs::clamAvApplyParams($rev->contentHash, $config, 'clamd.conf', 'linux');
-// queue one signed sec_config_apply job with $params per file and device ... then, when they finish:
+$dispatcher = $module->configAgent();                              // RmmModule builds it; the routes and the scheduler call it
+$dispatcher->dispatchDeployment($clientId, $deploymentId, $userId); // one signed sec_config_apply job per file and queued device
+// ... the agents report; the finished-job listener (or the housekeeping sweep) then calls
 $deploy->recordAgentReports($clientId, $deploymentId, $deviceId, [$clamdJobOutput, $freshclamJobOutput]);
 $drift->reportAgentFiles($clientId, $deviceId, $profileId, [$hashJobOutput1, $hashJobOutput2]);
 ```
@@ -163,9 +172,9 @@ group succeeded, a decision twice, a concurrent change) `LogicException`; the sw
 
 ## Wiring and REST routes
 
-`RmmModule` builds these services and mounts `security_config/...` (profiles, revisions, validate, publish, approve, deploy, promote, rollback, cancel, drift, approval policy), and housekeeping releases due scheduled deployments. The approval role of a caller comes from the edition's `SecurityRoleResolver`. All of it is in [security-api.md](security-api.md).
+`RmmModule` builds these services and mounts `security_config/...` (profiles, revisions, validate, publish, approve, deploy, promote, rollback, cancel, drift, approval policy), housekeeping releases due scheduled deployments, and starting, promoting, retrying and rolling back queue the signed agent jobs. The approval role of a caller comes from the edition's `SecurityRoleResolver`. All of it is in [security-api.md](security-api.md).
 
 ## Not in this release
 
-UI, the host edition's queuing of the signed jobs from `deployPlan()` (the job types, parameters and report application are here), Wazuh `ossec.conf`, a cross-tenant global layer, per-key merge for YAML/XML, and managed-block markers
+UI, an on-demand drift check route (`ConfigAgentDispatcher::checkDrift()` is there for an edition to call; the scheduled check runs every 6 hours), Wazuh `ossec.conf`, a cross-tenant global layer, per-key merge for YAML/XML, and managed-block markers
 (an adapter concern). `ConfigInheritance` is not yet wired into a deployment (it explains and previews).

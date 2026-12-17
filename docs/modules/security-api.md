@@ -4,7 +4,8 @@
 
 How the Security module (foundation: [security.md](security.md); providers: [wazuh.md](wazuh.md), [clamav.md](clamav.md); configuration: [config-management.md](config-management.md); dashboard: [security-dashboard.md](security-dashboard.md)) is connected to a running `RmmModule`, and every route an edition builds its UI on. Core has no UI.
 
-- **Owns:** `security_wazuh_link` (agent to device link) and `security_job_run` (when each scheduled task last ran), created by migration `0071_security_wiring` (additive, idempotent, no row written).
+- **Owns:** `security_wazuh_link` (agent to device link) and `security_job_run` (when each scheduled task last ran), created by migration `0071_security_wiring`, and `security_config_job` (the ledger of the configuration agent jobs), created by migration `0072_security_config_jobs` (both additive, idempotent, no row written).
+- **This page is the route spec** of the Security routes. `docs/rmm/openapi-device.yaml` describes the device protocol and the base technician device routes only; `tests/Unit/Rmm/OpenApiDocTest.php` does not require the Security families there, so they are not duplicated in it.
 - **Off by default.** With every switch off: no route answers (`404 disabled`), `RmmModule::jobs()` has exactly the job types it had, the housekeeping pass reads no security table and the check-in path of a disabled module still costs no query.
 - **Edition options** (`RmmModule` `$options`): `security_envelope` (a `RivetCore\Crypto\EnvelopeInterface`; without it integrations and Wazuh answer `501 not_configured`, ClamAV and configuration management are unaffected), `security_roles` (a `SecurityRoleResolver`, see Approval), `wazuh_transport` (a `WazuhTransport`; default `CurlWazuhTransport` over the module's `UrlPolicy`), `audit_service` (existing). The module must also be given an `AccessPolicyInterface` (already required by the technician API).
 
@@ -13,7 +14,8 @@ How the Security module (foundation: [security.md](security.md); providers: [waz
 | Piece | Behaviour |
 |---|---|
 | Job types | `ClamAvJobTypes::register()` runs on the first lookup of a job type, and only while `clamav` (so `security_config` and `security_providers`) is on |
-| Finished jobs | the `onJobFinished` listener hands a finished `clamav_*` job to `ClamAvService::applyJob()` (not at shed level 2) |
+| Finished jobs | the `onJobFinished` listener hands a finished `clamav_*` job to `ClamAvService::applyJob()`, and a finished `sec_config_apply` / `sec_config_hash` job to `ConfigAgentDispatcher::onJobFinished()` while `config_management` is on (neither at shed level 2) |
+| Configuration job types | `ConfigAgentJobs::register()` runs on the first lookup of a job type, only while `config_management` is on |
 | Providers | `RmmModule::securityProviders()` registers `ClamAvProvider` when `clamav` is on and `WazuhProvider` when `wazuh` is on and an envelope exists; `ProviderRegistry::enabled()` applies the switch rules again on every use |
 | Housekeeping | `Housekeeping::setSecurity(SecurityScheduler)`, see below |
 | Wazuh directory | `SqlWazuhDeviceDirectory`: the client's enrolled devices (host name, last address) and the links in `security_wazuh_link`. A device that moves to another client loses its link |
@@ -23,11 +25,12 @@ How the Security module (foundation: [security.md](security.md); providers: [waz
 | Step | Needs | When |
 |---|---|---|
 | `ClamAvService::applyPending(100)` then `ClamAvScheduler::runDue()` | `clamav` | every pass |
-| `ConfigDeploymentService::releaseDue()` for clients with a due scheduled deployment | `config_management` | every pass |
+| `ConfigDeploymentService::releaseDue()` for clients with a due scheduled deployment, then `ConfigAgentDispatcher::dispatchQueued()` (the signed `sec_config_apply` jobs of every started deployment whose devices are `queued`) and `sweep()` (reports of finished jobs not applied yet) | `config_management` | every pass |
+| `ConfigAgentDispatcher::checkAllDrift()`: one `sec_config_hash` job per managed file for every device with a verified baseline | `config_management` | every 21600 seconds (6 hours) |
 | `SecurityHealthMonitor::run()` then `SecurityAlerter::run()` | `security_providers` | every 300 seconds |
 | `WazuhScheduledSync::run()`: link agents, write findings (`SecurityFindingStore::record()`), resolve findings the summary no longer reports (only after a pass whose health was `ok`) | `wazuh` | every 900 seconds |
 
-The two slow steps claim their slot with one compare-and-set on `security_job_run`, so two cron processes never both run it. A step that throws is logged by class name and the others still run. The scheduled Wazuh sync acts as the system (no user, no policy question: it was authorized when the integration was saved).
+The two slow steps claim their slot with one compare-and-set on `security_job_run`, so two cron processes never both run it. A step that throws is logged by class name and the others still run. The scheduled Wazuh sync acts as the explicit system actor `SecuritySystemActor::instance()`: not `null` (which the edition's policy would have to grant) and not a user id. `SecurityAccess` accepts it for `security.manage` alone and refuses it for every other ability; only `SecurityFindingStore::setStatus()` and `WazuhManagement::syncAgents()` take it in their signature, no file under `src/Rmm/Http` mentions it, and its writes are audited without a user. `tests/Unit/Security/SecuritySystemActorTest.php` pins that list of files, so a new use is a reviewed change.
 
 ## Conventions
 
@@ -220,10 +223,16 @@ Core does not know who holds which role. The edition implements `RivetCore\Secur
 
 Nothing new is invented: the stores and services audit as before (`security.integration.*`, `security.finding.status_changed`, `security.config.*`, `security.wazuh.*`, `clamav.*`), now also `clamav.scan.cancelled` (ids only). Metadata holds ids, provider and secret field names, never a value, a path or a token.
 
+### Configuration jobs (what the module queues by itself)
+
+`POST security_config/deployments/{id}/start`, `.../promote`, `.../retry` and `.../rollback` queue, after the service call succeeded, one signed `sec_config_apply` job per managed file (`clamd.conf`, `freshclam.conf`) for every device of the deployment that is `queued` and has no unfinished jobs for it; `.../cancel` cancels the jobs no agent has fetched. The response is the deployment as before: a device stays `queued` until its agent reports, then moves through the states of [config-management.md](config-management.md). The housekeeping pass does the same for what the scheduled release moved to `queued` and for anything the request path deferred. A device whose revision cannot be sent (a provider the agent does not configure, a body that is not JSON, a secret in the revision, an agent without the `securitycfg:apply` capability) is marked `failed` with the reason; a refusal that may pass (the `jobs` switch is off) leaves it `queued` for the next pass. The jobs are recorded in `security_config_job` before they are created, in one transaction, and the reports of a device are applied once, when its last job has finished (a job that ended without a report of the agent fails the device with that reason). The output of these two job types keeps its 64-digit hashes: the generic redaction of job output masks any such word, and a masked hash would make every deployment fail verification and every drift check report drift; every other redaction rule still applies.
+
 ## Fails how
 
 A service refusal is mapped as in Conventions; anything else (a database error) is a `500 internal` from `TechnicianApi` with the details only in the log. A housekeeping step that fails is logged by class and does not stop the others (a missing migration 0071 logs and skips). A scan that already started cannot be cancelled through these routes (the job service cancels queued jobs only).
 
 ## Tests
+
+`tests/Integration/Security/ConfigAgentDispatchTest.php` (scratch database): the switch off queues nothing and registers no job type; start queues one signed job per file with the right parameters and applies the reports through the finished-job listener; a failed file fails the device and retry queues new jobs; cancel cancels the unfetched jobs; test wave then promote; an agent without the capability fails the device, the `jobs` switch off defers it; drift checks queue hash jobs once per slot and their reports open or close drift, an unanswered check says nothing; another client's device and jobs are never touched. `tests/Unit/Security/SecuritySystemActorTest.php` and `tests/Unit/Security/Config/ConfigReportRedactionTest.php`.
 
 `tests/Integration/Security/SecurityWiringApiTest.php` (scratch database): every route family with its switch off, the sub-switch rule, secrets write-only, tenant isolation (a user limited to one client, ids of another client), ability denial per route, the ClamAV flow (scan, cancel, status report through the finished-job listener, a missed report applied by housekeeping, quarantine actions), the Wazuh flow against `FakeWazuhServer` (sync, groups, scheduled findings and health, throttling), and the approval rule through the API (super admin exempt, technician needs a manager, author never approves their own, policy change).

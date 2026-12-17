@@ -17,7 +17,9 @@ use RivetCore\Security\Wazuh\WazuhScheduledSync;
  *
  *  - every pass (cheap, indexed): finished ClamAV reports not applied yet ({@see ClamAvService::applyPending()}), then due ClamAV scans ({@see ClamAvScheduler::runDue()}).
  *  - every `$healthEvery` seconds (default 300): {@see SecurityHealthMonitor::run()}, then {@see SecurityAlerter::run()}.
- *  - every pass while `config_management` is on: due scheduled configuration deployments are released ({@see Config\ConfigDeploymentService::releaseDue()}).
+ *  - every pass while `config_management` is on: due scheduled configuration deployments are released ({@see Config\ConfigDeploymentService::releaseDue()}), the
+ *    agent jobs of started deployments are queued and the finished ones applied ({@see Config\ConfigAgentDispatcher}).
+ *  - every `$driftEvery` seconds (default 6 hours) while `config_management` is on: a `sec_config_hash` drift check of every device with a verified baseline.
  *  - every `$wazuhEvery` seconds (default 900): {@see WazuhScheduledSync::run()}.
  *
  * The slow steps claim their slot in `security_job_run` with one compare-and-set statement, so two cron processes never both run one. Under load (shed level 1) the
@@ -35,6 +37,7 @@ final class SecurityScheduler
      * @param \Closure():?WazuhScheduledSync $wazuh null when Wazuh cannot be built (no envelope)
      * @param \Closure(int):?array<string,mixed> $deviceLookup device id => device row
      * @param \Closure(int):int $releaseDue releases the due scheduled configuration deployments of one client ({@see \RivetCore\Security\Config\ConfigDeploymentService::releaseDue()}); used while `config_management` is on
+     * @param \Closure():\RivetCore\Security\Config\ConfigAgentDispatcher $configAgent queues the agent jobs of started deployments, applies finished ones and queues the drift checks; used while `config_management` is on
      */
     public function __construct(
         private readonly Sql $sql,
@@ -46,8 +49,10 @@ final class SecurityScheduler
         private readonly \Closure $wazuh,
         private readonly \Closure $deviceLookup,
         private readonly \Closure $releaseDue,
+        private readonly \Closure $configAgent,
         private readonly int $healthEvery = 300,
         private readonly int $wazuhEvery = 900,
+        private readonly int $driftEvery = 21600,
     ) {
     }
 
@@ -73,7 +78,15 @@ final class SecurityScheduler
                     $n += ($this->releaseDue)((int) $row['client_id']);
                 }
                 $out['security_config_released'] = $n;
+                $agent = ($this->configAgent)();
+                $out['security_config_dispatched'] = $agent->dispatchQueued();
+                $out['security_config_applied'] = $agent->sweep();
             }, $out);
+            if ($this->claim('config_drift', $this->driftEvery)) {
+                $this->step('config drift', function () use (&$out): void {
+                    $out['security_config_drift_checks'] = ($this->configAgent)()->checkAllDrift();
+                }, $out);
+            }
         }
         if ($this->settings->featureOn('security_providers') && $this->claim('health', $this->healthEvery)) {
             $this->step('health', function () use (&$out): void {

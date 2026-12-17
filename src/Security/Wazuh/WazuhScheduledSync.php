@@ -8,6 +8,7 @@ use RivetCore\Rmm\Support\Sql;
 use RivetCore\Security\FindingStatus;
 use RivetCore\Security\HealthStatus;
 use RivetCore\Security\SecurityFindingStore;
+use RivetCore\Security\SecuritySystemActor;
 
 /**
  * The scheduled Wazuh work for every client with an enabled Wazuh integration: link agents to devices ({@see WazuhManagement::syncAgents()}, acting as the
@@ -35,7 +36,7 @@ final class WazuhScheduledSync
             $client = (int) $row['client_id'];
             ++$out['clients'];
             try {
-                $out['linked'] += count($this->management->syncAgents(null, $client)->linked);
+                $out['linked'] += count($this->management->syncAgents(SecuritySystemActor::instance(), $client)->linked);
                 if ($this->provider->health($client)->status !== HealthStatus::Ok) {
                     continue;
                 }
@@ -50,7 +51,7 @@ final class WazuhScheduledSync
                     ++$out['findings'];
                 }
                 foreach ($this->sql->all("SELECT id, external_id FROM security_finding WHERE client_id = ? AND provider = 'wazuh' AND status IN ('open','acknowledged') LIMIT 5000", [$client]) as $f) {
-                    if (!isset($seen[(string) $f['external_id']]) && $this->findings->setStatus(null, $client, (int) $f['id'], FindingStatus::Resolved)) {
+                    if (!isset($seen[(string) $f['external_id']]) && $this->findings->setStatus(SecuritySystemActor::instance(), $client, (int) $f['id'], FindingStatus::Resolved)) {
                         ++$out['resolved'];
                     }
                 }

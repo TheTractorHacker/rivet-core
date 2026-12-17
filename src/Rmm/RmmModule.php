@@ -290,6 +290,7 @@ final class RmmModule
     private ?\RivetCore\Security\ClamAv\ClamAvService $clamAvService = null;
     private ?\RivetCore\Security\Config\ConfigApprovalService $configApprovals = null;
     private ?\RivetCore\Security\Config\ConfigProfileStore $configProfiles = null;
+    private ?\RivetCore\Security\Config\ConfigAgentDispatcher $configAgent = null;
 
     /** The control database as the services use it: reports its transactions to {@see WriteBehind}, which holds a PostgreSQL store's history writes until the commit. */
     private readonly DatabaseInterface $tracked;
@@ -410,6 +411,10 @@ final class RmmModule
                     if ($row !== null) {
                         $this->clamAv()->applyJob($dev, $row);
                     }
+                }
+                // Security: the last finished job of a device's configuration batch applies the agent's report to the deployment (or the drift check).
+                if (\RivetCore\Security\Config\ConfigAgentJobs::isConfigJob($type) && $this->settings()->featureOn('config_management') && (int) ($this->settings()->get()['shed_level'] ?? 0) < 2) {
+                    $this->configAgent()->onJobFinished($dev, $jobId, $type, $state);
                 }
                 // Phase 5: the same for a finished software job.
                 if (DeployProtocol::isDeployJob($type) && $this->settings()->featureOn(DeployProtocol::FEATURE) && (int) ($this->settings()->get()['shed_level'] ?? 0) < 2) {
@@ -714,6 +719,10 @@ final class RmmModule
         if (!$registry->has(\RivetCore\Security\ClamAv\ClamAvProtocol::JOB_STATUS) && $this->settings()->featureOn('clamav')) {
             \RivetCore\Security\ClamAv\ClamAvJobTypes::register($registry);
         }
+        // Configuration management: sec_config_apply and sec_config_hash exist only while the `config_management` switch is on.
+        if (!$registry->has(\RivetCore\Security\Config\ConfigAgentJobs::JOB_APPLY)) {
+            \RivetCore\Security\Config\ConfigAgentJobs::register($registry, \RivetCore\Security\Config\ConfigGate::fromSettings($this->settings()));
+        }
     }
 
     /** The ClamAV service (queues jobs, applies reports). The job types it queues exist only while the `clamav` switch is on. */
@@ -744,6 +753,7 @@ final class RmmModule
             },
             $devices,
             fn (int $client): int => $this->configDeployments()->releaseDue($client),
+            fn () => $this->configAgent(),
         );
     }
 
@@ -771,6 +781,21 @@ final class RmmModule
         };
 
         return new \RivetCore\Security\Config\ConfigDeploymentService($sql, $this->configProfiles(), $this->configApprovals(), $this->securityProviders(), $scope, \RivetCore\Security\Config\ConfigGate::fromSettings($this->settings()), $this->securityAudit(), $this->policy);
+    }
+
+    /** Queues the agent jobs of configuration deployments and drift checks and applies what the agents report (see {@see \RivetCore\Security\Config\ConfigAgentDispatcher}). */
+    public function configAgent(): \RivetCore\Security\Config\ConfigAgentDispatcher
+    {
+        return $this->configAgent ??= new \RivetCore\Security\Config\ConfigAgentDispatcher(
+            $this->sql(),
+            \RivetCore\Security\Config\ConfigGate::fromSettings($this->settings()),
+            $this->jobs(),
+            $this->configProfiles(),
+            $this->configDeployments(),
+            $this->configDrift(),
+            fn (int $id): ?array => $this->devices()->find($id),
+            $this->securityAudit(),
+        );
     }
 
     public function configDrift(): \RivetCore\Security\Config\ConfigDriftDetector
@@ -808,7 +833,7 @@ final class RmmModule
         $roles = $this->options['security_roles'] ?? null;
 
         return $this->securityConfigApi ??= new \RivetCore\Rmm\Http\SecurityConfigApi($this->securityHttp(), $this->configProfiles(), $this->configApprovals(), $this->configDeployments(), $this->configDrift(),
-            $roles instanceof \RivetCore\Security\SecurityRoleResolver ? $roles : null);
+            $roles instanceof \RivetCore\Security\SecurityRoleResolver ? $roles : null, $this->configAgent());
     }
 
     /** The read-only Security dashboard routes (mounted by {@see technicianApi()}; they answer 404 while the `security_config` switch is off). */

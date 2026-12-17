@@ -4621,7 +4621,7 @@
                 "VALUE": "([\"']?\\s*[:=]\\s*)(?:(\")(?:[^\"\\\\\\r\\n]|\\\\.)*(\"?)|(')(?:[^'\\\\\\r\\n]|\\\\.)*('?)|[^\\s\"',;]+)"
             },
             "methods": {
-                "redact": "static redact(string $s, bool $passwordToEndOfLine = true): string"
+                "redact": "static redact(string $s, bool $passwordToEndOfLine = true, bool $maskBareHex = true): string"
             }
         },
         "RivetCore\\Rmm\\Crypto\\Signer": {
@@ -5692,7 +5692,7 @@
                 ]
             },
             "methods": {
-                "__construct": "__construct(RivetCore\\Rmm\\Http\\SecurityHttp $http, RivetCore\\Security\\Config\\ConfigProfileStore $profiles, RivetCore\\Security\\Config\\ConfigApprovalService $approvals, RivetCore\\Security\\Config\\ConfigDeploymentService $deployments, RivetCore\\Security\\Config\\ConfigDriftDetector $drift, ?RivetCore\\Security\\SecurityRoleResolver $roles = NULL)",
+                "__construct": "__construct(RivetCore\\Rmm\\Http\\SecurityHttp $http, RivetCore\\Security\\Config\\ConfigProfileStore $profiles, RivetCore\\Security\\Config\\ConfigApprovalService $approvals, RivetCore\\Security\\Config\\ConfigDeploymentService $deployments, RivetCore\\Security\\Config\\ConfigDriftDetector $drift, ?RivetCore\\Security\\SecurityRoleResolver $roles = NULL, ?RivetCore\\Security\\Config\\ConfigAgentDispatcher $agent = NULL)",
                 "fleet": "fleet(RivetCore\\Rmm\\Http\\RmmRequest $req, RivetCore\\Rmm\\Authz\\RmmPrincipal $who, array $seg): RivetCore\\Rmm\\Http\\RmmResponse"
             }
         },
@@ -6046,7 +6046,7 @@
                 "pendingCount": "pendingCount(int $deviceId): int",
                 "registry": "registry(): RivetCore\\Rmm\\Job\\JobTypeRegistry",
                 "report": "report(array $dev, array $b): void",
-                "sanitizeOutput": "static sanitizeOutput(string $out, int $cap): array",
+                "sanitizeOutput": "static sanitizeOutput(string $out, int $cap, bool $maskBareHex = true): array",
                 "setAudit": "setAudit(?RivetCore\\Rmm\\Contracts\\RmmAuditInterface $audit): void",
                 "setExecOutcomes": "setExecOutcomes(?RivetCore\\Rmm\\Exec\\ExecOutcomes $outcomes): void",
                 "setExecutionGate": "setExecutionGate(?RivetCore\\Rmm\\Suspension\\ExecutionGate $gate): void",
@@ -7905,6 +7905,7 @@
                 "clamAv": "clamAv(): RivetCore\\Security\\ClamAv\\ClamAvService",
                 "clearDataStoreFaults": "clearDataStoreFaults(): void",
                 "clientLabel": "clientLabel(): string",
+                "configAgent": "configAgent(): RivetCore\\Security\\Config\\ConfigAgentDispatcher",
                 "configApprovals": "configApprovals(): RivetCore\\Security\\Config\\ConfigApprovalService",
                 "configDeployments": "configDeployments(): RivetCore\\Security\\Config\\ConfigDeploymentService",
                 "configDrift": "configDrift(): RivetCore\\Security\\Config\\ConfigDriftDetector",
@@ -10751,6 +10752,19 @@
                 "userId": "readonly int"
             }
         },
+        "RivetCore\\Security\\Config\\ConfigAgentDispatcher": {
+            "kind": "final class",
+            "methods": {
+                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Security\\Config\\ConfigGate $gate, RivetCore\\Rmm\\Job\\JobService $jobs, RivetCore\\Security\\Config\\ConfigProfileStore $profiles, RivetCore\\Security\\Config\\ConfigDeploymentService $deployments, RivetCore\\Security\\Config\\ConfigDriftDetector $drift, Closure $deviceLookup, RivetCore\\Security\\SecurityAudit $audit = RivetCore\\Security\\SecurityAudit)",
+                "cancelQueued": "cancelQueued(int $clientId, int $deploymentId, int $byUserId): int",
+                "checkAllDrift": "checkAllDrift(int $clientLimit = 200): int",
+                "checkDrift": "checkDrift(int $clientId, ?int $deviceId = NULL, int $limit = 200): array",
+                "dispatchDeployment": "dispatchDeployment(int $clientId, int $deploymentId, ?int $byUserId = NULL): array",
+                "dispatchQueued": "dispatchQueued(int $limit = 200): int",
+                "onJobFinished": "onJobFinished(array $dev, string $jobId, string $type, string $state): bool",
+                "sweep": "sweep(int $limit = 200): int"
+            }
+        },
         "RivetCore\\Security\\Config\\ConfigAgentJobs": {
             "kind": "final class",
             "constants": {
@@ -11322,7 +11336,7 @@
                 "get": "get(?int $actorUserId, int $clientId, int $id): ?RivetCore\\Security\\SecurityFinding",
                 "list": "list(?int $actorUserId, int $clientId, ?RivetCore\\Security\\FindingStatus $status = NULL, ?RivetCore\\Security\\Severity $atLeast = NULL, ?int $deviceId = NULL, int $limit = 100): array",
                 "record": "record(RivetCore\\Security\\SecurityFinding $f): int",
-                "setStatus": "setStatus(?int $actorUserId, int $clientId, int $id, RivetCore\\Security\\FindingStatus $to): bool"
+                "setStatus": "setStatus(RivetCore\\Security\\SecuritySystemActor|int|null $actor, int $clientId, int $id, RivetCore\\Security\\FindingStatus $to): bool"
             }
         },
         "RivetCore\\Security\\SecurityHealthMonitor": {
@@ -11418,7 +11432,7 @@
         "RivetCore\\Security\\SecurityScheduler": {
             "kind": "final class",
             "methods": {
-                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Rmm\\Settings\\RmmSettings $settings, Closure $clamav, Closure $clamavScans, Closure $monitor, Closure $alerter, Closure $wazuh, Closure $deviceLookup, Closure $releaseDue, int $healthEvery = 300, int $wazuhEvery = 900)",
+                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Rmm\\Settings\\RmmSettings $settings, Closure $clamav, Closure $clamavScans, Closure $monitor, Closure $alerter, Closure $wazuh, Closure $deviceLookup, Closure $releaseDue, Closure $configAgent, int $healthEvery = 300, int $wazuhEvery = 900, int $driftEvery = 21600)",
                 "run": "run(int $shedLevel = 0): array"
             }
         },
@@ -11636,7 +11650,7 @@
                 "assignDeviceToGroup": "assignDeviceToGroup(?int $actorUserId, int $clientId, int $deviceId, string $group): void",
                 "createGroup": "createGroup(?int $actorUserId, int $clientId, string $name): void",
                 "groups": "groups(?int $actorUserId, int $clientId): array",
-                "syncAgents": "syncAgents(?int $actorUserId, int $clientId): RivetCore\\Security\\Wazuh\\WazuhSyncResult"
+                "syncAgents": "syncAgents(RivetCore\\Security\\SecuritySystemActor|int|null $actor, int $clientId): RivetCore\\Security\\Wazuh\\WazuhSyncResult"
             }
         },
         "RivetCore\\Security\\Wazuh\\WazuhManagerApi": {
@@ -13332,10 +13346,13 @@
         "RivetCore\\Security\\Migration\\Migration0066SecurityFoundation",
         "RivetCore\\Security\\Migration\\Migration0070SecurityDashboard",
         "RivetCore\\Security\\Migration\\Migration0071SecurityWiring",
+        "RivetCore\\Security\\Migration\\Migration0072SecurityConfigJobs",
+        "RivetCore\\Security\\Migration\\SecurityConfigJobSchema",
         "RivetCore\\Security\\Migration\\SecurityDashboardSchema",
         "RivetCore\\Security\\Migration\\SecuritySchema",
         "RivetCore\\Security\\Migration\\SecurityWiringSchema",
         "RivetCore\\Security\\SecurityAccess",
+        "RivetCore\\Security\\SecuritySystemActor",
         "RivetCore\\Support\\SecretString",
         "RivetCore\\Testing\\InMemoryIncidentStore",
         "RivetCore\\Testing\\InMemoryMonitorClientMap",
@@ -13427,7 +13444,8 @@
         "0068_clamav",
         "0069_config_management",
         "0070_security_dashboard",
-        "0071_security_wiring"
+        "0071_security_wiring",
+        "0072_security_config_jobs"
     ],
     "tables": {
         "audit_chain_checkpoint": {

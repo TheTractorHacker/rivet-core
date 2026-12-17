@@ -70,6 +70,7 @@ use RivetCore\Security\Config\Migration0069ConfigManagement;
 use RivetCore\Security\Migration\Migration0066SecurityFoundation;
 use RivetCore\Security\Migration\Migration0070SecurityDashboard;
 use RivetCore\Security\Migration\Migration0071SecurityWiring;
+use RivetCore\Security\Migration\Migration0072SecurityConfigJobs;
 use RivetCore\Todo\Migration\Migration0065TodoBoard;
 use RivetCore\Webhooks\Migration\Migration0005WebhookDeliveries;
 use RivetCore\Workflow\Migration\Migration0007WorkflowTables;
@@ -153,6 +154,7 @@ final class CoreMigrations
             new Migration0069ConfigManagement(),
             new Migration0070SecurityDashboard(),
             new Migration0071SecurityWiring(),
+            new Migration0072SecurityConfigJobs(),
         ];
     }
 }

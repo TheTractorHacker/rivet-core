@@ -8,6 +8,7 @@ use RivetCore\Contracts\AccessPolicyInterface;
 use RivetCore\Security\SecurityAbility;
 use RivetCore\Security\SecurityAccess;
 use RivetCore\Security\SecurityAudit;
+use RivetCore\Security\SecuritySystemActor;
 
 /**
  * The actions Rivet takes on a client's Wazuh manager. Each checks the ability on `('client', $clientId)` with the edition's policy and is audited
@@ -41,10 +42,11 @@ final class WazuhManagement
     }
 
     /** @throws WazuhException when there is no connection or Wazuh fails */
-    public function syncAgents(?int $actorUserId, int $clientId): WazuhSyncResult
+    public function syncAgents(int|SecuritySystemActor|null $actor, int $clientId): WazuhSyncResult
     {
         $this->requireSwitches();
-        $this->access->require($actorUserId, SecurityAbility::MANAGE, $clientId);
+        $this->access->require($actor, SecurityAbility::MANAGE, $clientId);
+        $actorUserId = is_int($actor) ? $actor : null;
         $api = $this->api($clientId);
         $agents = $api->agents();
         $result = WazuhAgentMatcher::match($agents, $this->directory->candidates($clientId), $this->directory->links($clientId));

@@ -397,12 +397,34 @@ final class SecurityWiringApiTest extends TestCase
         $before = $open();
 
         $this->wazuh->indexerBase = 'https://gone.example.test:9200';   // the manager still answers, the Indexer does not
-        // the system actor is not granted by this test policy, so run the pass with a policy-free store (what an edition's system grant amounts to)
-        $sync = new \RivetCore\Security\Wazuh\WazuhScheduledSync($this->h->module->sql(), $this->h->module->wazuhManagement(true), $this->h->module->wazuhProvider(), new \RivetCore\Security\SecurityFindingStore($this->h->module->sql()));
+        // the real store, with the edition's policy (which grants nobody the null user): the pass acts as the explicit system actor
+        $sync = new \RivetCore\Security\Wazuh\WazuhScheduledSync($this->h->module->sql(), $this->h->module->wazuhManagement(true), $this->h->module->wazuhProvider(), $this->h->module->securityFindings());
         $r = $sync->run();
         $this->assertSame(0, $r['failed']);
         $this->assertSame(0, $r['resolved']);
         $this->assertSame($before, $open(), 'an Indexer outage must not resolve findings');
+    }
+
+    public function testScheduledSyncResolvesAStaleFindingAsTheSystemActorWhileThePolicyGrantsTheNullUserNothing(): void
+    {
+        $this->all();
+        $dev = $this->device($this->a, 'web01');
+        $this->wazuh->addAgent('001', 'web01', '10.0.0.5')->addVulnerability('001', 'High');
+        $this->call(self::TECH, 'POST', ['security_integrations'], [], ['client_id' => $this->a, 'provider' => 'wazuh', 'settings' => ['manager_url' => 'https://wazuh.example.test:55000', 'api_user' => 'wazuh-wui', 'indexer_url' => 'https://wazuh.example.test:9200', 'indexer_user' => 'admin'], 'secrets' => ['api_password' => 'api-pass', 'indexer_password' => 'idx-pass']]);
+        $now = gmdate('Y-m-d H:i:s');
+        $this->h->db->execute("INSERT INTO security_finding (provider, client_id, device_id, severity, kind, title, ref_url, first_seen, last_seen, external_id, status) VALUES ('wazuh', ?, ?, 'high', 'vuln', 'CVE-gone', '', ?, ?, 'ext-gone', 'open')", [$this->a, $dev, $now, $now]);
+        $id = (int) $this->h->db->fetchOne('SELECT LAST_INSERT_ID() AS id')['id'];
+        try {
+            $this->h->module->securityFindings()->setStatus(null, $this->a, $id, \RivetCore\Security\FindingStatus::Resolved);
+            $this->fail('the null user must not be allowed');
+        } catch (\RivetCore\Contracts\AccessDenied) {
+            $this->addToAssertionCount(1);
+        }
+        $out = $this->h->module->housekeeping()->run();
+        $this->assertSame(1, $out['security_wazuh_clients'] ?? null);
+        $row = $this->h->db->fetchOne("SELECT status, status_by FROM security_finding WHERE id = ?", [$id]);
+        $this->assertSame(['resolved', null], [$row['status'], $row['status_by']], 'resolved by the housekeeping, no user');
+        $this->assertGreaterThan(0, (int) $this->h->db->fetchOne("SELECT COUNT(*) c FROM security_finding WHERE provider = 'wazuh' AND status = 'open' AND client_id = ?", [$this->a])['c'], 'what Wazuh still reports stays open');
     }
 
     // ------------------------------------------------------------------ configuration and the approval rule

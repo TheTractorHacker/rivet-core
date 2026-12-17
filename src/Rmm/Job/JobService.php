@@ -666,7 +666,7 @@ final class JobService
                     $output = $this->extras->scrub($j, $output);
                     $this->extras->wipe($jobId);
                 }
-                [$text, $truncated] = self::sanitizeOutput($output, min((int) $j['max_output_bytes'], (int) $cfg['job_output_max_bytes']));
+                [$text, $truncated] = self::sanitizeOutput($output, min((int) $j['max_output_bytes'], (int) $cfg['job_output_max_bytes']), !\RivetCore\Security\Config\ConfigAgentJobs::isConfigJob((string) $j['type']));
                 $def = $this->registry->get((string) $j['type']);
                 if ($def !== null && !$def->keepOutput) {
                     $text = '';
@@ -849,12 +849,12 @@ final class JobService
      *
      * @return array{0:string,1:bool} [redacted, size-capped text, truncated?]
      */
-    public static function sanitizeOutput(string $out, int $cap): array
+    public static function sanitizeOutput(string $out, int $cap, bool $maskBareHex = true): array
     {
         $cap = max(1024, $cap);
         $out = self::dropInvalidUtf8(substr($out, 0, $cap * 4));
         $out = str_replace("\0", '', $out);
-        $out = Redactor::redact($out);
+        $out = Redactor::redact($out, true, $maskBareHex);
         $truncated = false;
         if (strlen($out) > $cap) {
             $out = substr($out, 0, $cap);
