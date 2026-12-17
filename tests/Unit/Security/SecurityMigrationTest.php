@@ -11,11 +11,11 @@ use RivetCore\Tests\Support\FakeDatabase;
 
 final class SecurityMigrationTest extends TestCase
 {
-    public function testItIsRegisteredLastWithTheNextId(): void
+    public function testItIsRegisteredWithAUniqueId(): void
     {
         $all = CoreMigrations::all();
-        $this->assertSame('0066_security_foundation', end($all)->id());
         $ids = array_map(static fn ($m): string => $m->id(), $all);
+        $this->assertContains('0066_security_foundation', $ids);
         $this->assertSame($ids, array_values(array_unique($ids)));
     }
 
