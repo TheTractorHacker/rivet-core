@@ -16,10 +16,19 @@ use RivetCore\Rmm\Support\Sql;
  *
  * With a policy, reads need `security.view` and writes `security.manage` on the client. Create, update and delete are audited.
  *
+ * A company-wide (global) connection is a row with `client_id` 0 ({@see GLOBAL_CLIENT_ID}); the unique key (client_id, provider) already allows one per provider.
+ * It serves every client that has no row of its own for the provider: {@see forClient()} returns the client's own row, else the global one, and
+ * {@see withSecretsFor()} opens whichever applies. A client row, even a disabled one, always wins (that is how a client opts out or overrides). Writing the
+ * global row asks the policy at the role level (`$clientId = 0`) for `security.manage` and, for Wazuh, `wazuh.manager.edit`; the HTTP layer additionally
+ * requires the highest role. The sealed secrets of the global row are bound to client 0, so they cannot be opened as any client's.
+ *
  * @api
  */
 final class SecurityIntegrationStore
 {
+    /** The client id of the company-wide connection (no client has id 0). */
+    public const GLOBAL_CLIENT_ID = 0;
+
     private readonly SecurityAccess $access;
 
     public function __construct(
@@ -39,8 +48,8 @@ final class SecurityIntegrationStore
      */
     public function save(?int $actorUserId, int $clientId, string $provider, array $settings, ?array $secrets = null, ?bool $enabled = null): SecurityIntegration
     {
-        $this->access->require($actorUserId, SecurityAbility::MANAGE, $clientId);
         $this->assertKey($clientId, $provider);
+        $this->requireWrite($actorUserId, $clientId, $provider);
         $now = $this->sql->utcNow();
         $row = $this->sql->one('SELECT id, enabled, secrets_enc FROM security_integration WHERE client_id = ? AND provider = ?', [$clientId, $provider]);
         $settingsJson = (string) json_encode($settings === [] ? new \stdClass() : $settings, JSON_UNESCAPED_SLASHES);
@@ -74,12 +83,82 @@ final class SecurityIntegrationStore
         return new SecurityIntegration($id, $clientId, $provider, $enabled, $settings, $secretNames, $now);
     }
 
+    /** The row of exactly this scope (a client's own, or the global one for client 0); never falls back, see {@see forClient()}. */
     public function get(?int $actorUserId, int $clientId, string $provider): ?SecurityIntegration
     {
         $this->access->require($actorUserId, SecurityAbility::VIEW, $clientId);
         $row = $this->sql->one('SELECT * FROM security_integration WHERE client_id = ? AND provider = ?', [$clientId, $provider]);
 
         return $row === null ? null : $this->hydrate($row);
+    }
+
+    /**
+     * The connection that applies to the client: its own row, else the company-wide one (null when neither exists). The result's `isGlobal()` says which.
+     * Needs `security.view` on the client; the global row is readable by anyone who may view the client (it holds no secret).
+     */
+    public function forClient(?int $actorUserId, int $clientId, string $provider): ?SecurityIntegration
+    {
+        if ($clientId <= 0) {
+            return null;
+        }
+        $this->access->require($actorUserId, SecurityAbility::VIEW, $clientId);
+        $row = $this->sql->one('SELECT * FROM security_integration WHERE client_id IN (?, ?) AND provider = ? ORDER BY client_id DESC LIMIT 1', [$clientId, self::GLOBAL_CLIENT_ID, $provider]);
+
+        return $row === null ? null : $this->hydrate($row);
+    }
+
+    /**
+     * Every connection that applies to the client: its own rows plus each global row of a provider the client has no row for.
+     *
+     * @return list<SecurityIntegration>
+     */
+    public function listEffective(?int $actorUserId, int $clientId): array
+    {
+        if ($clientId <= 0) {
+            return [];
+        }
+        $this->access->require($actorUserId, SecurityAbility::VIEW, $clientId);
+        $out = [];
+        foreach ($this->sql->all('SELECT * FROM security_integration WHERE client_id IN (?, ?) ORDER BY provider, client_id DESC', [$clientId, self::GLOBAL_CLIENT_ID]) as $row) {
+            $key = (string) $row['provider'];
+            if (!isset($out[$key])) {
+                $out[$key] = $this->hydrate($row);   // the client's own row sorts first
+            }
+        }
+
+        return array_values($out);
+    }
+
+    /**
+     * The clients a global connection of this provider serves: every client with an active enrolled device that has no row of its own for the provider
+     * (an own row, enabled or not, is an override). No policy check: it returns ids only and is for the scheduler.
+     *
+     * @return list<int>
+     */
+    public function servedClients(string $provider): array
+    {
+        $out = [];
+        foreach ($this->sql->all(
+            'SELECT DISTINCT d.client_id FROM endpoint_agent_devices d WHERE d.client_id > 0 AND d.revoked_at IS NULL AND d.retired_at IS NULL
+               AND NOT EXISTS (SELECT 1 FROM security_integration i WHERE i.client_id = d.client_id AND i.provider = ?) ORDER BY d.client_id LIMIT 5000',
+            [$provider]
+        ) as $r) {
+            $out[] = (int) $r['client_id'];
+        }
+
+        return $out;
+    }
+
+    /** True when an enabled company-wide row exists for the provider. No policy check (a flag, for the scheduler and resolvers). */
+    public function globalEnabled(string $provider): bool
+    {
+        return (int) ($this->sql->val('SELECT enabled FROM security_integration WHERE client_id = ? AND provider = ?', [self::GLOBAL_CLIENT_ID, $provider]) ?? 0) === 1;
+    }
+
+    /** True when this client has a row of its own for the provider (an override of the global one). No policy check. */
+    public function hasOwn(int $clientId, string $provider): bool
+    {
+        return $clientId > 0 && $this->sql->one('SELECT id FROM security_integration WHERE client_id = ? AND provider = ?', [$clientId, $provider]) !== null;
     }
 
     /** @return list<SecurityIntegration> */
@@ -92,7 +171,7 @@ final class SecurityIntegrationStore
 
     public function delete(?int $actorUserId, int $clientId, string $provider): bool
     {
-        $this->access->require($actorUserId, SecurityAbility::MANAGE, $clientId);
+        $this->requireWrite($actorUserId, $clientId, $provider);
         $row = $this->sql->one('SELECT id FROM security_integration WHERE client_id = ? AND provider = ?', [$clientId, $provider]);
         if ($row === null) {
             return false;
@@ -113,10 +192,26 @@ final class SecurityIntegrationStore
      */
     public function withSecrets(?int $actorUserId, int $clientId, string $provider, \Closure $use): mixed
     {
-        $this->access->require($actorUserId, SecurityAbility::MANAGE, $clientId);
+        $this->requireWrite($actorUserId, $clientId, $provider);
         $row = $this->sql->one('SELECT secrets_enc FROM security_integration WHERE client_id = ? AND provider = ?', [$clientId, $provider]);
 
         return $use($this->open(is_string($row['secrets_enc'] ?? null) ? $row['secrets_enc'] : null, $clientId, $provider));
+    }
+
+    /**
+     * Like {@see withSecrets()} for the connection that applies to the client: its own secrets, else the global ones. `$use` gets an empty array when neither
+     * exists. Needs `security.manage` on the client.
+     *
+     * @template T
+     * @param \Closure(array<string,string>): T $use
+     * @return T
+     */
+    public function withSecretsFor(?int $actorUserId, int $clientId, string $provider, \Closure $use): mixed
+    {
+        $this->access->require($actorUserId, SecurityAbility::MANAGE, $clientId);
+        $row = $this->sql->one('SELECT client_id, secrets_enc FROM security_integration WHERE client_id IN (?, ?) AND provider = ? ORDER BY client_id DESC LIMIT 1', [$clientId, self::GLOBAL_CLIENT_ID, $provider]);
+
+        return $use($row === null ? [] : $this->open(is_string($row['secrets_enc'] ?? null) ? $row['secrets_enc'] : null, (int) $row['client_id'], $provider));
     }
 
     public static function context(int $clientId, string $provider): string
@@ -162,10 +257,19 @@ final class SecurityIntegrationStore
         return is_array($d) ? array_map('strval', $d) : [];
     }
 
+    /** `security.manage` on the client; for the global row also the role-level `security.manage` and, for Wazuh, `wazuh.manager.edit` (subject client 0). */
+    private function requireWrite(?int $actorUserId, int $clientId, string $provider): void
+    {
+        $this->access->require($actorUserId, SecurityAbility::MANAGE, $clientId);
+        if ($clientId === self::GLOBAL_CLIENT_ID && $provider === 'wazuh') {
+            $this->access->require($actorUserId, SecurityAbility::WAZUH_MANAGER_EDIT, $clientId);
+        }
+    }
+
     private function assertKey(int $clientId, string $provider): void
     {
-        if ($clientId <= 0 || preg_match(ProviderRegistry::TOKEN_RE, $provider) !== 1) {
-            throw new \InvalidArgumentException('A security integration needs a client and a provider token.');
+        if ($clientId < 0 || preg_match(ProviderRegistry::TOKEN_RE, $provider) !== 1) {
+            throw new \InvalidArgumentException('A security integration needs a client (or 0 for the company-wide one) and a provider token.');
         }
     }
 }

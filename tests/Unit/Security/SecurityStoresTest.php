@@ -196,7 +196,7 @@ final class SecurityStoresTest extends TestCase
     public function testBadKeysAreRefused(): void
     {
         $i = new SecurityIntegrationStore($this->sql(), $this->envelope());
-        foreach ([[0, 'wazuh'], [3, 'Bad Id']] as [$c, $p]) {
+        foreach ([[-1, 'wazuh'], [3, 'Bad Id'], [0, 'Bad Id']] as [$c, $p]) {
             try {
                 $i->save(1, $c, $p, []);
                 $this->fail();

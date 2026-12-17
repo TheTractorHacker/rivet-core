@@ -17,7 +17,7 @@ A sub-switch is refused while its parent is off. Turning a switch off hides its 
 
 Requirements: an existing **Wazuh 5.x** deployment (4.x is reported as down; a version newer than the tested 5.0.0 shows degraded). Rivet is an admin and reporting layer over it: it does not copy the Wazuh index.
 
-Per client, fill in:
+Per client, or once for the whole company (a super admin only: pick the company-wide scope; it serves every client that has no connection of its own, and a client's own connection overrides it), fill in:
 
 | Field | What to enter |
 |---|---|

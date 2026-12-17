@@ -44,7 +44,7 @@ Through the existing `AuditService` (`SecurityAudit`): `security.integration.cre
 
 ## Stores
 
-- `SecurityIntegrationStore`: one connection per client and provider. Non-secret settings are JSON; secret fields are sealed together in one
+- `SecurityIntegrationStore`: one connection per client and provider, plus an optional **company-wide** one (`client_id` 0, `GLOBAL_CLIENT_ID`; the existing unique key `(client_id, provider)` keeps it to one per provider, no schema change). `forClient()` returns the client's own row else the global one, `listEffective()` and `withSecretsFor()` likewise; `get()`, `list()`, `save()`, `delete()` and `withSecrets()` address exactly one scope. Writing the global row asks the policy at the role level (subject `('client', 0)`): `security.manage`, and `wazuh.manager.edit` for `wazuh`. `servedClients()` lists the clients with an active enrolled device and no own row. The health monitor, the alerter and the overview treat a client without an own row of a provider as using the global one. Non-secret settings are JSON; secret fields are sealed together in one
   ADR-011 envelope (`EnvelopeInterface`) bound to `security_integration:<client>:<provider>:secrets`, so a copied ciphertext does not open on
   another client's row. `get()`/`list()` return `SecurityIntegration` with `secretNames` only. A provider adapter reads values through
   `withSecrets()` for the duration of a callback.

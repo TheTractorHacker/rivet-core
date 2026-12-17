@@ -45,7 +45,7 @@ final class SecurityOverviewService
         } else {
             $candidates = [];
             $rows = $this->sql->all(
-                'SELECT client_id FROM security_integration UNION SELECT client_id FROM security_finding UNION SELECT client_id FROM security_device_state ORDER BY client_id LIMIT ' . self::MAX_CLIENTS
+                'SELECT client_id FROM security_integration WHERE client_id > 0 UNION SELECT client_id FROM security_finding UNION SELECT client_id FROM security_device_state UNION SELECT client_id FROM security_provider_health WHERE client_id > 0 ORDER BY client_id LIMIT ' . self::MAX_CLIENTS
             );
             foreach ($rows as $r) {
                 $candidates[] = (int) $r['client_id'];
@@ -175,17 +175,41 @@ final class SecurityOverviewService
     private function providers(array $clients, string $in): array
     {
         $now = $this->sql->time();
-        $rows = $this->sql->all(
-            "SELECT i.client_id, i.provider, i.enabled, h.status, h.message, h.checked_at FROM security_integration i LEFT JOIN security_provider_health h ON h.client_id = i.client_id AND h.provider = i.provider WHERE i.client_id IN ($in) ORDER BY i.client_id, i.provider LIMIT " . self::MAX_CLIENTS,
-            $clients
-        );
+        // A client's own row wins over the company-wide one (client_id 0), which then applies to the client; health is stored per client either way.
+        $integrations = $this->sql->all('SELECT client_id, provider, enabled FROM security_integration WHERE client_id IN (' . $in . ',?) ORDER BY client_id, provider LIMIT ' . (self::MAX_CLIENTS * 8), [...$clients, SecurityIntegrationStore::GLOBAL_CLIENT_ID]);
+        $health = [];
+        foreach ($this->sql->all("SELECT client_id, provider, status, message, checked_at FROM security_provider_health WHERE client_id IN ($in)", $clients) as $h) {
+            $health[(int) $h['client_id'] . '|' . (string) $h['provider']] = $h;
+        }
+        $global = [];
+        $own = [];
+        foreach ($integrations as $i) {
+            if ((int) $i['client_id'] === 0) {
+                $global[(string) $i['provider']] = $i;
+            } else {
+                $own[(int) $i['client_id']][(string) $i['provider']] = $i;
+            }
+        }
+        $rows = [];
+        foreach ($clients as $c) {
+            $mine = $own[$c] ?? [];
+            $effective = $mine + $global;   // an own row of a provider hides the global one
+            ksort($effective);
+            foreach ($effective as $provider => $i) {
+                $rows[] = ['client_id' => $c, 'scope' => isset($mine[$provider]) ? 'client' : 'global', 'provider' => $provider, 'enabled' => $i['enabled']] + ($health[$c . '|' . $provider] ?? []);
+            }
+            if (count($rows) >= self::MAX_CLIENTS) {
+                break;
+            }
+        }
         $out = [];
-        foreach ($rows as $r) {
+        foreach (array_slice($rows, 0, self::MAX_CLIENTS) as $r) {
             $status = in_array((string) ($r['status'] ?? ''), ['ok', 'degraded', 'down'], true) ? (string) $r['status'] : 'unknown';
             $age = self::age((string) ($r['checked_at'] ?? ''), $now);
             $out[] = [
                 'client_id' => (int) $r['client_id'],
                 'provider' => (string) $r['provider'],
+                'scope' => $r['scope'],
                 'enabled' => (int) $r['enabled'] === 1,
                 'status' => $status,
                 'message' => (string) ($r['message'] ?? ''),

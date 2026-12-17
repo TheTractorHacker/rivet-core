@@ -11361,7 +11361,8 @@
         "RivetCore\\Security\\SecurityIntegration": {
             "kind": "final class",
             "methods": {
-                "__construct": "__construct(int $id, int $clientId, string $provider, bool $enabled, array $settings, array $secretNames, string $updatedAt)"
+                "__construct": "__construct(int $id, int $clientId, string $provider, bool $enabled, array $settings, array $secretNames, string $updatedAt)",
+                "isGlobal": "isGlobal(): bool"
             },
             "properties": {
                 "clientId": "readonly int",
@@ -11375,14 +11376,23 @@
         },
         "RivetCore\\Security\\SecurityIntegrationStore": {
             "kind": "final class",
+            "constants": {
+                "GLOBAL_CLIENT_ID": 0
+            },
             "methods": {
                 "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Crypto\\EnvelopeInterface $envelope, RivetCore\\Security\\SecurityAudit $audit = RivetCore\\Security\\SecurityAudit, ?RivetCore\\Contracts\\AccessPolicyInterface $policy = NULL)",
                 "context": "static context(int $clientId, string $provider): string",
                 "delete": "delete(?int $actorUserId, int $clientId, string $provider): bool",
+                "forClient": "forClient(?int $actorUserId, int $clientId, string $provider): ?RivetCore\\Security\\SecurityIntegration",
                 "get": "get(?int $actorUserId, int $clientId, string $provider): ?RivetCore\\Security\\SecurityIntegration",
+                "globalEnabled": "globalEnabled(string $provider): bool",
+                "hasOwn": "hasOwn(int $clientId, string $provider): bool",
                 "list": "list(?int $actorUserId, int $clientId): array",
+                "listEffective": "listEffective(?int $actorUserId, int $clientId): array",
                 "save": "save(?int $actorUserId, int $clientId, string $provider, array $settings, ?array $secrets = NULL, ?bool $enabled = NULL): RivetCore\\Security\\SecurityIntegration",
-                "withSecrets": "withSecrets(?int $actorUserId, int $clientId, string $provider, Closure $use): mixed"
+                "servedClients": "servedClients(string $provider): array",
+                "withSecrets": "withSecrets(?int $actorUserId, int $clientId, string $provider, Closure $use): mixed",
+                "withSecretsFor": "withSecretsFor(?int $actorUserId, int $clientId, string $provider, Closure $use): mixed"
             }
         },
         "RivetCore\\Security\\SecurityOverviewOptions": {
@@ -11472,6 +11482,13 @@
                 "value": "readonly string"
             }
         },
+        "RivetCore\\Security\\SharedHealthProvider": {
+            "kind": "interface",
+            "implements": [
+                "RivetCore\\Security\\SecurityProvider"
+            ],
+            "methods": []
+        },
         "RivetCore\\Security\\UpgradeInfo": {
             "kind": "final class",
             "methods": {
@@ -11510,11 +11527,16 @@
         "RivetCore\\Security\\Wazuh\\StoreWazuhConnectionResolver": {
             "kind": "final class",
             "implements": [
-                "RivetCore\\Security\\Wazuh\\WazuhConnectionResolver"
+                "RivetCore\\Security\\Wazuh\\WazuhConnectionDiagnostics",
+                "RivetCore\\Security\\Wazuh\\WazuhConnectionResolver",
+                "RivetCore\\Security\\Wazuh\\WazuhGlobalScope"
             ],
             "methods": {
                 "__construct": "__construct(RivetCore\\Security\\SecurityIntegrationStore $store, ?int $actorUserId = NULL)",
-                "resolve": "resolve(int $clientId): ?RivetCore\\Security\\Wazuh\\WazuhConnection"
+                "resolve": "resolve(int $clientId): ?RivetCore\\Security\\Wazuh\\WazuhConnection",
+                "servedClients": "servedClients(): array",
+                "usesGlobal": "usesGlobal(int $clientId): bool",
+                "whyMissing": "whyMissing(int $clientId): array"
             }
         },
         "RivetCore\\Security\\Wazuh\\WazuhAgent": {
@@ -11572,6 +11594,17 @@
                 "managerUrl": "readonly string"
             }
         },
+        "RivetCore\\Security\\Wazuh\\WazuhConnectionDiagnostics": {
+            "kind": "interface",
+            "constants": {
+                "DISABLED": "disabled",
+                "INCOMPLETE": "incomplete",
+                "NONE": "none"
+            },
+            "methods": {
+                "whyMissing": "whyMissing(int $clientId): array"
+            }
+        },
         "RivetCore\\Security\\Wazuh\\WazuhConnectionResolver": {
             "kind": "interface",
             "methods": {
@@ -11625,6 +11658,13 @@
                 "summarise": "summarise(int $clientId, RivetCore\\Security\\Wazuh\\WazuhConnection $conn, RivetCore\\Security\\Wazuh\\WazuhIndexerClient $indexer, array $links, DateTimeImmutable $now, bool $includeFim = true): array"
             }
         },
+        "RivetCore\\Security\\Wazuh\\WazuhGlobalScope": {
+            "kind": "interface",
+            "methods": {
+                "servedClients": "servedClients(): array",
+                "usesGlobal": "usesGlobal(int $clientId): bool"
+            }
+        },
         "RivetCore\\Security\\Wazuh\\WazuhGroup": {
             "kind": "final class",
             "methods": {
@@ -11661,8 +11701,10 @@
                 "agents": "agents(?int $actorUserId, int $clientId): array",
                 "assignDeviceToGroup": "assignDeviceToGroup(?int $actorUserId, int $clientId, int $deviceId, string $group): void",
                 "createGroup": "createGroup(?int $actorUserId, int $clientId, string $name): void",
+                "globalScope": "globalScope(): ?RivetCore\\Security\\Wazuh\\WazuhGlobalScope",
                 "groups": "groups(?int $actorUserId, int $clientId): array",
-                "syncAgents": "syncAgents(RivetCore\\Security\\SecuritySystemActor|int|null $actor, int $clientId): RivetCore\\Security\\Wazuh\\WazuhSyncResult"
+                "syncAgents": "syncAgents(RivetCore\\Security\\SecuritySystemActor|int|null $actor, int $clientId): RivetCore\\Security\\Wazuh\\WazuhSyncResult",
+                "syncGlobalAgents": "syncGlobalAgents(RivetCore\\Security\\SecuritySystemActor|int|null $actor): array"
             }
         },
         "RivetCore\\Security\\Wazuh\\WazuhManagerApi": {
@@ -11695,7 +11737,8 @@
         "RivetCore\\Security\\Wazuh\\WazuhProvider": {
             "kind": "final class",
             "implements": [
-                "RivetCore\\Security\\SecurityProvider"
+                "RivetCore\\Security\\SecurityProvider",
+                "RivetCore\\Security\\SharedHealthProvider"
             ],
             "constants": {
                 "ID": "wazuh"
