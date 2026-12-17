@@ -13462,23 +13462,23 @@
     "tables": {
         "audit_chain_checkpoint": {
             "anchor_hash": "char(64) not null",
-            "checkpoint_id": "int not null",
+            "checkpoint_id": "int(11) not null",
             "created_at": "datetime not null",
-            "rows_pruned": "int not null"
+            "rows_pruned": "int(11) not null"
         },
         "audit_chain_head": {
-            "chain_start_id": "int null",
+            "chain_start_id": "int(11) null",
             "hash_mode": "varchar(8) not null",
-            "head_audit_id": "int null",
+            "head_audit_id": "int(11) null",
             "head_hash": "char(64) not null",
-            "id": "tinyint not null",
+            "id": "tinyint(4) not null",
             "key_fp": "varchar(16) not null",
             "updated_at": "datetime null"
         },
         "audit_events": {
             "action": "varchar(50) not null",
-            "actor_user_id": "int null",
-            "audit_id": "int not null",
+            "actor_user_id": "int(11) null",
+            "audit_id": "int(11) not null",
             "created_at": "datetime not null",
             "entity_id": "varchar(64) null",
             "entity_type": "varchar(100) null",
@@ -13498,13 +13498,13 @@
             "created_at": "datetime not null",
             "is_enabled": "tinyint(1) not null",
             "name": "varchar(200) not null",
-            "rule_id": "int not null",
+            "rule_id": "int(11) not null",
             "trigger_event": "varchar(150) not null"
         },
         "changes": {
-            "change_id": "int not null",
+            "change_id": "int(11) not null",
             "created_at": "datetime not null",
-            "created_by": "int null",
+            "created_by": "int(11) null",
             "impact": "text null",
             "implementation_plan": "text null",
             "reason": "text null",
@@ -13515,111 +13515,111 @@
             "title": "varchar(255) not null"
         },
         "compliance_attestations": {
-            "attestation_id": "int not null",
+            "attestation_id": "int(11) not null",
             "created_at": "datetime not null",
             "item_id": "varchar(64) not null",
             "next_due_on": "date null",
             "note": "text null",
-            "reviewed_by": "int null",
+            "reviewed_by": "int(11) null",
             "reviewed_on": "date not null",
             "reviewer_name": "varchar(200) not null",
-            "subject_id": "int not null"
+            "subject_id": "int(11) not null"
         },
         "compliance_responsibilities": {
             "assign_key": "varchar(120) not null",
             "party_name": "varchar(200) not null",
-            "party_ref": "int null",
+            "party_ref": "int(11) null",
             "updated_at": "datetime not null",
-            "updated_by": "int null"
+            "updated_by": "int(11) null"
         },
         "compliance_shared_report": {
             "note": "text null",
             "published_at": "datetime not null",
-            "published_by": "int null",
-            "shared_id": "tinyint not null",
-            "snapshot_id": "int not null"
+            "published_by": "int(11) null",
+            "shared_id": "tinyint(4) not null",
+            "snapshot_id": "int(11) not null"
         },
         "compliance_snapshots": {
             "app_version": "varchar(40) null",
             "results_json": "longtext null",
-            "snapshot_id": "int not null",
-            "subject_id": "int not null",
+            "snapshot_id": "int(11) not null",
+            "subject_id": "int(11) not null",
             "summary_json": "longtext null",
             "taken_at": "datetime not null",
-            "taken_by": "int null",
+            "taken_by": "int(11) null",
             "trigger_type": "varchar(20) not null"
         },
         "compliance_subjects": {
             "frameworks": "varchar(100) not null",
             "shared_at": "datetime null",
-            "shared_by": "int null",
+            "shared_by": "int(11) null",
             "shared_note": "text null",
-            "shared_snapshot_id": "int null",
-            "subject_id": "int not null",
+            "shared_snapshot_id": "int(11) null",
+            "subject_id": "int(11) not null",
             "updated_at": "datetime not null"
         },
         "doc_template_versions": {
             "archived_at": "datetime null",
-            "author_user_id": "int null",
-            "based_on_version_id": "bigint unsigned null",
+            "author_user_id": "int(11) null",
+            "based_on_version_id": "bigint(20) unsigned null",
             "body": "mediumtext not null",
             "change_note": "varchar(255) null",
             "content_hash": "char(64) not null",
             "created_at": "datetime not null",
-            "id": "bigint unsigned not null",
+            "id": "bigint(20) unsigned not null",
             "meta_json": "text null",
             "published_at": "datetime null",
-            "published_by": "int null",
+            "published_by": "int(11) null",
             "source": "varchar(10) not null",
             "state": "varchar(10) not null",
-            "template_id": "bigint unsigned not null",
+            "template_id": "bigint(20) unsigned not null",
             "updated_at": "datetime not null",
-            "version_no": "int unsigned not null"
+            "version_no": "int(10) unsigned not null"
         },
         "doc_templates": {
             "archived_at": "datetime null",
-            "client_id": "int not null",
+            "client_id": "int(11) not null",
             "created_at": "datetime not null",
-            "created_by": "int null",
+            "created_by": "int(11) null",
             "doc_type": "varchar(40) not null",
-            "id": "bigint unsigned not null",
+            "id": "bigint(20) unsigned not null",
             "template_key": "varchar(100) not null",
             "title": "varchar(200) not null"
         },
         "integration_jobs": {
-            "attempts": "int not null",
+            "attempts": "int(11) not null",
             "available_at": "datetime not null",
             "completed_at": "datetime null",
             "created_at": "datetime not null",
             "error": "text null",
             "heartbeat_at": "datetime null",
-            "integration_id": "int null",
-            "job_id": "int not null",
+            "integration_id": "int(11) null",
+            "job_id": "int(11) not null",
             "job_type": "varchar(100) not null",
-            "max_attempts": "int not null",
+            "max_attempts": "int(11) not null",
             "payload": "text null",
-            "priority": "int not null",
+            "priority": "int(11) not null",
             "resource_type": "varchar(100) null",
             "result": "text null",
             "started_at": "datetime null",
             "status": "enum('pending','running','completed','failed','dead_letter') not null"
         },
         "mcp_unlinked_identities": {
-            "attempts": "int not null",
+            "attempts": "int(11) not null",
             "display_name": "varchar(200) null",
             "email": "varchar(200) null",
             "first_seen_at": "datetime not null",
             "issuer": "varchar(255) not null",
             "last_seen_at": "datetime not null",
-            "mcp_unlinked_id": "int not null",
+            "mcp_unlinked_id": "int(11) not null",
             "subject": "varchar(255) not null"
         },
         "problems": {
-            "change_problem_id": "int null",
+            "change_problem_id": "int(11) null",
             "created_at": "datetime not null",
-            "created_by": "int null",
+            "created_by": "int(11) null",
             "description": "text null",
-            "problem_id": "int not null",
+            "problem_id": "int(11) not null",
             "resolved_at": "datetime null",
             "status": "enum('open','investigating','resolved','closed') not null",
             "title": "varchar(255) not null"
@@ -13629,61 +13629,61 @@
             "migration_id": "varchar(100) not null"
         },
         "webhook_deliveries": {
-            "attempt_number": "tinyint not null",
+            "attempt_number": "tinyint(3) not null",
             "created_at": "datetime not null",
-            "delivery_id": "int not null",
-            "duration_ms": "int not null",
+            "delivery_id": "int(11) not null",
+            "duration_ms": "int(11) not null",
             "event_type": "varchar(150) not null",
-            "http_status": "smallint null",
+            "http_status": "smallint(6) null",
             "request_payload_json": "longtext null",
             "response_body_snippet": "varchar(1000) null",
-            "webhook_id": "int not null"
+            "webhook_id": "int(11) not null"
         },
         "workflow_run_tasks": {
             "category": "varchar(100) null",
             "completed_at": "datetime null",
-            "completed_by": "int null",
+            "completed_by": "int(11) null",
             "default_owner": "varchar(100) null",
             "instructions": "text null",
             "required": "tinyint(1) not null",
-            "run_id": "int not null",
-            "run_task_id": "int not null",
+            "run_id": "int(11) not null",
+            "run_task_id": "int(11) not null",
             "skip_reason": "varchar(500) null",
-            "sort_order": "int not null",
+            "sort_order": "int(11) not null",
             "status": "enum('pending','completed','skipped') not null",
             "title": "varchar(255) not null"
         },
         "workflow_runs": {
             "completed_at": "datetime null",
-            "contact_id": "int not null",
+            "contact_id": "int(11) not null",
             "notes": "text null",
-            "run_id": "int not null",
+            "run_id": "int(11) not null",
             "started_at": "datetime not null",
-            "started_by": "int null",
+            "started_by": "int(11) null",
             "status": "enum('in_progress','completed_with_exceptions','completed','cancelled') not null",
             "type": "enum('onboarding','offboarding') not null",
-            "workflow_template_id": "int null"
+            "workflow_template_id": "int(11) null"
         },
         "workflow_template_tasks": {
             "category": "varchar(100) null",
             "default_owner": "varchar(100) null",
             "instructions": "text null",
             "required": "tinyint(1) not null",
-            "sort_order": "int not null",
-            "template_task_id": "int not null",
+            "sort_order": "int(11) not null",
+            "template_task_id": "int(11) not null",
             "title": "varchar(255) not null",
-            "workflow_template_id": "int not null"
+            "workflow_template_id": "int(11) not null"
         },
         "workflow_templates": {
             "archived_at": "datetime null",
             "created_at": "datetime not null",
-            "created_by": "int null",
+            "created_by": "int(11) null",
             "description": "text null",
             "is_active": "tinyint(1) not null",
             "name": "varchar(200) not null",
             "type": "enum('onboarding','offboarding') not null",
             "updated_at": "datetime null",
-            "workflow_template_id": "int not null"
+            "workflow_template_id": "int(11) not null"
         }
     },
     "vocabularies": {
