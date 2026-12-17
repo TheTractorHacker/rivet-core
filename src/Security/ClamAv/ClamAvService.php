@@ -46,6 +46,8 @@ final class ClamAvService
         $this->access = new SecurityAccess($policy);
     }
 
+    public const HISTORY_MAX = 200;
+
     public const OFF = 'The ClamAV integration is switched off on this server.';
 
     // ------------------------------------------------------------------ requests
@@ -98,13 +100,98 @@ final class ClamAvService
             $params['threat'] = mb_substr($threat, 0, 120);
         }
         if ($findingId !== null) {
-            $f = $this->findings->get(null, $client, $findingId);
+            $f = $this->findings->get($actorUserId, $client, $findingId);
             if ($f === null || $f->provider !== ClamAvProtocol::PROVIDER || $f->deviceId !== (int) $dev['device_id']) {
                 return ['ok' => false, 'error' => 'That finding is not a ClamAV finding of this device.', 'code' => 'invalid'];
             }
         }
 
         return $this->queue($dev, ClamAvProtocol::JOB_QUARANTINE, $params, $actorUserId, 'manual', 'quarantine', $findingId);
+    }
+
+    /**
+     * Quarantines the file of a ClamAV finding. The path is NEVER a caller's input: it is read back from the finding itself (a ClamAV finding's title is
+     * "<threat> in <path>" and its external id is `ca:` plus the SHA-1 of "<device>|<path>|<threat>"; the split is accepted only when that hash matches, so a
+     * title that was cut short or edited never yields a path). The path then goes through the job type's own allow-list (absolute and clean). A finding that
+     * is another client's, another device's or not ClamAV's is refused; a resolved finding is refused (its file is already handled).
+     *
+     * @param array<string,mixed> $dev
+     * @return array{ok:bool,job_id?:string,skipped?:string,error?:string,code?:string}
+     */
+    public function requestQuarantineOfFinding(array $dev, ?int $actorUserId, int $findingId): array
+    {
+        $client = (int) $dev['client_id'];
+        $this->access->require($actorUserId, SecurityAbility::MANAGE, $client);
+        $f = $this->findings->get($actorUserId, $client, $findingId);
+        if ($f === null) {
+            return ['ok' => false, 'error' => 'No such finding.', 'code' => 'not_found'];
+        }
+        if ($f->provider !== ClamAvProtocol::PROVIDER || $f->deviceId !== (int) $dev['device_id']) {
+            return ['ok' => false, 'error' => 'That finding is not a ClamAV finding of this device.', 'code' => 'invalid'];
+        }
+        if ($f->status === FindingStatus::Resolved) {
+            return ['ok' => false, 'error' => 'That finding is already resolved.', 'code' => 'conflict'];
+        }
+        $found = self::pathOfFinding($f);
+        if ($found === null) {
+            return ['ok' => false, 'error' => 'The finding does not hold a file path that can be quarantined.', 'code' => 'invalid'];
+        }
+
+        return $this->requestQuarantine($dev, $actorUserId, $found[0], $found[1], $findingId);
+    }
+
+    /**
+     * The stored path and threat of a ClamAV finding, or null when they cannot be proven (see {@see requestQuarantineOfFinding()}).
+     *
+     * @return array{0:string,1:string}|null [path, threat]
+     */
+    public static function pathOfFinding(SecurityFinding $f): ?array
+    {
+        if ($f->provider !== ClamAvProtocol::PROVIDER || $f->deviceId === null) {
+            return null;
+        }
+        $title = $f->title;
+        for ($at = strpos($title, ' in '); $at !== false; $at = strpos($title, ' in ', $at + 1)) {
+            $threat = substr($title, 0, $at);
+            $path = substr($title, $at + 4);
+            if ($threat !== '' && ClamAvProtocol::isCleanAbsolutePath($path) && hash_equals($f->externalId, 'ca:' . sha1($f->deviceId . '|' . $path . '|' . $threat))) {
+                return [$path, $threat];
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * The ClamAV job ledger, newest first, one client (filters: device, job kind, job state). Needs `security.view`.
+     *
+     * @param ?string $kind `scan`, `status` or `quarantine`
+     * @param ?string $state a job state: queued, running, succeeded, failed, timed_out, cancelled, expired or refused
+     * @return array{total:int,rows:list<array<string,mixed>>}
+     */
+    public function history(?int $actorUserId, int $clientId, ?int $deviceId, ?string $kind, ?string $state, int $limit, int $offset): array
+    {
+        $this->access->require($actorUserId, SecurityAbility::VIEW, $clientId);
+        $where = 'c.client_id = ?';
+        $p = [$clientId];
+        if ($deviceId !== null) {
+            $where .= ' AND c.device_id = ?';
+            $p[] = $deviceId;
+        }
+        if ($kind !== null) {
+            $where .= ' AND c.type = ?';
+            $p[] = 'clamav_' . $kind;
+        }
+        if ($state !== null) {
+            $where .= ' AND j.state = ?';
+            $p[] = $state;
+        }
+        $from = 'FROM clamav_job c LEFT JOIN endpoint_agent_jobs j ON j.job_id = c.job_id WHERE ' . $where;
+        $total = (int) $this->sql->val('SELECT COUNT(*) ' . $from, $p);
+        $rows = $this->sql->all('SELECT c.job_id, c.device_id, c.type, c.source, c.intent, c.created_at, c.applied_at, c.result, c.scanned_files, c.infected_files, c.ended_at, j.state, j.started_at, j.finished_at '
+            . $from . ' ORDER BY c.created_at DESC, c.job_id DESC LIMIT ' . max(1, min(self::HISTORY_MAX, $limit)) . ' OFFSET ' . max(0, $offset), $p);
+
+        return ['total' => $total, 'rows' => $rows];
     }
 
     /**

@@ -15,6 +15,8 @@ use RivetCore\Rmm\Support\Sql;
  */
 final class SecurityDeviceStateStore
 {
+    public const PAGE_MAX = 200;
+
     private readonly SecurityAccess $access;
 
     public function __construct(private readonly Sql $sql, ?AccessPolicyInterface $policy = null)
@@ -57,6 +59,53 @@ final class SecurityDeviceStateStore
         $sql = 'SELECT * FROM security_device_state WHERE client_id = ? AND provider = ?' . ($unhealthyOnly ? " AND service_health <> 'ok'" : '') . ' ORDER BY device_id LIMIT 5000';
 
         return array_map(self::hydrate(...), $this->sql->all($sql, [$clientId, $provider]));
+    }
+
+    /**
+     * One client's states across its devices, paged (newest report first), optionally one provider and one health. Needs `security.view`. Every row also carries
+     * the device's host name; a state whose device is not the client's is never listed.
+     *
+     * @return array{total:int,rows:list<array{state:SecurityDeviceState,hostname:?string}>}
+     */
+    public function page(?int $actorUserId, int $clientId, ?string $provider, ?HealthStatus $health, int $limit, int $offset): array
+    {
+        $this->access->require($actorUserId, SecurityAbility::VIEW, $clientId);
+        $from = ' FROM security_device_state s JOIN endpoint_agent_devices d ON d.device_id = s.device_id AND d.client_id = s.client_id WHERE s.client_id = ?';
+        $p = [$clientId];
+        if ($provider !== null) {
+            $from .= ' AND s.provider = ?';
+            $p[] = $provider;
+        }
+        if ($health !== null) {
+            $from .= ' AND s.service_health = ?';
+            $p[] = $health->value;
+        }
+        $total = (int) $this->sql->val('SELECT COUNT(*)' . $from, $p);
+        $rows = [];
+        foreach ($this->sql->all('SELECT s.*, d.hostname' . $from . ' ORDER BY s.provider, s.device_id LIMIT ' . max(1, min(self::PAGE_MAX, $limit)) . ' OFFSET ' . max(0, $offset), $p) as $r) {
+            $rows[] = ['state' => self::hydrate($r), 'hostname' => is_string($r['hostname'] ?? null) ? $r['hostname'] : null];
+        }
+
+        return ['total' => $total, 'rows' => $rows];
+    }
+
+    /**
+     * The dashboard's coverage numbers for one client (same rules as the overview: enrolled devices, not revoked, retired or panel-only). Needs `security.view`.
+     *
+     * @return array{devices_total:int,devices_covered:int,devices_uncovered:int,percent:?float,by_provider:array<string,int>}
+     */
+    public function coverage(?int $actorUserId, int $clientId): array
+    {
+        $this->access->require($actorUserId, SecurityAbility::VIEW, $clientId);
+        $live = "d.revoked_at IS NULL AND d.retired_at IS NULL AND d.link_state <> 'panel'";
+        $total = (int) $this->sql->val("SELECT COUNT(*) FROM endpoint_agent_devices d WHERE d.client_id = ? AND $live", [$clientId]);
+        $covered = min($total, (int) $this->sql->val("SELECT COUNT(DISTINCT s.device_id) FROM security_device_state s JOIN endpoint_agent_devices d ON d.device_id = s.device_id AND d.client_id = s.client_id WHERE s.client_id = ? AND $live", [$clientId]));
+        $by = [];
+        foreach ($this->sql->all('SELECT provider, COUNT(DISTINCT device_id) AS n FROM security_device_state WHERE client_id = ? GROUP BY provider ORDER BY provider', [$clientId]) as $r) {
+            $by[(string) $r['provider']] = (int) $r['n'];
+        }
+
+        return ['devices_total' => $total, 'devices_covered' => $covered, 'devices_uncovered' => $total - $covered, 'percent' => $total > 0 ? round(100 * $covered / $total, 1) : null, 'by_provider' => $by];
     }
 
     private static function fmt(?\DateTimeImmutable $t): ?string
