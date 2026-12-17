@@ -5,6 +5,8 @@ All notable changes to RivetCore. Semantic versioning.
 
 ## [Unreleased]
 
+- **Security module foundation (additive; migration 0066, every switch off).** New switches `security_config` (parent), `security_providers`, `config_management`, `wazuh`, `clamav` in `RmmSettings::FEATURES`; a sub-switch is off while its parent (and, for `wazuh`/`clamav`, `security_providers`) is off. New `RivetCore\Security`: `SecurityProvider`, `ProviderRegistry`, value objects (`SecurityFinding`, `Severity`, `FindingStatus`, `ProviderHealth`, `SecurityDeviceState`, `UpgradeInfo`, `DeployStep`), `SecurityIntegrationStore` (secrets sealed with the ADR-011 envelope), `SecurityFindingStore`, `SecurityDeviceStateStore`, `SecurityAbility` (`security.view`, `security.manage`, `config.edit`, `config.approve`, `config.deploy`, `wazuh.manager.edit`) and `SecurityAudit`; migration `0066_security_foundation` creates `security_integration`, `security_finding`, `security_device_state`. New `RivetCore\Testing\SecurityProviderConformanceTestCase` and `InMemorySecurityProvider`. See docs/modules/security.md.
+
 ## 1.0.0-rc.85
 
 - **Navigation manifest (additive; no migration).** New `RivetCore\Navigation` (`NavigationManifest`, `Navigation`, `ManifestContext`, `NavEntry`, `NavTab`, `DeviceTab`, `AssetSources`) and `RivetCore\Testing\NavigationConformanceTestCase`: one shared hub/entry/tab structure for both editions, gated by switches, abilities and edition gates; Security and Configuration management stay hidden until their switches exist and are on. See docs/modules/navigation.md.
