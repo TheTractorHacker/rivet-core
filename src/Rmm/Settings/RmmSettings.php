@@ -71,7 +71,14 @@ final class RmmSettings
     public const MESH_TOKEN_TTL_DEFAULT_S = 300;
 
     /** Every feature a sub-switch may name (the first five are live in Phase 0; the rest are reserved for later phases). */
-    public const FEATURES = ['monitoring', 'metrics', 'jobs', 'remote', 'updates', 'inventory_software', 'policies', 'scripts', 'patching', 'software', 'software_deploy', 'logs', 'change_monitor', 'hypervisor', 'reports', 'alerting', 'remote_tools', 'filetransfer', 'remote_console', 'remote_providers', 'storage_scan', 'vulnerability_scan'];
+    public const FEATURES = ['monitoring', 'metrics', 'jobs', 'remote', 'updates', 'inventory_software', 'policies', 'scripts', 'patching', 'software', 'software_deploy', 'logs', 'change_monitor', 'hypervisor', 'reports', 'alerting', 'remote_tools', 'filetransfer', 'remote_console', 'remote_providers', 'storage_scan', 'vulnerability_scan', 'security_config', 'security_providers', 'config_management', 'wazuh', 'clamav'];
+    /**
+     * Security module switches (docs/modules/security.md): `security_config` is the parent. Every other name here has no effect, and {@see features()} reports it off,
+     * while the parent is off; `wazuh` and `clamav` also need `security_providers`. All five default off.
+     *
+     * @var array<string,list<string>> switch => the switches that must all be on for it to count
+     */
+    public const SECURITY_REQUIRES = ['security_providers' => ['security_config'], 'config_management' => ['security_config'], 'wazuh' => ['security_config', 'security_providers'], 'clamav' => ['security_config', 'security_providers']];
     /** What a NULL features_json means: today's behaviour. `remote` follows mesh_enabled. */
     public const LEGACY_FEATURES = ['monitoring', 'metrics', 'jobs', 'updates'];
 
@@ -711,7 +718,27 @@ final class RmmSettings
             $out[$f] = !empty($stored[$f]);
         }
 
-        return $out;
+        return self::withSecurityDependencies($out);
+    }
+
+    /**
+     * Turns off every Security sub-switch whose parent (or `security_providers`) is off, whatever is stored.
+     *
+     * @param array<string,bool> $features
+     * @return array<string,bool>
+     */
+    public static function withSecurityDependencies(array $features): array
+    {
+        foreach (self::SECURITY_REQUIRES as $feature => $needs) {
+            foreach ($needs as $need) {
+                if (empty($features[$need])) {
+                    $features[$feature] = false;
+                    break;
+                }
+            }
+        }
+
+        return $features;
     }
 
     public function featureOn(string $feature): bool
@@ -811,6 +838,17 @@ final class RmmSettings
         }
         if (($out['vulnerability_scan'] ?? false) === true && ($out['inventory_software'] ?? false) !== true) {
             return [null, 'Vulnerability scanning needs the software inventory: turn inventory_software on as well.'];
+        }
+
+        foreach (self::SECURITY_REQUIRES as $feature => $needs) {
+            if (($out[$feature] ?? false) !== true) {
+                continue;
+            }
+            foreach ($needs as $need) {
+                if (($out[$need] ?? false) !== true) {
+                    return [null, "The $feature switch needs $need: turn $need on as well."];
+                }
+            }
         }
 
         return [(string) json_encode($out === [] ? new \stdClass() : $out), null];

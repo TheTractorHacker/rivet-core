@@ -1,0 +1,95 @@
+# Security (foundation)
+
+## Overview
+
+`RivetCore\Security` is the foundation of the Security and Configuration Management module: how Rivet manages, configures and monitors
+endpoint security tools (Wazuh, ClamAV, later others) without rebuilding them. Rivet orchestrates and records; the tool detects.
+Design: `docs/design/security-config/DESIGN.md` (branch `docs/security-config-design`), epic #191.
+
+This release contains only the foundation: switches, the provider interface and registry, the data stores, the abilities and the audit
+events. There is no Wazuh or ClamAV provider yet, no configuration profiles, no agent module and no UI.
+
+- **Owns:** `security_integration`, `security_finding`, `security_device_state`, created by migration `0066_security_foundation`
+  (additive, idempotent, writes no row).
+- **Off by default:** every switch is off, and with them off nothing changes (no table is written, no route, no cron).
+- **Tenant-scoped:** every statement of every store filters on `client_id`.
+
+## Switches
+
+In `RmmSettings::FEATURES` (the RMM `features_json`), all default off:
+
+| Switch | Needs | Meaning |
+|---|---|---|
+| `security_config` | none | parent: nothing below counts while it is off |
+| `security_providers` | `security_config` | provider integrations, findings, device state |
+| `config_management` | `security_config` | configuration profiles and deployment (later phase) |
+| `wazuh` | `security_config`, `security_providers` | the Wazuh provider |
+| `clamav` | `security_config`, `security_providers` | the ClamAV provider |
+
+`RmmSettings::features()` and `featureOn()` report a sub-switch off whenever its needs are off, whatever is stored, and
+`RmmSettings::validateFeatures()` refuses to save one without its needs (as for `vulnerability_scan`). `ProviderRegistry::enabled()` applies the
+same rules.
+
+## Abilities
+
+`SecurityAbility`: `security.view`, `security.manage`, `config.edit`, `config.approve`, `config.deploy`, `wazuh.manager.edit`. The subject is
+`('client', $clientId)`. They are new, so an edition policy that denies unknown abilities denies them until it maps them. The stores take an
+optional `AccessPolicyInterface`: reads need `security.view`, writes (integration save/delete, secrets, finding status) `security.manage`.
+The other three are for the configuration phase; Core only names them here. Who needs approval is deliberately not decided in Core.
+
+## Audit
+
+Through the existing `AuditService` (`SecurityAudit`): `security.integration.created`, `security.integration.updated`,
+`security.integration.deleted`, `security.finding.status_changed`. Metadata holds ids, the provider and secret field names, never a value.
+
+## Stores
+
+- `SecurityIntegrationStore`: one connection per client and provider. Non-secret settings are JSON; secret fields are sealed together in one
+  ADR-011 envelope (`EnvelopeInterface`) bound to `security_integration:<client>:<provider>:secrets`, so a copied ciphertext does not open on
+  another client's row. `get()`/`list()` return `SecurityIntegration` with `secretNames` only. A provider adapter reads values through
+  `withSecrets()` for the duration of a callback.
+- `SecurityFindingStore`: `record()` (the sync) upserts by client, provider and external id, keeps a person's status, and reopens a
+  `resolved` finding the provider reports again; `setStatus()` is a person's decision and is audited. A finding is a summary plus a `ref`
+  link to the provider's console, not a copy of its data.
+- `SecurityDeviceStateStore`: installed version, service health, signature and rules update times, last seen, per client, device, provider.
+
+<!-- skip: needs a database and a key ring -->
+```php
+$integrations = new SecurityIntegrationStore($sql, $envelope, new SecurityAudit($auditService), $policy);
+$integrations->save($userId, $clientId, 'wazuh', ['url' => 'https://wazuh.example'], ['api_password' => $password]);
+$integrations->get($userId, $clientId, 'wazuh')->secretNames;   // ['api_password'], never the value
+```
+
+## Writing a provider
+
+Implement `SecurityProvider` and register it. Core decides who may do what, audits and records results; the provider only answers questions and
+never decides authorization. Do not throw for an ordinary "no" (unreachable, not installed): answer null or a `ProviderHealth`.
+
+| Method | Answers |
+|---|---|
+| `id()`, `label()` | a stable lower-case token (also the switch name for `wazuh` and `clamav`) and a human name |
+| `discover($client, $device)` | a `SecurityDeviceState`, or null when unknown |
+| `version($client, $device = null)` | installed version, or the integration's (manager's) version |
+| `health($client, $device = null)` | `ProviderHealth` |
+| `configSchema()` | field name to `['type', 'required', 'secret', 'label']`; `secret` fields are sealed by the store |
+| `validate($config)` | list of problems |
+| `render($config, $os)` | read-only preview, never contains a secret |
+| `deployPlan($revisionHash, $config, $device)` | list of `DeployStep` |
+| `actions()` | action id to label |
+| `events($client, $since)` | `SecurityFinding`s |
+| `upgradeInfo()` | `UpgradeInfo`: min, tested, latest seen, end-of-life versions |
+
+Test it by extending `RivetCore\Testing\SecurityProviderConformanceTestCase` (build the provider with fakes, never against a live service);
+`InMemorySecurityProvider` is the reference implementation.
+
+<!-- skip: illustration of wiring -->
+```php
+$registry = new ProviderRegistry();
+$registry->register(new MyProvider());
+$active = $registry->enabled($rmmSettings->features());   // [] unless security_config and security_providers are on
+```
+
+## Fails how
+
+Bad input (client 0, an id that is not a token, an empty external id) throws `InvalidArgumentException`; a refused ability throws
+`AccessDenied`; a duplicate provider id throws `LogicException`. A ciphertext that does not open reads as "no secrets".
