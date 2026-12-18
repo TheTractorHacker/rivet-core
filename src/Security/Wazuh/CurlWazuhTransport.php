@@ -7,8 +7,8 @@ namespace RivetCore\Security\Wazuh;
 use RivetCore\Webhooks\UrlPolicy;
 
 /**
- * The real {@see WazuhTransport}: https only, the URL is vetted by {@see UrlPolicy} (SSRF guard; an internal manager needs its network listed in
- * `allowedNetworks`), the connection is pinned to the vetted addresses (no DNS rebinding), TLS peer and host verification are on, a pinned CA
+ * The real {@see WazuhTransport}: https only, the URL is vetted by {@see UrlPolicy} (SSRF guard; an internal manager needs its network listed in the connection's
+ * `allowed_networks`, which extends an injected policy for that request only; loopback, link-local and cloud-metadata addresses are never allowed), the connection is pinned to the vetted addresses (no DNS rebinding), TLS peer and host verification are on, a pinned CA
  * (`caPem`) replaces the system store for that call, redirects are never followed and the answer is capped at 8 MiB. There is no way to turn
  * verification off. Error messages never include the URL's query, headers or body.
  *
@@ -27,7 +27,8 @@ final class CurlWazuhTransport implements WazuhTransport
         if (!function_exists('curl_init')) {
             throw new WazuhException('The PHP curl extension is required.', WazuhException::UNREACHABLE);
         }
-        $policy = $this->policy ?? new UrlPolicy(false, null, $request->allowedNetworks);
+        // the connection's own allowed_networks (super-admin only) extends whatever policy was injected; never-allowed ranges stay refused
+        $policy = ($this->policy ?? new UrlPolicy(false))->withAllowedNetworks($request->allowedNetworks);
         $target = $policy->vet($request->url, false);
         if ($target === null) {
             throw new WazuhException('The Wazuh address is not allowed (https is required and the host must resolve to a permitted address).', WazuhException::REFUSED);

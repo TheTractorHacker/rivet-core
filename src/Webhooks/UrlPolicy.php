@@ -51,6 +51,22 @@ final class UrlPolicy
     }
 
     /**
+     * A copy of this policy that also lets the given internal networks through (the union with the networks it already has). Everything else is kept:
+     * the resolver, allowPrivate, and the never-allowed ranges (loopback, link-local, cloud metadata, ...) which stay refused even when listed.
+     * Used by {@see \RivetCore\Security\Wazuh\CurlWazuhTransport} so a connection's own `allowed_networks` applies without widening the injected policy for anyone else.
+     *
+     * @param list<string> $networks CIDRs or bare addresses
+     */
+    public function withAllowedNetworks(array $networks): self
+    {
+        if ($networks === []) {
+            return $this;
+        }
+
+        return new self($this->allowPrivate, $this->resolver, array_merge($this->allowedNetworks, array_map('strval', $networks)));
+    }
+
+    /**
      * @param bool $allowHttp false refuses plain `http://` (only `https://` passes). The default true keeps the behaviour every existing caller relies on;
      *        webhook delivery uses {@see WebhookDispatcher}'s `requireHttps` option and the per-destination `allow_http` flag instead of calling this with false.
      * @return array{host:string,port:int,ips:list<string>}|null null when the URL is not allowed
