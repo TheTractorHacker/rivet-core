@@ -77,7 +77,7 @@ A manager below `min` (any 4.x) is `down` with a message to upgrade; above `test
 | `WazuhConnectionResolver` | the client's connection; `StoreWazuhConnectionResolver` reads `SecurityIntegrationStore` (secrets unsealed for the call only) |
 | `WazuhTransport` | HTTP; `CurlWazuhTransport` is the real one (https only, SSRF guard through `UrlPolicy`, connection pinned to the vetted addresses, TLS verified, no redirects, 8 MiB cap) |
 
-An internal manager (the usual case) needs its network in `allowed_networks`; loopback, link-local and cloud-metadata addresses are never allowed. Only a super admin (the `super_admin` role from `SecurityRoleResolver`) may change `allowed_networks`; anyone else gets 403.
+An internal manager (the usual case) needs its network in the connection's own `allowed_networks`, and only there: `CurlWazuhTransport` extends whatever `UrlPolicy` the edition injected with that list for the connection's requests (`UrlPolicy::withAllowedNetworks()`), so the edition's webhook allowed-networks setting does not have to list the Wazuh network. A company-wide connection uses its own list, a client's connection its own; an empty list changes nothing; loopback, link-local and cloud-metadata addresses are never allowed. Only a super admin (the `super_admin` role from `SecurityRoleResolver`) may change `allowed_networks`; anyone else gets 403.
 
 ## Settings (`configSchema`)
 

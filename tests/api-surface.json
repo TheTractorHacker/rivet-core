@@ -13171,7 +13171,8 @@
                 "isPlainHttp": "static isPlainHttp(string $url): bool",
                 "isPublicIp": "static isPublicIp(string $ip): bool",
                 "isSafe": "isSafe(string $url, bool $allowHttp = true): bool",
-                "vet": "vet(string $url, bool $allowHttp = true): ?array"
+                "vet": "vet(string $url, bool $allowHttp = true): ?array",
+                "withAllowedNetworks": "withAllowedNetworks(array $networks): RivetCore\\Webhooks\\UrlPolicy"
             }
         },
         "RivetCore\\Webhooks\\WebhookDispatcher": {
