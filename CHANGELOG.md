@@ -5,6 +5,8 @@ All notable changes to RivetCore. Semantic versioning.
 
 ## [Unreleased]
 
+## 1.0.0-rc.89
+
 - **Fix: the Wazuh transport honours the connection's `allowed_networks` (#261; additive).** `CurlWazuhTransport` used only the injected `UrlPolicy` (in RivetMSP the webhook one), so an internal manager worked only if its network was also in the webhook allowed-networks. It now vets each request with the injected policy extended by that connection's own networks (new `UrlPolicy::withAllowedNetworks()`, a copy; the injected policy is not changed). Unchanged: loopback, link-local, cloud-metadata and the other never-allowed ranges are refused even when listed, TLS verification is always on, the connection is pinned to the vetted addresses, redirects are not followed, an empty list behaves as before. Per-client and company-wide connections each use their own list. See docs/modules/wazuh.md.
 
 ## 1.0.0-rc.88
