@@ -16,6 +16,9 @@ use RivetCore\Security\Wazuh\WazuhScheduledSync;
  * and the alerter need `security_providers`; the Wazuh sync needs `wazuh`.
  *
  *  - every pass (cheap, indexed): finished ClamAV reports not applied yet ({@see ClamAvService::applyPending()}), then due ClamAV scans ({@see ClamAvScheduler::runDue()}).
+ *  - every `$statusEvery` seconds (default 15 minutes; not under load): the scheduled ClamAV status pass ({@see ClamAvScheduler::runStatusDue()}): one signed
+ *    `clamav_status` job for each device that announced `clamav:status` and has no ClamAV state, or one older than `$statusMaxAge` (default 24 hours), at most
+ *    `$statusLimit` (default 200) per pass. Its slot in `security_job_run` is named `clamav_status`: `last_run_at` is the "last status pass".
  *  - every `$healthEvery` seconds (default 300): {@see SecurityHealthMonitor::run()}, then {@see SecurityAlerter::run()}.
  *  - every pass while `config_management` is on: due scheduled configuration deployments are released ({@see Config\ConfigDeploymentService::releaseDue()}), the
  *    agent jobs of started deployments are queued and the finished ones applied ({@see Config\ConfigAgentDispatcher}).
@@ -53,6 +56,9 @@ final class SecurityScheduler
         private readonly int $healthEvery = 300,
         private readonly int $wazuhEvery = 900,
         private readonly int $driftEvery = 21600,
+        private readonly int $statusEvery = 900,
+        private readonly int $statusMaxAge = ClamAvScheduler::STATUS_MAX_AGE_SECONDS,
+        private readonly int $statusLimit = ClamAvScheduler::STATUS_LIMIT,
     ) {
     }
 
@@ -70,6 +76,16 @@ final class SecurityScheduler
                     $out['security_clamav_scans_queued'] = ($this->clamavScans)()->runDue($this->deviceLookup);
                 }
             }, $out);
+            if ($shedLevel < 1 && $this->claim('clamav_status', $this->statusEvery)) {
+                $this->step('clamav status', function () use (&$out): void {
+                    $r = ($this->clamavScans)()->runStatusDue($this->statusMaxAge, $this->statusLimit);
+                    $out['security_clamav_status_queued'] = $r['queued'];
+                    $out['security_clamav_status_already_waiting'] = $r['already_waiting'];
+                    $out['security_clamav_status_unsupported'] = $r['skipped_unsupported'];
+                    $out['security_clamav_status_refused'] = $r['refused'];
+                    $out['security_clamav_status_capped'] = $r['capped'];
+                }, $out);
+            }
         }
         if ($this->settings->featureOn('config_management')) {
             $this->step('config', function () use (&$out): void {
