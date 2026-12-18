@@ -61,6 +61,19 @@ the payload's hash differs from the sidecar (tampering). A restored file never h
 **Schedules.** `ClamAvScheduler::create()` stores a device, paths and an interval in hours; `runDue()` queues at most `$limit` scans per pass and skips a
 device that already has one waiting or running.
 
+**Scheduled status pass.** Scans are scheduled per device, but a device's ClamAV state (version, signature age, service health) used to appear only after a
+technician pressed "Check now". `ClamAvScheduler::runStatusDue($maxAgeSeconds = 86400, $limit = 200)` fixes that: the housekeeping pass (`SecurityScheduler`) runs it
+every 15 minutes while the `clamav` switch (and its parents) is on, and queues one signed `clamav_status` job, as the system (`ClamAvService::requestScheduledStatus()`,
+source `schedule`, no requesting user; `security.view` is not asked for), for every live device that announced `clamav:status` and has no ClamAV state of its own
+client, or one older than 24 hours. Oldest state first, devices without state before any stale one, at most 200 per pass (the rest follow on the next pass).
+It never queues a second status job for a device that has one queued or running, and a device whose status job failed, expired or was lost is not asked again for an
+hour (no retry loop for an offline machine). Skipped silently and counted: a device that never announced `clamav:status` (an old agent, or one that withdrew its remote
+features), a revoked, retired, rejected, pending-approval or panel-only device. A device the job service refuses is counted as `refused` and left alone; a refusal
+because the `jobs` or `clamav` switch is off ends the pass. The summary `{queued, already_waiting, skipped_unsupported, refused, capped}` is returned by `runStatusDue()`
+and reported by `SecurityScheduler::run()` as `security_clamav_status_queued`, `_already_waiting`, `_unsupported`, `_refused` and `_capped` (for the edition's cron log);
+the time of the last pass is `last_run_at` of the `security_job_run` row named `clamav_status`. The state age and the pass limit are constructor options of
+`SecurityScheduler` (`$statusMaxAge`, `$statusLimit`, `$statusEvery`). An answered job is applied by the existing `applyJob()` path; a "not installed" answer is a state too.
+
 **Configuration adapter.** `ClamAvConfig` manages a closed list (`clamd.MaxThreads`, `clamd.ExcludePath`, `freshclam.Checks`, `freshclam.DatabaseMirror`,
 and so on, see `schema()`). Anything else, including `Include`, `User`, `TCPSocket`, `VirusEvent`, `OnUpdateExecute` and `OnAccess*`, is refused. Values are
 typed and single line. `render()` is deterministic and masks the proxy password; `parse()` reads a file from a device, keeps known settings typed and

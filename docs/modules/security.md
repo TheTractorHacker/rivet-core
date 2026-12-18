@@ -30,6 +30,11 @@ In `RmmSettings::FEATURES` (the RMM `features_json`), all default off:
 `RmmSettings::validateFeatures()` refuses to save one without its needs (as for `vulnerability_scan`). `ProviderRegistry::enabled()` applies the
 same rules.
 
+**Scheduled work.** While `security_config` is on, `SecurityScheduler` (called by the housekeeping pass) does the following. With `clamav` on: applies finished ClamAV
+reports and queues due scans on every pass, and every 15 minutes (slot `clamav_status` in `security_job_run`, which is the "last status pass") queues a `clamav_status`
+job for every device that announced `clamav:status` and has no ClamAV state or one older than 24 hours, at most 200 per pass (see [clamav.md](clamav.md)). The pass
+returns a summary (`security_clamav_status_queued`, `_already_waiting`, `_unsupported`, `_refused`, `_capped`) for the edition's cron log.
+
 ## Abilities
 
 `SecurityAbility`: `security.view`, `security.manage`, `config.edit`, `config.approve`, `config.deploy`, `wazuh.manager.edit`. The subject is

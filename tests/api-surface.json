@@ -10604,13 +10604,17 @@
         "RivetCore\\Security\\ClamAv\\ClamAvScheduler": {
             "kind": "final class",
             "constants": {
-                "MAX_INTERVAL_HOURS": 2160
+                "MAX_INTERVAL_HOURS": 2160,
+                "STATUS_LIMIT": 200,
+                "STATUS_MAX_AGE_SECONDS": 86400,
+                "STATUS_RETRY_AFTER_SECONDS": 3600
             },
             "methods": {
                 "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Rmm\\Settings\\RmmSettings $settings, RivetCore\\Security\\ClamAv\\ClamAvService $service, ?RivetCore\\Contracts\\AccessPolicyInterface $policy = NULL)",
                 "create": "create(?int $actorUserId, int $clientId, int $deviceId, RivetCore\\Security\\ClamAv\\ScanRequest $scan, int $intervalHours = 24): int",
                 "delete": "delete(?int $actorUserId, int $clientId, int $id): bool",
                 "runDue": "runDue(callable $deviceLookup, int $limit = 50): int",
+                "runStatusDue": "runStatusDue(int $maxAgeSeconds = 86400, int $limit = 200): array",
                 "setEnabled": "setEnabled(?int $actorUserId, int $clientId, int $id, bool $enabled): bool"
             }
         },
@@ -10634,6 +10638,7 @@
                 "requestRestore": "requestRestore(array $dev, ?int $actorUserId, int $recordId, bool $asFalsePositive = false): array",
                 "requestScan": "requestScan(array $dev, RivetCore\\Security\\ClamAv\\ScanRequest $scan, ?int $actorUserId, string $source = 'manual'): array",
                 "requestScheduledScan": "requestScheduledScan(array $dev, RivetCore\\Security\\ClamAv\\ScanRequest $scan): array",
+                "requestScheduledStatus": "requestScheduledStatus(array $dev): array",
                 "requestStatus": "requestStatus(array $dev, ?int $actorUserId, string $source = 'manual'): array"
             }
         },
@@ -11454,7 +11459,7 @@
         "RivetCore\\Security\\SecurityScheduler": {
             "kind": "final class",
             "methods": {
-                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Rmm\\Settings\\RmmSettings $settings, Closure $clamav, Closure $clamavScans, Closure $monitor, Closure $alerter, Closure $wazuh, Closure $deviceLookup, Closure $releaseDue, Closure $configAgent, int $healthEvery = 300, int $wazuhEvery = 900, int $driftEvery = 21600)",
+                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Rmm\\Settings\\RmmSettings $settings, Closure $clamav, Closure $clamavScans, Closure $monitor, Closure $alerter, Closure $wazuh, Closure $deviceLookup, Closure $releaseDue, Closure $configAgent, int $healthEvery = 300, int $wazuhEvery = 900, int $driftEvery = 21600, int $statusEvery = 900, int $statusMaxAge = 86400, int $statusLimit = 200)",
                 "run": "run(int $shedLevel = 0): array"
             }
         },

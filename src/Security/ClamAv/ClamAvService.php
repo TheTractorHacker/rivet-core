@@ -86,6 +86,18 @@ final class ClamAvService
     }
 
     /**
+     * The status read of the scheduled status pass ({@see ClamAvScheduler::runStatusDue()}): the system acts, no person is asked. The job service still enforces
+     * the `clamav:status` capability the agent announced and refuses revoked or retired devices.
+     *
+     * @param array<string,mixed> $dev
+     * @return array{ok:bool,job_id?:string,skipped?:string,error?:string,code?:string}
+     */
+    public function requestScheduledStatus(array $dev): array
+    {
+        return $this->queue($dev, ClamAvProtocol::JOB_STATUS, [], null, 'schedule');
+    }
+
+    /**
      * Move one file to the agent's quarantine. `$findingId` ties it to the finding it answers (that finding is resolved when the file is held).
      *
      * @param array<string,mixed> $dev
