@@ -5,6 +5,8 @@ All notable changes to RivetCore. Semantic versioning.
 
 ## [Unreleased]
 
+## 1.0.0-rc.90
+
 - **Security: the ClamAV status of a device is read on a schedule (additive; no migration, no new switch).** Core only scheduled ClamAV scans, so a device had no ClamAV state (and the console said "ClamAV is not detected") until a technician pressed "Check now". New `ClamAvScheduler::runStatusDue()` (defaults `STATUS_MAX_AGE_SECONDS` 24 h, `STATUS_LIMIT` 200, `STATUS_RETRY_AFTER_SECONDS` 1 h) and `ClamAvService::requestScheduledStatus()` queue one signed `clamav_status` job, as the system, for each live device that announced `clamav:status` and has no ClamAV state or a stale one; never a second one for a device with a queued or running status job, none for a device that never announced the capability (counted), a cap per pass, a device whose job failed is not retried for an hour. `SecurityScheduler` runs it every 15 minutes (not under load; slot `clamav_status` in `security_job_run`) and returns `security_clamav_status_queued`, `_already_waiting`, `_unsupported`, `_refused` and `_capped`; three new trailing optional constructor arguments (`$statusEvery`, `$statusMaxAge`, `$statusLimit`). See docs/modules/clamav.md.
 
 ## 1.0.0-rc.89
