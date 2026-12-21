@@ -41,7 +41,7 @@ final class CurlWazuhTransportTest extends TestCase
         }
         $this->dir = sys_get_temp_dir() . '/wzt' . bin2hex(random_bytes(4));
         mkdir($this->dir, 0700);
-        $cmd = 'openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost -addext subjectAltName=IP:127.0.0.1 -keyout ' . escapeshellarg($this->dir . '/k.pem') . ' -out ' . escapeshellarg($this->dir . '/c.pem') . ' 2>&1';
+        $cmd = 'openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost -addext subjectAltName=IP:127.0.0.1,DNS:rebind.example -keyout ' . escapeshellarg($this->dir . '/k.pem') . ' -out ' . escapeshellarg($this->dir . '/c.pem') . ' 2>&1';
         exec($cmd, $out, $rc);
         if ($rc !== 0) {
             $this->markTestSkipped('could not create a test certificate');
@@ -79,6 +79,25 @@ PHP;
             $this->assertSame(WazuhException::TLS, $e->getCode());
         }
         $r = $t->send(new WazuhRequest('GET', "https://127.0.0.1:$port/", [], null, $pem));
+        $this->assertSame(200, $r->status);
+        $this->assertSame('ok', $r->body);
+    }
+
+    public function testAHostNameWithATrailingDotIsConnectedToTheVettedAddressAndNoProxyIsUsed(): void
+    {
+        [$port, $pem] = $this->startServer();
+        // the policy vets "rebind.example." as "rebind.example" and gets 127.0.0.1 for it; the name does not exist in DNS, so any lookup by curl would fail
+        $policy = new UrlPolicy(true, static fn (string $host): array => $host === 'rebind.example' ? ['127.0.0.1'] : []);
+        $t = new CurlWazuhTransport($policy, 5);
+        $proxy = getenv('https_proxy');
+        putenv('https_proxy=http://127.0.0.1:1');
+        putenv('HTTPS_PROXY=http://127.0.0.1:1');
+        try {
+            $r = $t->send(new WazuhRequest('GET', "https://rebind.example.:$port/", [], null, $pem));
+        } finally {
+            putenv($proxy === false ? 'https_proxy' : 'https_proxy=' . $proxy);
+            putenv('HTTPS_PROXY');
+        }
         $this->assertSame(200, $r->status);
         $this->assertSame('ok', $r->body);
     }
