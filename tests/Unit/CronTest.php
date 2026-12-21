@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace RivetCore\Tests\Unit;
 
+use RivetCore\Tests\Support\TempDir;
 use PHPUnit\Framework\TestCase;
 use RivetCore\Cron\JobCatalog;
 use RivetCore\Cron\JobRunner;
@@ -22,13 +23,7 @@ final class CronTest extends TestCase
 
     protected function tearDown(): void
     {
-        foreach (glob($this->root . '/{cron,scripts,other,state}/*', GLOB_BRACE) ?: [] as $f) {
-            @unlink($f);
-        }
-        foreach (['cron', 'scripts', 'other', 'state'] as $d) {
-            @rmdir($this->root . '/' . $d);
-        }
-        @rmdir($this->root);
+        TempDir::remove($this->root, 'rc-cron-');
     }
 
     public function testLogPathOnlyUnderVarLog(): void

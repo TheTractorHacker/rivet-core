@@ -101,10 +101,7 @@ final class ThrowawayRedis
 
     public static function removeDir(string $dir): void
     {
-        foreach (glob($dir . '/*') ?: [] as $f) {
-            @unlink($f);
-        }
-        @rmdir($dir);
+        TempDir::remove($dir, 'rivetcore-');
     }
 
     /** Self-signed CA, a server certificate for localhost/127.0.0.1 signed by it, and an unrelated CA. False when openssl is missing. */
