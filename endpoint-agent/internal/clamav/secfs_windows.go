@@ -82,13 +82,41 @@ func samePath(a, b string) bool {
 	return strings.EqualFold(strings.TrimRight(a, `\`), strings.TrimRight(b, `\`))
 }
 
-// directlyUnder reports whether the handle's final path is exactly name inside parent (the final path of a held directory). A name given in its short
-// 8.3 form (the runner's temporary folder, for one) is accepted for the same object: what counts is that the handle sits directly below the held parent.
-func directlyUnder(final, parent, name string) bool {
+// directlyUnder reports whether the handle's final path is exactly name inside parent (the final path of a held directory). A different name is accepted
+// only when it is the 8.3 short name of that very entry: GetLongPathName of the path as it was given must name the entry the handle is. If that cannot
+// be decided the answer is no.
+func directlyUnder(final, parent, given, name string) bool {
 	if !samePath(filepath.Dir(final), parent) {
 		return false
 	}
-	return strings.EqualFold(filepath.Base(final), name) || strings.Contains(name, "~")
+	base := filepath.Base(final)
+	if strings.EqualFold(base, name) {
+		return true
+	}
+	if !strings.Contains(name, "~") {
+		return false
+	}
+	long, err := longPath(given)
+	return err == nil && strings.EqualFold(filepath.Base(long), base)
+}
+
+func longPath(p string) (string, error) {
+	in, err := windows.UTF16PtrFromString(p)
+	if err != nil {
+		return "", err
+	}
+	buf := make([]uint16, 1024)
+	for {
+		n, err := windows.GetLongPathName(in, &buf[0], uint32(len(buf)))
+		if err != nil {
+			return "", err
+		}
+		if int(n) > len(buf) {
+			buf = make([]uint16, n+1)
+			continue
+		}
+		return windows.UTF16ToString(buf[:n]), nil
+	}
 }
 
 func openSecureDir(path string) (*secureDir, error) {
@@ -131,7 +159,7 @@ func openSecureDir(path string) (*secureDir, error) {
 			return nil, errNoParent
 		}
 		fp, err := finalPath(h)
-		if err != nil || (i == 0 && !samePath(fp, cur)) || (i > 0 && !directlyUnder(fp, d.final, part)) {
+		if err != nil || (i == 0 && !samePath(fp, cur)) || (i > 0 && !directlyUnder(fp, d.final, cur, part)) {
 			d.Close()
 			return nil, errLinkInPath // reached through something other than the plain path
 		}
@@ -153,7 +181,7 @@ func (d *secureDir) child(name string, access, share, disp, flags uint32) (windo
 		return windows.InvalidHandle, err
 	}
 	fp, err := finalPath(h)
-	if err != nil || !directlyUnder(fp, d.final, name) {
+	if err != nil || !directlyUnder(fp, d.final, filepath.Join(d.path, name), name) {
 		_ = windows.CloseHandle(h)
 		return windows.InvalidHandle, errLinkInPath
 	}

@@ -14,6 +14,25 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// The runner's temporary folder is a short (8.3) path; tests use its long form so the normal case compares exact names.
+func init() {
+	if long, err := longPath(os.TempDir()); err == nil {
+		os.Setenv("TMP", long)
+		os.Setenv("TEMP", long)
+	}
+}
+
+func shortOf(t *testing.T, p string) string {
+	t.Helper()
+	in, _ := windows.UTF16PtrFromString(p)
+	buf := make([]uint16, 1024)
+	n, err := windows.GetShortPathName(in, &buf[0], uint32(len(buf)))
+	if err != nil || n == 0 {
+		t.Skipf("no short names here: %v", err)
+	}
+	return windows.UTF16ToString(buf[:n])
+}
+
 func mklinkJ(t *testing.T, link, target string) {
 	t.Helper()
 	if out, err := exec.Command("cmd", "/c", "mklink", "/J", link, target).CombinedOutput(); err != nil {
@@ -118,5 +137,75 @@ func TestWindowsQuarantinedFileHasAPrivateACL(t *testing.T) {
 	ctl, _, _ := sd.Control()
 	if ctl&windows.SE_DACL_PROTECTED == 0 {
 		t.Fatalf("the ACL is not protected (control %#x)", ctl)
+	}
+}
+
+func TestWindowsNamesWithATilde(t *testing.T) {
+	e := engine(t, &fakeRunner{}, t.TempDir())
+	dir := t.TempDir()
+	// an ordinary file whose name has a tilde
+	f := filepath.Join(dir, "report~final.txt")
+	os.WriteFile(f, []byte("x"), 0o644)
+	if m, out := qjob(t, e, `{"action":"quarantine","path":`+jq(f)+`}`); m == nil {
+		t.Fatalf("a plain name with a tilde was refused: %s", out)
+	}
+	// the real 8.3 name of a file is accepted for that file
+	long := filepath.Join(dir, "a_rather_long_file_name.txt")
+	os.WriteFile(long, []byte("long"), 0o644)
+	short := shortOf(t, long)
+	if !strings.Contains(filepath.Base(short), "~") {
+		t.Skip("8.3 names are switched off on this volume")
+	}
+	if m, out := qjob(t, e, `{"action":"quarantine","path":`+jq(short)+`}`); m == nil {
+		t.Fatalf("the short name of the file was refused: %s", out)
+	}
+	if _, err := os.Stat(long); err == nil {
+		t.Fatal("the file was not moved")
+	}
+}
+
+// A short name that belongs to another entry is not accepted for this one.
+func TestWindowsShortNameOfAnotherFile(t *testing.T) {
+	dir := t.TempDir()
+	a := filepath.Join(dir, "alpha_rather_long_name.txt")
+	b := filepath.Join(dir, "beta_rather_long_name.txt")
+	os.WriteFile(a, []byte("a"), 0o644)
+	os.WriteFile(b, []byte("b"), 0o644)
+	shortA := shortOf(t, a)
+	if !strings.Contains(filepath.Base(shortA), "~") {
+		t.Skip("8.3 names are switched off on this volume")
+	}
+	name := filepath.Base(shortA)
+	if directlyUnder(b, dir, filepath.Join(dir, name), name) {
+		t.Fatal("the short name of another file was accepted for this one")
+	}
+	if !directlyUnder(a, dir, filepath.Join(dir, name), name) {
+		t.Fatal("the short name of the file itself was refused")
+	}
+	if directlyUnder(a, dir, filepath.Join(dir, "x~1.txt"), "x~1.txt") {
+		t.Fatal("a name with a tilde that is not the file's short name was accepted")
+	}
+}
+
+// The file is replaced by a link after the parent was opened and before the file is: it is not followed.
+func TestWindowsFileSwappedBeforeTheOpen(t *testing.T) {
+	e := engine(t, &fakeRunner{}, t.TempDir())
+	dir := t.TempDir()
+	f := filepath.Join(dir, "bad")
+	target := filepath.Join(dir, "precious")
+	os.WriteFile(f, []byte("bad"), 0o644)
+	os.WriteFile(target, []byte("precious"), 0o644)
+	testAfterParentOpen = func(p string) {
+		if p == dir {
+			os.Remove(f)
+			if err := os.Symlink(target, f); err != nil {
+				_ = exec.Command("cmd", "/c", "mklink", f, target).Run()
+			}
+		}
+	}
+	defer func() { testAfterParentOpen = nil }()
+	qjob(t, e, `{"action":"quarantine","path":`+jq(f)+`}`)
+	if b, err := os.ReadFile(target); err != nil || string(b) != "precious" {
+		t.Fatalf("the link's target was moved: %v", err)
 	}
 }
