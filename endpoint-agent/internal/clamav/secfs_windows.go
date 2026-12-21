@@ -240,7 +240,9 @@ func renameInfo(root windows.Handle, name string) []byte {
 }
 
 func renameHandle(h windows.Handle, dst *secureDir, name string) error {
-	b := renameInfo(dst.last(), name)
+	// RootDirectory must stay NULL for SetFileInformationByHandle, so the target is the absolute path of the held destination directory plus the name; the
+	// directory is pinned by its handle (no FILE_SHARE_DELETE), so the path cannot lead anywhere else while the job runs.
+	b := renameInfo(0, filepath.Join(dst.final, name))
 	err := windows.SetFileInformationByHandle(h, windows.FileRenameInfo, &b[0], uint32(len(b)))
 	switch {
 	case err == nil:

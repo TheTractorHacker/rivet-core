@@ -161,14 +161,14 @@ func TestApplySucceedsAndReportsEveryState(t *testing.T) {
 	}
 	// the backup: root-only dir and file, holding the old bytes
 	bd := filepath.Join(v.e.dir(), "backups")
-	if fi, _ := os.Stat(bd); fi.Mode().Perm() != 0o700 {
+	if fi, _ := os.Stat(bd); runtime.GOOS != "windows" && fi.Mode().Perm() != 0o700 {
 		t.Fatalf("backup dir mode %v", fi.Mode().Perm())
 	}
 	ents, _ := os.ReadDir(bd)
 	if len(ents) != 1 {
 		t.Fatalf("backups: %v", ents)
 	}
-	if fi, _ := ents[0].Info(); fi.Mode().Perm() != 0o600 {
+	if fi, _ := ents[0].Info(); runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
 		t.Fatalf("backup mode %v", fi.Mode().Perm())
 	}
 	if read(t, filepath.Join(bd, ents[0].Name())) != oldClamd {
