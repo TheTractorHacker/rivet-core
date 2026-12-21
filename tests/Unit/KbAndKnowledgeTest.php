@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace RivetCore\Tests\Unit;
 
+use RivetCore\Tests\Support\TempDir;
 use PHPUnit\Framework\TestCase;
 use RivetCore\KB\DocxConversionException;
 use RivetCore\KB\DocxConverter;
@@ -24,8 +25,7 @@ final class KbAndKnowledgeTest extends TestCase
 
     protected function tearDown(): void
     {
-        array_map('unlink', glob($this->dir . '/*') ?: []);
-        @rmdir($this->dir);
+        TempDir::remove($this->dir, 'rc-kb-');
     }
 
     public function testDocxConvertsHeadingsInlineFormattingAndTables(): void
