@@ -244,6 +244,7 @@ Paths are under `security_config/`; every route needs `client_id` (query for `GE
 | `DELETE profiles/{id}` | `config.edit` | | `200 {"deleted": true}` (revisions stay) |
 | `POST profiles/{id}/validate` | `config.edit` | `{"client_id"}` | `{"valid": true, "problems": []}` |
 | `POST profiles/{id}/publish` | `config.edit` | `{"client_id", "content_hash"}` (`content_hash`: the profile's `content_hash` the publisher reviewed; optional, but see below) | `201` revision, or `200` with `"unchanged": true` when the body equals the newest revision; `409 conflict` when the draft no longer has that hash |
+| `GET profiles/{id}/publish_outcome` | `config.edit` | optional `with_hash=0` | `{"outcome": "not_required\|pending\|approved", "approves_by_publishing": bool}`: what a publish by the caller would do now |
 | `GET profiles/{id}/revisions` | `security.view` | | `{"items": [revision]}` newest first |
 | `GET revisions/{id}` | `security.view` | | revision with `body` |
 | `POST revisions/{id}/approve` and `/reject` | `config.approve` | `{"client_id", "reason": ""}` | `200` revision |
@@ -305,7 +306,7 @@ Decided by the maintainer and enforced by `ConfigApprovalService`, not by the ro
 
 Core does not know who holds which role. The edition implements `RivetCore\Security\SecurityRoleResolver::roleOf($userId, $clientId)` and passes it as the `security_roles` option; the role is recorded on the revision (`created_by_role`) and on every audit entry. Without a resolver every caller is `technician` (everything waits for approval, nobody is exempt): it fails closed. Approving still needs the `config.approve` ability, so the rule cannot be reached around by a role name.
 
-Publishing is bound to what the publisher saw and to everybody who wrote it: send the profile's `content_hash` with `publish` (a changed draft is `409`), the revision needs approval when any editor since the last revision needs it, and none of them may approve it. A publish without `content_hash` of a draft somebody else wrote waits for approval. See [config-management.md](config-management.md#publishing-is-bound-to-what-was-reviewed). A deployment names only devices the revision's layer reaches (`422` otherwise).
+Publishing is bound to what the publisher saw and to everybody who wrote it: send the profile's `content_hash` with `publish` (a changed draft is `409`), the revision needs approval when any editor since the last revision needs it, and none of them may approve it. A publish without `content_hash` of a draft somebody else wrote waits for approval. When the publisher may approve, sent the matching hash and wrote no part of the content, the publish is itself the approval (`approval.status` `approved`, reason "Approved by publishing."); `publish_outcome` says so in advance, so the UI can label the button "Approve and publish". See [config-management.md](config-management.md#publishing-is-bound-to-what-was-reviewed). A deployment names only devices the revision's layer reaches (`422` otherwise).
 
 ## Audit
 
