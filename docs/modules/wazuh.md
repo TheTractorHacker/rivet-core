@@ -6,7 +6,7 @@
 #208 findings). Rivet is an admin and reporting layer over an existing Wazuh deployment: it connects, checks version and health, maps Wazuh agents to
 Rivet devices, manages groups, and summarises findings with links to the Wazuh dashboard. Wazuh detects; Rivet never copies the Wazuh index.
 
-- **Owns:** no table of its own. The connection lives in `security_integration` (provider `wazuh`, secrets sealed); the agent-to-device link is kept through
+- **Owns:** one small table, `security_wazuh_sync_state` (the result of the last sync per connection, migration 0073; see [security-api.md](security-api.md)). The connection lives in `security_integration` (provider `wazuh`, secrets sealed); the agent-to-device link is kept through
   `WazuhDeviceDirectory` (`security_wazuh_link` for the default `SqlWazuhDeviceDirectory`, migration 0071). Migration id 0067 is reserved and unused.
 - **Off by default:** the `wazuh` switch (needs `security_config` and `security_providers`); with it off the registry does not return the provider.
 - **TLS verification is always on.** There is no setting that turns it off; a private CA is pinned with `ca_pem`. Plain `http://` is refused.

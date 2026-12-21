@@ -710,7 +710,19 @@ final class RmmModule
         }
         $settings = $this->settings();
 
-        return new \RivetCore\Security\Wazuh\WazuhManagement($res, $this->wazuhTransport(), new \RivetCore\Security\Wazuh\SqlWazuhDeviceDirectory($this->sql()), $this->securityAudit(), $asSystem ? null : $this->policy, static fn (string $f): bool => $settings->featureOn($f));
+        return new \RivetCore\Security\Wazuh\WazuhManagement($res, $this->wazuhTransport(), new \RivetCore\Security\Wazuh\SqlWazuhDeviceDirectory($this->sql()), $this->securityAudit(), $asSystem ? null : $this->policy, static fn (string $f): bool => $settings->featureOn($f), new \RivetCore\Security\Wazuh\WazuhSyncStateStore($this->sql()));
+    }
+
+    /**
+     * The result of the last Wazuh sync of a client (client 0: the company-wide connection) as `$actorUserId` may see it, or null when none is stored or the `wazuh` switch
+     * is off. Needs `security.view` on the client; a client that uses the company-wide connection gets only its own numbers (see {@see \RivetCore\Security\Wazuh\WazuhManagement::syncState()}).
+     *
+     * @return array{scope:string,client_id:int,last_attempt_at:string,last_success_at:?string,agents_total:?int,agents_matched:?int,agents_ambiguous:?int,agents_unmatched:?int,findings_read:?int,last_error:?string}|null
+     * @throws \RivetCore\Contracts\AccessDenied
+     */
+    public function wazuhSyncState(?int $actorUserId, int $clientId): ?array
+    {
+        return $this->wazuhManagement()?->syncState($actorUserId, $clientId);
     }
 
     /** The ClamAV job types exist only while the `clamav` switch is on (a server that never turns it on has exactly the job types it had). */
@@ -749,7 +761,7 @@ final class RmmModule
                 $m = $this->wazuhManagement(true);
                 $p = $this->wazuhProvider();
 
-                return $m === null || $p === null ? null : new \RivetCore\Security\Wazuh\WazuhScheduledSync($this->sql(), $m, $p, $this->securityFindings());
+                return $m === null || $p === null ? null : new \RivetCore\Security\Wazuh\WazuhScheduledSync($this->sql(), $m, $p, $this->securityFindings(), new \RivetCore\Security\Wazuh\WazuhSyncStateStore($this->sql()));
             },
             $devices,
             fn (int $client): int => $this->configDeployments()->releaseDue($client),

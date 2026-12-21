@@ -99,6 +99,7 @@ final class RemoteSessionStorageTest extends TestCase
                 '0070_security_dashboard',
                 '0071_security_wiring',
                 '0072_security_config_jobs',
+                '0073_wazuh_sync_state',
                 '0074_config_editors',
             ],
             array_slice($ids, -20),
