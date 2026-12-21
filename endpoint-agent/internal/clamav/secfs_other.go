@@ -17,10 +17,13 @@ type heldFile struct {
 func (h *heldFile) Close()                                      {}
 func (h *heldFile) moveTo(dst *secureDir, name string) error    { return errNoSecureFS }
 func (h *heldFile) removeSource() error                         { return errNoSecureFS }
-func (h *heldFile) chmod(perm os.FileMode) error                { return errNoSecureFS }
+func (h *heldFile) protect(f finalize) error                    { return errNoSecureFS }
+func setFileProtection(h *os.File, f finalize) error            { return errNoSecureFS }
 func openSecureDir(path string) (*secureDir, error)             { return nil, errNoSecureFS }
 func (d *secureDir) openRegular(name string) (*heldFile, error) { return nil, errNoSecureFS }
 func (d *secureDir) createExcl(name string, perm os.FileMode) (*os.File, error) {
 	return nil, errNoSecureFS
 }
-func (d *secureDir) removeName(name string) error { return errNoSecureFS }
+func (d *secureDir) removeName(name string) error      { return errNoSecureFS }
+func (d *secureDir) renameWithin(old, nw string) error { return errNoSecureFS }
+func (d *secureDir) has(name string) bool              { return false }

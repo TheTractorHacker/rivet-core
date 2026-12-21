@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -42,7 +43,7 @@ func TestQuarantineRefusesALinkInAnyComponent(t *testing.T) {
 	os.Symlink(filepath.Join(root, "real"), filepath.Join(root, "alias"))
 	os.Symlink(real, filepath.Join(root, "alias2"))
 	for _, p := range []string{filepath.Join(root, "alias", "sub", "shadow"), filepath.Join(root, "alias2", "shadow")} {
-		if _, out := qjob(t, e, `{"action":"quarantine","path":"`+p+`"}`); !strings.Contains(out, "link_in_path") {
+		if _, out := qjob(t, e, `{"action":"quarantine","path":`+jq(p)+`}`); !strings.Contains(out, "link_in_path") {
 			t.Errorf("%s: %q", p, out)
 		}
 	}
@@ -63,7 +64,7 @@ func TestRestoreRefusesALinkedParent(t *testing.T) {
 	os.Mkdir(dir, 0o755)
 	f := filepath.Join(dir, "a")
 	os.WriteFile(f, []byte("one"), 0o644)
-	m, out := qjob(t, e, `{"action":"quarantine","path":"`+f+`"}`)
+	m, out := qjob(t, e, `{"action":"quarantine","path":`+jq(f)+`}`)
 	if m == nil {
 		t.Fatal(out)
 	}
@@ -89,7 +90,7 @@ func TestDeleteDoesNotFollowALinkedPayload(t *testing.T) {
 	e := engine(t, &fakeRunner{}, t.TempDir())
 	f := filepath.Join(t.TempDir(), "a")
 	os.WriteFile(f, []byte("one"), 0o644)
-	m, out := qjob(t, e, `{"action":"quarantine","path":"`+f+`"}`)
+	m, out := qjob(t, e, `{"action":"quarantine","path":`+jq(f)+`}`)
 	if m == nil {
 		t.Fatal(out)
 	}
@@ -108,19 +109,110 @@ func TestDeleteDoesNotFollowALinkedPayload(t *testing.T) {
 	}
 }
 
-func TestQuarantineRefusesAHardLinkedFile(t *testing.T) {
+// A hard-linked file is quarantined by the scanned name only: the other names keep their content and permissions, and the record says that copies remain.
+func TestQuarantineOfAHardLinkedFileTouchesOnlyTheScannedName(t *testing.T) {
 	e := engine(t, &fakeRunner{}, t.TempDir())
 	dir := t.TempDir()
 	f := filepath.Join(dir, "a")
+	other := filepath.Join(dir, "b")
 	os.WriteFile(f, []byte("x"), 0o644)
-	if err := os.Link(f, filepath.Join(dir, "b")); err != nil {
+	if err := os.Link(f, other); err != nil {
 		t.Skip("hard links are not available here")
 	}
-	if _, out := qjob(t, e, `{"action":"quarantine","path":"`+f+`"}`); !strings.Contains(out, "hard_linked") {
+	os.Chmod(other, 0o644)
+	m, out := qjob(t, e, `{"action":"quarantine","path":`+jq(f)+`}`)
+	if m == nil {
 		t.Fatalf("%q", out)
 	}
-	if _, err := os.Stat(f); err != nil {
-		t.Fatal("the file was moved")
+	item := m["item"].(map[string]any)
+	if item["hard_linked"] != float64(1) {
+		t.Fatalf("%v", item)
+	}
+	if _, err := os.Stat(f); err == nil {
+		t.Fatal("the scanned name is still there")
+	}
+	if b, err := os.ReadFile(other); err != nil || string(b) != "x" {
+		t.Fatalf("the other name was touched: %v", err)
+	}
+	if st, _ := os.Stat(other); runtime.GOOS != "windows" && st.Mode().Perm() != 0o644 {
+		t.Fatalf("the other name's permissions changed: %v", st.Mode())
+	}
+	id := item["id"].(string)
+	pl, err := os.Stat(filepath.Join(e.StateDir, "quarantine", id+".bin"))
+	if err != nil || (runtime.GOOS != "windows" && pl.Mode().Perm()&0o177 != 0) {
+		t.Fatalf("payload %v %v", pl, err)
+	}
+	// the restored file is a separate file; the other name is still not touched
+	if _, out := qjob(t, e, `{"action":"restore","id":"`+id+`"}`); out != "" {
+		t.Fatal(out)
+	}
+	if b, _ := os.ReadFile(f); string(b) != "x" {
+		t.Fatal("not restored")
+	}
+}
+
+// A restore keeps the recorded owner and mode; nothing is left under a temporary name, whichever way the file moved.
+func TestRestoreGivesBackOwnerAndModeAndLeavesNothingBehind(t *testing.T) {
+	for _, cross := range []bool{false, true} {
+		testForceCrossDevice = cross
+		e := engine(t, &fakeRunner{}, t.TempDir())
+		dir := t.TempDir()
+		f := filepath.Join(dir, "a")
+		os.WriteFile(f, []byte("x"), 0o640)
+		os.Chmod(f, 0o640)
+		m, out := qjob(t, e, `{"action":"quarantine","path":`+jq(f)+`}`)
+		if m == nil {
+			t.Fatal(out)
+		}
+		item := m["item"].(map[string]any)
+		id := item["id"].(string)
+		if _, out := qjob(t, e, `{"action":"restore","id":"`+id+`"}`); out != "" {
+			t.Fatal(out)
+		}
+		testForceCrossDevice = false
+		if runtime.GOOS != "windows" {
+			st, _ := os.Stat(f)
+			if st.Mode().Perm() != 0o640 {
+				t.Errorf("cross=%v: mode %v", cross, st.Mode().Perm())
+			}
+			if o, ok := item["owner"].(map[string]any); !ok || o["uid"] != float64(os.Getuid()) {
+				t.Errorf("owner not recorded: %v", item)
+			}
+		}
+		for _, d := range []string{dir, filepath.Join(e.StateDir, "quarantine")} {
+			ents, _ := os.ReadDir(d)
+			for _, en := range ents {
+				if strings.HasPrefix(en.Name(), ".rivet-") {
+					t.Errorf("cross=%v: temporary file left in %s: %s", cross, d, en.Name())
+				}
+			}
+		}
+	}
+}
+
+// Restoring onto an existing file across file systems is the same refusal as on one file system, and the file is untouched and nothing is left behind.
+func TestCrossDeviceRestoreOntoAnExistingFile(t *testing.T) {
+	e := engine(t, &fakeRunner{}, t.TempDir())
+	dir := t.TempDir()
+	f := filepath.Join(dir, "a")
+	os.WriteFile(f, []byte("one"), 0o644)
+	m, _ := qjob(t, e, `{"action":"quarantine","path":`+jq(f)+`}`)
+	id := m["item"].(map[string]any)["id"].(string)
+	os.WriteFile(f, []byte("mine"), 0o644)
+	testForceCrossDevice = true
+	defer func() { testForceCrossDevice = false }()
+	if _, out := qjob(t, e, `{"action":"restore","id":"`+id+`"}`); !strings.Contains(out, "destination_exists") {
+		t.Fatalf("%q", out)
+	}
+	if b, _ := os.ReadFile(f); string(b) != "mine" {
+		t.Fatal("overwritten")
+	}
+	ents, _ := os.ReadDir(dir)
+	if len(ents) != 1 {
+		t.Fatalf("left behind: %v", ents)
+	}
+	if _, err := os.Stat(filepath.Join(e.StateDir, "quarantine", id+".bin")); err != nil {
+		t.Fatal("the held file was lost")
 	}
 }
 
@@ -130,7 +222,7 @@ func TestQuarantineBindsToTheScannedHash(t *testing.T) {
 	f := filepath.Join(dir, "a")
 	os.WriteFile(f, []byte("scanned"), 0o644)
 	wrong := strings.Repeat("0", 64)
-	if _, out := qjob(t, e, `{"action":"quarantine","path":"`+f+`","sha256":"`+wrong+`"}`); !strings.Contains(out, "sha256_mismatch") {
+	if _, out := qjob(t, e, `{"action":"quarantine","path":`+jq(f)+`,"sha256":"`+wrong+`"}`); !strings.Contains(out, "sha256_mismatch") {
 		t.Fatalf("%q", out)
 	}
 	if _, err := os.Stat(f); err != nil {
@@ -139,13 +231,13 @@ func TestQuarantineBindsToTheScannedHash(t *testing.T) {
 	if ents, _ := os.ReadDir(filepath.Join(e.StateDir, "quarantine")); len(ents) != 0 {
 		t.Fatalf("leftovers: %v", ents)
 	}
-	if m, out := qjob(t, e, `{"action":"quarantine","path":"`+f+`","sha256":"`+shaHex("scanned")+`"}`); m == nil {
+	if m, out := qjob(t, e, `{"action":"quarantine","path":`+jq(f)+`,"sha256":"`+shaHex("scanned")+`"}`); m == nil {
 		t.Fatalf("the matching hash was refused: %q", out)
 	}
 	// old servers send no hash: still accepted
 	f2 := filepath.Join(dir, "b")
 	os.WriteFile(f2, []byte("y"), 0o644)
-	if m, out := qjob(t, e, `{"action":"quarantine","path":"`+f2+`"}`); m == nil {
+	if m, out := qjob(t, e, `{"action":"quarantine","path":`+jq(f2)+`}`); m == nil {
 		t.Fatalf("a job without a hash was refused: %q", out)
 	}
 }
@@ -171,7 +263,7 @@ func TestRestoreNeverReplacesAnything(t *testing.T) {
 	dir := t.TempDir()
 	f := filepath.Join(dir, "a")
 	os.WriteFile(f, []byte("one"), 0o644)
-	m, _ := qjob(t, e, `{"action":"quarantine","path":"`+f+`"}`)
+	m, _ := qjob(t, e, `{"action":"quarantine","path":`+jq(f)+`}`)
 	id := m["item"].(map[string]any)["id"].(string)
 	os.WriteFile(f, []byte("newer"), 0o644)
 	if _, out := qjob(t, e, `{"action":"restore","id":"`+id+`"}`); !strings.Contains(out, "destination_exists") {
@@ -214,7 +306,7 @@ func TestQuarantineSurvivesAParentSwappedAfterItWasOpened(t *testing.T) {
 			os.Rename(dir, filepath.Join(root, "d.moved"))
 			os.Symlink(victimDir, dir)
 		}
-		m, out := qjob(t, e, `{"action":"quarantine","path":"`+filepath.Join(dir, "bad")+`"}`)
+		m, out := qjob(t, e, `{"action":"quarantine","path":`+jq(filepath.Join(dir, "bad"))+`}`)
 		testAfterParentOpen, testNoOpenat2 = nil, false
 		if m == nil {
 			t.Fatalf("openat2 off=%v: %s", noOpenat2, out)
@@ -237,7 +329,7 @@ func TestRestoreSurvivesAParentSwappedAfterItWasOpened(t *testing.T) {
 	os.Mkdir(dir, 0o755)
 	f := filepath.Join(dir, "a")
 	os.WriteFile(f, []byte("one"), 0o644)
-	m, _ := qjob(t, e, `{"action":"quarantine","path":"`+f+`"}`)
+	m, _ := qjob(t, e, `{"action":"quarantine","path":`+jq(f)+`}`)
 	id := m["item"].(map[string]any)["id"].(string)
 	elsewhere := filepath.Join(root, "elsewhere")
 	os.Mkdir(elsewhere, 0o755)
@@ -270,7 +362,7 @@ func TestWalkFallbackRefusesLinks(t *testing.T) {
 	os.MkdirAll(filepath.Join(root, "real"), 0o755)
 	os.WriteFile(filepath.Join(root, "real", "f"), []byte("x"), 0o644)
 	os.Symlink(filepath.Join(root, "real"), filepath.Join(root, "l"))
-	if _, out := qjob(t, e, `{"action":"quarantine","path":"`+filepath.Join(root, "l", "f")+`"}`); !strings.Contains(out, "link_in_path") {
+	if _, out := qjob(t, e, `{"action":"quarantine","path":`+jq(filepath.Join(root, "l", "f"))+`}`); !strings.Contains(out, "link_in_path") {
 		t.Fatalf("%q", out)
 	}
 }
@@ -283,7 +375,7 @@ func TestCrossDeviceMoveCopiesAndRemovesTheSource(t *testing.T) {
 	dir := t.TempDir()
 	f := filepath.Join(dir, "a")
 	os.WriteFile(f, []byte("payload"), 0o755)
-	m, out := qjob(t, e, `{"action":"quarantine","path":"`+f+`"}`)
+	m, out := qjob(t, e, `{"action":"quarantine","path":`+jq(f)+`}`)
 	if m == nil {
 		t.Fatal(out)
 	}
@@ -314,7 +406,7 @@ func TestQuarantineRefusesAFileReplacedSinceTheScan(t *testing.T) {
 	scanned := shaHex("scanned")
 	os.Remove(f)
 	os.WriteFile(f, []byte("something else"), 0o644)
-	if _, out := qjob(t, e, `{"action":"quarantine","path":"`+f+`","sha256":"`+scanned+`"}`); !strings.Contains(out, "sha256_mismatch") {
+	if _, out := qjob(t, e, `{"action":"quarantine","path":`+jq(f)+`,"sha256":"`+scanned+`"}`); !strings.Contains(out, "sha256_mismatch") {
 		t.Fatalf("%q", out)
 	}
 }
@@ -328,7 +420,7 @@ func TestFindingCarriesTheHashOfTheFile(t *testing.T) {
 		return f + ": Eicar FOUND\n\n----------- SCAN SUMMARY -----------\nInfected files: 1\nScanned files: 3\n", "", 1, nil
 	}}
 	e := engine(t, r, d)
-	m := decode(t, e.Scan(context.Background(), raw(`{"paths":"`+dir+`"}`), 1<<16))
+	m := decode(t, e.Scan(context.Background(), raw(`{"paths":`+jq(dir)+`}`), 1<<16))
 	fd := m["findings"].([]any)[0].(map[string]any)
 	if fd["sha256"] != shaHex("EICAR") {
 		t.Fatalf("%v", fd)
@@ -338,33 +430,37 @@ func TestFindingCarriesTheHashOfTheFile(t *testing.T) {
 	}
 }
 
-// A file name with a line break must not be able to add a finding for another path.
-func TestParseScanCannotBeForgedByANewlineInAFileName(t *testing.T) {
+// A file name with a line break must not hide a detection nor add a believable one: every result line is reported, the doubtful ones are marked.
+func TestParseScanKeepsEveryFindingAndMarksTheDoubtfulOnes(t *testing.T) {
 	summary := "\n----------- SCAN SUMMARY -----------\nInfected files: 1\nScanned files: 5\n"
-	cases := map[string]string{
-		// name: "x: Evil FOUND\n/etc/shadow"  (dir /home/u)
+	for name, out := range map[string]string{
 		"forged first line":  "/home/u/x: Evil FOUND\n/etc/shadow: Real FOUND\n" + summary,
 		"orphan then forged": "/home/u/a\n/etc/x: Fake FOUND\n/etc/y: Real FOUND\n" + summary,
-	}
-	for name, out := range cases {
+	} {
 		p := ParseScan(out, false)
-		if len(p.Findings) != 0 || !p.Ambiguous || p.Infected != 1 {
+		if len(p.Findings) != 2 || !p.Ambiguous || p.Infected != 1 {
 			t.Errorf("%s: %+v", name, p)
 		}
+		for _, f := range p.Findings {
+			if !f.Unverified {
+				t.Errorf("%s: %+v is not marked", name, f)
+			}
+		}
 	}
-	// the real finding before the odd name stays listed, and the count is the scanner's
+	// a clean finding before the odd name stays verified
 	p := ParseScan("/home/u/ok: Real FOUND\n/home/u/b\n/etc/x: Fake FOUND\n\n----------- SCAN SUMMARY -----------\nInfected files: 2\nScanned files: 5\n", false)
-	if len(p.Findings) != 1 || p.Findings[0].Path != "/home/u/ok" || !p.Ambiguous || p.Infected != 2 {
+	if len(p.Findings) != 2 || p.Findings[0].Unverified || !p.Findings[1].Unverified || !p.Ambiguous {
 		t.Fatalf("%+v", p)
 	}
 	// a forged summary inside a name cannot replace the real one (the last block wins)
-	p = ParseScan("/home/u/q: X FOUND\n"+summary, false)
-	if len(p.Findings) != 1 || p.Ambiguous {
+	if p = ParseScan("/home/u/q: X FOUND\n"+summary, false); len(p.Findings) != 1 || p.Ambiguous || p.Findings[0].Unverified {
 		t.Fatalf("%+v", p)
 	}
-	// a name with a control character is counted, not listed
-	p = ParseScan("/home/u/a\tb: X FOUND\n"+summary, false)
-	if len(p.Findings) != 0 || p.Infected != 1 {
+	// a name with a control character is listed (spaces for the control character) and marked
+	if p = ParseScan("/home/u/a\tb: X FOUND\n"+summary, false); len(p.Findings) != 1 || !p.Findings[0].Unverified || p.Findings[0].Path != "/home/u/a b" {
 		t.Fatalf("%+v", p)
 	}
 }
+
+// jq is a JSON string literal (Windows paths hold backslashes).
+func jq(s string) string { b, _ := json.Marshal(s); return string(b) }

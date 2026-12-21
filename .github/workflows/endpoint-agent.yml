@@ -189,6 +189,26 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
+  windows-test:
+    # The Windows code of the quarantine (handles opened without following reparse points, rename by handle, junctions in every position, a drive root,
+    # restore) and of the configuration apply, run on a real Windows runner (administrator rights: junctions can be created).
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: endpoint-agent
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: endpoint-agent/go.mod
+          check-latest: true
+          cache-dependency-path: endpoint-agent/go.sum
+
+      - name: go test (clamav, secconfig)
+        shell: bash
+        run: go test -count=1 -v ./internal/clamav ./internal/secconfig
+
   msi:
     # The Windows Installer template (windows/amd64 only: msitools' wixl cannot build arm64). Built on Linux in a pinned image, twice, compared byte for byte,
     # table-checked and read back by the Go trailer reader. Parse-checked only: it has never been run on Windows (docs/rmm/MSI_VERIFY.md).

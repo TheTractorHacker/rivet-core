@@ -75,7 +75,7 @@ func walkOpenDir(path string) (int, error) {
 }
 
 func metaOf(st *unix.Stat_t) fileMeta {
-	return fileMeta{Size: int64(st.Size), Perm: uint32(st.Mode & 0o777), Links: uint64(st.Nlink), Dev: uint64(st.Dev), Ino: uint64(st.Ino)}
+	return fileMeta{Size: int64(st.Size), Perm: uint32(st.Mode & 0o777), Links: uint64(st.Nlink), Dev: uint64(st.Dev), Ino: uint64(st.Ino), HasOwner: true, UID: st.Uid, GID: st.Gid}
 }
 
 // heldFile is a regular file opened without following a link, together with the name it was found under.
@@ -159,7 +159,32 @@ func (h *heldFile) removeSource() error {
 	return unix.Unlinkat(h.dir.fd, h.name, 0)
 }
 
-func (h *heldFile) chmod(perm os.FileMode) error { return h.f.Chmod(perm) }
+// protect gives the file the permission bits of f (after a move, best effort: the directory it is in is private anyway).
+func (h *heldFile) protect(f finalize) error { return f.apply(h.f) }
+
+func setFileProtection(h *os.File, f finalize) error {
+	if f.Perm == 0 {
+		return nil
+	}
+	return h.Chmod(f.Perm)
+}
+
+// renameWithin renames a name to another in the same directory, never replacing.
+func (d *secureDir) renameWithin(old, nw string) error {
+	if err := renameNoReplace(d.fd, old, d.fd, nw); err != nil {
+		if errors.Is(err, unix.EEXIST) {
+			return errExists
+		}
+		return err
+	}
+	return nil
+}
+
+// has reports whether name exists in d (without following a link).
+func (d *secureDir) has(name string) bool {
+	var st unix.Stat_t
+	return unix.Fstatat(d.fd, name, &st, unix.AT_SYMLINK_NOFOLLOW) == nil
+}
 
 // createExcl creates name in d, failing when anything (even a link) is already there.
 func (d *secureDir) createExcl(name string, perm os.FileMode) (*os.File, error) {

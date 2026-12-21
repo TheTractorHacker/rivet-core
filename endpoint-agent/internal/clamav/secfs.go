@@ -1,8 +1,11 @@
 package clamav
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"io/fs"
+	"os"
 )
 
 // The quarantine never resolves a job-supplied path by name more than once. It opens the parent directory without following a link in any
@@ -21,11 +24,13 @@ var (
 
 // fileMeta identifies an open file: the (device, index) pair names the object, so a name that was swapped for another file is noticed.
 type fileMeta struct {
-	Size  int64
-	Perm  uint32
-	Links uint64
-	Dev   uint64
-	Ino   uint64
+	Size     int64
+	Perm     uint32
+	Links    uint64
+	Dev      uint64
+	Ino      uint64
+	HasOwner bool // UID and GID are meaningful (not on Windows)
+	UID, GID uint32
 }
 
 func (m fileMeta) same(o fileMeta) bool { return m.Dev == o.Dev && m.Ino == o.Ino }
@@ -38,3 +43,38 @@ var (
 )
 
 func isExist(err error) bool { return errors.Is(err, fs.ErrExist) }
+
+// finalize is what a file gets while it is still open and still has a temporary or private name, before it gets its final one.
+type finalize struct {
+	Perm    os.FileMode
+	Owner   *Owner // nil: leave the owner alone
+	Inherit bool   // Windows: take the ACL of the destination directory
+	Protect bool   // Windows: a private ACL (SYSTEM and Administrators only)
+	Skip    bool   // do not touch the file (it is hard linked: the change would reach the other names)
+}
+
+// apply sets the owner and then the mode (chown can clear setuid bits, so the mode goes last). An owner that cannot be given (the agent is not root)
+// is not an error: the file is then owned by whoever created it.
+func (f finalize) apply(h *os.File) error {
+	if f.Skip {
+		return nil
+	}
+	if f.Owner != nil {
+		if err := h.Chown(f.Owner.UID, f.Owner.GID); err != nil && os.Geteuid() == 0 {
+			return err
+		}
+	}
+	return setFileProtection(h, f)
+}
+
+// Owner is the recorded owner of a quarantined file (Linux and macOS).
+type Owner struct {
+	UID int `json:"uid"`
+	GID int `json:"gid"`
+}
+
+func randName() string {
+	var b [8]byte
+	_, _ = rand.Read(b[:])
+	return ".rivet-" + hex.EncodeToString(b[:])
+}

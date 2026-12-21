@@ -25,6 +25,8 @@ type Record struct {
 	Mode          uint32 `json:"mode"`
 	Threat        string `json:"threat,omitempty"`
 	QuarantinedAt string `json:"quarantined_at"`
+	Owner         *Owner `json:"owner,omitempty"`       // the owner and group the file had (Linux, macOS), given back by a restore
+	HardLinked    int    `json:"hard_linked,omitempty"` // how many other names the file had when it was scanned: copies of it remain
 }
 
 type quarantineOut struct {
@@ -169,38 +171,58 @@ func hashHeld(h *heldFile) (string, error) {
 	return hex.EncodeToString(hh.Sum(nil)), nil
 }
 
-// moveHeld moves the held file to name in dst without replacing anything: a rename when both are on one file system, otherwise a copy that is
-// checked against sum and followed by the removal of the source. The destination ends with the given permission bits.
-func moveHeld(h *heldFile, dst *secureDir, name string, perm os.FileMode, sum string) error {
-	err := h.moveTo(dst, name)
-	if err == nil {
-		return h.chmod(perm)
+// moveHeld moves the held file to name in dst without replacing anything.
+//
+// On one file system it is a rename, after pre was applied to the open file (so it never exists under its final name with the wrong owner or mode).
+// Across file systems, or when forceCopy is set (a hard-linked file: a change of owner or mode would reach the other names), the content is copied into a
+// fresh temporary file in dst, which gets pre while still open and private, is checked against sum and only then renamed to its final name; the source
+// is removed afterwards. Whatever fails, nothing is left behind in dst. post (best effort, after a rename) gives the moved file its final permissions.
+func moveHeld(h *heldFile, dst *secureDir, name string, pre, post finalize, sum string, forceCopy bool) error {
+	if !forceCopy {
+		if err := pre.apply(h.f); err != nil {
+			return err
+		}
+		err := h.moveTo(dst, name)
+		if err == nil {
+			_ = h.protect(post)
+			return nil
+		}
+		if !errors.Is(err, errCrossDevice) {
+			return err
+		}
 	}
-	if !errors.Is(err, errCrossDevice) {
+	tmp := randName()
+	out, err := dst.createExcl(tmp, 0o600)
+	if err != nil {
 		return err
 	}
-	out, err := dst.createExcl(name, perm)
-	if err != nil {
+	fail := func(err error) error {
+		out.Close()
+		_ = dst.removeName(tmp)
 		return err
 	}
 	if _, err := h.f.Seek(0, io.SeekStart); err != nil {
-		out.Close()
-		_ = dst.removeName(name)
-		return err
+		return fail(err)
 	}
 	hh := sha256.New()
-	_, err = io.Copy(io.MultiWriter(out, hh), h.f)
-	if err == nil {
-		err = out.Sync()
+	if _, err := io.Copy(io.MultiWriter(out, hh), h.f); err != nil {
+		return fail(err)
 	}
-	if cerr := out.Close(); err == nil {
-		err = cerr
+	if hex.EncodeToString(hh.Sum(nil)) != sum {
+		return fail(errChanged) // the content changed while it was copied
 	}
-	if err == nil && hex.EncodeToString(hh.Sum(nil)) != sum {
-		err = errChanged // the content changed while it was copied
+	if err := pre.apply(out); err != nil {
+		return fail(err)
 	}
-	if err != nil {
-		_ = dst.removeName(name)
+	if err := out.Sync(); err != nil {
+		return fail(err)
+	}
+	if err := out.Close(); err != nil {
+		_ = dst.removeName(tmp)
+		return err
+	}
+	if err := dst.renameWithin(tmp, name); err != nil {
+		_ = dst.removeName(tmp)
 		return err
 	}
 	if err := h.removeSource(); err != nil {
@@ -212,7 +234,8 @@ func moveHeld(h *heldFile, dst *secureDir, name string, perm os.FileMode, sum st
 
 // quarantineFile moves one regular file (never a link or directory) into the quarantine and writes its sidecar. The parent directory is opened
 // without following a link in any component and the file is read, hashed and moved through that handle. wantSHA, when the job supplies it, is the hash
-// recorded at scan time: a file with another hash stays where it is.
+// recorded at scan time: a file with another hash stays where it is. A file with other hard links is moved by its scanned name only (nothing else is
+// followed or changed) and the record says how many other names remain.
 func (e Engine) quarantineFile(path, threat, wantSHA string) (Record, error) {
 	if e.inside(path) {
 		return Record{}, errInside
@@ -235,9 +258,6 @@ func (e Engine) quarantineFile(path, threat, wantSHA string) (Record, error) {
 		return Record{}, err
 	}
 	defer h.Close()
-	if h.meta.Links > 1 {
-		return Record{}, errHardLinked // moving one name would leave the content reachable under the others
-	}
 	sum, err := hashHeld(h)
 	if err != nil {
 		return Record{}, err
@@ -250,12 +270,22 @@ func (e Engine) quarantineFile(path, threat, wantSHA string) (Record, error) {
 		return Record{}, err
 	}
 	rec := Record{ID: id, OriginalPath: path, SHA256: sum, Size: h.meta.Size, Mode: h.meta.Perm & 0o777, Threat: threat, QuarantinedAt: rfc3339(e.now())}
+	if h.meta.HasOwner {
+		rec.Owner = &Owner{UID: int(h.meta.UID), GID: int(h.meta.GID)}
+	}
+	linked := h.meta.Links > 1
+	if linked {
+		rec.HardLinked = int(h.meta.Links - 1)
+	}
 	// Sidecar first: a payload is never held without a record of where it came from.
 	if err := writeJSONIn(qd, id+".json", rec); err != nil {
 		return Record{}, err
 	}
-	if err := moveHeld(h, qd, id+".bin", 0o600, sum); err != nil {
-		_ = qd.removeName(id + ".json")
+	// A hard-linked file is copied rather than renamed so that its permissions (shared with the other names) are never changed.
+	if err := moveHeld(h, qd, id+".bin", finalize{Skip: true}, finalize{Perm: 0o600, Skip: linked, Protect: true}, sum, linked); err != nil {
+		if !qd.has(id + ".bin") { // a payload that did get there (a lost race after the rename) stays recorded and visible
+			_ = qd.removeName(id + ".json")
+		}
 		return Record{}, err
 	}
 	return rec, nil
@@ -354,7 +384,9 @@ func (e Engine) restore(id string) (Record, error) {
 		return Record{}, err
 	}
 	defer pd.Close()
-	if err := moveHeld(h, pd, filepath.Base(rec.OriginalPath), os.FileMode(rec.Mode)&0o666, sum); err != nil { // restored without any execute bit
+	// restored without any execute bit, with the recorded owner and group, set on the open file before it gets its final name
+	pre := finalize{Perm: os.FileMode(rec.Mode) & 0o666, Owner: rec.Owner, Inherit: true}
+	if err := moveHeld(h, pd, filepath.Base(rec.OriginalPath), pre, finalize{}, sum, h.meta.Links > 1); err != nil {
 		return Record{}, err
 	}
 	_ = qd.removeName(id + ".json")

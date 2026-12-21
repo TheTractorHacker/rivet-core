@@ -20,6 +20,8 @@ const (
 	CapStatus     = "clamav:status"
 	CapScan       = "clamav:scan"
 	CapQuarantine = "clamav:quarantine"
+	// CapSHA256: clamav_quarantine accepts and checks the `sha256` parameter, and scan findings carry the file hash.
+	CapSHA256 = "clamav:sha256"
 )
 
 // Limits of the wire contract.

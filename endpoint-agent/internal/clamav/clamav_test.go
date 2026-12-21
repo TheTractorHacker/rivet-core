@@ -251,7 +251,7 @@ func TestQuarantineRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	f := filepath.Join(dir, "bad.exe")
 	os.WriteFile(f, []byte("EICAR"), 0o755)
-	res := e.Quarantine(context.Background(), raw(`{"action":"quarantine","path":"`+f+`","threat":"Eicar"}`), 1<<16)
+	res := e.Quarantine(context.Background(), raw(`{"action":"quarantine","path":`+jq(f)+`,"threat":"Eicar"}`), 1<<16)
 	if !res.OK {
 		t.Fatalf("%+v", res)
 	}
@@ -297,7 +297,7 @@ func TestQuarantineRefusals(t *testing.T) {
 	link := filepath.Join(dir, "link")
 	os.Symlink(target, link)
 	for _, p := range []string{link, dir, filepath.Join(dir, "missing")} {
-		if res := e.Quarantine(context.Background(), raw(`{"action":"quarantine","path":"`+p+`"}`), 1<<16); res.OK {
+		if res := e.Quarantine(context.Background(), raw(`{"action":"quarantine","path":`+jq(p)+`}`), 1<<16); res.OK {
 			t.Errorf("quarantined %s", p)
 		}
 	}
@@ -307,7 +307,7 @@ func TestQuarantineRefusals(t *testing.T) {
 	inside := filepath.Join(e.StateDir, "quarantine", "x")
 	os.MkdirAll(filepath.Dir(inside), 0o700)
 	os.WriteFile(inside, []byte("x"), 0o600)
-	if res := e.Quarantine(context.Background(), raw(`{"action":"quarantine","path":"`+inside+`"}`), 1<<16); res.OK {
+	if res := e.Quarantine(context.Background(), raw(`{"action":"quarantine","path":`+jq(inside)+`}`), 1<<16); res.OK {
 		t.Error("quarantined from inside the quarantine")
 	}
 }
@@ -317,7 +317,7 @@ func TestRestoreRefusesOverwriteTamperAndMissingParent(t *testing.T) {
 	dir := t.TempDir()
 	f := filepath.Join(dir, "a")
 	os.WriteFile(f, []byte("one"), 0o644)
-	id := decode(t, e.Quarantine(context.Background(), raw(`{"action":"quarantine","path":"`+f+`"}`), 1<<16))["item"].(map[string]any)["id"].(string)
+	id := decode(t, e.Quarantine(context.Background(), raw(`{"action":"quarantine","path":`+jq(f)+`}`), 1<<16))["item"].(map[string]any)["id"].(string)
 	os.WriteFile(f, []byte("new file"), 0o644)
 	if res := e.Quarantine(context.Background(), raw(`{"action":"restore","id":"`+id+`"}`), 1<<16); res.OK || !strings.Contains(res.Output, "destination_exists") {
 		t.Fatalf("overwrote: %+v", res)

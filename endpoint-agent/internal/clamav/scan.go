@@ -14,9 +14,10 @@ import (
 
 // Finding is one infected file reported by a scan.
 type Finding struct {
-	Path   string `json:"path"`
-	Threat string `json:"threat"`
-	SHA256 string `json:"sha256,omitempty"` // hash of the file read right after the scan; a quarantine job can state it to bind to this file
+	Path       string `json:"path"`
+	Threat     string `json:"threat"`
+	Unverified bool   `json:"unverified,omitempty"` // the line may have been forged by a file name that holds a line break
+	SHA256     string `json:"sha256,omitempty"`     // hash of the file read right after the scan; a quarantine job can state it to bind to this file
 }
 
 // ScanOut is the document of clamav_scan.
@@ -39,14 +40,14 @@ const scanCap = 4 << 20
 
 const summaryHeader = "----------- SCAN SUMMARY -----------"
 
-// ParsedScan is what ParseScan could trust in the output of a scan.
+// ParsedScan is what ParseScan read from the output of a scan.
 type ParsedScan struct {
 	Findings []Finding
 	Scanned  int
 	Infected int
 	Errors   int
-	// Ambiguous is set when the output cannot be read with certainty: a file name holding a line break can make one finding look like several, so
-	// the counts of the scanner's own summary are used and the listed findings are cut back to those that cannot have been forged.
+	// Ambiguous is set when the output cannot be read with certainty: a file name holding a line break can make one finding look like several.
+	// Nothing is dropped then: every result line is listed, and those that cannot be trusted are marked Unverified.
 	Ambiguous bool
 }
 
@@ -57,11 +58,12 @@ func ParseScanOutput(out string, cut bool) (findings []Finding, scanned, infecte
 	return p.Findings, p.Scanned, p.Infected, p.Errors
 }
 
-// ParseScan is ParseScanOutput with the ambiguity flag. The scanner prints a file name as it is, so a name that contains a line break could end in
-// something that looks like another finding. The parser therefore (1) takes the counters only from the scanner's own summary block, the last one in
-// the output, (2) treats a line that is neither a result nor part of the summary as the start of a split name and trusts nothing after it, (3) trusts
-// no finding at all when the number of result lines is not the number the summary states, and (4) accepts only a clean absolute path. Detections that
-// cannot be listed are still counted, so the device is reported as infected.
+// ParseScan is ParseScanOutput with the ambiguity information. The scanner prints a file name as it is, so a name that contains a line break could end
+// in something that looks like another finding. A detection is never hidden because of that: every result line is reported. What cannot be trusted is
+// marked, not removed: (1) a finding that follows a line that is neither a result nor part of the summary (the start of a split name), (2) every finding
+// when the number of result lines is not the number the scanner's own summary states, (3) a finding whose path is not a clean absolute path (its
+// characters are replaced by spaces). Counters come only from the last summary block. The server decides what to do with an unverified finding; the
+// agent never quarantines one on its own, and a quarantine job still has to name the path (and may state the hash).
 func ParseScan(out string, cut bool) ParsedScan {
 	if cut {
 		if i := strings.LastIndexByte(out, '\n'); i >= 0 {
@@ -71,7 +73,6 @@ func ParseScan(out string, cut bool) ParsedScan {
 		}
 	}
 	var res ParsedScan
-	var cands []Finding
 	summary := -1 // index of the line after the last summary header
 	sawOrphan := -1
 	var lines []string
@@ -96,12 +97,12 @@ func ParseScan(out string, cut bool) ParsedScan {
 			found++
 			body := strings.TrimSuffix(line, " FOUND")
 			j := strings.LastIndex(body, ": ")
-			if j <= 0 || (sawOrphan >= 0) {
+			if j <= 0 {
+				res.Ambiguous = true
 				continue
 			}
-			if path := body[:j]; absClean(path) {
-				cands = append(cands, Finding{Path: path, Threat: clip(body[j+2:], maxThreat)})
-			}
+			path := body[:j]
+			res.Findings = append(res.Findings, Finding{Path: clip(path, MaxPathBytes), Threat: clip(body[j+2:], maxThreat), Unverified: sawOrphan >= 0 || !absClean(path)})
 		case strings.HasSuffix(line, " ERROR"):
 			res.Errors++
 		case line == "" || strings.HasPrefix(line, "WARNING: "):
@@ -123,18 +124,21 @@ func ParseScan(out string, cut bool) ParsedScan {
 		}
 		res.Infected = stated
 	}
-	switch {
-	case stated >= 0 && found != stated:
-		res.Ambiguous, cands = true, nil
-	case sawOrphan >= 0:
+	if stated >= 0 && found != stated {
+		res.Ambiguous = true
+		for i := range res.Findings {
+			res.Findings[i].Unverified = true
+		}
+	}
+	if sawOrphan >= 0 {
 		res.Ambiguous = true
 	}
-	// a finding whose path was not clean (control characters, a relative or odd name) is not listed, but it was counted
-	res.Findings = cands
-	if res.Infected < found && !res.Ambiguous {
-		res.Infected = found
+	for _, f := range res.Findings {
+		if f.Unverified {
+			res.Ambiguous = true
+		}
 	}
-	if res.Infected < len(res.Findings) {
+	if res.Infected < len(res.Findings) && !(res.Ambiguous && stated >= 0) {
 		res.Infected = len(res.Findings)
 	}
 	return res
@@ -196,7 +200,9 @@ func (e Engine) Scan(ctx context.Context, raw json.RawMessage, maxOut int) remot
 		out.Findings, out.Truncated = out.Findings[:p.MaxFindings], true
 	}
 	for i := range out.Findings {
-		out.Findings[i].SHA256 = hashForFinding(out.Findings[i].Path)
+		if !out.Findings[i].Unverified {
+			out.Findings[i].SHA256 = hashForFinding(out.Findings[i].Path)
+		}
 	}
 	if out.Findings == nil {
 		out.Findings = []Finding{}

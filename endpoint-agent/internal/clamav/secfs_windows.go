@@ -16,19 +16,23 @@ import (
 )
 
 // Windows: every directory on the way is opened with FILE_FLAG_OPEN_REPARSE_POINT and refused when it is a reparse point (symbolic link, junction,
-// mount point). The handles stay open until the operation ends, without FILE_SHARE_DELETE, so no component can be renamed or replaced meanwhile. A file
-// is opened the same way, hashed through that handle, and moved by renaming that handle (SetFileInformationByHandle), so the file that was hashed is
-// the file that moves, whatever happens to its name. This code is compiled and vetted in CI but has not been run on Windows.
+// mount point). The handles stay open until the operation ends, without FILE_SHARE_DELETE, so no component can be renamed or replaced meanwhile. After
+// every open (directory, file, new file) the handle's own final path is read back and must be exactly the held parent's path plus the name: a child that
+// was reached any other way (a junction put in place in between, a short name, a different volume) is refused. A file is opened the same way, hashed
+// through that handle, and moved by renaming that handle (SetFileInformationByHandle) into the destination directory handle, so the file that was hashed
+// is the file that moves, whatever happens to its name.
 
 const (
 	fileAddFile      = 0x00000002
 	fileShareRW      = windows.FILE_SHARE_READ | windows.FILE_SHARE_WRITE
 	errNotSameDevice = syscall.Errno(17)
+	writeDAC         = 0x00040000
 )
 
 type secureDir struct {
-	hs   []windows.Handle // every component, outermost first; the last is the directory itself
-	path string
+	hs    []windows.Handle // every component starting with the volume root; the last is the directory itself
+	path  string
+	final string // the normalized final path of the directory handle, without the \\?\ prefix
 }
 
 func (d *secureDir) Close() {
@@ -57,6 +61,27 @@ func handleInfo(h windows.Handle) (windows.ByHandleFileInformation, error) {
 	return bi, err
 }
 
+// finalPath is the normalized path the handle really refers to (no \\?\ prefix).
+func finalPath(h windows.Handle) (string, error) {
+	buf := make([]uint16, 1024)
+	for {
+		n, err := windows.GetFinalPathNameByHandle(h, &buf[0], uint32(len(buf)), 0)
+		if err != nil {
+			return "", err
+		}
+		if int(n) > len(buf) {
+			buf = make([]uint16, n+1)
+			continue
+		}
+		p := windows.UTF16ToString(buf[:n])
+		return strings.TrimPrefix(p, `\\?\`), nil
+	}
+}
+
+func samePath(a, b string) bool {
+	return strings.EqualFold(strings.TrimRight(a, `\`), strings.TrimRight(b, `\`))
+}
+
 func openSecureDir(path string) (*secureDir, error) {
 	vol := filepath.VolumeName(path)
 	if vol == "" || strings.HasPrefix(vol, `\\`) || !filepath.IsAbs(path) || filepath.Clean(path) != path {
@@ -64,11 +89,16 @@ func openSecureDir(path string) (*secureDir, error) {
 	}
 	d := &secureDir{path: path}
 	cur := vol + `\`
+	parts := []string{""} // the volume root first, then each component
 	for _, part := range strings.Split(strings.Trim(strings.TrimPrefix(path, vol), `\`), `\`) {
-		if part == "" {
-			continue
+		if part != "" {
+			parts = append(parts, part)
 		}
-		cur = filepath.Join(cur, part)
+	}
+	for i, part := range parts {
+		if i > 0 {
+			cur = filepath.Join(cur, part)
+		}
 		h, err := openNoReparse(cur, windows.FILE_LIST_DIRECTORY|fileAddFile|windows.FILE_READ_ATTRIBUTES|windows.SYNCHRONIZE, fileShareRW, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS)
 		if err != nil {
 			d.Close()
@@ -91,14 +121,34 @@ func openSecureDir(path string) (*secureDir, error) {
 			d.Close()
 			return nil, errNoParent
 		}
-	}
-	if len(d.hs) == 0 {
-		return nil, errNoParent // a volume root is never a parent here
+		fp, err := finalPath(h)
+		if err != nil || !samePath(fp, cur) {
+			d.Close()
+			return nil, errLinkInPath // reached through something other than the plain path
+		}
+		d.final = fp
 	}
 	if testAfterParentOpen != nil {
 		testAfterParentOpen(path)
 	}
 	return d, nil
+}
+
+// child opens name inside d and checks where the handle really is.
+func (d *secureDir) child(name string, access, share, disp, flags uint32) (windows.Handle, error) {
+	if name == "" || strings.ContainsAny(name, `\/:`) {
+		return windows.InvalidHandle, errNotRegular
+	}
+	h, err := openNoReparse(filepath.Join(d.path, name), access, share, disp, flags)
+	if err != nil {
+		return windows.InvalidHandle, err
+	}
+	fp, err := finalPath(h)
+	if err != nil || !samePath(fp, filepath.Join(d.final, name)) {
+		_ = windows.CloseHandle(h)
+		return windows.InvalidHandle, errLinkInPath
+	}
+	return h, nil
 }
 
 type heldFile struct {
@@ -114,7 +164,7 @@ func (h *heldFile) Close() {
 }
 
 func (d *secureDir) openRegular(name string) (*heldFile, error) {
-	h, err := openNoReparse(filepath.Join(d.path, name), windows.GENERIC_READ|windows.DELETE|windows.FILE_READ_ATTRIBUTES, windows.FILE_SHARE_READ, windows.OPEN_EXISTING, 0)
+	h, err := d.child(name, windows.GENERIC_READ|windows.DELETE|windows.FILE_READ_ATTRIBUTES|writeDAC, windows.FILE_SHARE_READ, windows.OPEN_EXISTING, 0)
 	if err != nil {
 		if errors.Is(err, windows.ERROR_ACCESS_DENIED) {
 			return nil, errNotRegular // directories cannot be opened this way
@@ -152,12 +202,9 @@ func renameInfo(root windows.Handle, name string) []byte {
 	return b
 }
 
-func (h *heldFile) moveTo(dst *secureDir, name string) error {
-	if testForceCrossDevice {
-		return errCrossDevice
-	}
+func renameHandle(h windows.Handle, dst *secureDir, name string) error {
 	b := renameInfo(dst.last(), name)
-	err := windows.SetFileInformationByHandle(h.h, windows.FileRenameInfo, &b[0], uint32(len(b)))
+	err := windows.SetFileInformationByHandle(h, windows.FileRenameInfo, &b[0], uint32(len(b)))
 	switch {
 	case err == nil:
 		return nil
@@ -169,25 +216,98 @@ func (h *heldFile) moveTo(dst *secureDir, name string) error {
 	return err
 }
 
-func (h *heldFile) removeSource() error {
-	del := uint32(1) // FILE_DISPOSITION_INFO{DeleteFile}
-	return windows.SetFileInformationByHandle(h.h, windows.FileDispositionInfo, (*byte)(unsafe.Pointer(&del)), 4)
+func (h *heldFile) moveTo(dst *secureDir, name string) error {
+	if testForceCrossDevice {
+		return errCrossDevice
+	}
+	return renameHandle(h.h, dst, name)
 }
 
-func (h *heldFile) chmod(perm os.FileMode) error { return nil } // mode bits mean nothing here; the directory ACL applies
+func deleteHandle(h windows.Handle) error {
+	del := uint32(1) // FILE_DISPOSITION_INFO{DeleteFile}
+	return windows.SetFileInformationByHandle(h, windows.FileDispositionInfo, (*byte)(unsafe.Pointer(&del)), 4)
+}
+
+func (h *heldFile) removeSource() error { return deleteHandle(h.h) }
+
+// setFileProtection: Windows has no owner or mode bits to give; the ACL is what counts (see protect).
+func setFileProtection(h *os.File, f finalize) error { return protectHandle(windows.Handle(h.Fd()), f) }
+
+func (h *heldFile) protect(f finalize) error { return protectHandle(h.h, f) }
+
+// protectHandle gives a quarantined file a protected ACL that grants only SYSTEM and Administrators (a file renamed on the same volume keeps the ACL it
+// had, which may let the user read it), and gives a restored file the ACL its new directory hands down.
+func protectHandle(h windows.Handle, f finalize) error {
+	switch {
+	case f.Protect:
+		system, err := windows.CreateWellKnownSid(windows.WinLocalSystemSid)
+		if err != nil {
+			return err
+		}
+		admins, err := windows.CreateWellKnownSid(windows.WinBuiltinAdministratorsSid)
+		if err != nil {
+			return err
+		}
+		acl, err := windows.ACLFromEntries([]windows.EXPLICIT_ACCESS{
+			{AccessPermissions: windows.GENERIC_ALL, AccessMode: windows.SET_ACCESS, Inheritance: windows.NO_INHERITANCE, Trustee: windows.TRUSTEE{TrusteeForm: windows.TRUSTEE_IS_SID, TrusteeType: windows.TRUSTEE_IS_WELL_KNOWN_GROUP, TrusteeValue: windows.TrusteeValueFromSID(system)}},
+			{AccessPermissions: windows.GENERIC_ALL, AccessMode: windows.SET_ACCESS, Inheritance: windows.NO_INHERITANCE, Trustee: windows.TRUSTEE{TrusteeForm: windows.TRUSTEE_IS_SID, TrusteeType: windows.TRUSTEE_IS_WELL_KNOWN_GROUP, TrusteeValue: windows.TrusteeValueFromSID(admins)}},
+		}, nil)
+		if err != nil {
+			return err
+		}
+		return windows.SetSecurityInfo(h, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, acl, nil)
+	case f.Inherit:
+		acl, err := windows.ACLFromEntries(nil, nil)
+		if err != nil {
+			return err
+		}
+		return windows.SetSecurityInfo(h, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.UNPROTECTED_DACL_SECURITY_INFORMATION, nil, nil, acl, nil)
+	}
+	return nil
+}
 
 func (d *secureDir) createExcl(name string, perm os.FileMode) (*os.File, error) {
-	h, err := openNoReparse(filepath.Join(d.path, name), windows.GENERIC_WRITE, 0, windows.CREATE_NEW, 0)
+	h, err := d.child(name, windows.GENERIC_WRITE|windows.DELETE|writeDAC, 0, windows.CREATE_NEW, 0)
 	if err != nil {
+		if errors.Is(err, errLinkInPath) {
+			// created somewhere it should not be: take it away again
+			if h2, e2 := openNoReparse(filepath.Join(d.path, name), windows.DELETE, windows.FILE_SHARE_DELETE, windows.OPEN_EXISTING, 0); e2 == nil {
+				_ = deleteHandle(h2)
+				_ = windows.CloseHandle(h2)
+			}
+		}
 		return nil, err
 	}
 	return os.NewFile(uintptr(h), name), nil
 }
 
+// removeName deletes name through a handle opened without following (a link is deleted itself) whose final path is checked.
 func (d *secureDir) removeName(name string) error {
-	p, err := windows.UTF16PtrFromString(filepath.Join(d.path, name))
+	h, err := d.child(name, windows.DELETE|windows.FILE_READ_ATTRIBUTES, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS)
 	if err != nil {
 		return err
 	}
-	return windows.DeleteFile(p) // a link is deleted itself, not followed
+	defer windows.CloseHandle(h)
+	return deleteHandle(h)
+}
+
+func (d *secureDir) renameWithin(old, nw string) error {
+	h, err := d.child(old, windows.DELETE|windows.FILE_READ_ATTRIBUTES, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, windows.OPEN_EXISTING, 0)
+	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(h)
+	if err := renameHandle(h, d, nw); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (d *secureDir) has(name string) bool {
+	h, err := openNoReparse(filepath.Join(d.path, name), windows.FILE_READ_ATTRIBUTES, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS)
+	if err != nil {
+		return false
+	}
+	_ = windows.CloseHandle(h)
+	return true
 }
