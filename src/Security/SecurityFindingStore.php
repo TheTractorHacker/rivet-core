@@ -78,6 +78,47 @@ final class SecurityFindingStore
     }
 
     /**
+     * A filtered, paged list with the total, so every finding that matches can be reached (an edition lists all open detections with `$kinds` and `$statuses`;
+     * {@see list()} returns only the newest `$limit`). Empty `$kinds` or `$statuses` mean "any". Newest first (`last_seen`, then id). Needs `security.view`.
+     *
+     * @param list<string> $kinds one or several finding kinds (`threat`, `vulnerability`, ...)
+     * @param list<FindingStatus> $statuses one or several statuses
+     * @return array{total:int,items:list<SecurityFinding>}
+     */
+    public function page(?int $actorUserId, int $clientId, array $kinds = [], array $statuses = [], ?Severity $atLeast = null, ?int $deviceId = null, ?string $provider = null, int $limit = 100, int $offset = 0): array
+    {
+        $this->access->require($actorUserId, SecurityAbility::VIEW, $clientId);
+        $where = ' FROM security_finding WHERE client_id = ?';
+        $p = [$clientId];
+        $kinds = array_values(array_unique(array_map(static fn (string $k): string => mb_substr($k, 0, 64), array_slice($kinds, 0, 50))));
+        if ($kinds !== []) {
+            $where .= ' AND kind IN (' . implode(',', array_fill(0, count($kinds), '?')) . ')';
+            array_push($p, ...$kinds);
+        }
+        if ($statuses !== []) {
+            $where .= ' AND status IN (' . implode(',', array_fill(0, count($statuses), '?')) . ')';
+            array_push($p, ...array_map(static fn (FindingStatus $s): string => $s->value, $statuses));
+        }
+        if ($provider !== null && preg_match(ProviderRegistry::TOKEN_RE, $provider) === 1) {
+            $where .= ' AND provider = ?';
+            $p[] = $provider;
+        }
+        if ($deviceId !== null) {
+            $where .= ' AND device_id = ?';
+            $p[] = $deviceId;
+        }
+        if ($atLeast !== null) {
+            $names = array_map(static fn (Severity $s): string => $s->value, array_filter(Severity::cases(), static fn (Severity $s): bool => $s->rank() >= $atLeast->rank()));
+            $where .= ' AND severity IN (' . implode(',', array_fill(0, count($names), '?')) . ')';
+            array_push($p, ...array_values($names));
+        }
+        $total = (int) $this->sql->val('SELECT COUNT(*)' . $where, $p);
+        $rows = $this->sql->all('SELECT *' . $where . ' ORDER BY last_seen DESC, id DESC LIMIT ' . max(1, min(self::MAX_LIST, $limit)) . ' OFFSET ' . max(0, $offset), $p);
+
+        return ['total' => $total, 'items' => array_map(self::hydrate(...), $rows)];
+    }
+
+    /**
      * Moves a finding to a status. False when the finding is not this client's or already has that status. Audited. The scheduler's housekeeping passes
      * {@see SecuritySystemActor::instance()}: the row then carries no user (`status_by` NULL) and the audit entry no actor.
      */

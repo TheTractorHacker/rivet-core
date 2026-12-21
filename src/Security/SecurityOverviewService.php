@@ -73,7 +73,7 @@ final class SecurityOverviewService
             'client_ids' => $clients,
             'providers' => [],
             'provider_summary' => ['ok' => 0, 'degraded' => 0, 'down' => 0, 'unknown' => 0],
-            'coverage' => ['devices_total' => 0, 'devices_covered' => 0, 'devices_uncovered' => 0, 'percent' => null, 'by_provider' => new \stdClass()],
+            'coverage' => ['devices_total' => 0, 'devices_covered' => 0, 'devices_uncovered' => 0, 'percent' => null, 'by_provider' => new \stdClass(), 'providers' => new \stdClass()],
             'findings' => ['open_total' => 0, 'by_severity' => self::zeroSeverities(), 'by_provider' => new \stdClass()],
             'top_devices' => [],
             'stale' => [
@@ -227,23 +227,11 @@ final class SecurityOverviewService
      */
     private function coverage(array $clients, string $in): array
     {
-        $total = (int) $this->sql->val("SELECT COUNT(*) FROM endpoint_agent_devices WHERE client_id IN ($in) AND revoked_at IS NULL AND retired_at IS NULL AND link_state <> 'panel'", $clients);
-        $covered = (int) $this->sql->val(
-            "SELECT COUNT(DISTINCT s.device_id) FROM security_device_state s JOIN endpoint_agent_devices d ON d.device_id = s.device_id AND d.client_id = s.client_id WHERE s.client_id IN ($in) AND d.revoked_at IS NULL AND d.retired_at IS NULL AND d.link_state <> 'panel'",
-            $clients
-        );
-        $by = [];
-        foreach ($this->sql->all("SELECT provider, COUNT(DISTINCT device_id) AS n FROM security_device_state WHERE client_id IN ($in) GROUP BY provider ORDER BY provider", $clients) as $r) {
-            $by[(string) $r['provider']] = (int) $r['n'];
-        }
+        $c = SecurityCoverage::of($this->sql, $clients);
+        $c['by_provider'] = $c['by_provider'] === [] ? new \stdClass() : $c['by_provider'];
+        $c['providers'] = $c['providers'] === [] ? new \stdClass() : $c['providers'];
 
-        return [
-            'devices_total' => $total,
-            'devices_covered' => min($covered, $total),
-            'devices_uncovered' => max(0, $total - $covered),
-            'percent' => $total > 0 ? round(100 * min($covered, $total) / $total, 1) : null,
-            'by_provider' => $by === [] ? new \stdClass() : $by,
-        ];
+        return $c;
     }
 
     /**
