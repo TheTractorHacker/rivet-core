@@ -122,7 +122,7 @@ func openSecureDir(path string) (*secureDir, error) {
 			return nil, errNoParent
 		}
 		fp, err := finalPath(h)
-		if err != nil || !samePath(fp, cur) {
+		if err != nil || (i == 0 && !samePath(fp, cur)) || (i > 0 && !directlyUnder(fp, d.final, part)) {
 			d.Close()
 			return nil, errLinkInPath // reached through something other than the plain path
 		}
@@ -144,7 +144,7 @@ func (d *secureDir) child(name string, access, share, disp, flags uint32) (windo
 		return windows.InvalidHandle, err
 	}
 	fp, err := finalPath(h)
-	if err != nil || !samePath(fp, filepath.Join(d.final, name)) {
+	if err != nil || !directlyUnder(fp, d.final, name) {
 		_ = windows.CloseHandle(h)
 		return windows.InvalidHandle, errLinkInPath
 	}

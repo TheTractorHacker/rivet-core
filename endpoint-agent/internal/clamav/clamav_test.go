@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -264,10 +265,10 @@ func TestQuarantineRoundTrip(t *testing.T) {
 		t.Fatal("original still there")
 	}
 	st, err := os.Stat(filepath.Join(e.StateDir, "quarantine", id+".bin"))
-	if err != nil || st.Mode().Perm()&0o177 != 0 {
+	if err != nil || (runtime.GOOS != "windows" && st.Mode().Perm()&0o177 != 0) {
 		t.Fatalf("payload %v %v", st, err)
 	}
-	if dst, _ := os.Stat(filepath.Join(e.StateDir, "quarantine")); dst.Mode().Perm() != 0o700 {
+	if dst, _ := os.Stat(filepath.Join(e.StateDir, "quarantine")); runtime.GOOS != "windows" && dst.Mode().Perm() != 0o700 {
 		t.Fatalf("dir mode %v", dst.Mode())
 	}
 	list := decode(t, e.Quarantine(context.Background(), raw(`{"action":"list"}`), 1<<16))
@@ -281,7 +282,7 @@ func TestQuarantineRoundTrip(t *testing.T) {
 	if err != nil || string(got) != "EICAR" {
 		t.Fatalf("%v %q", err, got)
 	}
-	if st, _ := os.Stat(f); st.Mode().Perm()&0o111 != 0 {
+	if st, _ := os.Stat(f); runtime.GOOS != "windows" && st.Mode().Perm()&0o111 != 0 {
 		t.Fatal("restored file is executable")
 	}
 	if ents, _ := os.ReadDir(filepath.Join(e.StateDir, "quarantine")); len(ents) != 0 {

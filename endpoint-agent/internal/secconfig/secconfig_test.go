@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -151,7 +152,9 @@ func TestApplySucceedsAndReportsEveryState(t *testing.T) {
 		t.Fatal("file not written")
 	}
 	if fi, _ := os.Stat(v.conf); fi.Mode().Perm() != 0o640 {
-		t.Fatalf("mode %v not preserved", fi.Mode().Perm())
+		if runtime.GOOS != "windows" { // Windows has no permission bits
+			t.Fatalf("mode %v not preserved", fi.Mode().Perm())
+		}
 	}
 	if !v.run.has("restart -- clamav-daemon.service") {
 		t.Fatalf("no restart: %v", v.run.calls)
@@ -338,6 +341,9 @@ func TestSymlinkedTargetAndParentAreRefused(t *testing.T) {
 }
 
 func TestWorldWritableFileIsRefused(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("permission bits do not exist on Windows (the ACL decides)")
+	}
 	v := newEnv(t, healthyRunner())
 	if err := os.Chmod(v.conf, 0o666); err != nil {
 		t.Fatal(err)
