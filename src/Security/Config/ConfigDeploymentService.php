@@ -36,6 +36,9 @@ final class ConfigDeploymentService
 
     /**
      * @param \Closure(int,list<int>):list<int> $deviceScope given a client and device ids, returns those ids that belong to the client (Core has no device table)
+     * @param (\Closure(int,list<int>):array<int,array{site_id?:int,group_ids?:list<int>,os?:string}>)|null $deviceContext given a client and device ids, returns per device id the
+     *        facts a `site`, `group` or `os` layer is matched against ({@see ConfigInheritance::reaches()}). Without it a revision of those layers can not be deployed
+     *        (Core can not tell which devices it reaches, so it refuses); `client` and `device` layers need none
      */
     public function __construct(
         private readonly Sql $sql,
@@ -46,6 +49,7 @@ final class ConfigDeploymentService
         ?ConfigGate $gate = null,
         private readonly SecurityAudit $audit = new SecurityAudit(),
         ?AccessPolicyInterface $policy = null,
+        private readonly ?\Closure $deviceContext = null,
     ) {
         $this->gate = $gate ?? ConfigGate::closed();
         $this->access = new SecurityAccess($policy);
@@ -77,6 +81,7 @@ final class ConfigDeploymentService
         if (array_diff($devices, $owned) !== []) {
             throw new \InvalidArgumentException('A device does not belong to this client.');
         }
+        $this->requireReached($rev, $clientId, $devices);
         $at = null;
         if ($scheduledAt !== null) {
             if ($scheduledAt->getTimestamp() <= $this->sql->time()) {
@@ -102,6 +107,36 @@ final class ConfigDeploymentService
 
             return $id;
         });
+    }
+
+    /**
+     * A revision is deployed only to devices its layer reaches: a `device` revision to that device, a `site`, `group` or `os` revision to the devices of that
+     * site, group or operating system, a `client` revision to any device of the client. Otherwise a revision approved for one narrow layer (where a policy may
+     * be looser than for the whole client) would be sent to every device.
+     *
+     * @param list<int> $devices
+     */
+    private function requireReached(ConfigRevision $rev, int $clientId, array $devices): void
+    {
+        if ($rev->layer === ConfigLayer::CLIENT) {
+            return;
+        }
+        $facts = [];
+        if ($rev->layer !== ConfigLayer::DEVICE) {
+            if ($this->deviceContext === null) {
+                throw new \LogicException('This revision is for the ' . $rev->layer . ' layer and no device context is wired to tell which devices it reaches; it will not be deployed.');
+            }
+            $facts = ($this->deviceContext)($clientId, $devices);
+        }
+        $missed = [];
+        foreach ($devices as $d) {
+            if (!ConfigInheritance::reaches($rev, ['device_id' => $d] + (array) ($facts[$d] ?? []))) {
+                $missed[] = $d;
+            }
+        }
+        if ($missed !== []) {
+            throw new \InvalidArgumentException('The ' . $rev->layer . ' layer of this revision does not reach device ' . implode(', ', array_slice($missed, 0, 10)) . (count($missed) > 10 ? ' and ' . (count($missed) - 10) . ' more' : '') . '.');
+        }
     }
 
     /**

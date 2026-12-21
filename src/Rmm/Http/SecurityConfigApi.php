@@ -152,7 +152,11 @@ final class SecurityConfigApi
 
                 return SecurityHttp::json(200, ['valid' => $problems === [], 'problems' => $problems]);
             case 'publishProfile':
-                $rev = $this->profiles->publish($actor, $client, $id);
+                $reviewed = $in['content_hash'] ?? null;
+                if ($reviewed !== null && (!is_string($reviewed) || preg_match('/^[0-9a-f]{64}$/D', $reviewed) !== 1)) {
+                    return SecurityHttp::json(422, ['error' => 'content_hash is the 64 hex characters of the draft you reviewed.', 'code' => 'invalid']);
+                }
+                $rev = $this->profiles->publish($actor, $client, $id, $reviewed);
 
                 return SecurityHttp::json($rev->unchanged ? 200 : 201, $this->revision($rev, false));
             case 'listRevisions':
@@ -326,6 +330,6 @@ final class SecurityConfigApi
     private static function profile(ConfigProfile $p): array
     {
         return ['id' => $p->id, 'client_id' => $p->clientId, 'provider' => $p->provider, 'name' => $p->name, 'schema_version' => $p->schemaVersion, 'format' => $p->format->value, 'layer' => $p->layer,
-            'layer_ref' => $p->layerRef, 'body' => $p->body, 'status' => $p->status, 'updated_by' => $p->updatedBy, 'updated_at' => $p->updatedAt];
+            'layer_ref' => $p->layerRef, 'body' => $p->body, 'content_hash' => $p->contentHash(), 'status' => $p->status, 'updated_by' => $p->updatedBy, 'updated_at' => $p->updatedAt];
     }
 }

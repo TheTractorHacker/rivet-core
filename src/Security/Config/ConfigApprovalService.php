@@ -52,9 +52,10 @@ final class ConfigApprovalService
     }
 
     /**
-     * Changing who needs and who gives approval is a management act (`security.manage`) and is audited. The actor also has to stand outside the rule it is
-     * changing: a role the current policy makes wait for approval (and that is not an approver) can not rewrite that rule, otherwise it could simply switch
-     * the approval off for itself.
+     * Changing who needs and who gives approval is a management act (`security.manage`) and is audited, and only a super admin does it: any other role
+     * (a manager included, who may approve) could otherwise switch off, or loosen, the approval of its own and everybody else's changes. This can not lock an
+     * installation out: the check looks at the actor's role and never at the policy being changed, so a super admin can always change it again, whatever it
+     * says (nobody exempt, nobody approving, a layer that shuts everything).
      *
      * @throws \LogicException
      */
@@ -62,11 +63,8 @@ final class ConfigApprovalService
     {
         $this->gate->require();
         $this->access->require($actor->userId, SecurityAbility::MANAGE, $clientId);
-        $current = $this->policy($clientId);
-        foreach (array_unique(array_merge([ConfigLayer::CLIENT], array_keys($current->layers), array_keys($p->layers))) as $layer) {
-            if ($current->needsApproval($actor->role, (string) $layer) && !$current->mayApprove($actor->role, (string) $layer)) {
-                throw new \LogicException('A role whose own changes need approval may not change the approval policy.');
-            }
+        if ($actor->role !== ApprovalPolicy::SUPER_ADMIN) {
+            throw new \LogicException('Only a super admin may change the approval policy.');
         }
         $now = $this->sql->utcNow();
         $this->sql->run(
@@ -77,22 +75,55 @@ final class ConfigApprovalService
     }
 
     /**
-     * Opens the approval record of a freshly published revision according to the author's role. Called by {@see ConfigProfileStore::publish()} in its transaction.
+     * Opens the approval record of a freshly published revision. Called by {@see ConfigProfileStore::publish()} in its transaction.
      *
+     * The revision needs approval (the policy of its layer being on) when the publisher's role needs it, or the role of ANY editor of the body needs it, or
+     * `$forceApproval` says the writers are not known well enough (a publish without the reviewed hash while somebody else wrote the draft, or a writer that
+     * was never recorded). The editors are kept with the revision and none of them may decide on it ({@see decide()}).
+     *
+     * @param list<ConfigEditor> $editors everybody who wrote the body since the previous revision
      * @internal
      */
-    public function open(ConfigActor $author, ConfigRevision $rev): string
+    public function open(ConfigActor $author, ConfigRevision $rev, array $editors = [], bool $forceApproval = false): string
     {
-        $status = $this->policy($rev->clientId)->needsApproval($author->role, $rev->layer) ? self::PENDING : self::NOT_REQUIRED;
+        $policy = $this->policy($rev->clientId);
+        $needs = $policy->needsApproval($author->role, $rev->layer);
+        foreach ($editors as $e) {
+            $needs = $needs || $policy->needsApproval($e->role, $rev->layer);
+        }
+        $needs = $needs || ($forceApproval && $policy->forLayer($rev->layer)->enabled);
+        $status = $needs ? self::PENDING : self::NOT_REQUIRED;
         $this->sql->run(
             'INSERT INTO security_config_approval (client_id, revision_id, status, requested_by, requested_role, created_at) VALUES (?, ?, ?, ?, ?, ?)',
             [$rev->clientId, $rev->id, $status, $author->userId, $author->role, $this->sql->utcNow()]
         );
         if ($status === self::PENDING) {
-            $this->audit->record(ConfigAudit::APPROVAL_REQUESTED, $author->userId, 'security_config_revision', $rev->id, 'Approval requested.', ['client_id' => $rev->clientId, 'revision' => $rev->id, 'role' => $author->role]);
+            $this->audit->record(ConfigAudit::APPROVAL_REQUESTED, $author->userId, 'security_config_revision', $rev->id, 'Approval requested.', ['client_id' => $rev->clientId, 'revision' => $rev->id, 'role' => $author->role, 'editors' => count($editors), 'forced' => $forceApproval]);
         }
 
         return $status;
+    }
+
+    /**
+     * Everybody who wrote the revision, as user ids. A revision published before the editor record existed has none: the publisher, and the creator and
+     * updater recorded on its profile, stand in (they are all barred from deciding; a writer that was never recorded can not be named).
+     *
+     * @return list<int>
+     */
+    private function writersOf(int $clientId, int $revisionId, int $requestedBy): array
+    {
+        $ids = array_map(static fn (array $r): int => (int) $r['user_id'], $this->sql->all('SELECT user_id FROM security_config_editor WHERE client_id = ? AND revision_id = ?', [$clientId, $revisionId]));
+        if ($ids === []) {
+            $ids[] = $requestedBy;
+            $p = $this->sql->one('SELECT p.created_by, p.updated_by FROM security_config_revision r JOIN security_config_profile p ON p.client_id = r.client_id AND p.id = r.profile_id WHERE r.client_id = ? AND r.id = ?', [$clientId, $revisionId]);
+            foreach ($p === null ? [] : [$p['created_by'], $p['updated_by']] as $u) {
+                if ($u !== null) {
+                    $ids[] = (int) $u;
+                }
+            }
+        }
+
+        return array_values(array_unique(array_filter($ids, static fn (int $i): bool => $i > 0)));
     }
 
     /** @return array{status:string,requested_by:int,requested_role:string,decided_by:?int,decided_role:?string,reason:string}|null */
@@ -136,6 +167,9 @@ final class ConfigApprovalService
         }
         if ($rec['requested_by'] === $actor->userId) {
             throw new \LogicException('Nobody approves or rejects their own revision.');
+        }
+        if (in_array($actor->userId, $this->writersOf($clientId, $revisionId, $rec['requested_by']), true)) {
+            throw new \LogicException('Nobody approves or rejects a revision they wrote.');
         }
         if (!$this->policy($clientId)->mayApprove($actor->role, (string) $rev['layer'])) {
             throw new \LogicException('The role ' . $actor->role . ' may not decide on this revision.');

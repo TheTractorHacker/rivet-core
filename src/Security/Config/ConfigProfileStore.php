@@ -53,21 +53,31 @@ final class ConfigProfileStore
             "INSERT INTO security_config_profile (client_id, provider, name, schema_version, format, layer, layer_ref, body, status, created_by, updated_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?)",
             [$clientId, $provider, $name, $schemaVersion, $format->value, $layer, $layerRef, $body, $actor->userId, $actor->userId, $now, $now]
         );
+        $this->noteEditor($clientId, $id, $actor, $now);
         $this->audit->record(ConfigAudit::PROFILE_CREATED, $actor->userId, 'security_config_profile', $id, 'Configuration profile created.', ['client_id' => $clientId, 'provider' => $provider, 'layer' => $layer, 'layer_ref' => $layerRef]);
 
         return $this->mustGet($clientId, $id);
     }
 
-    /** Replaces the body of a draft or validated profile; it is a draft again and must be validated and published anew. Published revisions are untouched. */
+    /**
+     * Replaces the body of a draft or validated profile; it is a draft again and must be validated and published anew. Published revisions are untouched. The
+     * editor is recorded: whoever wrote the draft since the last revision is known when it is published and approved.
+     */
     public function updateBody(ConfigActor $actor, int $clientId, int $id, string $body): ConfigProfile
     {
         $this->gate->require();
         $this->access->require($actor->userId, SecurityAbility::CONFIG_EDIT, $clientId);
         $this->checkSize($body);
-        $n = $this->sql->run("UPDATE security_config_profile SET body = ?, status = 'draft', updated_by = ?, updated_at = ? WHERE client_id = ? AND id = ?", [$body, $actor->userId, $this->sql->utcNow(), $clientId, $id]);
-        if ($n < 1) {
-            throw new \InvalidArgumentException('No such profile for this client.');
-        }
+        $this->sql->transaction(function () use ($actor, $clientId, $id, $body): void {
+            $row = $this->sql->one('SELECT * FROM security_config_profile WHERE client_id = ? AND id = ? FOR UPDATE', [$clientId, $id]);
+            if ($row === null) {
+                throw new \InvalidArgumentException('No such profile for this client.');
+            }
+            $now = $this->sql->utcNow();
+            $this->seedLegacyEditors($clientId, $row, $actor);   // before the body changes: it needs the old one
+            $this->sql->run("UPDATE security_config_profile SET body = ?, status = 'draft', updated_by = ?, updated_at = ? WHERE client_id = ? AND id = ?", [$body, $actor->userId, $now, $clientId, $id]);
+            $this->noteEditor($clientId, $id, $actor, $now);
+        });
         $this->audit->record(ConfigAudit::PROFILE_UPDATED, $actor->userId, 'security_config_profile', $id, 'Configuration profile edited.', ['client_id' => $clientId]);
 
         return $this->mustGet($clientId, $id);
@@ -80,6 +90,7 @@ final class ConfigProfileStore
         $this->access->require($actor->userId, SecurityAbility::CONFIG_EDIT, $clientId);
         $n = $this->sql->run('DELETE FROM security_config_profile WHERE client_id = ? AND id = ?', [$clientId, $id]);
         if ($n > 0) {
+            $this->sql->run('DELETE FROM security_config_editor WHERE client_id = ? AND profile_id = ? AND revision_id = 0', [$clientId, $id]);
             $this->audit->record(ConfigAudit::PROFILE_DELETED, $actor->userId, 'security_config_profile', $id, 'Configuration profile deleted.', ['client_id' => $clientId]);
         }
 
@@ -107,14 +118,30 @@ final class ConfigProfileStore
     /**
      * Publishes a validated profile as the next immutable revision and opens its approval record. The body is validated again here (the draft may have changed
      * after the last validation); an identical body to the newest revision publishes nothing new and returns that revision.
+     *
+     * `$expectedHash` is the {@see ConfigProfile::contentHash()} of the body the publisher reviewed. When it names another body (the draft was edited after the
+     * review) nothing is published and a {@see ConfigConflict} is thrown. Everybody who wrote the draft since the last revision is recorded with the revision, and
+     * approval is required when the publisher or ANY of them needs it under the policy (see {@see ConfigApprovalService::open()}); none of them may approve it.
+     *
+     * A caller that sends no hash cannot say what was reviewed, so it is trusted only for a draft nobody else wrote: when another person (or somebody Core cannot
+     * identify, as on a draft from before the editor record existed) wrote it, the revision waits for approval whatever the policy says about the publisher.
+     *
+     * @throws ConfigConflict
      */
-    public function publish(ConfigActor $actor, int $clientId, int $id): ConfigRevision
+    public function publish(ConfigActor $actor, int $clientId, int $id, ?string $expectedHash = null): ConfigRevision
     {
         $this->gate->require();
         $this->access->require($actor->userId, SecurityAbility::CONFIG_EDIT, $clientId);
+        if ($expectedHash !== null && preg_match('/^[0-9a-f]{64}$/D', $expectedHash) !== 1) {
+            throw new \InvalidArgumentException('The reviewed hash is 64 lower-case hex characters.');
+        }
 
-        return $this->sql->transaction(function () use ($actor, $clientId, $id): ConfigRevision {
-            $p = $this->mustGet($clientId, $id);
+        return $this->sql->transaction(function () use ($actor, $clientId, $id, $expectedHash): ConfigRevision {
+            $row = $this->sql->one('SELECT * FROM security_config_profile WHERE client_id = ? AND id = ? FOR UPDATE', [$clientId, $id]) ?? throw new \InvalidArgumentException('No such profile for this client.');
+            $p = self::hydrateProfile($row);
+            if ($expectedHash !== null && !hash_equals($p->contentHash(), $expectedHash)) {
+                throw new ConfigConflict('The draft changed after it was reviewed; review the current body and publish again.');
+            }
             $problems = ConfigValidator::validate($this->provider($p->provider), $p->format, $p->body);
             if ($problems !== []) {
                 throw new \InvalidArgumentException('The profile does not validate: ' . implode(' ', $problems));
@@ -124,18 +151,62 @@ final class ConfigProfileStore
             if ($last !== null && hash_equals((string) $last['content_hash'], $hash)) {
                 return self::hydrateRevision($last)->asUnchanged();   // nothing new: the caller can see it through ->unchanged
             }
+            $this->seedLegacyEditors($clientId, $row, $actor);
+            $editors = $this->sql->all('SELECT user_id, role FROM security_config_editor WHERE client_id = ? AND profile_id = ? AND revision_id = 0 ORDER BY user_id', [$clientId, $id]);
             $number = $last === null ? 1 : (int) $last['number'] + 1;
             $revId = $this->sql->insert(
                 'INSERT INTO security_config_revision (client_id, profile_id, number, provider, schema_version, format, layer, layer_ref, body, content_hash, created_by, created_by_role, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                 [$clientId, $id, $number, $p->provider, $p->schemaVersion, $p->format->value, $p->layer, $p->layerRef, $p->body, $hash, $actor->userId, $actor->role, $this->sql->utcNow()]
             );
+            $this->sql->run('UPDATE security_config_editor SET revision_id = ? WHERE client_id = ? AND profile_id = ? AND revision_id = 0', [$revId, $clientId, $id]);
             $this->sql->run("UPDATE security_config_profile SET status = 'validated' WHERE client_id = ? AND id = ?", [$clientId, $id]);
             $rev = $this->revision($clientId, $revId) ?? throw new \RuntimeException('The revision was not stored.');
-            $this->audit->record(ConfigAudit::REVISION_PUBLISHED, $actor->userId, 'security_config_revision', $revId, 'Configuration revision published.', ['client_id' => $clientId, 'profile' => $id, 'number' => $number, 'hash' => $hash, 'role' => $actor->role]);
-            $this->approvals->open($actor, $rev);
+            $this->audit->record(ConfigAudit::REVISION_PUBLISHED, $actor->userId, 'security_config_revision', $revId, 'Configuration revision published.', ['client_id' => $clientId, 'profile' => $id, 'number' => $number, 'hash' => $hash, 'role' => $actor->role, 'editors' => count($editors), 'reviewed_hash' => $expectedHash !== null]);
+            $others = array_filter($editors, static fn (array $e): bool => (int) $e['user_id'] !== $actor->userId);
+            $unknown = array_filter($editors, static fn (array $e): bool => (int) $e['user_id'] === 0);
+            $this->approvals->open($actor, $rev, array_map(static fn (array $e): ConfigEditor => new ConfigEditor((int) $e['user_id'], (string) $e['role']), $editors), $unknown !== [] || ($expectedHash === null && $others !== []));
 
             return $rev;
         });
+    }
+
+    /** Records `$actor` as an editor of the open draft of a profile (their latest role stands). */
+    private function noteEditor(int $clientId, int $profileId, ConfigActor $actor, string $now): void
+    {
+        $this->sql->run(
+            'INSERT INTO security_config_editor (client_id, profile_id, revision_id, user_id, role, edited_at) VALUES (?, ?, 0, ?, ?, ?) ON DUPLICATE KEY UPDATE role = VALUES(role), edited_at = VALUES(edited_at)',
+            [$clientId, $profileId, $actor->userId, $actor->role, $now]
+        );
+    }
+
+    /**
+     * A profile from before the editor record existed has no rows at all. When its draft differs from the newest revision (or there is none) somebody wrote it:
+     * the recorded updater, and the recorded creator while nothing was published yet, are entered as the editors of the draft. Their role was not recorded: it is
+     * `unknown` unless they are the current actor, and a writer that is not recorded either is user 0 `unknown`. Nothing is entered for a draft that equals
+     * its newest revision (nobody wrote anything since), nor for a profile that already has rows.
+     *
+     * @param array<string,mixed> $row the profile row, read FOR UPDATE
+     */
+    private function seedLegacyEditors(int $clientId, array $row, ConfigActor $current): void
+    {
+        $id = (int) $row['id'];
+        if ((int) $this->sql->val('SELECT COUNT(*) FROM security_config_editor WHERE client_id = ? AND profile_id = ?', [$clientId, $id]) > 0) {
+            return;
+        }
+        $last = $this->sql->one('SELECT body FROM security_config_revision WHERE client_id = ? AND profile_id = ? ORDER BY number DESC LIMIT 1', [$clientId, $id]);
+        if ($last !== null && (string) $last['body'] === (string) $row['body']) {
+            return;
+        }
+        $who = [$row['updated_by'] === null ? 0 : (int) $row['updated_by']];
+        if ($last === null) {
+            $who[] = $row['created_by'] === null ? 0 : (int) $row['created_by'];
+        }
+        foreach (array_unique($who) as $u) {
+            $this->sql->run(
+                'INSERT INTO security_config_editor (client_id, profile_id, revision_id, user_id, role, edited_at) VALUES (?, ?, 0, ?, ?, ?) ON DUPLICATE KEY UPDATE edited_at = edited_at',
+                [$clientId, $id, $u, $u === $current->userId ? $current->role : 'unknown', (string) $row['updated_at']]
+            );
+        }
     }
 
     public function get(?int $actorUserId, int $clientId, int $id): ?ConfigProfile

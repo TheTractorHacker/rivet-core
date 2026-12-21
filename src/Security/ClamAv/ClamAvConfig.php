@@ -148,6 +148,29 @@ final class ClamAvConfig
     }
 
     /**
+     * The files of `$config` that have at least one setting, in the order of {@see FILES}. Only these are sent to a device: a file with no setting would
+     * render as a header alone and replace what the device has with nothing.
+     *
+     * @param array<string,mixed> $config
+     * @return list<string> `clamd`, `freshclam`
+     */
+    public static function filesWithSettings(array $config): array
+    {
+        $table = self::table();
+        $out = [];
+        foreach (self::FILES as $file) {
+            foreach (array_keys($config) as $key) {
+                if (($table[$key]['file'] ?? null) === $file) {
+                    $out[] = $file;
+                    break;
+                }
+            }
+        }
+
+        return $out;
+    }
+
+    /**
      * The text of one file for a validated configuration: a header, then the settings in a fixed order (so equal configurations render equal text).
      * A secret is shown as {@see SECRET_MASK}. An invalid configuration is refused.
      *

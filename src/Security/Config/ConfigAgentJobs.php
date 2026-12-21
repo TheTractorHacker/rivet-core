@@ -29,6 +29,15 @@ final class ConfigAgentJobs
     public const JOB_TYPES = [self::JOB_APPLY, self::JOB_HASH];
     public const CAP_APPLY = 'securitycfg:apply';
     public const CAP_HASH = 'securitycfg:hash';
+    /** Announced by an agent that keeps the privilege-dropping directive of the file it replaces (see {@see PRESERVE}); a Linux file is not sent to one that did not. */
+    public const CAP_PRESERVE = 'securitycfg:preserve';
+
+    /**
+     * The directives a managed file must not lose when it replaces the one on the device, per file (Linux only; Windows has none): the account the daemon drops
+     * to. Core never writes them (the closed list of settings refuses them) and can not read them off the device, so the agent copies these lines from the old
+     * file into the new one (job parameter `preserve`, see docs/modules/config-management.md).
+     */
+    public const PRESERVE = ['clamd.conf' => 'User', 'freshclam.conf' => 'DatabaseOwner'];
 
     public const CHUNK_BYTES = 1024;
     public const MAX_CHUNKS = 12;
@@ -71,7 +80,7 @@ final class ConfigAgentJobs
      */
     public static function apply(array $p): array
     {
-        $fixed = ['provider', 'file', 'os', 'revision', 'sha256', 'size'];
+        $fixed = ['provider', 'file', 'os', 'revision', 'sha256', 'size', 'preserve'];
         $bad = static fn (string $why): array => [$p, $why];
         $err = self::target($p);
         if ($err !== null) {
@@ -81,6 +90,9 @@ final class ConfigAgentJobs
             if (!is_string($p[$k] ?? null) || preg_match('/^[0-9a-f]{64}$/D', $p[$k]) !== 1) {
                 return $bad($k . ' must be 64 lower-case hex characters.');
             }
+        }
+        if (array_key_exists('preserve', $p) && $p['preserve'] !== self::preserveFor((string) $p['provider'], (string) $p['file'], (string) $p['os'])) {
+            return $bad('preserve must be ' . (self::preserveFor((string) $p['provider'], (string) $p['file'], (string) $p['os']) ?? 'absent (this file has nothing to keep)') . '.');
         }
         $size = $p['size'] ?? null;
         if (!is_int($size) || $size < 1 || $size > self::MAX_BODY_BYTES) {
@@ -165,9 +177,12 @@ final class ConfigAgentJobs
      *
      * @return array<string,scalar>
      */
-    public static function applyParams(string $provider, string $file, string $os, string $revisionHash, string $body): array
+    public static function applyParams(string $provider, string $file, string $os, string $revisionHash, string $body, ?string $preserve = null): array
     {
         $p = ['provider' => $provider, 'file' => $file, 'os' => $os, 'revision' => strtolower($revisionHash), 'sha256' => hash('sha256', $body), 'size' => strlen($body)];
+        if ($preserve !== null) {
+            $p['preserve'] = $preserve;
+        }
         foreach (str_split($body, self::CHUNK_BYTES) as $i => $chunk) {
             $p[self::chunkKey($i + 1)] = $chunk;
         }
@@ -182,12 +197,18 @@ final class ConfigAgentJobs
     /**
      * The `sec_config_apply` parameters for a ClamAV revision: the file is rendered by the ClamAV adapter (which refuses anything outside its list).
      *
+     * A file with no setting in the revision is refused (never rendered as a header alone). With `$keepPrivilegeDrop` the parameters ask the agent to keep the
+     * file's privilege-dropping directive ({@see PRESERVE}; nothing on Windows).
+     *
      * @param array<string,mixed> $config the revision's decoded JSON body
      * @return array<string,scalar>
      */
-    public static function clamAvApplyParams(string $revisionHash, array $config, string $file, string $os): array
+    public static function clamAvApplyParams(string $revisionHash, array $config, string $file, string $os, bool $keepPrivilegeDrop = false): array
     {
         $name = preg_replace('/\.conf$/D', '', $file) ?? '';
+        if (!in_array($name, ClamAvConfig::filesWithSettings($config), true)) {
+            throw new \InvalidArgumentException("The revision has no settings for $file; it is not sent.");
+        }
         // A secret (the freshclam proxy password) is rendered as a mask and the agent refuses the key: deploying it would fail or write the mask.
         foreach (ClamAvConfig::schema() as $key => $f) {
             if (($f['secret'] ?? false) === true && array_key_exists($key, $config)) {
@@ -195,7 +216,28 @@ final class ConfigAgentJobs
             }
         }
 
-        return self::applyParams('clamav', $file, $os, $revisionHash, ClamAvConfig::render($name, $config, $os));
+        return self::applyParams('clamav', $file, $os, $revisionHash, ClamAvConfig::render($name, $config, $os), $keepPrivilegeDrop ? self::preserveFor('clamav', $file, $os) : null);
+    }
+
+    /**
+     * The files of a provider a revision has settings for (the only ones sent to a device or asked for a hash). Empty for a provider the agent can not configure.
+     *
+     * @param array<string,mixed> $config
+     * @return list<string>
+     */
+    public static function managedFiles(string $provider, array $config): array
+    {
+        if ($provider !== 'clamav') {
+            return [];
+        }
+
+        return array_map(static fn (string $f): string => $f . '.conf', ClamAvConfig::filesWithSettings($config));
+    }
+
+    /** The `preserve` value of a file on a device, or null when it has nothing to keep (Windows, an unknown file). */
+    public static function preserveFor(string $provider, string $file, string $os): ?string
+    {
+        return $provider === 'clamav' && $os === 'linux' ? (self::PRESERVE[$file] ?? null) : null;
     }
 
     /** @return array<string,scalar> */

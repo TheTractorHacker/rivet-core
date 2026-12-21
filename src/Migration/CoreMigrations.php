@@ -67,6 +67,7 @@ use RivetCore\Reporting\Migration\Migration0061ReportingFeedTokens;
 use RivetCore\Todo\Migration\Migration0063TodoItems;
 use RivetCore\Security\ClamAv\Migration\Migration0068ClamAv;
 use RivetCore\Security\Config\Migration0069ConfigManagement;
+use RivetCore\Security\Config\Migration0074ConfigEditors;
 use RivetCore\Security\Migration\Migration0066SecurityFoundation;
 use RivetCore\Security\Migration\Migration0070SecurityDashboard;
 use RivetCore\Security\Migration\Migration0071SecurityWiring;
@@ -155,6 +156,7 @@ final class CoreMigrations
             new Migration0070SecurityDashboard(),
             new Migration0071SecurityWiring(),
             new Migration0072SecurityConfigJobs(),
+            new Migration0074ConfigEditors(),
         ];
     }
 }

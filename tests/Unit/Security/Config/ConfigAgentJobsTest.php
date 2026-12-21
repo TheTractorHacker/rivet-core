@@ -88,6 +88,44 @@ final class ConfigAgentJobsTest extends TestCase
         ConfigAgentJobs::clamAvApplyParams(self::REV, ['freshclam.HTTPProxyServer' => 'p.example', 'freshclam.HTTPProxyPassword' => 'x'], 'freshclam.conf', 'linux');
     }
 
+
+    public function testManagedFilesAreOnlyThoseWithSettings(): void
+    {
+        $this->assertSame(['clamd.conf'], ConfigAgentJobs::managedFiles('clamav', ['clamd.MaxThreads' => 2]));
+        $this->assertSame(['freshclam.conf'], ConfigAgentJobs::managedFiles('clamav', ['freshclam.Checks' => 2]));
+        $this->assertSame(['clamd.conf', 'freshclam.conf'], ConfigAgentJobs::managedFiles('clamav', ['freshclam.Checks' => 2, 'clamd.LogTime' => true]));
+        $this->assertSame([], ConfigAgentJobs::managedFiles('clamav', []));
+        $this->assertSame([], ConfigAgentJobs::managedFiles('wazuh', ['x' => 1]));
+    }
+
+    public function testApplyAcceptsOnlyTheKnownPrivilegeDropToKeep(): void
+    {
+        $p = ConfigAgentJobs::applyParams('clamav', 'clamd.conf', 'linux', self::REV, "LogTime yes\n");
+        $this->assertNull(ConfigAgentJobs::apply($p + ['preserve' => 'User'])[1]);
+        $this->assertNotNull(ConfigAgentJobs::apply($p + ['preserve' => 'DatabaseOwner'])[1], 'that belongs to freshclam.conf');
+        $this->assertNotNull(ConfigAgentJobs::apply($p + ['preserve' => 'User,Include'])[1]);
+        $this->assertNotNull(ConfigAgentJobs::apply(['os' => 'windows'] + $p + ['preserve' => 'User'])[1], 'windows has none');
+        $f = ConfigAgentJobs::applyParams('clamav', 'freshclam.conf', 'linux', self::REV, "Checks 12\n");
+        $this->assertNull(ConfigAgentJobs::apply($f + ['preserve' => 'DatabaseOwner'])[1]);
+        $this->assertSame('User', ConfigAgentJobs::preserveFor('clamav', 'clamd.conf', 'linux'));
+        $this->assertSame('DatabaseOwner', ConfigAgentJobs::preserveFor('clamav', 'freshclam.conf', 'linux'));
+        $this->assertNull(ConfigAgentJobs::preserveFor('clamav', 'clamd.conf', 'windows'));
+    }
+
+    public function testApplyParamsCarryThePreserveListWhenAsked(): void
+    {
+        $p = ConfigAgentJobs::applyParams('clamav', 'clamd.conf', 'linux', self::REV, "LogTime yes\n", 'User');
+        $this->assertSame('User', $p['preserve']);
+        $this->assertArrayNotHasKey('preserve', ConfigAgentJobs::applyParams('clamav', 'clamd.conf', 'linux', self::REV, "LogTime yes\n"));
+    }
+
+    public function testBuilderNeverRendersAHeaderOnlyFile(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('no settings');
+        ConfigAgentJobs::clamAvApplyParams(self::REV, ['clamd.MaxThreads' => 2], 'freshclam.conf', 'linux');
+    }
+
     public function testHashParams(): void
     {
         $p = ConfigAgentJobs::hashParams('clamav', 'freshclam.conf', 'windows');

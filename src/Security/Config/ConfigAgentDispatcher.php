@@ -36,6 +36,8 @@ final class ConfigAgentDispatcher
 
     /**
      * @param \Closure(int):?array<string,mixed> $deviceLookup device id => device row (as {@see JobService::create()} wants it), null when unknown
+     * @param (\Closure(int):list<string>)|null $deviceCapabilities device id => the capabilities its agent announced. Without it Core can not know that an agent keeps
+     *        the privilege-dropping directive of a file it replaces ({@see ConfigAgentJobs::CAP_PRESERVE}), so no Linux file is sent
      */
     public function __construct(
         private readonly Sql $sql,
@@ -46,6 +48,7 @@ final class ConfigAgentDispatcher
         private readonly ConfigDriftDetector $drift,
         private readonly \Closure $deviceLookup,
         private readonly SecurityAudit $audit = new SecurityAudit(),
+        private readonly ?\Closure $deviceCapabilities = null,
     ) {
     }
 
@@ -110,13 +113,17 @@ final class ConfigAgentDispatcher
         if ($rev === null || !$rev->intact()) {
             return $this->failDevice($clientId, $deploymentId, $deviceId, 'The revision is missing or does not match its hash.');
         }
-        $files = ConfigAgentJobs::FILES[$rev->provider] ?? null;
-        if ($files === null) {
+        if (!isset(ConfigAgentJobs::FILES[$rev->provider])) {
             return $this->failDevice($clientId, $deploymentId, $deviceId, 'The agent cannot configure ' . $rev->provider . '.');
         }
         $config = $rev->format === ConfigFormat::Json ? json_decode($rev->body, true) : null;
         if (!is_array($config)) {
             return $this->failDevice($clientId, $deploymentId, $deviceId, 'The revision is not a JSON object.');
+        }
+        // Only the files that have settings: a file without any would be sent as a header alone, which the agent refuses after the other file was already replaced.
+        $files = ConfigAgentJobs::managedFiles($rev->provider, $config);
+        if ($files === []) {
+            return $this->failDevice($clientId, $deploymentId, $deviceId, 'The revision has no settings to deploy.');
         }
         $dev = ($this->deviceLookup)($deviceId);
         if ($dev === null || (int) $dev['client_id'] !== $clientId) {
@@ -126,10 +133,18 @@ final class ConfigAgentDispatcher
         if (!in_array($os, ConfigAgentJobs::OSES, true)) {
             return $this->failDevice($clientId, $deploymentId, $deviceId, 'The device is not a Windows or Linux device.');
         }
+        // The new file replaces the old one whole. The daemon's privilege drop (`User clamav`) is not ours to write and not ours to read: the agent must carry it over,
+        // and an agent that did not announce that is sent nothing for Linux, because it would leave the daemon running as root.
+        $keep = $os === 'linux';
+        $caps = $this->deviceCapabilities === null ? null : ($this->deviceCapabilities)($deviceId);
+        // an agent without the apply job at all is answered by the job service ("does not support"); every other one must have announced it keeps the privilege drop
+        if ($keep && ($caps === null || (in_array(ConfigAgentJobs::CAP_APPLY, $caps, true) && !in_array(ConfigAgentJobs::CAP_PRESERVE, $caps, true)))) {
+            return $this->failDevice($clientId, $deploymentId, $deviceId, 'This agent cannot keep the privilege-dropping setting (User) of the existing file; update the agent. Nothing was sent.');
+        }
         try {
             $params = [];
             foreach ($files as $file) {
-                $params[$file] = ConfigAgentJobs::clamAvApplyParams($rev->contentHash, $config, $file, $os);
+                $params[$file] = ConfigAgentJobs::clamAvApplyParams($rev->contentHash, $config, $file, $os, $keep);
             }
         } catch (\InvalidArgumentException $e) {
             return $this->failDevice($clientId, $deploymentId, $deviceId, mb_substr($e->getMessage(), 0, 200));
@@ -256,7 +271,9 @@ final class ConfigAgentDispatcher
     private function queueHash(int $clientId, int $deviceId, int $profileId, int $revisionId): bool
     {
         $rev = $this->profiles->revision($clientId, $revisionId);
-        $files = $rev === null ? null : (ConfigAgentJobs::FILES[$rev->provider] ?? null);
+        $config = $rev !== null && $rev->format === ConfigFormat::Json ? json_decode($rev->body, true) : null;
+        $files = $rev === null || !is_array($config) ? [] : ConfigAgentJobs::managedFiles($rev->provider, $config);   // the files the revision manages, as deployed
+        $files = $files === [] ? null : $files;
         $dev = ($this->deviceLookup)($deviceId);
         $os = $dev === null ? '' : (string) ($dev['os'] ?? '');
         if ($rev === null || $files === null || $dev === null || (int) $dev['client_id'] !== $clientId || !in_array($os, ConfigAgentJobs::OSES, true)) {
@@ -264,7 +281,7 @@ final class ConfigAgentDispatcher
         }
         $refused = false;
         try {
-            return (bool) $this->sql->transaction(function () use ($clientId, $deviceId, $profileId, $files, $os, $dev, &$refused): bool {
+            return (bool) $this->sql->transaction(function () use ($clientId, $deviceId, $profileId, $files, $os, $dev, $rev, &$refused): bool {
                 // The row of the baseline is the lock: two passes never queue the same check twice.
                 if ($this->sql->one('SELECT device_id FROM security_config_applied WHERE client_id = ? AND device_id = ? AND profile_id = ? FOR UPDATE', [$clientId, $deviceId, $profileId]) === null) {
                     return false;
@@ -278,7 +295,7 @@ final class ConfigAgentDispatcher
                     $jobId = JobService::uuid();
                     $this->sql->run('INSERT INTO security_config_job (job_id, batch, client_id, device_id, kind, deployment_id, profile_id, file, requested_by, created_at) VALUES (?, ?, ?, ?, ?, 0, ?, ?, NULL, ?)',
                         [$jobId, $batch, $clientId, $deviceId, 'hash', $profileId, $file, $now]);
-                    $r = $this->jobs->create($dev, ConfigAgentJobs::JOB_HASH, null, ConfigAgentJobs::hashParams($this->providerOf($files), $file, $os), null, false, 0, ['job_id' => $jobId]);
+                    $r = $this->jobs->create($dev, ConfigAgentJobs::JOB_HASH, null, ConfigAgentJobs::hashParams($rev->provider, $file, $os), null, false, 0, ['job_id' => $jobId]);
                     if (!$r['ok']) {
                         $refused = true;
                         throw new \RuntimeException('refused');
@@ -293,17 +310,6 @@ final class ConfigAgentDispatcher
             }
             throw $e;
         }
-    }
-
-    /** @param list<string> $files the managed files of a provider */
-    private function providerOf(array $files): string
-    {
-        foreach (ConfigAgentJobs::FILES as $provider => $list) {
-            if ($list === $files) {
-                return $provider;
-            }
-        }
-        throw new \LogicException('No provider owns that list of files.');
     }
 
     // ------------------------------------------------------------------ reports
