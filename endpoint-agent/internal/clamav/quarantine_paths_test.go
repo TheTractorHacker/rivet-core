@@ -333,9 +333,10 @@ func TestRestoreSurvivesAParentSwappedAfterItWasOpened(t *testing.T) {
 	id := m["item"].(map[string]any)["id"].(string)
 	elsewhere := filepath.Join(root, "elsewhere")
 	os.Mkdir(elsewhere, 0o755)
+	swapped := false
 	testAfterParentOpen = func(p string) {
-		if p == dir {
-			os.Rename(dir, filepath.Join(root, "d.moved"))
+		if p == dir && os.Rename(dir, filepath.Join(root, "d.moved")) == nil { // Windows refuses: the held directory cannot be renamed
+			swapped = true
 			os.Symlink(elsewhere, dir)
 		}
 	}
@@ -347,7 +348,11 @@ func TestRestoreSurvivesAParentSwappedAfterItWasOpened(t *testing.T) {
 	if ents, _ := os.ReadDir(elsewhere); len(ents) != 0 {
 		t.Fatalf("a file was created in the swapped-in directory: %v", ents)
 	}
-	if b, _ := os.ReadFile(filepath.Join(root, "d.moved", "a")); string(b) != "one" {
+	want := filepath.Join(dir, "a")
+	if swapped {
+		want = filepath.Join(root, "d.moved", "a")
+	}
+	if b, _ := os.ReadFile(want); string(b) != "one" {
 		t.Fatal("restored to the wrong place")
 	}
 }
