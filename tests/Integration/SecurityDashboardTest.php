@@ -124,6 +124,9 @@ final class SecurityDashboardTest extends TestCase
         $this->state(1, $d1, 'wazuh', 100, 200);
         $this->state(1, $d2, 'wazuh', 4 * 86400, 8 * 86400);
         $this->state(2, $d9, 'wazuh', 1);
+        foreach ([[1, '001', $d1], [1, '002', $d2], [2, '001', $d9]] as [$c, $agent, $dev]) {
+            $this->db->execute('INSERT INTO security_wazuh_link (client_id, agent_id, device_id, linked_at) VALUES (?, ?, ?, ?)', [$c, $agent, $dev, gmdate('Y-m-d H:i:s')]);   // a device is covered by Wazuh when it is linked to an agent
+        }
         $this->finding(1, 'wazuh', 'a', Severity::Critical, $d1);
         $this->finding(1, 'wazuh', 'b', Severity::High, $d1, 'threat');
         $this->finding(1, 'wazuh', 'c', Severity::Low, $d2);
@@ -281,7 +284,7 @@ final class SecurityDashboardTest extends TestCase
     {
         $this->features(['security_config' => true, 'security_providers' => true]);
         $events = new InMemoryRmmEvents();
-        $alerter = new SecurityAlerter($this->sql, $this->settings, $this->bridge, new RmmEventPublisher($this->sql, $events));
+        $alerter = new SecurityAlerter($this->sql, $this->settings, $this->bridge, new RmmEventPublisher($this->sql, $events), failuresBeforeAlert: 1, reopenCooldownSeconds: 0);
         $d = $this->device(1, 'alpha', 55);
         $crit = $this->finding(1, 'wazuh', 'a', Severity::Critical, $d);
         $this->finding(1, 'wazuh', 'low', Severity::Low, $d);
@@ -317,7 +320,7 @@ final class SecurityDashboardTest extends TestCase
     public function testAFindingOrProviderOfADisabledIntegrationDoesNotAlert(): void
     {
         $this->features(['security_config' => true, 'security_providers' => true]);
-        $alerter = new SecurityAlerter($this->sql, $this->settings, $this->bridge);
+        $alerter = new SecurityAlerter($this->sql, $this->settings, $this->bridge, failuresBeforeAlert: 1, reopenCooldownSeconds: 0);
         $d = $this->device(1, 'alpha', 55);
         $this->integration(1, 'wazuh', false);
         $this->finding(1, 'wazuh', 'a', Severity::Critical, $d);

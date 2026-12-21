@@ -39,68 +39,135 @@ final class WazuhScheduledSync
     ) {
     }
 
-    /** @return array{clients:int,linked:int,findings:int,resolved:int,failed:int} */
+    /**
+     * The scheduled pass: {@see syncConnection()} for every client with a Wazuh connection of its own and once for the company-wide connection. One connection
+     * failing never stops the others.
+     *
+     * @return array{clients:int,linked:int,findings:int,resolved:int,failed:int}
+     */
     public function run(): array
     {
         $out = ['clients' => 0, 'linked' => 0, 'findings' => 0, 'resolved' => 0, 'failed' => 0];
-        $record = $this->state === null;   // without a state store of its own the management stores the agent counts
+        $system = SecuritySystemActor::instance();
         foreach ($this->sql->all("SELECT client_id FROM security_integration WHERE provider = 'wazuh' AND enabled = 1 AND client_id > 0 ORDER BY client_id LIMIT 1000") as $row) {
-            $client = (int) $row['client_id'];
             ++$out['clients'];
-            $result = null;
-            try {
-                $result = $this->management->syncAgents(SecuritySystemActor::instance(), $client, $record);
-                $out['linked'] += count($result->linked);
-                $health = $this->provider->health($client);
-                $read = null;
-                if ($health->status === HealthStatus::Ok) {
-                    $before = $out['findings'];
-                    $this->importFindings($client, $out);
-                    $read = $out['findings'] - $before;
-                }
-                $this->storeSuccess($client, [$client => $result], $read, $health->status === HealthStatus::Ok ? null : $health->message);
-            } catch (\Throwable $e) {
-                ++$out['failed'];
-                error_log('security wazuh sync: ' . get_class($e));   // the class only: nothing the manager sent
-                $this->storeFailure($client, $e, $result !== null);
-            }
+            $this->runOne($system, (int) $row['client_id'], $out);
         }
         $served = $this->management->globalScope()?->servedClients() ?? [];
         if ($served !== []) {
             $out['clients'] += count($served);
-            $results = [];
-            $done = false;
-            $note = null;
-            try {
-                $results = $this->management->syncGlobalAgents(SecuritySystemActor::instance(), $record);
-                foreach ($results as $result) {
-                    $out['linked'] += count($result->linked);
-                }
-                $health = $this->provider->health($served[0]);   // one manager: one health answer for all of its clients
-                $ok = $health->status === HealthStatus::Ok;
-                $note = $ok ? null : $health->message;
-                $done = true;
-            } catch (\Throwable $e) {
-                ++$out['failed'];
-                error_log('security wazuh sync: ' . get_class($e));
-                $this->storeFailure(SecurityIntegrationStore::GLOBAL_CLIENT_ID, $e, $results !== []);
-                $ok = false;
-            }
-            $before = $out['findings'];
-            foreach ($ok ? $served : [] as $client) {
-                try {
-                    $this->importFindings($client, $out);
-                } catch (\Throwable $e) {
-                    ++$out['failed'];
-                    error_log('security wazuh sync: ' . get_class($e));
-                }
-            }
-            if ($done) {
-                $this->storeSuccess(SecurityIntegrationStore::GLOBAL_CLIENT_ID, $results, $ok ? $out['findings'] - $before : null, $note);
-            }
+            $this->runOne($system, SecurityIntegrationStore::GLOBAL_CLIENT_ID, $out);
         }
 
         return $out;
+    }
+
+    /** @param array{clients:int,linked:int,findings:int,resolved:int,failed:int} $out */
+    private function runOne(SecuritySystemActor $actor, int $clientId, array &$out): void
+    {
+        try {
+            $r = $this->execute($actor, $clientId);
+            $out['linked'] += $r['linked'];
+            $out['findings'] += $r['findings'];
+            $out['resolved'] += $r['resolved'];
+            $out['failed'] += $r['failed'];
+        } catch (\Throwable $e) {
+            ++$out['failed'];
+            error_log('security wazuh sync: ' . get_class($e));   // the class only: nothing the manager sent
+        }
+    }
+
+    /**
+     * Syncs one connection now: reads its health, matches the agents to devices, imports the findings of the linked agents and resolves those the manager no longer
+     * reports, and stores the outcome (health answer into `security_wazuh_sync_state`, agent counts, findings read). This is what the scheduler runs for each
+     * connection, so a manual "sync now" and the cron do the same.
+     *
+     * `$clientId` 0 is the company-wide connection (every client it serves; needs `security.manage` on each of them), a client id is that client: its own
+     * connection, or, when it has none, the company-wide one restricted to this client (its agents are matched and its findings imported, nobody else's).
+     * The actor needs `security.manage` on the client; the system actor is accepted.
+     *
+     * Findings are imported while the manager's health is `ok` or `degraded` (a manager newer than the tested version is only degraded). They are skipped, and
+     * nothing is resolved, when it is `down` or `unknown`, when the Indexer is missing or could not be read completely; `reason` then says why:
+     * `health_down`, `health_unknown` or `indexer_unavailable`. A read that failed never resolves an existing finding.
+     *
+     * Result: `agents` the manager's agents (for a client that uses the company-wide connection: the agents linked to that client, never the fleet),
+     * `matched` the agents linked to a device, `findings` the findings read, `resolved` the findings that were resolved, and `reason` only when findings were not read.
+     *
+     * @return array{agents:int,matched:int,findings:int,resolved:int,reason?:string}
+     * @throws WazuhException when there is no connection or the manager cannot be read
+     * @throws \RivetCore\Contracts\AccessDenied when the actor may not manage the client
+     */
+    public function syncConnection(int|SecuritySystemActor|null $actor, int $clientId): array
+    {
+        $r = $this->execute($actor, $clientId);
+        unset($r['linked'], $r['failed']);
+
+        return $r;
+    }
+
+    /** @return array{agents:int,matched:int,findings:int,resolved:int,linked:int,failed:int,reason?:string} */
+    private function execute(int|SecuritySystemActor|null $actor, int $clientId): array
+    {
+        $record = $this->state === null;   // without a state store of its own the management stores the agent counts
+        $system = SecuritySystemActor::instance();
+        $res = ['agents' => 0, 'matched' => 0, 'findings' => 0, 'resolved' => 0, 'linked' => 0, 'failed' => 0];
+        $global = $clientId === SecurityIntegrationStore::GLOBAL_CLIENT_ID || ($this->management->globalScope()?->usesGlobal($clientId) ?? false);
+        $scope = $global ? SecurityIntegrationStore::GLOBAL_CLIENT_ID : $clientId;
+        $results = [];
+        $import = [];
+        try {
+            if ($clientId === SecurityIntegrationStore::GLOBAL_CLIENT_ID) {
+                $results = $this->management->syncGlobalAgents($actor, $record);
+                $import = array_keys($results);
+                $probe = $import[0] ?? 0;
+            } else {
+                $results = [$clientId => $this->management->syncAgents($actor, $clientId, $record)];
+                $import = [$clientId];
+                $probe = $clientId;
+            }
+            foreach ($results as $r) {
+                $res['linked'] += count($r->linked);
+            }
+            $health = $this->provider->health($probe);   // one manager: one health answer for all of its clients
+            $read = null;
+            if (in_array($health->status, [HealthStatus::Ok, HealthStatus::Degraded], true)) {
+                $before = $res['findings'];
+                $complete = true;
+                foreach ($import as $client) {
+                    try {
+                        $complete = $this->importFindings($client, $res) && $complete;
+                    } catch (\Throwable $e) {
+                        ++$res['failed'];
+                        $complete = false;
+                        error_log('security wazuh sync: ' . get_class($e));
+                    }
+                }
+                if ($complete) {
+                    $read = $res['findings'] - $before;
+                } else {
+                    $res['reason'] = 'indexer_unavailable';
+                }
+            } else {
+                $res['reason'] = $health->status === HealthStatus::Down ? 'health_down' : 'health_unknown';
+            }
+            $this->storeSuccess($scope, $results, $read, $health->status === HealthStatus::Ok ? null : $health->message);
+        } catch (\Throwable $e) {
+            $this->storeFailure($scope, $e, $results !== []);
+            throw $e;
+        }
+        $total = 0;
+        $matched = [];
+        foreach ($results as $c => $r) {
+            $total = max($total, $r->agentsTotal ?? 0);
+            foreach ([...$r->alreadyLinked, ...array_keys($r->linked)] as $id) {
+                $matched[(string) $id] = true;
+            }
+        }
+        $res['matched'] = count($matched);
+        // a client of the company-wide connection learns its own numbers only
+        $res['agents'] = $global && $clientId !== SecurityIntegrationStore::GLOBAL_CLIENT_ID ? $res['matched'] : $total;
+
+        return $res;
     }
 
     /**
@@ -136,12 +203,15 @@ final class WazuhScheduledSync
         $this->state?->recordFailure($scope, $e instanceof WazuhException ? $e->getMessage() : ($agentsRead ? 'The Wazuh findings could not be imported.' : 'The Wazuh sync failed.'));
     }
 
-    /** @param array{clients:int,linked:int,findings:int,resolved:int,failed:int} $out */
-    private function importFindings(int $client, array &$out): void
+    /**
+     * @param array{findings:int,resolved:int,...} $out
+     * @return bool false when the findings could not be read (nothing was changed for this client)
+     */
+    private function importFindings(int $client, array &$out): bool
     {
         $events = $this->provider->queryEvents($client, new \DateTimeImmutable('-1 hour', new \DateTimeZone('UTC')));
         if ($events === null) {
-            return;   // the Indexer could not be read (outage, bad credentials, removed): resolve nothing
+            return false;   // the Indexer could not be read (outage, bad credentials, removed): resolve nothing
         }
         $seen = [];
         foreach ($events as $finding) {
@@ -154,5 +224,7 @@ final class WazuhScheduledSync
                 ++$out['resolved'];
             }
         }
+
+        return true;
     }
 }

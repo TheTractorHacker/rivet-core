@@ -106,6 +106,10 @@ final class WazuhIndexerClient
         if (!is_array($buckets)) {
             throw new WazuhException('The Wazuh Indexer answered unexpectedly (HTTP ' . $r->status . ').', WazuhException::PROTOCOL);
         }
+        // a search that timed out or lost shards answers 200 with part of the data: that is not "nothing is reported", and must never resolve a finding
+        if (($d['timed_out'] ?? false) === true || (int) ($d['_shards']['failed'] ?? 0) > 0) {
+            throw new WazuhException('The Wazuh Indexer answered with an incomplete result.', WazuhException::PROTOCOL);
+        }
         $out = [];
         foreach ($buckets as $b) {
             if (!is_array($b) || !isset($b['key'])) {

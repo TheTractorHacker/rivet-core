@@ -65,7 +65,7 @@ final class WazuhSyncStateTest extends TestCase
             }
         };
         $env = new Envelope(KeyRing::single(random_bytes(32), 'k1'));
-        $this->h = new RmmHarness(options: ['security_envelope' => $env, 'security_roles' => $roles, 'wazuh_transport' => $this->wazuh], policy: $policy);
+        $this->h = new RmmHarness(options: ['security_envelope' => $env, 'security_roles' => $roles, 'wazuh_transport' => $this->wazuh, 'wazuh_auto_match_by_name' => true], policy: $policy);
         (new MigrationRunner($this->h->db, CoreMigrations::all(), $this->h->clock))->run();
         foreach (['security_integration', 'security_finding', 'security_device_state', 'security_provider_health', 'security_alert_state', 'security_wazuh_link', 'security_job_run', 'security_wazuh_sync_state'] as $t) {
             $this->h->mysqli->query("DELETE FROM `$t`");
@@ -115,7 +115,7 @@ final class WazuhSyncStateTest extends TestCase
 
     private function ownConnection(int $client): void
     {
-        $this->assertSame(201, $this->call(self::TECH, 'POST', ['security_integrations'], [], ['client_id' => $client, 'provider' => 'wazuh', 'settings' => self::SETTINGS, 'secrets' => self::SECRETS])[0]);
+        $this->assertSame(201, $this->call(self::SUPER, 'POST', ['security_integrations'], [], ['client_id' => $client, 'provider' => 'wazuh', 'settings' => self::SETTINGS, 'secrets' => self::SECRETS])[0]);
     }
 
     private function globalConnection(): void

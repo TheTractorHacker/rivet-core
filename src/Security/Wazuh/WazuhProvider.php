@@ -6,12 +6,12 @@ namespace RivetCore\Security\Wazuh;
 
 use RivetCore\Contracts\ClockInterface;
 use RivetCore\Security\DeployStep;
+use RivetCore\Security\DetailedSharedHealthProvider;
 use RivetCore\Security\HealthStatus;
 use RivetCore\Security\ProviderHealth;
 use RivetCore\Security\SecurityDeviceState;
 use RivetCore\Security\SecurityFinding;
 use RivetCore\Security\SecurityProvider;
-use RivetCore\Security\SharedHealthProvider;
 use RivetCore\Security\UpgradeInfo;
 
 /**
@@ -23,7 +23,7 @@ use RivetCore\Security\UpgradeInfo;
  *
  * @api
  */
-final class WazuhProvider implements SecurityProvider, SharedHealthProvider
+final class WazuhProvider implements SecurityProvider, DetailedSharedHealthProvider
 {
     public const ID = 'wazuh';
     private const CACHE_SECONDS = 60;
@@ -37,6 +37,7 @@ final class WazuhProvider implements SecurityProvider, SharedHealthProvider
         private readonly ?WazuhDeviceDirectory $directory = null,
         private readonly ?ClockInterface $clock = null,
         private readonly ?WazuhCompatibility $compatibility = null,
+        private readonly ?WazuhLinkStore $linkStore = null,
     ) {
     }
 
@@ -78,6 +79,10 @@ final class WazuhProvider implements SecurityProvider, SharedHealthProvider
         }
     }
 
+    /**
+     * The health of the connection. For a client that uses the company-wide connection the message is a general sentence: the manager's fleet totals and its
+     * version belong to the connection, not to the client ({@see sharedHealth()} has the full answer for an administrator).
+     */
     public function health(int $clientId, ?int $deviceId = null): ProviderHealth
     {
         if ($deviceId !== null) {
@@ -85,6 +90,26 @@ final class WazuhProvider implements SecurityProvider, SharedHealthProvider
 
             return $s === null ? ProviderHealth::unknown('No Wazuh agent is linked to this device.') : new ProviderHealth($s->serviceHealth, 'Agent ' . $s->serviceHealth->value . '.', $s->lastSeen);
         }
+        $h = $this->sharedHealth($clientId);
+
+        return $this->connections instanceof WazuhGlobalScope && $this->connections->usesGlobal($clientId) ? $this->clientView($h) : $h;
+    }
+
+    public function clientView(ProviderHealth $full): ProviderHealth
+    {
+        if ($full->status === HealthStatus::Unknown) {
+            return $full;
+        }
+
+        return new ProviderHealth($full->status, match ($full->status) {
+            HealthStatus::Ok => 'The company-wide Wazuh connection is working.',
+            HealthStatus::Degraded => 'The company-wide Wazuh connection works with a warning. Ask an administrator.',
+            default => 'The company-wide Wazuh connection is not working. Ask an administrator.',
+        }, $full->checkedAt);
+    }
+
+    public function sharedHealth(int $clientId): ProviderHealth
+    {
         $now = $this->now();
         try {
             $conn = $clientId > 0 ? $this->connections->resolve($clientId) : null;
@@ -229,7 +254,7 @@ final class WazuhProvider implements SecurityProvider, SharedHealthProvider
             return null;
         }
         try {
-            $links = $this->directory->links($clientId);
+            $links = $this->linksOf($clientId, $conn);
             $now = $this->now();
             $found = (new WazuhFindingsSummary())->summarise($clientId, $conn, new WazuhIndexerClient($conn, $this->transport), $links, $now);
         } catch (\Throwable) {
@@ -242,6 +267,19 @@ final class WazuhProvider implements SecurityProvider, SharedHealthProvider
     public function upgradeInfo(): UpgradeInfo
     {
         return $this->compat()->info();
+    }
+
+    /** @return array<string,int> agent id => device id of the links this connection made; links of another connection are not seen */
+    private function linksOf(int $clientId, ?WazuhConnection $conn): array
+    {
+        if ($this->directory === null) {
+            return [];
+        }
+        if ($this->linkStore !== null && $conn !== null && $conn->identity !== '') {
+            return $this->linkStore->linksFor($clientId, $conn->identity);
+        }
+
+        return $this->directory->links($clientId);
     }
 
     private function compat(): WazuhCompatibility
@@ -285,7 +323,7 @@ final class WazuhProvider implements SecurityProvider, SharedHealthProvider
             return null;
         }
         try {
-            $agentId = array_search($deviceId, $this->directory->links($clientId), true);
+            $agentId = array_search($deviceId, $this->linksOf($clientId, $this->safeResolve($clientId)), true);
             if ($agentId === false) {
                 return null;
             }

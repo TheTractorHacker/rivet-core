@@ -303,7 +303,7 @@ final class RmmModule
     private readonly RmmEventsInterface $events;
 
     /**
-     * @param array{vuln_fetcher?:\RivetCore\Rmm\Vuln\Feed\VulnFeedFetcherInterface,binary_dir?:?string,transfer_dir?:?string,allow_insecure_http?:bool,allow_linux?:bool,host_fallback?:?string,integration_name?:string,installer_prefix?:string,max_upload_bytes?:?int,hosted_max_bytes?:?int,client_label?:string,denial_reasons?:array<string,string>,remote_session_policy?:\RivetCore\Rmm\Contracts\RemoteSessionPolicyStoreInterface,escalation?:RmmEscalationInterface,audit_service?:\RivetCore\Audit\AuditService,threshold_resolver?:ThresholdResolverInterface,cache?:\Psr\SimpleCache\CacheInterface,redis?:\RivetCore\Redis\RedisClientProviderInterface,metric_reader?:RmmMetricReaderInterface,starter_packs?:list<string>,retention_floors?:\RivetCore\Rmm\Settings\RetentionFloorsInterface,postgres?:PostgresConnectionInterface|PostgresConfig|\Closure():(PostgresConnectionInterface|PostgresConfig|null)|null,security_envelope?:\RivetCore\Crypto\EnvelopeInterface,security_roles?:\RivetCore\Security\SecurityRoleResolver,wazuh_transport?:\RivetCore\Security\Wazuh\WazuhTransport} $options
+     * @param array{vuln_fetcher?:\RivetCore\Rmm\Vuln\Feed\VulnFeedFetcherInterface,binary_dir?:?string,transfer_dir?:?string,allow_insecure_http?:bool,allow_linux?:bool,host_fallback?:?string,integration_name?:string,installer_prefix?:string,max_upload_bytes?:?int,hosted_max_bytes?:?int,client_label?:string,denial_reasons?:array<string,string>,remote_session_policy?:\RivetCore\Rmm\Contracts\RemoteSessionPolicyStoreInterface,escalation?:RmmEscalationInterface,audit_service?:\RivetCore\Audit\AuditService,threshold_resolver?:ThresholdResolverInterface,cache?:\Psr\SimpleCache\CacheInterface,redis?:\RivetCore\Redis\RedisClientProviderInterface,metric_reader?:RmmMetricReaderInterface,starter_packs?:list<string>,retention_floors?:\RivetCore\Rmm\Settings\RetentionFloorsInterface,postgres?:PostgresConnectionInterface|PostgresConfig|\Closure():(PostgresConnectionInterface|PostgresConfig|null)|null,security_envelope?:\RivetCore\Crypto\EnvelopeInterface,security_roles?:\RivetCore\Security\SecurityRoleResolver,wazuh_transport?:\RivetCore\Security\Wazuh\WazuhTransport,wazuh_auto_match_by_name?:bool} $options
      */
     public function __construct(
         private readonly DatabaseInterface $database,
@@ -644,7 +644,7 @@ final class RmmModule
     {
         $env = $this->securityEnvelope();
 
-        return $env === null ? null : new \RivetCore\Security\SecurityIntegrationStore($this->sql(), $env, $this->securityAudit(), $this->policy);
+        return $env === null ? null : new \RivetCore\Security\SecurityIntegrationStore($this->sql(), $env, $this->securityAudit(), $this->policy, ($r = $this->options['security_roles'] ?? null) instanceof \RivetCore\Security\SecurityRoleResolver ? $r : null);
     }
 
     public function securityFindings(): \RivetCore\Security\SecurityFindingStore
@@ -698,7 +698,7 @@ final class RmmModule
     {
         $res = $this->wazuhResolver();
 
-        return $res === null ? null : ($this->wazuhProviderObj ??= new \RivetCore\Security\Wazuh\WazuhProvider($res, $this->wazuhTransport(), new \RivetCore\Security\Wazuh\SqlWazuhDeviceDirectory($this->sql()), $this->clock));
+        return $res === null ? null : ($this->wazuhProviderObj ??= new \RivetCore\Security\Wazuh\WazuhProvider($res, $this->wazuhTransport(), new \RivetCore\Security\Wazuh\SqlWazuhDeviceDirectory($this->sql()), $this->clock, null, new \RivetCore\Security\Wazuh\WazuhLinkStore($this->sql())));
     }
 
     /** @param bool $asSystem true for the scheduled pass: no acting user, so no policy question (the sync was authorized when the integration was saved) */
@@ -710,7 +710,21 @@ final class RmmModule
         }
         $settings = $this->settings();
 
-        return new \RivetCore\Security\Wazuh\WazuhManagement($res, $this->wazuhTransport(), new \RivetCore\Security\Wazuh\SqlWazuhDeviceDirectory($this->sql()), $this->securityAudit(), $asSystem ? null : $this->policy, static fn (string $f): bool => $settings->featureOn($f), new \RivetCore\Security\Wazuh\WazuhSyncStateStore($this->sql()));
+        return new \RivetCore\Security\Wazuh\WazuhManagement($res, $this->wazuhTransport(), new \RivetCore\Security\Wazuh\SqlWazuhDeviceDirectory($this->sql()), $this->securityAudit(), $asSystem ? null : $this->policy, static fn (string $f): bool => $settings->featureOn($f), new \RivetCore\Security\Wazuh\WazuhSyncStateStore($this->sql()),
+            new \RivetCore\Security\Wazuh\WazuhLinkStore($this->sql()), ($this->options['wazuh_auto_match_by_name'] ?? false) === true,
+            ($r = $this->options['security_roles'] ?? null) instanceof \RivetCore\Security\SecurityRoleResolver ? $r : null);
+    }
+
+    /**
+     * The Wazuh sync, the one the scheduler runs: {@see \RivetCore\Security\Wazuh\WazuhScheduledSync::syncConnection()} syncs one connection now (client 0: the
+     * company-wide connection) with the same steps as the cron. Built with the edition's policy, so a user is checked; `$asSystem` is for the scheduled pass.
+     */
+    public function wazuhSync(bool $asSystem = false): ?\RivetCore\Security\Wazuh\WazuhScheduledSync
+    {
+        $m = $this->wazuhManagement($asSystem);
+        $p = $this->wazuhProvider();
+
+        return $m === null || $p === null ? null : new \RivetCore\Security\Wazuh\WazuhScheduledSync($this->sql(), $m, $p, $this->securityFindings(), new \RivetCore\Security\Wazuh\WazuhSyncStateStore($this->sql()));
     }
 
     /**
@@ -757,12 +771,7 @@ final class RmmModule
             fn () => new \RivetCore\Security\ClamAv\ClamAvScheduler($this->sql(), $this->settings(), $this->clamAv(), $this->policy),
             fn () => new \RivetCore\Security\SecurityHealthMonitor($this->sql(), $this->settings(), $this->securityProviders(), new \RivetCore\Security\SecurityProviderHealthStore($this->sql())),
             fn () => new \RivetCore\Security\SecurityAlerter($this->sql(), $this->settings(), $this->bridge, $this->eventPublisher()),
-            function (): ?\RivetCore\Security\Wazuh\WazuhScheduledSync {
-                $m = $this->wazuhManagement(true);
-                $p = $this->wazuhProvider();
-
-                return $m === null || $p === null ? null : new \RivetCore\Security\Wazuh\WazuhScheduledSync($this->sql(), $m, $p, $this->securityFindings(), new \RivetCore\Security\Wazuh\WazuhSyncStateStore($this->sql()));
-            },
+            fn (): ?\RivetCore\Security\Wazuh\WazuhScheduledSync => $this->wazuhSync(true),
             $devices,
             fn (int $client): int => $this->configDeployments()->releaseDue($client),
             fn () => $this->configAgent(),
@@ -836,6 +845,7 @@ final class RmmModule
             fn () => new \RivetCore\Security\ClamAv\QuarantineStore($this->sql(), $this->securityAudit(), $this->policy),
             fn () => $this->wazuhManagement(),
             ($r = $this->options['security_roles'] ?? null) instanceof \RivetCore\Security\SecurityRoleResolver ? $r : null,
+            fn () => $this->wazuhSync(),
         );
     }
 

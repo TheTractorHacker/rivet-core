@@ -74,7 +74,7 @@ final class SecurityGlobalConnectionTest extends TestCase
             }
         };
         $this->env = new Envelope(KeyRing::single(random_bytes(32), 'k1'));
-        $this->h = new RmmHarness(options: ['security_envelope' => $this->env, 'security_roles' => $roles, 'wazuh_transport' => $this->wazuh], policy: $policy);
+        $this->h = new RmmHarness(options: ['security_envelope' => $this->env, 'security_roles' => $roles, 'wazuh_transport' => $this->wazuh, 'wazuh_auto_match_by_name' => true], policy: $policy);
         (new MigrationRunner($this->h->db, CoreMigrations::all(), $this->h->clock))->run();
         foreach (['security_integration', 'security_finding', 'security_device_state', 'security_provider_health', 'security_alert_state', 'security_wazuh_link', 'security_job_run'] as $t) {
             $this->h->mysqli->query("DELETE FROM `$t`");
@@ -209,7 +209,7 @@ final class SecurityGlobalConnectionTest extends TestCase
         $this->wazuh->addAgent('001', 'web01', '10.0.0.5');
         $this->device($this->a, 'web01');
         $this->assertSame(200, $this->call(self::VIEWER, 'GET', ['wazuh', 'agents'], ['client_id' => (string) $this->a])[0]);
-        $this->assertSame('ok', $this->call(self::TECH, 'POST', ['security_integrations', 'wazuh', 'test'], [], ['client_id' => $this->a])[1]['status']);
+        $this->assertSame('ok', $this->call(self::SUPER, 'POST', ['security_integrations', 'wazuh', 'test'], [], ['client_id' => $this->a])[1]['status']);
         $this->assertSame('ok', $this->call(self::SUPER, 'POST', ['security_integrations', 'wazuh', 'test'], ['scope' => 'global'])[1]['status']);
     }
 
@@ -217,7 +217,7 @@ final class SecurityGlobalConnectionTest extends TestCase
     {
         $this->createGlobal();
         $own = ['manager_url' => 'https://own.example.test:55000', 'api_user' => 'own-user'];
-        $this->assertSame(201, $this->call(self::TECH, 'POST', ['security_integrations'], [], ['client_id' => $this->b, 'provider' => 'wazuh', 'settings' => $own, 'secrets' => ['api_password' => 'own-pass']])[0], 'a client row can exist next to the global one');
+        $this->assertSame(201, $this->call(self::SUPER, 'POST', ['security_integrations'], [], ['client_id' => $this->b, 'provider' => 'wazuh', 'settings' => $own, 'secrets' => ['api_password' => 'own-pass']])[0], 'a client row can exist next to the global one');
 
         $resolver = $this->resolver();
         $this->assertSame('https://wazuh.example.test:55000', $resolver->resolve($this->a)?->managerUrl);
@@ -226,7 +226,7 @@ final class SecurityGlobalConnectionTest extends TestCase
         $this->assertFalse($resolver->usesGlobal($this->b));
         $this->assertFalse($this->store()->forClient(null, $this->b, 'wazuh')?->isGlobal());
 
-        $this->assertSame(200, $this->call(self::TECH, 'DELETE', ['security_integrations', 'wazuh'], ['client_id' => (string) $this->b])[0]);
+        $this->assertSame(200, $this->call(self::SUPER, 'DELETE', ['security_integrations', 'wazuh'], ['client_id' => (string) $this->b])[0]);
         $this->assertSame('https://wazuh.example.test:55000', $resolver->resolve($this->b)?->managerUrl, 'deleting the override falls back to the global connection');
         $this->assertSame(1, $this->rows('SELECT COUNT(*) c FROM security_integration WHERE client_id = 0'), 'the global row is untouched');
 
@@ -241,7 +241,7 @@ final class SecurityGlobalConnectionTest extends TestCase
         $this->device($this->a, 'web01');
         $this->device($this->b, 'web02');
         $this->createGlobal();
-        $this->call(self::TECH, 'POST', ['security_integrations'], [], ['client_id' => $this->b, 'provider' => 'wazuh', 'settings' => self::SETTINGS, 'secrets' => self::SECRETS, 'enabled' => false]);
+        $this->call(self::SUPER, 'POST', ['security_integrations'], [], ['client_id' => $this->b, 'provider' => 'wazuh', 'settings' => self::SETTINGS, 'secrets' => self::SECRETS, 'enabled' => false]);
         $resolver = $this->resolver();
         $this->assertNull($resolver->resolve($this->b));
         $this->assertNotNull($resolver->resolve($this->a));
@@ -250,7 +250,7 @@ final class SecurityGlobalConnectionTest extends TestCase
 
     public function testExistingPerClientInstallsBehaveAsBefore(): void
     {
-        $this->call(self::TECH, 'POST', ['security_integrations'], [], ['client_id' => $this->a, 'provider' => 'wazuh', 'settings' => self::SETTINGS, 'secrets' => self::SECRETS]);
+        $this->call(self::SUPER, 'POST', ['security_integrations'], [], ['client_id' => $this->a, 'provider' => 'wazuh', 'settings' => self::SETTINGS, 'secrets' => self::SECRETS]);
         $this->device($this->a, 'web01');
         $this->device($this->b, 'web02');
         $resolver = $this->resolver();
@@ -317,17 +317,17 @@ final class SecurityGlobalConnectionTest extends TestCase
     public function testHealthIsCheckedOncePerManagerAndStoredForEveryServedClient(): void
     {
         $this->twoClientsOneManager();
-        $this->call(self::TECH, 'POST', ['security_integrations'], [], ['client_id' => $this->b, 'provider' => 'clamav', 'settings' => []]);
+        $this->call(self::SUPER, 'POST', ['security_integrations'], [], ['client_id' => $this->b, 'provider' => 'clamav', 'settings' => []]);
         $this->wazuh->log = [];
         $m = new SecurityHealthMonitor($this->h->module->sql(), $this->h->module->settings(), $this->h->module->securityProviders(), new SecurityProviderHealthStore($this->h->module->sql()));
         $out = $m->run();
         $this->assertSame(1, $this->healthCalls());
         $this->assertSame(2, $this->rows("SELECT COUNT(*) c FROM security_provider_health WHERE provider = 'wazuh' AND status = 'ok' AND client_id IN (?, ?)", [$this->a, $this->b]));
-        $this->assertSame(0, $this->rows('SELECT COUNT(*) c FROM security_provider_health WHERE client_id = 0'));
+        $this->assertSame(1, $this->rows('SELECT COUNT(*) c FROM security_provider_health WHERE client_id = 0'), 'the full answer is kept once under client 0, for the administrator');
         $this->assertGreaterThanOrEqual(2, $out['checked']);
 
         // an override takes the client out of the global health pass; deleting the global connection drops the snapshots
-        $this->call(self::TECH, 'POST', ['security_integrations'], [], ['client_id' => $this->b, 'provider' => 'wazuh', 'settings' => self::SETTINGS, 'secrets' => self::SECRETS, 'enabled' => false]);
+        $this->call(self::SUPER, 'POST', ['security_integrations'], [], ['client_id' => $this->b, 'provider' => 'wazuh', 'settings' => self::SETTINGS, 'secrets' => self::SECRETS, 'enabled' => false]);
         $m->run();
         $this->assertSame(0, $this->rows("SELECT COUNT(*) c FROM security_provider_health WHERE provider = 'wazuh' AND client_id = ?", [$this->b]));
         $this->assertSame(1, $this->rows("SELECT COUNT(*) c FROM security_provider_health WHERE provider = 'wazuh' AND client_id = ?", [$this->a]));
