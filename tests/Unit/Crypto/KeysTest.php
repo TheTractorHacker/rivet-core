@@ -5,6 +5,7 @@ declare(strict_types=1);
 // Fixture note (secret scan): synthetic test value, not a credential: the known-answer key is the byte sequence 01..20 (hex counting). See secret-scan-allowlist.json.
 namespace RivetCore\Tests\Unit\Crypto;
 
+use RivetCore\Tests\Support\TempDir;
 use PHPUnit\Framework\TestCase;
 use RivetCore\Crypto\InvalidKeyMaterial;
 use RivetCore\Crypto\KeyFile;
@@ -27,12 +28,7 @@ final class KeysTest extends TestCase
 
     protected function tearDown(): void
     {
-        foreach (glob($this->dir . '/{,.}*', GLOB_BRACE) ?: [] as $f) {
-            if (is_file($f)) {
-                unlink($f);
-            }
-        }
-        rmdir($this->dir);
+        TempDir::remove($this->dir, 'rc_keys_');
     }
 
     public function testRingValidation(): void

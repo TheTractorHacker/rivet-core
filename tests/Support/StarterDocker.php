@@ -81,12 +81,6 @@ final class StarterDocker
 
     public static function rmTree(string $d): void
     {
-        if (!is_dir($d)) {
-            return;
-        }
-        foreach (new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($d, \FilesystemIterator::SKIP_DOTS), \RecursiveIteratorIterator::CHILD_FIRST) as $f) {
-            $f->isDir() ? @rmdir($f->getPathname()) : @unlink($f->getPathname());
-        }
-        @rmdir($d);
+        TempDir::remove($d, 'rivetcore_');
     }
 }
