@@ -115,14 +115,17 @@ final class ConfigDeploymentService
     /**
      * A revision is deployed only to devices its layer reaches: a `device` revision to that device, a `site`, `group` or `os` revision to the devices of that
      * site, group or operating system, a `client` revision to any device of the client. Otherwise a revision approved for one narrow layer (where a policy may
-     * be looser than for the whole client) would be sent to every device.
+     * be looser than for the whole client) would be sent to every device. Checked when a deployment is created and again by the dispatcher right before a
+     * device is sent anything (a device may have moved since).
      *
      * @param list<int> $devices
+     * @return list<int> the devices the layer does not reach (empty: all are reached)
+     * @throws \LogicException when the layer needs facts about the devices and no device context is wired
      */
-    private function requireReached(ConfigRevision $rev, int $clientId, array $devices): void
+    public function unreachedDevices(ConfigRevision $rev, int $clientId, array $devices): array
     {
         if ($rev->layer === ConfigLayer::CLIENT) {
-            return;
+            return [];
         }
         $facts = [];
         if ($rev->layer !== ConfigLayer::DEVICE) {
@@ -131,12 +134,14 @@ final class ConfigDeploymentService
             }
             $facts = ($this->deviceContext)($clientId, $devices);
         }
-        $missed = [];
-        foreach ($devices as $d) {
-            if (!ConfigInheritance::reaches($rev, ['device_id' => $d] + (array) ($facts[$d] ?? []))) {
-                $missed[] = $d;
-            }
-        }
+
+        return array_values(array_filter($devices, static fn (int $d): bool => !ConfigInheritance::reaches($rev, ['device_id' => $d] + (array) ($facts[$d] ?? []))));
+    }
+
+    /** @param list<int> $devices */
+    private function requireReached(ConfigRevision $rev, int $clientId, array $devices): void
+    {
+        $missed = $this->unreachedDevices($rev, $clientId, $devices);
         if ($missed !== []) {
             throw new \InvalidArgumentException('The ' . $rev->layer . ' layer of this revision does not reach device ' . implode(', ', array_slice($missed, 0, 10)) . (count($missed) > 10 ? ' and ' . (count($missed) - 10) . ' more' : '') . '.');
         }

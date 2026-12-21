@@ -389,6 +389,39 @@ final class ConfigAgentDispatchTest extends TestCase
         $this->assertSame(201, $s);
     }
 
+    public function testAKeyThatRendersNoLineDoesNotSendItsFile(): void
+    {
+        $this->all();
+        $dev = $this->device($this->a, 'a1');
+        [, $dep] = $this->deployment([$dev], [], 'EmptyList', '{"clamd.MaxThreads": 8, "freshclam.PrivateMirror": []}');
+        $this->start($dep);
+        $files = array_map(static fn (array $j): string => json_decode((string) $j['params_json'], true)['file'], $this->jobs('sec_config_apply'));
+        $this->assertSame(['clamd.conf'], $files);
+
+        $w = $this->device($this->a, 'w1', ['securitycfg:apply', 'securitycfg:hash'], 'windows');
+        [, $dep2] = $this->deployment([$w], [], 'WinSocket', '{"clamd.LocalSocket": "/run/clamav/clamd.ctl"}');
+        $this->start($dep2);
+        $this->assertSame('failed', $this->deviceState($dep2, $w));
+        $this->assertSame([], $this->jobs('sec_config_apply', $w), 'a header-only file is never sent');
+    }
+
+    public function testADeviceThatMovedAfterTheDeploymentWasMadeGetsNothingAndAReason(): void
+    {
+        $this->all();
+        $dev = $this->device($this->a, 'a1');
+        $this->h->db->execute('UPDATE endpoint_agent_devices SET location_id = 41 WHERE device_id = ?', [$dev]);
+        [$s, $p] = $this->call('POST', ['security_config', 'profiles'], [], ['client_id' => $this->a, 'provider' => 'clamav', 'name' => 'Site', 'format' => 'json', 'layer' => 'site', 'layer_ref' => '41', 'body' => self::BODY]);
+        $this->assertSame(201, $s, json_encode($p));
+        [, $rev] = $this->call('POST', ['security_config', 'profiles', (string) $p['id'], 'publish'], [], ['client_id' => $this->a]);
+        [$s, $d] = $this->call('POST', ['security_config', 'deployments'], [], ['client_id' => $this->a, 'revision_id' => $rev['id'], 'device_ids' => [$dev]]);
+        $this->assertSame(201, $s, json_encode($d));
+        $this->h->db->execute('UPDATE endpoint_agent_devices SET location_id = 42 WHERE device_id = ?', [$dev]);   // moved to another site
+        $this->start((int) $d['id']);
+        $this->assertSame('failed', $this->deviceState((int) $d['id'], $dev));
+        $this->assertStringContainsString('no longer reached', (string) $this->h->db->fetchOne('SELECT error FROM security_config_deployment_device WHERE deployment_id = ?', [$d['id']])['error']);
+        $this->assertSame([], $this->jobs('sec_config_apply'));
+    }
+
     public function testDriftChecksQueueHashJobsAndTheirReportsOpenOrCloseDrift(): void
     {
         $this->all();

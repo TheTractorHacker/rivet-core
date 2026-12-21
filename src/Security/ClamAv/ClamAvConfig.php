@@ -148,26 +148,51 @@ final class ClamAvConfig
     }
 
     /**
-     * The files of `$config` that have at least one setting, in the order of {@see FILES}. Only these are sent to a device: a file with no setting would
-     * render as a header alone and replace what the device has with nothing.
+     * The files of `$config` that render at least one setting line on `$os`, in the order of {@see FILES}. Only these are sent to a device: a file with no
+     * line (no key, an empty list, or only keys the OS leaves out) would be a header alone and replace what the device has with nothing. The configuration is
+     * not validated here ({@see validate()}).
      *
      * @param array<string,mixed> $config
      * @return list<string> `clamd`, `freshclam`
      */
-    public static function filesWithSettings(array $config): array
+    public static function filesWithSettings(array $config, string $os = 'linux'): array
     {
-        $table = self::table();
         $out = [];
         foreach (self::FILES as $file) {
-            foreach (array_keys($config) as $key) {
-                if (($table[$key]['file'] ?? null) === $file) {
-                    $out[] = $file;
-                    break;
-                }
+            if (self::settingLines($file, $config, $os) !== []) {
+                $out[] = $file;
             }
         }
 
         return $out;
+    }
+
+    /**
+     * The setting lines of one file (no header), in the fixed order.
+     *
+     * @param array<string,mixed> $config
+     * @return list<string>
+     */
+    private static function settingLines(string $file, array $config, string $os): array
+    {
+        $lines = [];
+        foreach (self::table() as $key => $f) {
+            if ($f['file'] !== $file || !array_key_exists($key, $config)) {
+                continue;
+            }
+            if ($f['name'] === 'LocalSocket' && $os === 'windows') {
+                continue;   // not supported by the Windows build
+            }
+            foreach (isset($f['list']) ? (array) $config[$key] : [$config[$key]] as $v) {
+                $lines[] = $f['name'] . ' ' . match (true) {
+                    is_bool($v) => $v ? 'yes' : 'no',
+                    $f['type'] === 'secret' => self::SECRET_MASK,
+                    default => (string) $v,
+                };
+            }
+        }
+
+        return $lines;
     }
 
     /**
@@ -185,22 +210,7 @@ final class ClamAvConfig
         if ($problems !== []) {
             throw new \InvalidArgumentException(implode(' ', $problems));
         }
-        $lines = ["# {$file}.conf, managed by Rivet. Changes made here by hand are replaced at the next deployment."];
-        foreach (self::table() as $key => $f) {
-            if ($f['file'] !== $file || !array_key_exists($key, $config)) {
-                continue;
-            }
-            if ($f['name'] === 'LocalSocket' && $os === 'windows') {
-                continue;   // not supported by the Windows build
-            }
-            foreach (isset($f['list']) ? (array) $config[$key] : [$config[$key]] as $v) {
-                $lines[] = $f['name'] . ' ' . match (true) {
-                    is_bool($v) => $v ? 'yes' : 'no',
-                    $f['type'] === 'secret' => self::SECRET_MASK,
-                    default => (string) $v,
-                };
-            }
-        }
+        $lines = ["# {$file}.conf, managed by Rivet. Changes made here by hand are replaced at the next deployment.", ...self::settingLines($file, $config, $os)];
 
         return implode($os === 'windows' ? "\r\n" : "\n", $lines) . ($os === 'windows' ? "\r\n" : "\n");
     }

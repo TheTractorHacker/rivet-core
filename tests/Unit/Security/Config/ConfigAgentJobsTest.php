@@ -91,6 +91,8 @@ final class ConfigAgentJobsTest extends TestCase
 
     public function testManagedFilesAreOnlyThoseWithSettings(): void
     {
+        $this->assertSame(['clamd.conf'], ConfigAgentJobs::managedFiles('clamav', ['clamd.MaxThreads' => 8, 'freshclam.PrivateMirror' => []]));
+        $this->assertSame([], ConfigAgentJobs::managedFiles('clamav', ['clamd.LocalSocket' => '/run/clamav/clamd.ctl'], 'windows'));
         $this->assertSame(['clamd.conf'], ConfigAgentJobs::managedFiles('clamav', ['clamd.MaxThreads' => 2]));
         $this->assertSame(['freshclam.conf'], ConfigAgentJobs::managedFiles('clamav', ['freshclam.Checks' => 2]));
         $this->assertSame(['clamd.conf', 'freshclam.conf'], ConfigAgentJobs::managedFiles('clamav', ['freshclam.Checks' => 2, 'clamd.LogTime' => true]));

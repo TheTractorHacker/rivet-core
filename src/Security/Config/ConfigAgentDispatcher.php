@@ -123,11 +123,6 @@ final class ConfigAgentDispatcher
         if (!is_array($config)) {
             return $this->failDevice($clientId, $deploymentId, $deviceId, 'The revision is not a JSON object.');
         }
-        // Only the files that have settings: a file without any would be sent as a header alone, which the agent refuses after the other file was already replaced.
-        $files = ConfigAgentJobs::managedFiles($rev->provider, $config);
-        if ($files === []) {
-            return $this->failDevice($clientId, $deploymentId, $deviceId, 'The revision has no settings to deploy.');
-        }
         $dev = ($this->deviceLookup)($deviceId);
         if ($dev === null || (int) $dev['client_id'] !== $clientId) {
             return $this->failDevice($clientId, $deploymentId, $deviceId, 'The device is gone.');
@@ -135,6 +130,21 @@ final class ConfigAgentDispatcher
         $os = (string) ($dev['os'] ?? '');
         if (!in_array($os, ConfigAgentJobs::OSES, true)) {
             return $this->failDevice($clientId, $deploymentId, $deviceId, 'The device is not a Windows or Linux device.');
+        }
+        // The layer was checked when the deployment was made; the device may have moved since (another site or group, another OS). Checked again, right before sending.
+        try {
+            $unreached = $this->deployments->unreachedDevices($rev, $clientId, [$deviceId]);
+        } catch (\LogicException $e) {
+            return $this->failDevice($clientId, $deploymentId, $deviceId, mb_substr($e->getMessage(), 0, 200));
+        }
+        if ($unreached !== []) {
+            return $this->failDevice($clientId, $deploymentId, $deviceId, 'The device is no longer reached by the ' . $rev->layer . ' layer of this revision. Nothing was sent.');
+        }
+        // Only the files that render at least one setting on this OS: a file without any would be sent as a header alone, which the agent refuses after the other
+        // file was already replaced.
+        $files = ConfigAgentJobs::managedFiles($rev->provider, $config, $os);
+        if ($files === []) {
+            return $this->failDevice($clientId, $deploymentId, $deviceId, 'The revision has no settings to deploy to this device.');
         }
         // The new file replaces the old one whole. The daemon's privilege drop (`User clamav`) is not ours to write and not ours to read: the agent must carry it over,
         // and an agent that did not announce that is sent nothing for Linux, because it would leave the daemon running as root.
@@ -275,10 +285,10 @@ final class ConfigAgentDispatcher
     {
         $rev = $this->profiles->revision($clientId, $revisionId);
         $config = $rev !== null && $rev->format === ConfigFormat::Json ? json_decode($rev->body, true) : null;
-        $files = $rev === null || !is_array($config) ? [] : ConfigAgentJobs::managedFiles($rev->provider, $config);   // the files the revision manages, as deployed
-        $files = $files === [] ? null : $files;
         $dev = ($this->deviceLookup)($deviceId);
         $os = $dev === null ? '' : (string) ($dev['os'] ?? '');
+        $files = $rev === null || !is_array($config) || !in_array($os, ConfigAgentJobs::OSES, true) ? [] : ConfigAgentJobs::managedFiles($rev->provider, $config, $os);   // the files the revision manages on this OS, as deployed
+        $files = $files === [] ? null : $files;
         if ($rev === null || $files === null || $dev === null || (int) $dev['client_id'] !== $clientId || !in_array($os, ConfigAgentJobs::OSES, true)) {
             return false;
         }

@@ -206,7 +206,7 @@ final class ConfigAgentJobs
     public static function clamAvApplyParams(string $revisionHash, array $config, string $file, string $os, bool $keepPrivilegeDrop = false): array
     {
         $name = preg_replace('/\.conf$/D', '', $file) ?? '';
-        if (!in_array($name, ClamAvConfig::filesWithSettings($config), true)) {
+        if (!in_array($name, ClamAvConfig::filesWithSettings($config, $os), true)) {
             throw new \InvalidArgumentException("The revision has no settings for $file; it is not sent.");
         }
         // A secret (the freshclam proxy password) is rendered as a mask and the agent refuses the key: deploying it would fail or write the mask.
@@ -225,13 +225,13 @@ final class ConfigAgentJobs
      * @param array<string,mixed> $config
      * @return list<string>
      */
-    public static function managedFiles(string $provider, array $config): array
+    public static function managedFiles(string $provider, array $config, string $os = 'linux'): array
     {
         if ($provider !== 'clamav') {
             return [];
         }
 
-        return array_map(static fn (string $f): string => $f . '.conf', ClamAvConfig::filesWithSettings($config));
+        return array_map(static fn (string $f): string => $f . '.conf', ClamAvConfig::filesWithSettings($config, $os));
     }
 
     /** The `preserve` value of a file on a device, or null when it has nothing to keep (Windows, an unknown file). */
