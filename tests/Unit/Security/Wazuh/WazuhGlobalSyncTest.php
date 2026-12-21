@@ -42,7 +42,7 @@ final class WazuhGlobalSyncTest extends TestCase
             }
         };
 
-        return new WazuhManagement($resolver, $server, $dir, featureOn: static fn (string $f): bool => true);
+        return new WazuhManagement($resolver, $server, $dir, featureOn: static fn (string $f): bool => true, autoMatchByName: true);
     }
 
     public function testAnAgentIsLinkedOnlyWhenExactlyOneClientHasAMatchingDevice(): void

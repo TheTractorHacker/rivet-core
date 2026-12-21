@@ -29,8 +29,9 @@ final class StoreWazuhConnectionResolver implements WazuhConnectionResolver, Waz
             return null;
         }
         $settings = $integration->settings;
+        $rowId = $integration->id;
 
-        return $this->store->withSecretsFor($this->actorUserId, $clientId, WazuhProvider::ID, static fn (array $secrets): ?WazuhConnection => WazuhConnection::fromParts($settings, $secrets));
+        return $this->store->withSecretsFor($this->actorUserId, $clientId, WazuhProvider::ID, static fn (array $secrets): ?WazuhConnection => WazuhConnection::fromParts($settings, $secrets, $rowId));
     }
 
     public function whyMissing(int $clientId): array

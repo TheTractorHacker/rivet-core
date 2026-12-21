@@ -36,8 +36,46 @@ final class SecurityIntegrationStore
         private readonly EnvelopeInterface $envelope,
         private readonly SecurityAudit $audit = new SecurityAudit(),
         ?AccessPolicyInterface $policy = null,
+        private readonly ?SecurityRoleResolver $roles = null,
     ) {
         $this->access = new SecurityAccess($policy);
+    }
+
+    /** Settings whose change points the connection at another server (or another trust anchor): the stored secrets must not follow. */
+    public const ADDRESS_SETTINGS = ['manager_url', 'indexer_url', 'ca_pem', 'url', 'base_url', 'api_url'];
+
+    /**
+     * True when the address settings differ (host, port and path of a URL, or the CA certificate). Case and a trailing dot or slash of a URL are not a change.
+     *
+     * @param array<string,mixed> $old
+     * @param array<string,mixed> $new
+     */
+    public static function addressChanged(array $old, array $new): bool
+    {
+        foreach (self::ADDRESS_SETTINGS as $k) {
+            $a = isset($old[$k]) && is_string($old[$k]) ? trim($old[$k]) : '';
+            $b = isset($new[$k]) && is_string($new[$k]) ? trim($new[$k]) : '';
+            if ($k !== 'ca_pem') {
+                $a = $a === '' ? '' : Wazuh\WazuhConnectionIdentity::normalise($a);
+                $b = $b === '' ? '' : Wazuh\WazuhConnectionIdentity::normalise($b);
+            }
+            if ($a !== $b) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Provider connections are administrator-only: with a policy in force the actor must hold the `super_admin` role for the client (the edition's
+     * {@see SecurityRoleResolver}, passed as the last constructor argument; without one every write is refused). The REST routes call this for the test route too.
+     *
+     * @throws SecurityIntegrationException
+     */
+    public function requireAdministrator(int|SecuritySystemActor|null $actor, int $clientId): void
+    {
+        $this->access->requireAdministrator($actor, $clientId, $this->roles);
     }
 
     /**
@@ -51,13 +89,19 @@ final class SecurityIntegrationStore
         $this->assertKey($clientId, $provider);
         $this->requireWrite($actorUserId, $clientId, $provider);
         $now = $this->sql->utcNow();
-        $row = $this->sql->one('SELECT id, enabled, secrets_enc FROM security_integration WHERE client_id = ? AND provider = ?', [$clientId, $provider]);
+        $row = $this->sql->one('SELECT id, enabled, secrets_enc, settings_json FROM security_integration WHERE client_id = ? AND provider = ?', [$clientId, $provider]);
+        $oldSettings = $row === null ? [] : json_decode((string) ($row['settings_json'] ?? ''), true);
+        // a changed address must never receive the secrets stored for the old one: they are dropped unless the caller sends them again
+        $moved = $row !== null && self::addressChanged(is_array($oldSettings) ? $oldSettings : [], $settings);
         $settingsJson = (string) json_encode($settings === [] ? new \stdClass() : $settings, JSON_UNESCAPED_SLASHES);
         $secretNames = [];
         if ($secrets !== null) {
             $merged = array_filter($secrets, static fn ($v): bool => is_string($v) && $v !== '');
             $secretNames = array_keys($merged);
             $enc = $merged === [] ? null : $this->envelope->seal((string) json_encode($merged), self::context($clientId, $provider));
+        } elseif ($moved) {
+            $enc = null;
+            $secretNames = [];
         } else {
             $enc = $row['secrets_enc'] ?? null;
             $secretNames = $this->namesOf(is_string($enc) ? $enc : null, $clientId, $provider);
@@ -69,6 +113,7 @@ final class SecurityIntegrationStore
                 [$clientId, $provider, $enabled ? 1 : 0, $settingsJson, $enc, $actorUserId, $actorUserId, $now, $now]
             );
             $this->audit->record(SecurityAudit::INTEGRATION_CREATED, $actorUserId, 'security_integration', $id, "Security integration $provider created", ['client_id' => $clientId, 'provider' => $provider, 'secret_names' => $secretNames]);
+            $this->connectionChanged($provider, $clientId);
         } else {
             $id = (int) $row['id'];
             $was = (int) ($row['enabled'] ?? 1) === 1;
@@ -77,7 +122,10 @@ final class SecurityIntegrationStore
                 'UPDATE security_integration SET enabled = ?, settings_json = ?, secrets_enc = ?, updated_by = ?, updated_at = ? WHERE id = ? AND client_id = ?',
                 [$enabled ? 1 : 0, $settingsJson, $enc, $actorUserId, $now, $id, $clientId]
             );
-            $this->audit->record(SecurityAudit::INTEGRATION_UPDATED, $actorUserId, 'security_integration', $id, "Security integration $provider updated", ['client_id' => $clientId, 'provider' => $provider, 'secrets_replaced' => $secrets !== null, 'secret_names' => $secretNames, 'enabled' => $enabled] + ($was !== $enabled ? ['enabled_changed' => true, 'enabled_was' => $was] : []));
+            $this->audit->record(SecurityAudit::INTEGRATION_UPDATED, $actorUserId, 'security_integration', $id, "Security integration $provider updated", ['client_id' => $clientId, 'provider' => $provider, 'secrets_replaced' => $secrets !== null, 'secret_names' => $secretNames, 'enabled' => $enabled] + ($was !== $enabled ? ['enabled_changed' => true, 'enabled_was' => $was] : []) + ($moved ? ['address_changed' => true, 'secrets_dropped' => $secrets === null] : []));
+            if ($moved) {
+                $this->connectionChanged($provider, $clientId);
+            }
         }
 
         return new SecurityIntegration($id, $clientId, $provider, $enabled, $settings, $secretNames, $now);
@@ -178,6 +226,7 @@ final class SecurityIntegrationStore
         }
         $this->sql->run('DELETE FROM security_integration WHERE id = ? AND client_id = ?', [(int) $row['id'], $clientId]);
         $this->audit->record(SecurityAudit::INTEGRATION_DELETED, $actorUserId, 'security_integration', (int) $row['id'], "Security integration $provider deleted", ['client_id' => $clientId, 'provider' => $provider]);
+        $this->connectionChanged($provider, $clientId);
 
         return true;
     }
@@ -261,9 +310,28 @@ final class SecurityIntegrationStore
     private function requireWrite(?int $actorUserId, int $clientId, string $provider): void
     {
         $this->access->require($actorUserId, SecurityAbility::MANAGE, $clientId);
+        $this->access->requireAdministrator($actorUserId, $clientId, $this->roles);
         if ($clientId === self::GLOBAL_CLIENT_ID && $provider === 'wazuh') {
             $this->access->require($actorUserId, SecurityAbility::WAZUH_MANAGER_EDIT, $clientId);
         }
+    }
+
+    /**
+     * A connection was created, removed or moved to another address: what was derived from the old one (Wazuh agent links and the findings imported through
+     * them, the stored sync result) ends here. A client's own connection ends that client's links; the company-wide one ends the links of every client that uses it.
+     */
+    private function connectionChanged(string $provider, int $clientId): void
+    {
+        if ($provider !== 'wazuh') {
+            return;
+        }
+        $purge = new Wazuh\WazuhLinkPurger($this->sql);
+        if ($clientId === self::GLOBAL_CLIENT_ID) {
+            $purge->purgeCompanyWide();
+        } else {
+            $purge->purgeClient($clientId);
+        }
+        $purge->forgetState($clientId);
     }
 
     private function assertKey(int $clientId, string $provider): void

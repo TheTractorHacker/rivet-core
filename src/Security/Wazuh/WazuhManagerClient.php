@@ -16,7 +16,8 @@ use RivetCore\Contracts\ClockInterface;
 final class WazuhManagerClient implements WazuhManagerApi
 {
     private const PAGE = 500;
-    private const MAX_AGENTS = 20000;
+    /** The most agents one read returns; a list this long may be cut short. */
+    public const MAX_AGENTS = 20000;
     private const TOKEN_TTL = 840;
 
     private ?string $token = null;
