@@ -55,9 +55,19 @@ func (e Engine) Apply(ctx context.Context, raw json.RawMessage, maxOut int) remo
 	// The body replaces the whole file. A directive that makes the daemon drop its privileges (clamd's `User`, freshclam's `DatabaseOwner`) is not on
 	// the list a job may set, so a plain replacement would silently remove it and leave the program running as root. It is carried over from the file
 	// that is replaced, or the change is refused.
-	final, kept, ok := preservePrivilegeDrop(p.File, p.Body, string(t.Data))
-	if !ok {
-		return fail(DetailPrivilegeDrop)
+	var final string
+	var kept []string
+	if p.Preserve != "" {
+		// the job asks for it (Core's `preserve` parameter): the exact line, or the job fails here with preserve_unreadable and nothing changes
+		var ok bool
+		if final, kept, ok = preserveRequested(p.Preserve, p.Body, string(t.Data)); !ok {
+			return fail(DetailPreserveBad)
+		}
+	} else {
+		var ok bool
+		if final, kept, ok = preservePrivilegeDrop(p.File, p.Body, string(t.Data)); !ok {
+			return fail(DetailPrivilegeDrop)
+		}
 	}
 	want := SumHex([]byte(final))
 	rep.Preserved = kept

@@ -571,3 +571,152 @@ func TestFreshclamKeepsDatabaseOwner(t *testing.T) {
 		t.Fatalf("%q %s", got, r.Output)
 	}
 }
+
+// ---- Core's `preserve` parameter (Core ConfigAgentJobs; fixture generated from its applyParams)
+
+type coreCase struct {
+	Name   string                     `json:"name"`
+	Params map[string]json.RawMessage `json:"params"`
+	Body   string                     `json:"body"`
+}
+
+func coreFixture(t *testing.T) (cases []coreCase, hash json.RawMessage) {
+	t.Helper()
+	b, err := os.ReadFile("../../testdata/vectors/sec_config_apply_params.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var f struct {
+		Cases []coreCase      `json:"cases"`
+		Hash  json.RawMessage `json:"hash"`
+	}
+	if err := json.Unmarshal(b, &f); err != nil {
+		t.Fatal(err)
+	}
+	return f.Cases, f.Hash
+}
+
+// Every job Core builds is accepted by the parser, with the parameters exactly as Core sends them.
+func TestEveryJobCoreBuildsIsAccepted(t *testing.T) {
+	cases, hash := coreFixture(t)
+	if len(cases) < 5 {
+		t.Fatal("fixture is incomplete")
+	}
+	for _, c := range cases {
+		raw, _ := json.Marshal(c.Params)
+		p, err := ParseApplyParams(raw)
+		if err != nil {
+			t.Errorf("%s: %v", c.Name, err)
+			continue
+		}
+		if p.Body != c.Body || SumHex([]byte(p.Body)) != p.SHA256 {
+			t.Errorf("%s: body or hash differ", c.Name)
+		}
+		if _, has := c.Params["preserve"]; has != (p.Preserve != "") {
+			t.Errorf("%s: preserve %q", c.Name, p.Preserve)
+		}
+	}
+	if _, err := ParseHashParams(hash); err != nil {
+		t.Errorf("hash params: %v", err)
+	}
+}
+
+// ...and applied end to end: the kept line is appended, the effective hash is the revision's, now and for a later hash job.
+func TestCorePreserveJobKeepsTheLineAndTheHashRule(t *testing.T) {
+	cases, _ := coreFixture(t)
+	var job coreCase
+	for _, c := range cases {
+		if c.Name == "clamd with preserve" {
+			job = c
+		}
+	}
+	raw, _ := json.Marshal(job.Params)
+	var rev string
+	json.Unmarshal(job.Params["revision"], &rev)
+	v := newEnv(t, healthyRunner())
+	os.WriteFile(v.conf, []byte("# old\nUser clamav\nLogTime yes\n"), 0o640)
+	r := v.e.Apply(context.Background(), raw, 1<<16)
+	rep := report(t, r)
+	if !r.OK || rep.EffectiveHash != rev || len(rep.Preserved) != 1 {
+		t.Fatalf("%+v %q", rep, r.Output)
+	}
+	got, _ := os.ReadFile(v.conf)
+	if string(got) != job.Body+"User clamav\n" {
+		t.Fatalf("%q", got)
+	}
+	if h := report(t, v.e.Hash(context.Background(), hashParams(FileClamd), 1<<16)); h.EffectiveHash != rev {
+		t.Fatalf("hash job: %s", h.EffectiveHash)
+	}
+	// a local edit: no longer the revision's hash
+	os.WriteFile(v.conf, append(got, []byte("MaxThreads 99\n")...), 0o640)
+	if h := report(t, v.e.Hash(context.Background(), hashParams(FileClamd), 1<<16)); h.EffectiveHash == rev || h.EffectiveHash == "" {
+		t.Fatalf("after a local edit: %s", h.EffectiveHash)
+	}
+}
+
+func TestPreserveParameterIsStrict(t *testing.T) {
+	cases, _ := coreFixture(t)
+	base := map[string]json.RawMessage{}
+	for _, c := range cases {
+		if c.Name == "clamd with preserve" {
+			base = c.Params
+		}
+	}
+	with := func(k, v string) json.RawMessage {
+		m := map[string]json.RawMessage{}
+		for a, b := range base {
+			m[a] = b
+		}
+		m[k] = json.RawMessage(v)
+		b, _ := json.Marshal(m)
+		return b
+	}
+	for name, raw := range map[string]json.RawMessage{
+		"other directive":  with("preserve", `"Include"`),
+		"freshclam's":      with("preserve", `"DatabaseOwner"`),
+		"list":             with("preserve", `"User,Include"`),
+		"number":           with("preserve", `1`),
+		"windows":          with("os", `"windows"`),
+		"set is not known": with("set", `"0123456789abcdef0123456789abcdef"`),
+		"set_size":         with("set_size", `2`),
+	} {
+		if _, err := ParseApplyParams(raw); err == nil {
+			t.Errorf("accepted: %s", name)
+		}
+	}
+}
+
+func TestPreserveUnreadableFailsAndChangesNothing(t *testing.T) {
+	for name, old := range map[string]string{
+		"two User lines": "User clamav\nUser root\n",
+		"odd value":      "User clam av x\n",
+		"upper case":     "User Clamav\n",
+	} {
+		run := healthyRunner()
+		v := newEnv(t, run)
+		os.WriteFile(v.conf, []byte(old), 0o640)
+		p := map[string]any{}
+		json.Unmarshal(applyParams(FileClamd, "linux", rev1, newClamd), &p)
+		p["preserve"] = "User"
+		raw, _ := json.Marshal(p)
+		r := v.e.Apply(context.Background(), raw, 1<<16)
+		if r.OK || report(t, r).Detail != DetailPreserveBad {
+			t.Errorf("%s: %q", name, r.Output)
+		}
+		if got, _ := os.ReadFile(v.conf); string(got) != old || run.has("restart") {
+			t.Errorf("%s: changed", name)
+		}
+	}
+	// no such line: nothing is appended
+	v := newEnv(t, healthyRunner())
+	p := map[string]any{}
+	json.Unmarshal(applyParams(FileClamd, "linux", rev1, newClamd), &p)
+	p["preserve"] = "User"
+	raw, _ := json.Marshal(p)
+	if r := v.e.Apply(context.Background(), raw, 1<<16); !r.OK {
+		t.Fatal(r.Output)
+	}
+	if got, _ := os.ReadFile(v.conf); string(got) != newClamd {
+		t.Fatalf("%q", got)
+	}
+}

@@ -112,6 +112,11 @@ adapter (`ClamAvConfig`) and builds the parameters; a revision with several file
    The body replaces the whole file, but a directive that makes the program drop its privileges (`User` in clamd.conf, `DatabaseOwner` in freshclam.conf) is
    not something a job may set. If the file being replaced has one and the body has none, the agent keeps that line (the report lists it in `preserved`,
    and the effective hash is the hash of what was written); if it cannot be kept unchanged the job is refused (`privilege_drop_not_kept`) and nothing is written.
+   When the job carries the optional parameter `preserve` (`User` for clamd.conf, `DatabaseOwner` for freshclam.conf, Linux only; announced by the capability
+   `securitycfg:preserve`; any other value, file or OS is refused as `invalid_params`), the agent appends the last active line of that directive from the file being
+   replaced, unchanged, or nothing when there is none; several such lines or a value that is not a plain account name fail the job with `preserve_unreadable`
+   before anything is written. The reported `effective_hash` is still the revision's hash while the file is what the agent wrote. `set` and `set_size` are not accepted
+   and `securitycfg:set` is not announced.
 3. `applying`: back up the current file to `<state dir>/secconfig/backups` (directory 0700, file 0600, newest ten kept per file), write the new file
    atomically (temp file in the same directory, mode and owner of the old file, fsync, rename, directory fsync), restart the one service through the closed
    allowlist (Linux `systemctl restart -- clamav-daemon|clamd@scan|clamd` for clamd.conf, `clamav-freshclam|freshclam` for freshclam.conf; Windows

@@ -634,6 +634,9 @@ func Capabilities() []string {
 	if jobs.SupportsType(jobs.TypeSecConfigApply) {
 		out = append(out, secconfig.CapApply, secconfig.CapHash) // Security: apply a signed configuration revision to the allowlisted ClamAV files, report the effective hash
 	}
+	if jobs.SupportsType(jobs.TypeSecConfigApply) && runtime.GOOS == "linux" {
+		out = append(out, secconfig.CapPreserve) // the apply job accepts `preserve` (keeps the daemon's privilege drop); Linux only
+	}
 	if jobs.SupportsType(jobs.TypeSoftwareDetect) {
 		out = append(out, deploy.CapDetect, deploy.CapInstall) // RMM Phase 5: detect and install software (never reboots)
 	}
@@ -666,7 +669,7 @@ func (a *Agent) capabilities() []string {
 	out := caps[:0:0]
 	for _, c := range caps {
 		switch {
-		case cfg.DisableRemote && (c == api.CapMeshNodeID || c == remote.CapServices || c == remote.CapProcesses || c == remote.CapFiles || c == remote.CapStorage || c == clamav.CapStatus || c == clamav.CapScan || c == clamav.CapQuarantine || c == secconfig.CapApply || c == secconfig.CapHash || (strings.HasPrefix(c, "job:") && (jobs.IsRemoteType(strings.TrimPrefix(c, "job:")) || jobs.IsClamavType(strings.TrimPrefix(c, "job:")) || jobs.IsSecConfigType(strings.TrimPrefix(c, "job:"))))):
+		case cfg.DisableRemote && (c == api.CapMeshNodeID || c == remote.CapServices || c == remote.CapProcesses || c == remote.CapFiles || c == remote.CapStorage || c == clamav.CapStatus || c == clamav.CapScan || c == clamav.CapQuarantine || c == secconfig.CapApply || c == secconfig.CapHash || c == secconfig.CapPreserve || (strings.HasPrefix(c, "job:") && (jobs.IsRemoteType(strings.TrimPrefix(c, "job:")) || jobs.IsClamavType(strings.TrimPrefix(c, "job:")) || jobs.IsSecConfigType(strings.TrimPrefix(c, "job:"))))):
 			continue
 		case cfg.DisablePatching && (c == patch.CapScan || c == patch.CapInstall || c == patch.CapConfigure || (strings.HasPrefix(c, "job:") && jobs.IsPatchType(strings.TrimPrefix(c, "job:")))):
 			continue
