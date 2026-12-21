@@ -75,6 +75,7 @@ final class ConfigProfileStore
             }
             $now = $this->sql->utcNow();
             $this->seedLegacyEditors($clientId, $row, $actor);   // before the body changes: it needs the old one
+            $this->seedLegacyRevisionEditors($clientId, $row);   // and before updated_by is overwritten
             $this->sql->run("UPDATE security_config_profile SET body = ?, status = 'draft', updated_by = ?, updated_at = ? WHERE client_id = ? AND id = ?", [$body, $actor->userId, $now, $clientId, $id]);
             $this->noteEditor($clientId, $id, $actor, $now);
         });
@@ -184,6 +185,31 @@ final class ConfigProfileStore
             'INSERT INTO security_config_editor (client_id, profile_id, revision_id, user_id, role, edited_at) VALUES (?, ?, 0, ?, ?, ?) ON DUPLICATE KEY UPDATE role = VALUES(role), edited_at = VALUES(edited_at)',
             [$clientId, $profileId, $actor->userId, $actor->role, $now]
         );
+    }
+
+    /**
+     * A revision published before the editor record existed, and not approved yet, has no rows: its writers are only known through the creator and updater
+     * recorded on the profile, which the next save overwrites. They are written down here first (role `unknown`; user 0 when the updater was not recorded), so
+     * nobody who wrote that content can approve it later.
+     *
+     * @param array<string,mixed> $row the profile row, read FOR UPDATE
+     */
+    private function seedLegacyRevisionEditors(int $clientId, array $row): void
+    {
+        $id = (int) $row['id'];
+        $revs = $this->sql->all(
+            "SELECT r.id, r.created_by FROM security_config_revision r LEFT JOIN security_config_approval a ON a.client_id = r.client_id AND a.revision_id = r.id WHERE r.client_id = ? AND r.profile_id = ? AND (a.status IS NULL OR a.status NOT IN ('approved', 'not_required')) AND NOT EXISTS (SELECT 1 FROM security_config_editor e WHERE e.client_id = r.client_id AND e.revision_id = r.id)",
+            [$clientId, $id]
+        );
+        foreach ($revs as $r) {
+            $who = [$row['created_by'] === null ? 0 : (int) $row['created_by'], $row['updated_by'] === null ? 0 : (int) $row['updated_by'], (int) $r['created_by']];
+            foreach (array_unique($who) as $u) {
+                $this->sql->run(
+                    "INSERT INTO security_config_editor (client_id, profile_id, revision_id, user_id, role, edited_at) VALUES (?, ?, ?, ?, 'unknown', ?) ON DUPLICATE KEY UPDATE edited_at = edited_at",
+                    [$clientId, $id, (int) $r['id'], $u, (string) $row['updated_at']]
+                );
+            }
+        }
     }
 
     /**

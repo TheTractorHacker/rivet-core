@@ -105,25 +105,48 @@ final class ConfigApprovalService
     }
 
     /**
-     * Everybody who wrote the revision, as user ids. A revision published before the editor record existed has none: the publisher, and the creator and
-     * updater recorded on its profile, stand in (they are all barred from deciding; a writer that was never recorded can not be named).
+     * Everybody whose work is in a revision that has not been approved yet: the editors of the revision itself and of every earlier revision of the profile back
+     * to (not including) the last one that was approved or needed no approval, with the people who published them. A revision that was only rejected, or is still
+     * waiting, passes its writers on to the next one, so a whitespace change and a second publish do not clear anybody.
      *
-     * @return list<int>
+     * A revision published before the editor record existed has no rows: the creator and updater recorded on its profile stand in for its editors (role
+     * `unknown`), a profile that is gone gives nobody. `$upToNumber` limits the walk to revisions up to that number; `$currentRevisionId` is a revision that is
+     * included even if it is already decided.
+     *
+     * @return list<array{user_id:int,role:string}>
+     * @internal
      */
-    private function writersOf(int $clientId, int $revisionId, int $requestedBy): array
+    public function writersBack(int $clientId, int $profileId, int $upToNumber, ?int $currentRevisionId = null): array
     {
-        $ids = array_map(static fn (array $r): int => (int) $r['user_id'], $this->sql->all('SELECT user_id FROM security_config_editor WHERE client_id = ? AND revision_id = ?', [$clientId, $revisionId]));
-        if ($ids === []) {
-            $ids[] = $requestedBy;
-            $p = $this->sql->one('SELECT p.created_by, p.updated_by FROM security_config_revision r JOIN security_config_profile p ON p.client_id = r.client_id AND p.id = r.profile_id WHERE r.client_id = ? AND r.id = ?', [$clientId, $revisionId]);
-            foreach ($p === null ? [] : [$p['created_by'], $p['updated_by']] as $u) {
-                if ($u !== null) {
-                    $ids[] = (int) $u;
+        $out = [];
+        $profile = null;
+        $revs = $this->sql->all(
+            'SELECT r.id, a.status, a.requested_by, a.requested_role FROM security_config_revision r LEFT JOIN security_config_approval a ON a.client_id = r.client_id AND a.revision_id = r.id WHERE r.client_id = ? AND r.profile_id = ? AND r.number <= ? ORDER BY r.number DESC',
+            [$clientId, $profileId, $upToNumber]
+        );
+        foreach ($revs as $r) {
+            $id = (int) $r['id'];
+            if ($id !== $currentRevisionId && in_array($r['status'], [self::APPROVED, self::NOT_REQUIRED], true)) {
+                break;
+            }
+            $rows = $this->sql->all('SELECT user_id, role FROM security_config_editor WHERE client_id = ? AND revision_id = ?', [$clientId, $id]);
+            if ($rows === []) {
+                $profile ??= $this->sql->one('SELECT created_by, updated_by FROM security_config_profile WHERE client_id = ? AND id = ?', [$clientId, $profileId]) ?? [];
+                foreach (['created_by', 'updated_by'] as $k) {
+                    if (isset($profile[$k])) {
+                        $rows[] = ['user_id' => $profile[$k], 'role' => 'unknown'];
+                    }
                 }
+            }
+            foreach ($rows as $w) {
+                $out[] = ['user_id' => (int) $w['user_id'], 'role' => (string) $w['role']];
+            }
+            if ($r['requested_by'] !== null) {
+                $out[] = ['user_id' => (int) $r['requested_by'], 'role' => (string) $r['requested_role']];
             }
         }
 
-        return array_values(array_unique(array_filter($ids, static fn (int $i): bool => $i > 0)));
+        return $out;
     }
 
     /** @return array{status:string,requested_by:int,requested_role:string,decided_by:?int,decided_role:?string,reason:string}|null */
@@ -188,7 +211,7 @@ final class ConfigApprovalService
     {
         $this->gate->require();
         $this->access->require($actor->userId, SecurityAbility::CONFIG_APPROVE, $clientId);
-        $rev = $this->sql->one('SELECT layer FROM security_config_revision WHERE client_id = ? AND id = ?', [$clientId, $revisionId]);
+        $rev = $this->sql->one('SELECT layer, profile_id, number FROM security_config_revision WHERE client_id = ? AND id = ?', [$clientId, $revisionId]);
         $rec = $this->record($clientId, $revisionId);
         if ($rev === null || $rec === null) {
             throw new \InvalidArgumentException('No such revision for this client.');
@@ -202,8 +225,8 @@ final class ConfigApprovalService
         if ($rec['requested_by'] === $actor->userId) {
             throw new \LogicException('Nobody approves or rejects their own revision.');
         }
-        if (in_array($actor->userId, $this->writersOf($clientId, $revisionId, $rec['requested_by']), true)) {
-            throw new \LogicException('Nobody approves or rejects a revision they wrote.');
+        if (in_array($actor->userId, array_column($this->writersBack($clientId, (int) $rev['profile_id'], (int) $rev['number'], $revisionId), 'user_id'), true)) {
+            throw new \LogicException('Nobody approves or rejects a revision they wrote, or one that carries content they wrote since the last approved revision.');
         }
         if (!$this->policy($clientId)->mayApprove($actor->role, (string) $rev['layer'])) {
             throw new \LogicException('The role ' . $actor->role . ' may not decide on this revision.');

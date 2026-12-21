@@ -311,6 +311,60 @@ final class ConfigApprovalBindingTest extends TestCase
         $this->approvals->approve($this->manager, 5, $rev->id);
     }
 
+    // ---------------------------------------------------------------- content carried over from earlier unapproved revisions
+
+    public function testAWriterCannotApproveAfterAnotherPublishWithAWhitespaceChange(): void
+    {
+        $id = $this->draft($this->manager);                                   // the manager writes the body
+        $r1 = $this->profiles->publish($this->tech, 5, $id);                  // a technician publishes revision 1
+        $this->profiles->updateBody($this->tech, 5, $id, '{"interval": 5}');  // a whitespace change
+        $r2 = $this->profiles->publish($this->tech, 5, $id);
+        $this->assertGreaterThan($r1->number, $r2->number);
+        try {
+            $this->approvals->approve($this->manager, 5, $r2->id);
+            $this->fail('the writer approved their content after one more publish');
+        } catch (\LogicException $e) {
+            $this->assertStringContainsString('wrote', $e->getMessage());
+        }
+        $this->approvals->approve($this->manager2, 5, $r2->id);
+        $this->assertTrue($this->approvals->isDeployable(5, $r2->id));
+    }
+
+    public function testAWriterCannotApproveAfterTheEarlierRevisionWasRejected(): void
+    {
+        $id = $this->draft($this->manager);
+        $r1 = $this->profiles->publish($this->tech, 5, $id);
+        $this->approvals->reject($this->manager2, 5, $r1->id);
+        $this->profiles->updateBody($this->tech, 5, $id, '{"interval": 5}');
+        $r2 = $this->profiles->publish($this->tech, 5, $id);
+        $this->expectException(\LogicException::class);
+        $this->approvals->approve($this->manager, 5, $r2->id);
+    }
+
+    public function testAnApprovedRevisionEndsTheCarryOver(): void
+    {
+        $id = $this->draft($this->manager);
+        $r1 = $this->profiles->publish($this->tech, 5, $id);
+        $this->approvals->approve($this->manager2, 5, $r1->id);
+        $this->profiles->updateBody($this->tech, 5, $id, '{"interval":9}');
+        $r2 = $this->profiles->publish($this->tech, 5, $id);
+        $this->approvals->approve($this->manager, 5, $r2->id);   // the manager wrote nothing since revision 1 was approved
+        $this->assertTrue($this->approvals->isDeployable(5, $r2->id));
+    }
+
+    public function testALegacyPendingRevisionKeepsItsWritersWhenTheProfileIsSavedAgain(): void
+    {
+        $id = $this->legacyProfile(13, 13, 'carry');   // a manager wrote it, a technician published it, before the upgrade
+        $this->db->execute("INSERT INTO security_config_revision (client_id, profile_id, number, provider, schema_version, format, layer, layer_ref, body, content_hash, created_by, created_by_role, created_at) VALUES (5, ?, 1, 'wazuh', 1, 'json', 'client', '', '{\"interval\":3}', ?, 11, 'technician', '2026-01-01 00:00:00')",
+            [$id, \RivetCore\Security\Config\ConfigRevision::hashOf('wazuh', 1, ConfigFormat::Json, '{"interval":3}')]);
+        $rev = (int) $this->db->fetchOne('SELECT LAST_INSERT_ID() AS id')['id'];
+        $this->db->execute("INSERT INTO security_config_approval (client_id, revision_id, status, requested_by, requested_role, created_at) VALUES (5, ?, 'pending', 11, 'technician', '2026-01-01 00:00:00')", [$rev]);
+        $this->profiles->updateBody($this->admin, 5, $id, '{"interval":4}');   // overwrites updated_by
+        $this->assertGreaterThan(0, (int) $this->db->fetchOne('SELECT COUNT(*) c FROM security_config_editor WHERE revision_id = ? AND user_id = 13', [$rev])['c']);
+        $this->expectException(\LogicException::class);
+        $this->approvals->approve($this->manager, 5, $rev);
+    }
+
     // ---------------------------------------------------------------- M1
 
     public function testOnlyASuperAdminChangesTheApprovalPolicy(): void
