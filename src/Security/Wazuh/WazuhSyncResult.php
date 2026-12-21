@@ -7,7 +7,7 @@ namespace RivetCore\Security\Wazuh;
 /**
  * Outcome of one agent inventory sync. `linked` were mapped this run; `alreadyLinked` were mapped before (a repeat run changes nothing);
  * `ambiguous` need a person (agent id => candidate device ids) and are never linked automatically; `unmatched` are agents with no device
- * (agent id => agent name) and are listed, never created as devices.
+ * (agent id => agent name) and are listed, never created as devices. `agentsTotal` is how many agents the manager reported (null when the producer did not say).
  *
  * @api
  */
@@ -24,6 +24,7 @@ final class WazuhSyncResult
         public readonly array $alreadyLinked = [],
         public readonly array $ambiguous = [],
         public readonly array $unmatched = [],
+        public readonly ?int $agentsTotal = null,
     ) {
     }
 }

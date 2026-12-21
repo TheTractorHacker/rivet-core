@@ -8051,7 +8051,8 @@
                 "vulnerabilityActions": "vulnerabilityActions(): RivetCore\\Rmm\\Vuln\\VulnActions",
                 "vulnerabilityReader": "vulnerabilityReader(): RivetCore\\Rmm\\Vuln\\VulnReadModel",
                 "wazuhManagement": "wazuhManagement(bool $asSystem = false): ?RivetCore\\Security\\Wazuh\\WazuhManagement",
-                "wazuhProvider": "wazuhProvider(): ?RivetCore\\Security\\Wazuh\\WazuhProvider"
+                "wazuhProvider": "wazuhProvider(): ?RivetCore\\Security\\Wazuh\\WazuhProvider",
+                "wazuhSyncState": "wazuhSyncState(?int $actorUserId, int $clientId): ?array"
             }
         },
         "RivetCore\\Rmm\\RmmProtocol": {
@@ -11702,14 +11703,15 @@
                 "AUDIT_GROUP_CREATED": "security.wazuh.group_created"
             },
             "methods": {
-                "__construct": "__construct(RivetCore\\Security\\Wazuh\\WazuhConnectionResolver $connections, RivetCore\\Security\\Wazuh\\WazuhTransport $transport, RivetCore\\Security\\Wazuh\\WazuhDeviceDirectory $directory, RivetCore\\Security\\SecurityAudit $audit = RivetCore\\Security\\SecurityAudit, ?RivetCore\\Contracts\\AccessPolicyInterface $policy = NULL, ?Closure $featureOn = NULL)",
+                "__construct": "__construct(RivetCore\\Security\\Wazuh\\WazuhConnectionResolver $connections, RivetCore\\Security\\Wazuh\\WazuhTransport $transport, RivetCore\\Security\\Wazuh\\WazuhDeviceDirectory $directory, RivetCore\\Security\\SecurityAudit $audit = RivetCore\\Security\\SecurityAudit, ?RivetCore\\Contracts\\AccessPolicyInterface $policy = NULL, ?Closure $featureOn = NULL, ?RivetCore\\Security\\Wazuh\\WazuhSyncStateStore $state = NULL)",
                 "agents": "agents(?int $actorUserId, int $clientId): array",
                 "assignDeviceToGroup": "assignDeviceToGroup(?int $actorUserId, int $clientId, int $deviceId, string $group): void",
                 "createGroup": "createGroup(?int $actorUserId, int $clientId, string $name): void",
                 "globalScope": "globalScope(): ?RivetCore\\Security\\Wazuh\\WazuhGlobalScope",
                 "groups": "groups(?int $actorUserId, int $clientId): array",
-                "syncAgents": "syncAgents(RivetCore\\Security\\SecuritySystemActor|int|null $actor, int $clientId): RivetCore\\Security\\Wazuh\\WazuhSyncResult",
-                "syncGlobalAgents": "syncGlobalAgents(RivetCore\\Security\\SecuritySystemActor|int|null $actor): array"
+                "syncAgents": "syncAgents(RivetCore\\Security\\SecuritySystemActor|int|null $actor, int $clientId, bool $recordState = true): RivetCore\\Security\\Wazuh\\WazuhSyncResult",
+                "syncGlobalAgents": "syncGlobalAgents(RivetCore\\Security\\SecuritySystemActor|int|null $actor, bool $recordState = true): array",
+                "syncState": "syncState(?int $actorUserId, int $clientId): ?array"
             }
         },
         "RivetCore\\Security\\Wazuh\\WazuhManagerApi": {
@@ -11793,20 +11795,35 @@
         "RivetCore\\Security\\Wazuh\\WazuhScheduledSync": {
             "kind": "final class",
             "methods": {
-                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Security\\Wazuh\\WazuhManagement $management, RivetCore\\Security\\Wazuh\\WazuhProvider $provider, RivetCore\\Security\\SecurityFindingStore $findings)",
+                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Security\\Wazuh\\WazuhManagement $management, RivetCore\\Security\\Wazuh\\WazuhProvider $provider, RivetCore\\Security\\SecurityFindingStore $findings, ?RivetCore\\Security\\Wazuh\\WazuhSyncStateStore $state = NULL)",
                 "run": "run(): array"
             }
         },
         "RivetCore\\Security\\Wazuh\\WazuhSyncResult": {
             "kind": "final class",
             "methods": {
-                "__construct": "__construct(array $linked = [], array $alreadyLinked = [], array $ambiguous = [], array $unmatched = [])"
+                "__construct": "__construct(array $linked = [], array $alreadyLinked = [], array $ambiguous = [], array $unmatched = [], ?int $agentsTotal = NULL)"
             },
             "properties": {
+                "agentsTotal": "readonly ?int",
                 "alreadyLinked": "readonly array",
                 "ambiguous": "readonly array",
                 "linked": "readonly array",
                 "unmatched": "readonly array"
+            }
+        },
+        "RivetCore\\Security\\Wazuh\\WazuhSyncStateStore": {
+            "kind": "final class",
+            "constants": {
+                "MAX_ERROR_LENGTH": 200
+            },
+            "methods": {
+                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql)",
+                "get": "get(int $scope): ?array",
+                "linkedCount": "linkedCount(int $clientId): int",
+                "recordFailure": "recordFailure(int $scope, string $error): void",
+                "recordSuccess": "recordSuccess(int $scope, int $total, int $matched, int $ambiguous, int $unmatched, ?int $findingsRead = NULL, ?string $error = NULL): void",
+                "safeMessage": "static safeMessage(string $message): string"
             }
         },
         "RivetCore\\Security\\Wazuh\\WazuhTransport": {
@@ -13419,9 +13436,11 @@
         "RivetCore\\Security\\Migration\\Migration0070SecurityDashboard",
         "RivetCore\\Security\\Migration\\Migration0071SecurityWiring",
         "RivetCore\\Security\\Migration\\Migration0072SecurityConfigJobs",
+        "RivetCore\\Security\\Migration\\Migration0073WazuhSyncState",
         "RivetCore\\Security\\Migration\\SecurityConfigJobSchema",
         "RivetCore\\Security\\Migration\\SecurityDashboardSchema",
         "RivetCore\\Security\\Migration\\SecuritySchema",
+        "RivetCore\\Security\\Migration\\SecurityWazuhSyncStateSchema",
         "RivetCore\\Security\\Migration\\SecurityWiringSchema",
         "RivetCore\\Security\\SecurityAccess",
         "RivetCore\\Security\\SecuritySystemActor",
@@ -13517,7 +13536,8 @@
         "0069_config_management",
         "0070_security_dashboard",
         "0071_security_wiring",
-        "0072_security_config_jobs"
+        "0072_security_config_jobs",
+        "0073_wazuh_sync_state"
     ],
     "tables": {
         "audit_chain_checkpoint": {
