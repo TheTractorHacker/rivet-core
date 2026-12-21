@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace RivetCore\Tests\Integration\Rmm;
 
+use RivetCore\Tests\Support\TempDir;
 use RivetCore\Rmm\Authz\RmmAbility;
 use RivetCore\Rmm\Authz\RmmPrincipal;
 use RivetCore\Rmm\Technician\ActionResult;
@@ -46,10 +47,7 @@ final class ReleaseFleetScopeTest extends RmmTestCase
 
             return;
         }
-        foreach (glob($this->tmp . '/*') ?: [] as $f) {
-            unlink($f);
-        }
-        rmdir($this->tmp);
+        TempDir::remove($this->tmp, 'rmm_rel_scope_');
         parent::tearDown();
     }
 
