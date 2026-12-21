@@ -24,6 +24,8 @@ final class ClamAvProtocol
     public const CAP_STATUS = 'clamav:status';
     public const CAP_SCAN = 'clamav:scan';
     public const CAP_QUARANTINE = 'clamav:quarantine';
+    /** Announced by an agent that checks the hash before it quarantines: it then accepts `sha256` on the quarantine job and answers `sha256_mismatch` for a file that changed. */
+    public const CAP_SHA256 = 'clamav:sha256';
 
     // ---- limits (the agent enforces the same ones)
     public const PATHS_MAX = 20;
@@ -35,6 +37,7 @@ final class ClamAvProtocol
 
     public const ACTIONS = ['quarantine', 'restore', 'delete', 'list'];
     public const ITEM_ID_RE = '/^[0-9a-f]{32}$/D';
+    public const SHA256_RE = '/^[0-9a-f]{64}$/D';
 
     /** Signatures older than this are reported as stale. */
     public const SIGNATURES_STALE_AFTER_S = 3 * 86400;

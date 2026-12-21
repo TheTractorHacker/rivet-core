@@ -47,4 +47,66 @@ final class ScanResultTest extends TestCase
         $this->assertSame(0, $r->infectedFiles);
         $this->assertNull($r->startedAt);
     }
+
+    private const H = 'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90';
+
+    public function testOldAgentReportHasNoNewFieldsAndNothingUnlisted(): void
+    {
+        $r = ScanResult::fromReport('{"v":1,"ok":true,"scanner":"clamscan","scanned_files":9,"infected_files":1,"findings":[{"path":"/h/a","threat":"Eicar"}]}');
+        $this->assertInstanceOf(ScanResult::class, $r);
+        $this->assertSame([['path' => '/h/a', 'threat' => 'Eicar']], $r->findings, 'an entry of an older agent has exactly path and threat');
+        $this->assertFalse($r->findingsAmbiguous);
+        $this->assertFalse($r->unlistedDetections());
+        $this->assertSame(0, $r->unlistedCount());
+        $this->assertCount(1, $r->confirmedFindings());
+        $this->assertSame([], $r->unverifiedFindings());
+    }
+
+    public function testUnverifiedFindingIsKeptAndMarkedNeverConfirmed(): void
+    {
+        $r = ScanResult::fromReport(json_encode(['ok' => true, 'scanned_files' => 3, 'infected_files' => 2, 'findings' => [
+            ['path' => '/h/ok', 'threat' => 'A', 'sha256' => strtoupper(self::H)],
+            ['path' => "/h/x\ny", 'threat' => 'B', 'unverified' => true, 'sha256' => 'nothex'],
+            ['path' => '/h/z', 'threat' => 'C', 'unverified' => 'yes'],
+        ]]));
+        $this->assertInstanceOf(ScanResult::class, $r);
+        $this->assertCount(3, $r->findings, 'an unverified finding is never dropped');
+        $this->assertSame([['path' => '/h/ok', 'threat' => 'A', 'sha256' => self::H]], $r->confirmedFindings());
+        $u = $r->unverifiedFindings();
+        $this->assertCount(2, $u);
+        $this->assertSame('/h/x y', $u[0]['path']);
+        $this->assertTrue($u[0]['unverified']);
+        $this->assertArrayNotHasKey('sha256', $u[0], 'a hash that is not 64 hex characters is dropped');
+        $this->assertTrue($u[1]['unverified'], 'anything but false is read as unverified');
+    }
+
+    public function testAmbiguousFlagMeansDetectionsEvenWithoutAList(): void
+    {
+        $r = ScanResult::fromReport('{"ok":true,"scanned_files":5,"infected_files":0,"findings_ambiguous":true,"findings":[]}');
+        $this->assertInstanceOf(ScanResult::class, $r);
+        $this->assertTrue($r->findingsAmbiguous);
+        $this->assertTrue($r->unlistedDetections());
+        $this->assertSame('infected', $r->state(), 'a flagged scan is never reported clean');
+        $this->assertSame(0, $r->unlistedCount());
+        $this->assertFalse(ScanResult::fromReport('{"ok":true,"findings_ambiguous":false,"findings":[]}')->findingsAmbiguous);
+    }
+
+    public function testInfectedCountAboveTheListIsUnlisted(): void
+    {
+        $r = ScanResult::fromReport('{"ok":true,"scanned_files":5,"infected_files":4,"truncated":true,"findings":[{"path":"/a","threat":"T"}]}');
+        $this->assertInstanceOf(ScanResult::class, $r);
+        $this->assertTrue($r->unlistedDetections());
+        $this->assertSame(3, $r->unlistedCount());
+    }
+
+    public function testAnUnverifiedEntryLosesCharactersThatReorderOrHideText(): void
+    {
+        $r = ScanResult::fromReport(json_encode(['ok' => true, 'infected_files' => 2, 'findings' => [
+            ['path' => "/h/a\u{202E}gnp.exe", 'threat' => "T\u{200B}x", 'unverified' => true],
+            ['path' => "/h/b\u{202E}c", 'threat' => 'T'],
+        ]]));
+        $this->assertSame('/h/agnp.exe', $r->findings[0]['path']);
+        $this->assertSame('Tx', $r->findings[0]['threat']);
+        $this->assertSame("/h/b\u{202E}c", $r->findings[1]['path'], 'an entry of the old shape is cleaned exactly as before');
+    }
 }

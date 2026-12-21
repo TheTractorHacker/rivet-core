@@ -10555,6 +10555,7 @@
                 ],
                 "CAP_QUARANTINE": "clamav:quarantine",
                 "CAP_SCAN": "clamav:scan",
+                "CAP_SHA256": "clamav:sha256",
                 "CAP_STATUS": "clamav:status",
                 "FEATURE": "clamav",
                 "FINDINGS_DEFAULT": 200,
@@ -10573,6 +10574,7 @@
                 "PATHS_MAX": 20,
                 "PATHS_MAX_CHARS": 1024,
                 "PROVIDER": "clamav",
+                "SHA256_RE": "/^[0-9a-f]{64}$/D",
                 "SIGNATURES_STALE_AFTER_S": 259200
             },
             "methods": {
@@ -10626,7 +10628,7 @@
                 "OFF": "The ClamAV integration is switched off on this server."
             },
             "methods": {
-                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Rmm\\Job\\JobService $jobs, RivetCore\\Rmm\\Settings\\RmmSettings $settings, RivetCore\\Security\\SecurityFindingStore $findings, RivetCore\\Security\\SecurityDeviceStateStore $states, RivetCore\\Security\\ClamAv\\QuarantineStore $quarantine, RivetCore\\Security\\SecurityAudit $audit = RivetCore\\Security\\SecurityAudit, ?RivetCore\\Contracts\\AccessPolicyInterface $policy = NULL)",
+                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Rmm\\Job\\JobService $jobs, RivetCore\\Rmm\\Settings\\RmmSettings $settings, RivetCore\\Security\\SecurityFindingStore $findings, RivetCore\\Security\\SecurityDeviceStateStore $states, RivetCore\\Security\\ClamAv\\QuarantineStore $quarantine, RivetCore\\Security\\SecurityAudit $audit = RivetCore\\Security\\SecurityAudit, ?RivetCore\\Contracts\\AccessPolicyInterface $policy = NULL, ?RivetCore\\Rmm\\Support\\RmmEventPublisher $events = NULL)",
                 "applyJob": "applyJob(array $dev, array $job): bool",
                 "applyPending": "applyPending(int $limit, callable $deviceLookup): int",
                 "cancelScan": "cancelScan(array $dev, ?int $actorUserId, string $jobId): array",
@@ -10634,13 +10636,68 @@
                 "pathOfFinding": "static pathOfFinding(RivetCore\\Security\\SecurityFinding $f): ?array",
                 "pendingJob": "pendingJob(int $deviceId, string $type): ?string",
                 "requestDelete": "requestDelete(array $dev, ?int $actorUserId, int $recordId): array",
-                "requestQuarantine": "requestQuarantine(array $dev, ?int $actorUserId, string $path, string $threat = '', ?int $findingId = NULL): array",
+                "requestQuarantine": "requestQuarantine(array $dev, ?int $actorUserId, string $path, string $threat = '', ?int $findingId = NULL, ?string $sha256 = NULL): array",
                 "requestQuarantineOfFinding": "requestQuarantineOfFinding(array $dev, ?int $actorUserId, int $findingId): array",
                 "requestRestore": "requestRestore(array $dev, ?int $actorUserId, int $recordId, bool $asFalsePositive = false): array",
                 "requestScan": "requestScan(array $dev, RivetCore\\Security\\ClamAv\\ScanRequest $scan, ?int $actorUserId, string $source = 'manual'): array",
                 "requestScheduledScan": "requestScheduledScan(array $dev, RivetCore\\Security\\ClamAv\\ScanRequest $scan): array",
                 "requestScheduledStatus": "requestScheduledStatus(array $dev): array",
                 "requestStatus": "requestStatus(array $dev, ?int $actorUserId, string $source = 'manual'): array"
+            }
+        },
+        "RivetCore\\Security\\ClamAv\\FindingDetail": {
+            "kind": "final class",
+            "methods": {
+                "__construct": "__construct(int $clientId, int $findingId, string $sha256, bool $unverified, string $outcome, string $reason, ?int $linksRemaining, ?string $outcomeJobId, ?DateTimeImmutable $outcomeAt)"
+            },
+            "properties": {
+                "clientId": "readonly int",
+                "findingId": "readonly int",
+                "linksRemaining": "readonly ?int",
+                "outcome": "readonly string",
+                "outcomeAt": "readonly ?DateTimeImmutable",
+                "outcomeJobId": "readonly ?string",
+                "reason": "readonly string",
+                "sha256": "readonly string",
+                "unverified": "readonly bool"
+            }
+        },
+        "RivetCore\\Security\\ClamAv\\FindingDetailStore": {
+            "kind": "final class",
+            "methods": {
+                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, ?RivetCore\\Contracts\\AccessPolicyInterface $policy = NULL)",
+                "clearHashes": "clearHashes(int $clientId, array $findingIds): void",
+                "clearOutcome": "clearOutcome(int $clientId, int $findingId): void",
+                "get": "get(?int $actorUserId, int $clientId, int $findingId): ?RivetCore\\Security\\ClamAv\\FindingDetail",
+                "hashOf": "hashOf(int $clientId, int $findingId): ?string",
+                "noteScan": "noteScan(int $clientId, int $findingId, string $sha256, bool $unverified): void",
+                "read": "read(int $clientId, int $findingId): ?RivetCore\\Security\\ClamAv\\FindingDetail",
+                "recordOutcome": "recordOutcome(int $clientId, int $findingId, string $outcome, string $reason, ?int $linksRemaining, ?string $jobId): void"
+            }
+        },
+        "RivetCore\\Security\\ClamAv\\FindingOutcome": {
+            "kind": "final class",
+            "constants": {
+                "ALL": [
+                    "quarantine_failed",
+                    "file_changed",
+                    "quarantined_links_remain",
+                    "restore_failed",
+                    "delete_failed"
+                ],
+                "DELETE_FAILED": "delete_failed",
+                "FILE_CHANGED": "file_changed",
+                "LINKS_REMAIN": "quarantined_links_remain",
+                "MARK_CONFIRMED": "confirmed",
+                "MARK_UNLISTED": "unlisted",
+                "MARK_UNVERIFIED": "unverified",
+                "QUARANTINE_FAILED": "quarantine_failed",
+                "RESTORE_FAILED": "restore_failed"
+            },
+            "methods": {
+                "describe": "static describe(string $outcome, string $reason, ?int $links): string",
+                "markOf": "static markOf(RivetCore\\Security\\SecurityFinding $f): string",
+                "reasonText": "static reasonText(string $reason): string"
             }
         },
         "RivetCore\\Security\\ClamAv\\QuarantineRecord": {
@@ -10714,14 +10771,19 @@
         "RivetCore\\Security\\ClamAv\\ScanResult": {
             "kind": "final class",
             "methods": {
-                "__construct": "__construct(string $scanner, int $scannedFiles, int $infectedFiles, int $errorFiles, bool $truncated, array $findings, ?DateTimeImmutable $startedAt, ?DateTimeImmutable $endedAt)",
+                "__construct": "__construct(string $scanner, int $scannedFiles, int $infectedFiles, int $errorFiles, bool $truncated, array $findings, ?DateTimeImmutable $startedAt, ?DateTimeImmutable $endedAt, bool $findingsAmbiguous = false)",
+                "confirmedFindings": "confirmedFindings(): array",
                 "fromReport": "static fromReport(mixed $raw): RivetCore\\Security\\ClamAv\\ScanResult|string",
-                "state": "state(): string"
+                "state": "state(): string",
+                "unlistedCount": "unlistedCount(): int",
+                "unlistedDetections": "unlistedDetections(): bool",
+                "unverifiedFindings": "unverifiedFindings(): array"
             },
             "properties": {
                 "endedAt": "readonly ?DateTimeImmutable",
                 "errorFiles": "readonly int",
                 "findings": "readonly array",
+                "findingsAmbiguous": "readonly bool",
                 "infectedFiles": "readonly int",
                 "scannedFiles": "readonly int",
                 "scanner": "readonly string",
@@ -13417,8 +13479,10 @@
         "RivetCore\\Rmm\\Vuln\\Version\\SemverVersion",
         "RivetCore\\Rmm\\Vuln\\Version\\WindowsVersion",
         "RivetCore\\Rmm\\Vuln\\VulnStore",
+        "RivetCore\\Security\\ClamAv\\Migration\\ClamAvFindingDetailSchema",
         "RivetCore\\Security\\ClamAv\\Migration\\ClamAvSchema",
         "RivetCore\\Security\\ClamAv\\Migration\\Migration0068ClamAv",
+        "RivetCore\\Security\\ClamAv\\Migration\\Migration0076ClamAvFindingDetail",
         "RivetCore\\Security\\Config\\ConfigSchema",
         "RivetCore\\Security\\Config\\Migration0069ConfigManagement",
         "RivetCore\\Security\\Migration\\Migration0066SecurityFoundation",
@@ -13526,7 +13590,8 @@
         "0070_security_dashboard",
         "0071_security_wiring",
         "0072_security_config_jobs",
-        "0073_wazuh_sync_state"
+        "0073_wazuh_sync_state",
+        "0076_clamav_finding_detail"
     ],
     "tables": {
         "audit_chain_checkpoint": {

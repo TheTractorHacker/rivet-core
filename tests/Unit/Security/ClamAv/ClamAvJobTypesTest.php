@@ -106,4 +106,19 @@ final class ClamAvJobTypesTest extends TestCase
             $this->assertFalse(ClamAvProtocol::isCleanAbsolutePath($bad), $bad);
         }
     }
+
+    public function testQuarantineAcceptsAnOptionalSha256OnlyForQuarantine(): void
+    {
+        $h = str_repeat('ab', 32);
+        $this->assertSame([['action' => 'quarantine', 'path' => '/tmp/x', 'sha256' => $h], null], ClamAvJobTypes::quarantine(['action' => 'quarantine', 'path' => '/tmp/x', 'sha256' => $h]));
+        $this->assertSame([['action' => 'quarantine', 'path' => '/tmp/x'], null], ClamAvJobTypes::quarantine(['action' => 'quarantine', 'path' => '/tmp/x', 'sha256' => null]), 'an older caller sends none');
+        $id = str_repeat('c', 32);
+        foreach ([
+            ['action' => 'quarantine', 'path' => '/tmp/x', 'sha256' => strtoupper($h)], ['action' => 'quarantine', 'path' => '/tmp/x', 'sha256' => substr($h, 1)],
+            ['action' => 'quarantine', 'path' => '/tmp/x', 'sha256' => 5], ['action' => 'quarantine', 'path' => '/tmp/x', 'sha256' => $h . "\n"],
+            ['action' => 'restore', 'id' => $id, 'sha256' => $h], ['action' => 'delete', 'id' => $id, 'sha256' => $h], ['action' => 'list', 'sha256' => $h],
+        ] as $bad) {
+            $this->assertNotNull(ClamAvJobTypes::quarantine($bad)[1], json_encode($bad));
+        }
+    }
 }
