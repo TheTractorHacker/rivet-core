@@ -5729,7 +5729,7 @@
                 ]
             },
             "methods": {
-                "__construct": "__construct(RivetCore\\Rmm\\Http\\SecurityHttp $http, RivetCore\\Rmm\\Settings\\RmmSettings $settings, RivetCore\\Rmm\\Device\\DeviceRepository $devices, RivetCore\\Rmm\\Support\\Sql $sql, Closure $registry, Closure $integrations, Closure $findings, Closure $states, Closure $clamav, Closure $quarantine, Closure $wazuh, ?RivetCore\\Security\\SecurityRoleResolver $roles = NULL)",
+                "__construct": "__construct(RivetCore\\Rmm\\Http\\SecurityHttp $http, RivetCore\\Rmm\\Settings\\RmmSettings $settings, RivetCore\\Rmm\\Device\\DeviceRepository $devices, RivetCore\\Rmm\\Support\\Sql $sql, Closure $registry, Closure $integrations, Closure $findings, Closure $states, Closure $clamav, Closure $quarantine, Closure $wazuh, ?RivetCore\\Security\\SecurityRoleResolver $roles = NULL, ?Closure $wazuhSync = NULL)",
                 "fleet": "fleet(RivetCore\\Rmm\\Http\\RmmRequest $req, RivetCore\\Rmm\\Authz\\RmmPrincipal $who, array $seg): RivetCore\\Rmm\\Http\\RmmResponse"
             }
         },
@@ -8052,6 +8052,7 @@
                 "vulnerabilityReader": "vulnerabilityReader(): RivetCore\\Rmm\\Vuln\\VulnReadModel",
                 "wazuhManagement": "wazuhManagement(bool $asSystem = false): ?RivetCore\\Security\\Wazuh\\WazuhManagement",
                 "wazuhProvider": "wazuhProvider(): ?RivetCore\\Security\\Wazuh\\WazuhProvider",
+                "wazuhSync": "wazuhSync(bool $asSystem = false): ?RivetCore\\Security\\Wazuh\\WazuhScheduledSync",
                 "wazuhSyncState": "wazuhSyncState(?int $actorUserId, int $clientId): ?array"
             }
         },
@@ -11102,6 +11103,17 @@
                 "params": "readonly array"
             }
         },
+        "RivetCore\\Security\\DetailedSharedHealthProvider": {
+            "kind": "interface",
+            "implements": [
+                "RivetCore\\Security\\SecurityProvider",
+                "RivetCore\\Security\\SharedHealthProvider"
+            ],
+            "methods": {
+                "clientView": "clientView(RivetCore\\Security\\ProviderHealth $full): RivetCore\\Security\\ProviderHealth",
+                "sharedHealth": "sharedHealth(int $clientId): RivetCore\\Security\\ProviderHealth"
+            }
+        },
         "RivetCore\\Security\\FindingStatus": {
             "kind": "enum",
             "implements": [
@@ -11190,10 +11202,16 @@
         "RivetCore\\Security\\SecurityAlerter": {
             "kind": "final class",
             "constants": {
-                "MAX_PER_RUN": 200
+                "FAILURES_BEFORE_ALERT": 3,
+                "GROUPED_PROVIDERS": [
+                    "clamav"
+                ],
+                "GROUP_WINDOW_SECONDS": 900,
+                "MAX_PER_RUN": 200,
+                "REOPEN_COOLDOWN_SECONDS": 3600
             },
             "methods": {
-                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Rmm\\Settings\\RmmSettings $settings, RivetCore\\Rmm\\Contracts\\RmmBridgeInterface $bridge, ?RivetCore\\Rmm\\Support\\RmmEventPublisher $events = NULL, int $maxAgeSeconds = 604800)",
+                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Rmm\\Settings\\RmmSettings $settings, RivetCore\\Rmm\\Contracts\\RmmBridgeInterface $bridge, ?RivetCore\\Rmm\\Support\\RmmEventPublisher $events = NULL, int $maxAgeSeconds = 604800, int $failuresBeforeAlert = 3, int $reopenCooldownSeconds = 3600, int $groupWindowSeconds = 900)",
                 "run": "run(): array"
             }
         },
@@ -11353,6 +11371,7 @@
                 "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Security\\SecurityAudit $audit = RivetCore\\Security\\SecurityAudit, ?RivetCore\\Contracts\\AccessPolicyInterface $policy = NULL)",
                 "get": "get(?int $actorUserId, int $clientId, int $id): ?RivetCore\\Security\\SecurityFinding",
                 "list": "list(?int $actorUserId, int $clientId, ?RivetCore\\Security\\FindingStatus $status = NULL, ?RivetCore\\Security\\Severity $atLeast = NULL, ?int $deviceId = NULL, int $limit = 100): array",
+                "page": "page(?int $actorUserId, int $clientId, array $kinds = [], array $statuses = [], ?RivetCore\\Security\\Severity $atLeast = NULL, ?int $deviceId = NULL, ?string $provider = NULL, int $limit = 100, int $offset = 0): array",
                 "record": "record(RivetCore\\Security\\SecurityFinding $f): int",
                 "setStatus": "setStatus(RivetCore\\Security\\SecuritySystemActor|int|null $actor, int $clientId, int $id, RivetCore\\Security\\FindingStatus $to): bool"
             }
@@ -11380,13 +11399,42 @@
                 "updatedAt": "readonly string"
             }
         },
+        "RivetCore\\Security\\SecurityIntegrationException": {
+            "kind": "final class",
+            "extends": "RuntimeException",
+            "implements": [
+                "Stringable",
+                "Throwable"
+            ],
+            "constants": {
+                "ADMIN_REQUIRED": "admin_required",
+                "SECRETS_REQUIRED": "secrets_required"
+            },
+            "methods": {
+                "__construct": "__construct(string $reason, string $message)",
+                "adminRequired": "static adminRequired(): RivetCore\\Security\\SecurityIntegrationException",
+                "secretsRequired": "static secretsRequired(): RivetCore\\Security\\SecurityIntegrationException"
+            },
+            "properties": {
+                "reason": "readonly string"
+            }
+        },
         "RivetCore\\Security\\SecurityIntegrationStore": {
             "kind": "final class",
             "constants": {
+                "ADDRESS_SETTINGS": [
+                    "manager_url",
+                    "indexer_url",
+                    "ca_pem",
+                    "url",
+                    "base_url",
+                    "api_url"
+                ],
                 "GLOBAL_CLIENT_ID": 0
             },
             "methods": {
-                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Crypto\\EnvelopeInterface $envelope, RivetCore\\Security\\SecurityAudit $audit = RivetCore\\Security\\SecurityAudit, ?RivetCore\\Contracts\\AccessPolicyInterface $policy = NULL)",
+                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Crypto\\EnvelopeInterface $envelope, RivetCore\\Security\\SecurityAudit $audit = RivetCore\\Security\\SecurityAudit, ?RivetCore\\Contracts\\AccessPolicyInterface $policy = NULL, ?RivetCore\\Security\\SecurityRoleResolver $roles = NULL)",
+                "addressChanged": "static addressChanged(array $old, array $new): bool",
                 "context": "static context(int $clientId, string $provider): string",
                 "delete": "delete(?int $actorUserId, int $clientId, string $provider): bool",
                 "forClient": "forClient(?int $actorUserId, int $clientId, string $provider): ?RivetCore\\Security\\SecurityIntegration",
@@ -11395,6 +11443,7 @@
                 "hasOwn": "hasOwn(int $clientId, string $provider): bool",
                 "list": "list(?int $actorUserId, int $clientId): array",
                 "listEffective": "listEffective(?int $actorUserId, int $clientId): array",
+                "requireAdministrator": "requireAdministrator(RivetCore\\Security\\SecuritySystemActor|int|null $actor, int $clientId): void",
                 "save": "save(?int $actorUserId, int $clientId, string $provider, array $settings, ?array $secrets = NULL, ?bool $enabled = NULL): RivetCore\\Security\\SecurityIntegration",
                 "servedClients": "servedClients(string $provider): array",
                 "withSecrets": "withSecrets(?int $actorUserId, int $clientId, string $provider, Closure $use): mixed",
@@ -11583,9 +11632,9 @@
         "RivetCore\\Security\\Wazuh\\WazuhConnection": {
             "kind": "final class",
             "methods": {
-                "__construct": "__construct(string $managerUrl, string $apiUser, string $apiPassword, ?string $indexerUrl = NULL, ?string $indexerUser = NULL, ?string $indexerPassword = NULL, ?string $dashboardUrl = NULL, ?string $dashboardLinkTemplate = NULL, ?string $caPem = NULL, array $allowedNetworks = [])",
+                "__construct": "__construct(string $managerUrl, string $apiUser, string $apiPassword, ?string $indexerUrl = NULL, ?string $indexerUser = NULL, ?string $indexerPassword = NULL, ?string $dashboardUrl = NULL, ?string $dashboardLinkTemplate = NULL, ?string $caPem = NULL, array $allowedNetworks = [], string $identity = '')",
                 "apiPassword": "apiPassword(): string",
-                "fromParts": "static fromParts(array $settings, array $secrets): ?RivetCore\\Security\\Wazuh\\WazuhConnection",
+                "fromParts": "static fromParts(array $settings, array $secrets, ?int $rowId = NULL): ?RivetCore\\Security\\Wazuh\\WazuhConnection",
                 "hasIndexer": "hasIndexer(): bool",
                 "indexerPassword": "indexerPassword(): ?string"
             },
@@ -11595,6 +11644,7 @@
                 "caPem": "readonly ?string",
                 "dashboardLinkTemplate": "readonly ?string",
                 "dashboardUrl": "readonly ?string",
+                "identity": "readonly string",
                 "indexerUrl": "readonly ?string",
                 "indexerUser": "readonly ?string",
                 "managerUrl": "readonly string"
@@ -11609,6 +11659,13 @@
             },
             "methods": {
                 "whyMissing": "whyMissing(int $clientId): array"
+            }
+        },
+        "RivetCore\\Security\\Wazuh\\WazuhConnectionIdentity": {
+            "kind": "final class",
+            "methods": {
+                "normalise": "static normalise(string $url): string",
+                "of": "static of(int $rowId, string $managerUrl): string"
             }
         },
         "RivetCore\\Security\\Wazuh\\WazuhConnectionResolver": {
@@ -11695,23 +11752,57 @@
                 "vulnerabilitiesBySeverity": "vulnerabilitiesBySeverity(array $agentIds): array"
             }
         },
+        "RivetCore\\Security\\Wazuh\\WazuhLinkStore": {
+            "kind": "final class",
+            "constants": {
+                "MAX_SUGGESTIONS": 2000,
+                "PENDING": "pending",
+                "REJECTED": "rejected"
+            },
+            "methods": {
+                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql)",
+                "consume": "consume(string $connectionKey, string $agentId): void",
+                "deviceClients": "deviceClients(): array",
+                "groupMap": "groupMap(): array",
+                "link": "link(int $clientId, int $deviceId, string $agentId, string $connectionKey): void",
+                "linksFor": "linksFor(int $clientId, string $connectionKey): array",
+                "pruneVanished": "pruneVanished(int $clientId, string $connectionKey, array $presentAgentIds): int",
+                "purgeForeign": "purgeForeign(int $clientId, string $connectionKey): int",
+                "recordSuggestions": "recordSuggestions(string $connectionKey, array $found): void",
+                "reject": "reject(int $id, ?int $actorUserId): bool",
+                "setGroupClient": "setGroupClient(string $group, ?int $clientId, ?int $actorUserId): void",
+                "suggestion": "suggestion(int $id): ?array",
+                "suggestions": "suggestions(string $state = 'pending', int $limit = 500): array",
+                "unlinkDevice": "unlinkDevice(int $clientId, int $deviceId): ?string"
+            }
+        },
         "RivetCore\\Security\\Wazuh\\WazuhManagement": {
             "kind": "final class",
             "constants": {
                 "AUDIT_AGENTS_SYNCED": "security.wazuh.agents_synced",
+                "AUDIT_DEVICE_UNLINKED": "security.wazuh.device_unlinked",
                 "AUDIT_GROUP_ASSIGNED": "security.wazuh.group_assigned",
-                "AUDIT_GROUP_CREATED": "security.wazuh.group_created"
+                "AUDIT_GROUP_CREATED": "security.wazuh.group_created",
+                "AUDIT_GROUP_MAPPED": "security.wazuh.group_mapped",
+                "AUDIT_SUGGESTION_CONFIRMED": "security.wazuh.suggestion_confirmed",
+                "AUDIT_SUGGESTION_REJECTED": "security.wazuh.suggestion_rejected"
             },
             "methods": {
-                "__construct": "__construct(RivetCore\\Security\\Wazuh\\WazuhConnectionResolver $connections, RivetCore\\Security\\Wazuh\\WazuhTransport $transport, RivetCore\\Security\\Wazuh\\WazuhDeviceDirectory $directory, RivetCore\\Security\\SecurityAudit $audit = RivetCore\\Security\\SecurityAudit, ?RivetCore\\Contracts\\AccessPolicyInterface $policy = NULL, ?Closure $featureOn = NULL, ?RivetCore\\Security\\Wazuh\\WazuhSyncStateStore $state = NULL)",
+                "__construct": "__construct(RivetCore\\Security\\Wazuh\\WazuhConnectionResolver $connections, RivetCore\\Security\\Wazuh\\WazuhTransport $transport, RivetCore\\Security\\Wazuh\\WazuhDeviceDirectory $directory, RivetCore\\Security\\SecurityAudit $audit = RivetCore\\Security\\SecurityAudit, ?RivetCore\\Contracts\\AccessPolicyInterface $policy = NULL, ?Closure $featureOn = NULL, ?RivetCore\\Security\\Wazuh\\WazuhSyncStateStore $state = NULL, ?RivetCore\\Security\\Wazuh\\WazuhLinkStore $links = NULL, bool $autoMatchByName = false, ?RivetCore\\Security\\SecurityRoleResolver $roles = NULL)",
                 "agents": "agents(?int $actorUserId, int $clientId): array",
                 "assignDeviceToGroup": "assignDeviceToGroup(?int $actorUserId, int $clientId, int $deviceId, string $group): void",
+                "confirmSuggestion": "confirmSuggestion(?int $actorUserId, int $suggestionId): void",
                 "createGroup": "createGroup(?int $actorUserId, int $clientId, string $name): void",
                 "globalScope": "globalScope(): ?RivetCore\\Security\\Wazuh\\WazuhGlobalScope",
+                "groupClients": "groupClients(?int $actorUserId): array",
                 "groups": "groups(?int $actorUserId, int $clientId): array",
+                "rejectSuggestion": "rejectSuggestion(?int $actorUserId, int $suggestionId): bool",
+                "setGroupClient": "setGroupClient(?int $actorUserId, string $group, ?int $clientId): void",
+                "suggestions": "suggestions(?int $actorUserId): array",
                 "syncAgents": "syncAgents(RivetCore\\Security\\SecuritySystemActor|int|null $actor, int $clientId, bool $recordState = true): RivetCore\\Security\\Wazuh\\WazuhSyncResult",
                 "syncGlobalAgents": "syncGlobalAgents(RivetCore\\Security\\SecuritySystemActor|int|null $actor, bool $recordState = true): array",
-                "syncState": "syncState(?int $actorUserId, int $clientId): ?array"
+                "syncState": "syncState(?int $actorUserId, int $clientId): ?array",
+                "unlinkDevice": "unlinkDevice(?int $actorUserId, int $clientId, int $deviceId): bool"
             }
         },
         "RivetCore\\Security\\Wazuh\\WazuhManagerApi": {
@@ -11730,6 +11821,9 @@
             "implements": [
                 "RivetCore\\Security\\Wazuh\\WazuhManagerApi"
             ],
+            "constants": {
+                "MAX_AGENTS": 20000
+            },
             "methods": {
                 "__construct": "__construct(RivetCore\\Security\\Wazuh\\WazuhConnection $conn, RivetCore\\Security\\Wazuh\\WazuhTransport $transport, ?RivetCore\\Contracts\\ClockInterface $clock = NULL)",
                 "agentStatusSummary": "agentStatusSummary(): array",
@@ -11744,6 +11838,7 @@
         "RivetCore\\Security\\Wazuh\\WazuhProvider": {
             "kind": "final class",
             "implements": [
+                "RivetCore\\Security\\DetailedSharedHealthProvider",
                 "RivetCore\\Security\\SecurityProvider",
                 "RivetCore\\Security\\SharedHealthProvider"
             ],
@@ -11751,8 +11846,9 @@
                 "ID": "wazuh"
             },
             "methods": {
-                "__construct": "__construct(RivetCore\\Security\\Wazuh\\WazuhConnectionResolver $connections, RivetCore\\Security\\Wazuh\\WazuhTransport $transport, ?RivetCore\\Security\\Wazuh\\WazuhDeviceDirectory $directory = NULL, ?RivetCore\\Contracts\\ClockInterface $clock = NULL, ?RivetCore\\Security\\Wazuh\\WazuhCompatibility $compatibility = NULL)",
+                "__construct": "__construct(RivetCore\\Security\\Wazuh\\WazuhConnectionResolver $connections, RivetCore\\Security\\Wazuh\\WazuhTransport $transport, ?RivetCore\\Security\\Wazuh\\WazuhDeviceDirectory $directory = NULL, ?RivetCore\\Contracts\\ClockInterface $clock = NULL, ?RivetCore\\Security\\Wazuh\\WazuhCompatibility $compatibility = NULL, ?RivetCore\\Security\\Wazuh\\WazuhLinkStore $linkStore = NULL)",
                 "actions": "actions(): array",
+                "clientView": "clientView(RivetCore\\Security\\ProviderHealth $full): RivetCore\\Security\\ProviderHealth",
                 "configSchema": "configSchema(): array",
                 "deployPlan": "deployPlan(string $revisionHash, array $config, int $deviceId): array",
                 "discover": "discover(int $clientId, int $deviceId): ?RivetCore\\Security\\SecurityDeviceState",
@@ -11762,6 +11858,7 @@
                 "label": "label(): string",
                 "queryEvents": "queryEvents(int $clientId, DateTimeImmutable $since): ?array",
                 "render": "render(array $config, string $os): string",
+                "sharedHealth": "sharedHealth(int $clientId): RivetCore\\Security\\ProviderHealth",
                 "upgradeInfo": "upgradeInfo(): RivetCore\\Security\\UpgradeInfo",
                 "validate": "validate(array $config): array",
                 "version": "version(int $clientId, ?int $deviceId = NULL): ?string"
@@ -11796,7 +11893,8 @@
             "kind": "final class",
             "methods": {
                 "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Security\\Wazuh\\WazuhManagement $management, RivetCore\\Security\\Wazuh\\WazuhProvider $provider, RivetCore\\Security\\SecurityFindingStore $findings, ?RivetCore\\Security\\Wazuh\\WazuhSyncStateStore $state = NULL)",
-                "run": "run(): array"
+                "run": "run(): array",
+                "syncConnection": "syncConnection(RivetCore\\Security\\SecuritySystemActor|int|null $actor, int $clientId): array"
             }
         },
         "RivetCore\\Security\\Wazuh\\WazuhSyncResult": {
@@ -13426,13 +13524,17 @@
         "RivetCore\\Security\\Migration\\Migration0071SecurityWiring",
         "RivetCore\\Security\\Migration\\Migration0072SecurityConfigJobs",
         "RivetCore\\Security\\Migration\\Migration0073WazuhSyncState",
+        "RivetCore\\Security\\Migration\\Migration0075WazuhConnectionHardening",
         "RivetCore\\Security\\Migration\\SecurityConfigJobSchema",
         "RivetCore\\Security\\Migration\\SecurityDashboardSchema",
         "RivetCore\\Security\\Migration\\SecuritySchema",
+        "RivetCore\\Security\\Migration\\SecurityWazuhHardeningSchema",
         "RivetCore\\Security\\Migration\\SecurityWazuhSyncStateSchema",
         "RivetCore\\Security\\Migration\\SecurityWiringSchema",
         "RivetCore\\Security\\SecurityAccess",
+        "RivetCore\\Security\\SecurityCoverage",
         "RivetCore\\Security\\SecuritySystemActor",
+        "RivetCore\\Security\\Wazuh\\WazuhLinkPurger",
         "RivetCore\\Support\\SecretString",
         "RivetCore\\Testing\\InMemoryIncidentStore",
         "RivetCore\\Testing\\InMemoryMonitorClientMap",
@@ -13526,7 +13628,8 @@
         "0070_security_dashboard",
         "0071_security_wiring",
         "0072_security_config_jobs",
-        "0073_wazuh_sync_state"
+        "0073_wazuh_sync_state",
+        "0075_wazuh_connection_hardening"
     ],
     "tables": {
         "audit_chain_checkpoint": {

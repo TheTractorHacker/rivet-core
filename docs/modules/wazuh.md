@@ -84,6 +84,12 @@ An internal manager (the usual case) needs its network in the connection's own `
 `manager_url`, `api_user`, `api_password` (secret), `indexer_url`, `indexer_user`, `indexer_password` (secret), `dashboard_url`, `dashboard_link_template`,
 `ca_pem`, `allowed_networks`. A connection per client (each MSP client brings its own credentials), or one **company-wide** connection (see below).
 
+### Who may change a connection
+
+Creating, changing, deleting and **testing** a provider connection (the client's own row or the company-wide one) is administrator-only, enforced in Core for every route: `SecurityIntegrationStore::save()`, `delete()` and `withSecrets()` and the REST `POST/PUT/DELETE security_integrations` and `.../test` routes need the `super_admin` role of the edition's `SecurityRoleResolver` (module option `security_roles`; with an access policy and no resolver every write is refused). The refusal is `SecurityIntegrationException` (`ADMIN_REQUIRED`), REST `403 {"code":"admin_required"}`. Reading stays with `security.view`.
+
+When `manager_url`, `indexer_url` or `ca_pem` changes, the stored secrets are never sent to the new address. The store drops them (`save()` with `$secrets === null`; the audit entry says `address_changed` and `secrets_dropped`); the REST update refuses with `422 {"code":"secrets_required","required_secrets":["api_password", ...]}` until every stored secret is sent again in `secrets` (`null` removes one). `SecurityIntegrationStore::addressChanged()` is the comparison (case, a trailing slash and a trailing dot do not count as a change).
+
 ## Company-wide connection
 
 The same settings can be saved once for every client: the row with `client_id` 0 (`SecurityIntegrationStore::GLOBAL_CLIENT_ID`, REST `scope=global`, see
@@ -94,10 +100,24 @@ layer, the highest role; `allowed_networks` stays super-admin-only.
 One manager then serves several clients, which changes three things (resolver implements `WazuhGlobalScope`):
 
 - **Polling.** `WazuhScheduledSync` reads health once and the agent list once per pass (`WazuhManagement::syncGlobalAgents()`), and the health monitor stores that one answer for each served client (`SharedHealthProvider`). Clients with an own Wazuh row keep their own connection and are polled as before. Agent ids are per manager, so only links under the same connection are compared.
-- **Matching.** An agent is linked only when exactly one served client has exactly one matching device (host name, address not contradicting). A name that fits devices of two clients is ambiguous for both and is never linked; each client sees only its own candidate device ids.
+- **Matching.** An agent is linked only when one client is clearly the owner, in this order: (1) the agent's Wazuh group is mapped to a client (`setGroupClient()`), and exactly one device of that client has the agent's host name; (2) the module option `wazuh_auto_match_by_name` is on (the `WazuhManagement` constructor argument `$autoMatchByName`) and exactly one computer in the **whole company** has that host name. The count includes computers of clients that have a connection of their own. By default (option off) a host name alone is only a **suggestion**: it is recorded and shown to an administrator, who confirms or rejects it (see "Suggestions and group mapping"). A name that fits two computers is ambiguous and is never linked. A single-company edition that wants automatic matching turns the option on; a multi-tenant edition leaves it off.
 - **Findings.** Findings are written per client from that client's own links, with the client and device id of the linked device; an unlinked agent produces none.
 
-A client user's `syncAgents()` under a global connection links only that client's devices and hides the names of agents that fit no device; `agents()` lists only agents linked to that client's devices. Not filtered per client: the manager's group list (`groups()`, `createGroup()`, `assignDeviceToGroup()`), which is manager-level and behind `wazuh.manager.edit`.
+A client user's `syncAgents()` under a global connection links only that client's devices and hides the names of agents that fit no device; `agents()` lists only agents linked to that client's devices. `groups()` lists, for a client under the global connection, only the groups of that client's own linked agents with counts over those agents. `syncGlobalAgents()` by a user needs the administrator role (the scheduler passes `SecuritySystemActor`).
+
+A client that uses the company-wide connection never sees the manager's fleet: its health (`WazuhProvider::health()`, the stored snapshot, alerts and the tickets made from them) carries the status and a general sentence, with no agent totals, no server version and no address. The full answer is `WazuhProvider::sharedHealth()` (interface `DetailedSharedHealthProvider`), stored once under client 0 and shown by the administrator's connection test.
+
+### Link identity
+
+A link belongs to the connection that made it: `security_wazuh_link.connection_key` is the row id of the connection and a hash of its normalised manager address (`WazuhConnectionIdentity`). Links of another connection are ignored by the provider, management and sync. They are ended (and the open Wazuh findings of those agents resolved) when a connection is created, removed or moved to another manager address, and links to agents the manager no longer lists are pruned on a complete agent read. The sync-state row of a removed or moved connection is deleted. `WazuhManagement::unlinkDevice($actor, $clientId, $deviceId)` ends one link (REST `POST wazuh/devices/{id}/unlink`).
+
+### Suggestions and group mapping
+
+For administrators (`super_admin`): `WazuhManagement::suggestions()`, `confirmSuggestion($actor, $suggestionId)` (links that agent to that device; throws `WazuhException` `REFUSED` for an old or unknown suggestion), `rejectSuggestion($actor, $suggestionId)`, `setGroupClient($actor, $group, $clientId|null)` and `groupClients()`; REST `GET wazuh/suggestions`, `POST wazuh/suggestions/{id}/confirm` and `/reject`, `GET wazuh/group_mappings`, `PUT wazuh/group_mappings/{group}` (`{"client_id": 7}` or `null`). A rejected suggestion is not offered again. A suggestion row is `{id, agent_id, agent_name, client_id, device_id, device_hostname, state, created_at}`.
+
+### Sync this connection now
+
+`WazuhScheduledSync::syncConnection($actor, $clientId)` (client 0 is the company-wide connection) does what the scheduler does for one connection: agents, links, findings. It returns `{agents, matched, findings, resolved, reason?}`; `reason` is `health_down`, `health_unknown` or `indexer_unavailable` when findings were not read. A user needs `security.manage` (and the administrator role for client 0); the scheduler passes `SecuritySystemActor`. `RmmModule::wazuhSync()` builds it; REST `POST wazuh/sync_now` with `client_id` (or `scope=global`).
 
 ## Agent sync and groups
 
@@ -120,6 +140,8 @@ manager, configurable); Core only names the ability.
 vulnerability, check or file record is requested (`size: 0`) or stored. Only the 60 second in-memory cache of the version and agent list exists in Core;
 the finding rows are written by the caller through `SecurityFindingStore::record()`. A kind that drops to zero produces no finding, so the caller resolves
 the stale one. External ids: `agent:<id>:<kind>`.
+
+`WazuhScheduledSync` imports findings when the manager's health is `ok` **or `degraded`** (for example a manager newer than the tested version); it skips the import, and resolves nothing, when the health is `down` or `unknown`, when there is no Indexer, or when a read was incomplete (`WazuhIndexerClient` throws `PROTOCOL` for a timed-out search or one with failed shards).
 
 <!-- skip: needs a database, a key ring and a Wazuh manager -->
 ```php
@@ -147,4 +169,6 @@ refused ability.
 ## Security notes
 
 Credentials are only read through the sealed store and held in `WazuhConnection` (hidden from `var_dump`, not serialisable). The configured URL is vetted
-(SSRF guard, https only) at every call and the connection is pinned to the vetted addresses.
+(SSRF guard, https only) at every call and the connection is pinned to the vetted addresses: `CurlWazuhTransport` requests the vetted host text
+(`WebhookDispatcher::pinnedUrl()`, so a trailing dot cannot send curl to a different name), checks the address curl reached (`CURLINFO_PRIMARY_IP`) and
+never uses `http_proxy`, `https_proxy` or `all_proxy` from the environment.

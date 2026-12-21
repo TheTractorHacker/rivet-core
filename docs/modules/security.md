@@ -39,7 +39,7 @@ returns a summary (`security_clamav_status_queued`, `_already_waiting`, `_unsupp
 
 `SecurityAbility`: `security.view`, `security.manage`, `config.edit`, `config.approve`, `config.deploy`, `wazuh.manager.edit`. The subject is
 `('client', $clientId)`. They are new, so an edition policy that denies unknown abilities denies them until it maps them. The stores take an
-optional `AccessPolicyInterface`: reads need `security.view`, writes (integration save/delete, secrets, finding status) `security.manage`.
+optional `AccessPolicyInterface`: reads need `security.view`, writes (integration save/delete, secrets, finding status) `security.manage`. **Writing a provider connection (`save()`, `delete()`, `withSecrets()` and the REST test route) additionally needs the `super_admin` role**, answered by the `SecurityRoleResolver` given as the last constructor argument of `SecurityIntegrationStore` (module option `security_roles`); a refusal is `SecurityIntegrationException` (`admin_required`). A changed manager, indexer or CA address drops the stored secrets (see [wazuh.md](wazuh.md)).
 The other three are for the configuration phase; Core only names them here. Who needs approval is deliberately not decided in Core.
 
 ## Audit
@@ -56,7 +56,10 @@ Through the existing `AuditService` (`SecurityAudit`): `security.integration.cre
 - `SecurityFindingStore`: `record()` (the sync) upserts by client, provider and external id, keeps a person's status, and reopens a
   `resolved` finding the provider reports again; `setStatus()` is a person's decision and is audited. A finding is a summary plus a `ref`
   link to the provider's console, not a copy of its data.
-- `SecurityDeviceStateStore`: installed version, service health, signature and rules update times, last seen, per client, device, provider.
+- `SecurityDeviceStateStore`: installed version, service health, signature and rules update times, last seen, per client, device, provider. `coverage()` counts a device as covered only when a provider is really installed on it (see [security-dashboard.md](security-dashboard.md)) and breaks each provider down into `installed_ok`, `installed_problem`, `not_installed`, `never_checked` and `unsupported`.
+- `SecurityFindingStore::page($actor, $client, $kinds, $statuses, $severity, $deviceId, $provider, $limit, $offset)` returns `{total, items}` filtered by one or several kinds and statuses.
+
+**Alerts.** `SecurityAlerter::run()` takes a named database lock (`GET_LOCK`), so two overlapping runs cannot open the same alert twice. A provider alert opens only after `FAILURES_BEFORE_ALERT` (3) failed health checks in a row (`security_provider_health.failure_streak`) and not within `REOPEN_COOLDOWN_SECONDS` (1 hour) of the last resolved one; clients that use the company-wide Wazuh connection share one alert under client id 0 whose message carries no fleet numbers or version. ClamAV detections of one device first seen within `GROUP_WINDOW_SECONDS` (15 minutes) share one alert that says how many files there are; every finding still has its own `security_alert_state` row, so none is dropped, and the alert resolves when the last of them clears. The three values are the last constructor arguments of `SecurityAlerter`.
 
 <!-- skip: needs a database and a key ring -->
 ```php
