@@ -104,11 +104,8 @@ final class FakeVictoriaMetricsServer
             proc_close($this->proc);
         }
         $this->proc = null;
-        if (isset($this->dir) && is_dir($this->dir)) {
-            foreach (glob($this->dir . '/*') ?: [] as $f) {
-                @unlink($f);
-            }
-            @rmdir($this->dir);
+        if (isset($this->dir)) {
+            TempDir::remove($this->dir, 'fakevm_');
         }
     }
 

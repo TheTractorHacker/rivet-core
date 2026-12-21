@@ -32,7 +32,7 @@ use RivetCore\Security\Wazuh\WazuhManagement;
  * request and response JSON of every route is in docs/modules/security-api.md.
  *
  *   GET|POST     security_integrations                      list, create (client_id; provider, settings, secrets, enabled)
- *   GET|PUT|DELETE security_integrations/{provider}         read, update, delete
+ *   GET|PUT|DELETE security_integrations/{provider}         read, update, delete (the Wazuh read adds `sync_state`: the last sync's result, or null)
  *   POST         security_integrations/{provider}/test      test the connection (the provider's health answer)
  *   GET          security_findings                          list (status, min_severity, device_id, limit)
  *   POST         security_findings/{id}/status              change a finding's status
@@ -215,8 +215,16 @@ final class SecurityIntegrationApi
 
         return SecurityHttp::guard(function () use ($store, $who, $client, $provider, $effective): RmmResponse {
             $i = $effective ? $store->forClient($who->userId, $client, $provider) : $store->get($who->userId, $client, $provider);
+            if ($i === null) {
+                return SecurityHttp::notFound();
+            }
+            $body = self::integration($i);
+            if ($provider === 'wazuh') {
+                // the result of the last sync, under the same view check as above; a client using the company-wide connection sees only its own numbers
+                $body['sync_state'] = ($this->wazuh)()?->syncState($who->userId, $client);
+            }
 
-            return $i === null ? SecurityHttp::notFound() : SecurityHttp::json(200, self::integration($i));
+            return SecurityHttp::json(200, $body);
         });
     }
 

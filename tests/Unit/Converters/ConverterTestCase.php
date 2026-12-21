@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace RivetCore\Tests\Unit\Converters;
 
+use RivetCore\Tests\Support\TempDir;
 use PHPUnit\Framework\TestCase;
 
 /** Builds throwaway DOCX/PDF fixtures in a temp dir; nothing is committed to tests/Fixtures. */
@@ -19,10 +20,7 @@ abstract class ConverterTestCase extends TestCase
 
     protected function tearDown(): void
     {
-        foreach (glob($this->dir . '/*') ?: [] as $f) {
-            @unlink($f);
-        }
-        @rmdir($this->dir);
+        TempDir::remove($this->dir, 'rc-conv-');
     }
 
     protected function tmp(string $name, string $bytes = ''): string
