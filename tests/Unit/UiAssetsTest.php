@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace RivetCore\Tests\Unit;
 
+use RivetCore\Tests\Support\TempDir;
 use PHPUnit\Framework\TestCase;
 
 require_once __DIR__ . '/../../scripts/ui-assets-lib.php';
@@ -27,12 +28,7 @@ final class UiAssetsTest extends TestCase
 
     protected function tearDown(): void
     {
-        foreach (glob($this->tmp . '/{css,js}/{*,.[!.]*}', GLOB_BRACE) ?: [] as $f) {
-            @unlink($f);
-        }
-        @rmdir($this->tmp . '/css');
-        @rmdir($this->tmp . '/js');
-        @rmdir($this->tmp);
+        TempDir::remove($this->tmp, 'rivet-ui-');
     }
 
     /** @return array{int, string} exit code and combined output */

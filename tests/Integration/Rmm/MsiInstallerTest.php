@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace RivetCore\Tests\Integration\Rmm;
 
+use RivetCore\Tests\Support\TempDir;
 use RivetCore\Rmm\Authz\RmmAbility;
 use RivetCore\Rmm\Authz\RmmPrincipal;
 use RivetCore\Rmm\Http\RmmRequest;
@@ -49,10 +50,7 @@ final class MsiInstallerTest extends RmmTestCase
 
     protected function tearDown(): void
     {
-        foreach (glob($this->tmp . '/*') ?: [] as $f) {
-            @unlink($f);
-        }
-        @rmdir($this->tmp);
+        TempDir::remove($this->tmp, 'rmm_msi_it_');
         parent::tearDown();
     }
 

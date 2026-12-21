@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace RivetCore\Tests\Integration;
 
+use RivetCore\Tests\Support\TempDir;
 use PHPUnit\Framework\TestCase;
 use RivetCore\Redis\RedisAdmin;
 use RivetCore\Redis\RedisConnectionConfig;
@@ -70,10 +71,7 @@ final class RedisAuthTlsTest extends TestCase
         }
         self::$procs = [];
         if (self::$dir !== '' && is_dir(self::$dir)) {
-            foreach (glob(self::$dir . '/*') ?: [] as $f) {
-                @unlink($f);
-            }
-            @rmdir(self::$dir);
+            TempDir::remove(self::$dir, 'rivetcore-redis-');
         }
     }
 
