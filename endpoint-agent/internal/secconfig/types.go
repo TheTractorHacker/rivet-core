@@ -69,4 +69,5 @@ const (
 	DetailUnhealthy     = "unhealthy_after_apply"
 	DetailVerifyFailed  = "verify_failed"
 	DetailRollbackFail  = "rollback_failed"
+	DetailPrivilegeDrop = "privilege_drop_not_kept"
 )

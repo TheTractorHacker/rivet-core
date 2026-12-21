@@ -44,6 +44,21 @@ var (
 	errInside     = errors.New("inside_quarantine")
 )
 
+// errMessage explains a refusal in words an administrator can act on.
+func errMessage(err error) string {
+	switch {
+	case errors.Is(err, errLinkInPath):
+		return "a symbolic link, junction or mount point is part of the path; name the real path (for example /private/tmp on macOS, /run instead of /var/run)"
+	case errors.Is(err, errHardLinked):
+		return "the file has more than one hard link; moving one name would not remove the content"
+	case errors.Is(err, errHashMismatch):
+		return "the file's SHA-256 differs from the one recorded when it was scanned"
+	case errors.Is(err, errChanged):
+		return "the file changed while it was being moved"
+	}
+	return err.Error()
+}
+
 func (e Engine) ensureDir() error {
 	if e.StateDir == "" {
 		return errors.New("no_state_dir")
@@ -70,26 +85,26 @@ func (e Engine) Quarantine(ctx context.Context, raw json.RawMessage, maxOut int)
 	}
 	defer quarantineMu.Unlock()
 	if err := e.ensureDir(); err != nil {
-		return remote.Fail("quarantine_unavailable", map[string]any{"message": clip(err.Error(), maxDetail)})
+		return remote.Fail("quarantine_unavailable", map[string]any{"message": clip(errMessage(err), maxDetail)})
 	}
 	out := quarantineOut{V: 1, OK: true, Action: p.Action}
 	switch p.Action {
 	case ActQuarantine:
-		rec, err := e.quarantineFile(p.Path, p.Threat)
+		rec, err := e.quarantineFile(p.Path, p.Threat, p.SHA256)
 		if err != nil {
-			return remote.Fail(errCode(err), map[string]any{"message": clip(err.Error(), maxDetail)})
+			return remote.Fail(errCode(err), map[string]any{"message": clip(errMessage(err), maxDetail)})
 		}
 		out.Item = &rec
 	case ActRestore:
 		rec, err := e.restore(p.ID)
 		if err != nil {
-			return remote.Fail(errCode(err), map[string]any{"message": clip(err.Error(), maxDetail)})
+			return remote.Fail(errCode(err), map[string]any{"message": clip(errMessage(err), maxDetail)})
 		}
 		out.Item = &rec
 	case ActDelete:
 		rec, err := e.deleteItem(p.ID)
 		if err != nil {
-			return remote.Fail(errCode(err), map[string]any{"message": clip(err.Error(), maxDetail)})
+			return remote.Fail(errCode(err), map[string]any{"message": clip(errMessage(err), maxDetail)})
 		}
 		out.Item = &rec
 	case ActList:
@@ -100,7 +115,7 @@ func (e Engine) Quarantine(ctx context.Context, raw json.RawMessage, maxOut int)
 
 func errCode(err error) string {
 	switch {
-	case errors.Is(err, errNotRegular), errors.Is(err, errExists), errors.Is(err, errTampered), errors.Is(err, errNoParent), errors.Is(err, errInside):
+	case errors.Is(err, errNotRegular), errors.Is(err, errExists), errors.Is(err, errTampered), errors.Is(err, errNoParent), errors.Is(err, errInside), errors.Is(err, errLinkInPath), errors.Is(err, errHardLinked), errors.Is(err, errHashMismatch), errors.Is(err, errChanged):
 		return err.Error()
 	case errors.Is(err, os.ErrNotExist):
 		return "not_found"
@@ -125,105 +140,167 @@ func (e Engine) inside(p string) bool {
 	return c == q || strings.HasPrefix(c, q+string(filepath.Separator))
 }
 
-// quarantineFile moves one regular file (never a link or directory) into the quarantine and writes its sidecar.
-func (e Engine) quarantineFile(path, threat string) (Record, error) {
-	if e.inside(path) {
-		return Record{}, errInside
-	}
-	li, err := os.Lstat(path)
+// openQuarantine holds the quarantine directory. It lives in the agent's own state directory (created for the administrators only), so a link in
+// the configured state path is resolved once here; the directory is then used through its handle.
+func (e Engine) openQuarantine() (*secureDir, string, error) {
+	real, err := filepath.EvalSymlinks(e.quarantineDir())
 	if err != nil {
-		return Record{}, err
+		return nil, "", err
 	}
-	if !li.Mode().IsRegular() {
-		return Record{}, errNotRegular
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return Record{}, err
-	}
-	fi, err := f.Stat()
-	if err != nil || !os.SameFile(li, fi) || !fi.Mode().IsRegular() { // the path was swapped between the check and the open
-		f.Close()
-		return Record{}, errNotRegular
-	}
-	h := sha256.New()
-	_, err = io.Copy(h, f)
-	// Close before moving: on Windows an open handle (no FILE_SHARE_DELETE) makes rename and remove fail.
-	f.Close()
-	if err != nil {
-		return Record{}, err
-	}
-	id, err := newID()
-	if err != nil {
-		return Record{}, err
-	}
-	rec := Record{ID: id, OriginalPath: path, SHA256: hex.EncodeToString(h.Sum(nil)), Size: fi.Size(), Mode: uint32(fi.Mode().Perm()), Threat: threat, QuarantinedAt: rfc3339(e.now())}
-	// Sidecar first: a payload is never held without a record of where it came from.
-	if err := writeJSON(e.sidecar(id), rec); err != nil {
-		return Record{}, err
-	}
-	if err := moveFile(path, e.payload(id), li); err != nil {
-		_ = os.Remove(e.sidecar(id))
-		return Record{}, err
-	}
-	return rec, nil
+	d, err := openSecureDir(real)
+	return d, real, err
 }
 
-// moveFile renames src to dst and, when they are on different file systems, copies it and removes the original. No handle on src may be open when
-// it is called (Windows refuses to rename or remove an open file). It first re-checks that src is still the file that was inspected (want), so a
-// swap after the hash is refused. dst is made mode 0600 (no execute bit) either way.
-func moveFile(src, dst string, want os.FileInfo) error {
-	cur, err := os.Lstat(src)
+func (e Engine) insideAny(p string, real string) bool { return e.inside(p) || insideDir(real, p) }
+
+func insideDir(dir, p string) bool {
+	q, c := filepath.Clean(dir), filepath.Clean(p)
+	return c == q || strings.HasPrefix(c, q+string(filepath.Separator))
+}
+
+func hashHeld(h *heldFile) (string, error) {
+	if _, err := h.f.Seek(0, io.SeekStart); err != nil {
+		return "", err
+	}
+	hh := sha256.New()
+	if _, err := io.Copy(hh, h.f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(hh.Sum(nil)), nil
+}
+
+// moveHeld moves the held file to name in dst without replacing anything: a rename when both are on one file system, otherwise a copy that is
+// checked against sum and followed by the removal of the source. The destination ends with the given permission bits.
+func moveHeld(h *heldFile, dst *secureDir, name string, perm os.FileMode, sum string) error {
+	err := h.moveTo(dst, name)
+	if err == nil {
+		return h.chmod(perm)
+	}
+	if !errors.Is(err, errCrossDevice) {
+		return err
+	}
+	out, err := dst.createExcl(name, perm)
 	if err != nil {
 		return err
 	}
-	if !cur.Mode().IsRegular() || !os.SameFile(want, cur) {
-		return errNotRegular
-	}
-	if err := os.Rename(src, dst); err == nil {
-		return os.Chmod(dst, 0o600)
-	}
-	open, err := os.Open(src)
-	if err != nil {
-		return err
-	}
-	if fi, err := open.Stat(); err != nil || !os.SameFile(want, fi) {
-		open.Close()
-		return errNotRegular
-	}
-	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return err
-	}
-	if _, err := io.Copy(out, open); err != nil {
-		open.Close()
+	if _, err := h.f.Seek(0, io.SeekStart); err != nil {
 		out.Close()
-		_ = os.Remove(dst)
+		_ = dst.removeName(name)
 		return err
 	}
-	open.Close() // release the source before removing it (Windows)
-	if err := out.Close(); err != nil {
-		_ = os.Remove(dst)
+	hh := sha256.New()
+	_, err = io.Copy(io.MultiWriter(out, hh), h.f)
+	if err == nil {
+		err = out.Sync()
+	}
+	if cerr := out.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil && hex.EncodeToString(hh.Sum(nil)) != sum {
+		err = errChanged // the content changed while it was copied
+	}
+	if err != nil {
+		_ = dst.removeName(name)
 		return err
 	}
-	if err := os.Remove(src); err != nil {
-		_ = os.Remove(dst) // keep exactly one copy: the original
+	if err := h.removeSource(); err != nil {
+		_ = dst.removeName(name) // keep exactly one copy: the original
 		return err
 	}
 	return nil
 }
 
-func writeJSON(path string, v any) error {
+// quarantineFile moves one regular file (never a link or directory) into the quarantine and writes its sidecar. The parent directory is opened
+// without following a link in any component and the file is read, hashed and moved through that handle. wantSHA, when the job supplies it, is the hash
+// recorded at scan time: a file with another hash stays where it is.
+func (e Engine) quarantineFile(path, threat, wantSHA string) (Record, error) {
+	if e.inside(path) {
+		return Record{}, errInside
+	}
+	qd, real, err := e.openQuarantine()
+	if err != nil {
+		return Record{}, err
+	}
+	defer qd.Close()
+	if insideDir(real, path) {
+		return Record{}, errInside
+	}
+	pd, err := openSecureDir(filepath.Dir(path))
+	if err != nil {
+		return Record{}, err
+	}
+	defer pd.Close()
+	h, err := pd.openRegular(filepath.Base(path))
+	if err != nil {
+		return Record{}, err
+	}
+	defer h.Close()
+	if h.meta.Links > 1 {
+		return Record{}, errHardLinked // moving one name would leave the content reachable under the others
+	}
+	sum, err := hashHeld(h)
+	if err != nil {
+		return Record{}, err
+	}
+	if wantSHA != "" && wantSHA != sum {
+		return Record{}, errHashMismatch
+	}
+	id, err := newID()
+	if err != nil {
+		return Record{}, err
+	}
+	rec := Record{ID: id, OriginalPath: path, SHA256: sum, Size: h.meta.Size, Mode: h.meta.Perm & 0o777, Threat: threat, QuarantinedAt: rfc3339(e.now())}
+	// Sidecar first: a payload is never held without a record of where it came from.
+	if err := writeJSONIn(qd, id+".json", rec); err != nil {
+		return Record{}, err
+	}
+	if err := moveHeld(h, qd, id+".bin", 0o600, sum); err != nil {
+		_ = qd.removeName(id + ".json")
+		return Record{}, err
+	}
+	return rec, nil
+}
+
+func writeJSONIn(d *secureDir, name string, v any) error {
 	b, err := json.Marshal(v)
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, b, 0o600)
+	f, err := d.createExcl(name, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(b)
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		_ = d.removeName(name)
+	}
+	return err
 }
 
-func (e Engine) readRecord(id string) (Record, error) {
-	b, err := os.ReadFile(e.sidecar(id))
+func readIn(d *secureDir, name string) ([]byte, error) {
+	h, err := d.openRegular(name)
 	if err != nil {
+		return nil, err
+	}
+	defer h.Close()
+	if h.meta.Size > 1<<20 {
+		return nil, errTampered
+	}
+	return io.ReadAll(io.LimitReader(h.f, 1<<20))
+}
+
+func readRecordIn(d *secureDir, id string) (Record, error) {
+	b, err := readIn(d, id+".json")
+	if err != nil {
+		if errors.Is(err, errNotRegular) {
+			return Record{}, errTampered
+		}
 		return Record{}, err
 	}
 	var r Record
@@ -233,62 +310,74 @@ func (e Engine) readRecord(id string) (Record, error) {
 	return r, nil
 }
 
-func fileSHA(path string) (string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
-}
-
-// restore puts the file back where it came from. It never overwrites, never creates directories, and refuses a payload whose hash changed.
-func (e Engine) restore(id string) (Record, error) {
-	rec, err := e.readRecord(id)
+func (e Engine) readRecord(id string) (Record, error) {
+	qd, _, err := e.openQuarantine()
 	if err != nil {
 		return Record{}, err
 	}
-	if !absClean(rec.OriginalPath) || e.inside(rec.OriginalPath) {
+	defer qd.Close()
+	return readRecordIn(qd, id)
+}
+
+// restore puts the file back where it came from. It never overwrites, never creates directories, never follows a link in the destination path, and
+// refuses a payload whose hash changed.
+func (e Engine) restore(id string) (Record, error) {
+	qd, real, err := e.openQuarantine()
+	if err != nil {
+		return Record{}, err
+	}
+	defer qd.Close()
+	rec, err := readRecordIn(qd, id)
+	if err != nil {
+		return Record{}, err
+	}
+	if !absClean(rec.OriginalPath) || e.insideAny(rec.OriginalPath, real) || !validSum(rec.SHA256) {
 		return Record{}, errTampered
 	}
-	sum, err := fileSHA(e.payload(id))
+	h, err := qd.openRegular(id + ".bin")
+	if err != nil {
+		if errors.Is(err, errNotRegular) {
+			return Record{}, errTampered
+		}
+		return Record{}, err
+	}
+	defer h.Close()
+	sum, err := hashHeld(h)
 	if err != nil {
 		return Record{}, err
 	}
 	if sum != rec.SHA256 {
 		return Record{}, errTampered
 	}
-	if st, err := os.Stat(filepath.Dir(rec.OriginalPath)); err != nil || !st.IsDir() {
-		return Record{}, errNoParent
-	}
-	if _, err := os.Lstat(rec.OriginalPath); err == nil {
-		return Record{}, errExists
-	}
-	pi, err := os.Lstat(e.payload(id))
+	pd, err := openSecureDir(filepath.Dir(rec.OriginalPath))
 	if err != nil {
 		return Record{}, err
 	}
-	if err := moveFile(e.payload(id), rec.OriginalPath, pi); err != nil {
+	defer pd.Close()
+	if err := moveHeld(h, pd, filepath.Base(rec.OriginalPath), os.FileMode(rec.Mode)&0o666, sum); err != nil { // restored without any execute bit
 		return Record{}, err
 	}
-	_ = os.Chmod(rec.OriginalPath, os.FileMode(rec.Mode)&^0o111) // restored without any execute bit; the owner can set it again
-	_ = os.Remove(e.sidecar(id))
+	_ = qd.removeName(id + ".json")
 	return rec, nil
 }
 
+func validSum(s string) bool { return len(s) == 64 && strings.Trim(s, "0123456789abcdef") == "" }
+
+// deleteItem removes the two held names inside the quarantine directory handle; a link put there is removed itself, never followed.
 func (e Engine) deleteItem(id string) (Record, error) {
-	rec, err := e.readRecord(id)
+	qd, _, err := e.openQuarantine()
 	if err != nil {
 		return Record{}, err
 	}
-	if err := os.Remove(e.payload(id)); err != nil && !errors.Is(err, os.ErrNotExist) {
+	defer qd.Close()
+	rec, err := readRecordIn(qd, id)
+	if err != nil {
 		return Record{}, err
 	}
-	if err := os.Remove(e.sidecar(id)); err != nil {
+	if err := qd.removeName(id + ".bin"); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return Record{}, err
+	}
+	if err := qd.removeName(id + ".json"); err != nil {
 		return Record{}, err
 	}
 	return rec, nil

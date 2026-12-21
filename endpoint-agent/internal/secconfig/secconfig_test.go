@@ -481,3 +481,93 @@ func TestBackupsArePruned(t *testing.T) {
 		t.Fatalf("%d backups kept", len(ents))
 	}
 }
+
+func TestAReplacedClamdConfKeepsItsPrivilegeDrop(t *testing.T) {
+	run := healthyRunner()
+	v := newEnv(t, run)
+	os.WriteFile(v.conf, []byte("# old\nUser clamav\nLogTime yes\n"), 0o640)
+	r := v.e.Apply(context.Background(), applyParams(FileClamd, "linux", rev1, newClamd), 1<<16)
+	rep := report(t, r)
+	if !r.OK || !rep.OK || len(rep.Preserved) != 1 || rep.Preserved[0] != "User" {
+		t.Fatalf("%+v %q", rep, r.Output)
+	}
+	got, _ := os.ReadFile(v.conf)
+	if !strings.Contains(string(got), "\nUser clamav\n") || !strings.HasPrefix(string(got), newClamd) {
+		t.Fatalf("%q", got)
+	}
+	// the drift check names the revision while the file is what was applied
+	h := report(t, v.e.Hash(context.Background(), hashParams(FileClamd), 1<<16))
+	if h.EffectiveHash != rev1 {
+		t.Fatalf("effective hash %s", h.EffectiveHash)
+	}
+	// applying the same body again does not stack a second copy
+	r = v.e.Apply(context.Background(), applyParams(FileClamd, "linux", rev2, newClamd), 1<<16)
+	got2, _ := os.ReadFile(v.conf)
+	if !r.OK || strings.Count(string(got2), "User clamav") != 1 {
+		t.Fatalf("%q", got2)
+	}
+}
+
+func TestACommentedOutOrAbsentUserIsNotInvented(t *testing.T) {
+	v := newEnv(t, healthyRunner())
+	os.WriteFile(v.conf, []byte("# User clamav\nLogTime yes\n"), 0o640)
+	r := v.e.Apply(context.Background(), applyParams(FileClamd, "linux", rev1, newClamd), 1<<16)
+	got, _ := os.ReadFile(v.conf)
+	if !r.OK || string(got) != newClamd {
+		t.Fatalf("%q", got)
+	}
+}
+
+func TestAPrivilegeDropThatCannotBeKeptRefusesBeforeWriting(t *testing.T) {
+	run := healthyRunner()
+	v := newEnv(t, run)
+	orig := "User clam\xc3\xa9\nLogTime yes\n"
+	os.WriteFile(v.conf, []byte(orig), 0o640)
+	r := v.e.Apply(context.Background(), applyParams(FileClamd, "linux", rev1, newClamd), 1<<16)
+	rep := report(t, r)
+	if r.OK || rep.Detail != DetailPrivilegeDrop {
+		t.Fatalf("%+v", rep)
+	}
+	if got, _ := os.ReadFile(v.conf); string(got) != orig {
+		t.Fatal("the file changed")
+	}
+	if run.has("restart") {
+		t.Fatal("a service was restarted")
+	}
+	if _, err := os.Stat(filepath.Join(v.e.StateDir, "secconfig", "backups")); err == nil {
+		t.Fatal("a backup was made for a refused change")
+	}
+}
+
+// A header-only body (a profile with no setting for this file) is refused before anything is written, backed up or restarted.
+func TestAHeaderOnlyBodyChangesNothing(t *testing.T) {
+	run := healthyRunner()
+	v := newEnv(t, run)
+	fresh := filepath.Join(filepath.Dir(v.conf), "freshclam.conf")
+	os.WriteFile(fresh, []byte("DatabaseOwner clamav\nChecks 24\n"), 0o640)
+	body := "# freshclam.conf, managed by Rivet.\n"
+	r := v.e.Apply(context.Background(), applyParams(FileFreshclam, "linux", rev1, body), 1<<16)
+	if r.OK || report(t, r).Detail != DetailInvalidConfig {
+		t.Fatalf("%q", r.Output)
+	}
+	if got, _ := os.ReadFile(fresh); string(got) != "DatabaseOwner clamav\nChecks 24\n" {
+		t.Fatal("the file changed")
+	}
+	if run.has("restart") {
+		t.Fatal("restarted")
+	}
+	if _, err := os.Stat(filepath.Join(v.e.StateDir, "secconfig", "backups")); err == nil {
+		t.Fatal("a backup was made")
+	}
+}
+
+func TestFreshclamKeepsDatabaseOwner(t *testing.T) {
+	v := newEnv(t, healthyRunner())
+	fresh := filepath.Join(filepath.Dir(v.conf), "freshclam.conf")
+	os.WriteFile(fresh, []byte("DatabaseOwner clamav\nChecks 24\n"), 0o640)
+	r := v.e.Apply(context.Background(), applyParams(FileFreshclam, "linux", rev1, "# m\nChecks 12\n"), 1<<16)
+	got, _ := os.ReadFile(fresh)
+	if !r.OK || !strings.Contains(string(got), "DatabaseOwner clamav") || !strings.Contains(string(got), "Checks 12") {
+		t.Fatalf("%q %s", got, r.Output)
+	}
+}
