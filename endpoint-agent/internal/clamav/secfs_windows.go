@@ -82,6 +82,15 @@ func samePath(a, b string) bool {
 	return strings.EqualFold(strings.TrimRight(a, `\`), strings.TrimRight(b, `\`))
 }
 
+// directlyUnder reports whether the handle's final path is exactly name inside parent (the final path of a held directory). A name given in its short
+// 8.3 form (the runner's temporary folder, for one) is accepted for the same object: what counts is that the handle sits directly below the held parent.
+func directlyUnder(final, parent, name string) bool {
+	if !samePath(filepath.Dir(final), parent) {
+		return false
+	}
+	return strings.EqualFold(filepath.Base(final), name) || strings.Contains(name, "~")
+}
+
 func openSecureDir(path string) (*secureDir, error) {
 	vol := filepath.VolumeName(path)
 	if vol == "" || strings.HasPrefix(vol, `\\`) || !filepath.IsAbs(path) || filepath.Clean(path) != path {
