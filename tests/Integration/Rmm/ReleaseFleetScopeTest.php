@@ -41,6 +41,11 @@ final class ReleaseFleetScopeTest extends RmmTestCase
 
     protected function tearDown(): void
     {
+        if ($this->tmp === '') {   // setUp skipped (no database): an empty path would make the cleanup below glob "/*"
+            parent::tearDown();
+
+            return;
+        }
         foreach (glob($this->tmp . '/*') ?: [] as $f) {
             unlink($f);
         }
