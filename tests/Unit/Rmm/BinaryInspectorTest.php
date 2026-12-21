@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace RivetCore\Tests\Unit\Rmm;
 
+use RivetCore\Tests\Support\TempDir;
 use PHPUnit\Framework\TestCase;
 use RivetCore\Rmm\Binaries\BinaryInspector;
 use RivetCore\Rmm\Installer\InstallerStamp;
@@ -22,10 +23,7 @@ final class BinaryInspectorTest extends TestCase
 
     protected function tearDown(): void
     {
-        foreach (glob($this->dir . '/*') ?: [] as $f) {
-            unlink($f);
-        }
-        rmdir($this->dir);
+        TempDir::remove($this->dir, 'bin_insp_');
     }
 
     private function put(string $bytes): string

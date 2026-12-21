@@ -47,10 +47,7 @@ abstract class RemoteTestCase extends RmmTestCase
 
     protected function tearDown(): void
     {
-        foreach (glob($this->transferDir . '/*') ?: [] as $f) {
-            @unlink($f);
-        }
-        @rmdir($this->transferDir);
+        TempDir::remove($this->transferDir, 'rmm_xfer_');
         parent::tearDown();
     }
 

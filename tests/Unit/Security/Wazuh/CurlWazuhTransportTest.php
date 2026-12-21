@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace RivetCore\Tests\Unit\Security\Wazuh;
 
+use RivetCore\Tests\Support\TempDir;
 use PHPUnit\Framework\TestCase;
 use RivetCore\Security\Wazuh\CurlWazuhTransport;
 use RivetCore\Security\Wazuh\WazuhException;
@@ -26,10 +27,7 @@ final class CurlWazuhTransportTest extends TestCase
             proc_close($this->proc);
         }
         if ($this->dir !== '' && is_dir($this->dir)) {
-            foreach (glob($this->dir . '/*') ?: [] as $f) {
-                @unlink($f);
-            }
-            @rmdir($this->dir);
+            TempDir::remove($this->dir, 'wzt');
         }
     }
 

@@ -6,8 +6,6 @@ namespace RivetCore\Testing;
 
 use PHPUnit\Framework\TestCase;
 use RivetCore\Navigation\ManifestContext;
-use RivetCore\Navigation\Navigation;
-use RivetCore\Navigation\NavigationManifest;
 
 /**
  * Conformance kit for an edition's use of {@see NavigationManifest}. Extend it and implement the three hooks; it checks that every entry the
@@ -28,47 +26,26 @@ abstract class NavigationConformanceTestCase extends TestCase
 
     public function testEveryVisibleEntryMapsToAUrl(): void
     {
-        foreach (Navigation::visible($this->fullContext()) as $hub) {
-            foreach ($hub['entries'] as $e) {
-                $this->assertNotNull($this->urlForEntry($e['id']), 'no URL for entry ' . $e['id']);
-            }
-        }
+        $this->assertSame([], NavigationChecks::missingUrls($this->fullContext(), $this->urlForEntry(...)));
     }
 
     public function testNoLabelIsDrawnTwice(): void
     {
-        $this->assertSame([], Navigation::labelClashes($this->fullContext()));
+        $this->assertSame([], NavigationChecks::duplicateLabels($this->fullContext()));
     }
 
     public function testHubWithNothingVisibleIsAbsent(): void
     {
-        $none = new ManifestContext($this->edition(), [], static fn (): bool => false, static fn (): bool => false);
-        foreach (Navigation::visible($none) as $hub) {
-            $this->assertNotSame([], $hub['entries'], 'empty hub ' . $hub['id']);
-        }
+        $this->assertSame([], NavigationChecks::emptyHubs($this->edition()));
     }
 
     public function testSecurityAndConfigurationAbsentWhenSwitchesOff(): void
     {
-        $ctx = new ManifestContext($this->edition(), [], static fn (): bool => true, static fn (): bool => true);
-        $ids = [];
-        foreach (Navigation::visible($ctx) as $hub) {
-            foreach ($hub['entries'] as $e) {
-                $ids[] = $e['id'];
-            }
-        }
-        $this->assertNotContains('security', $ids);
-        $this->assertNotContains('configuration', $ids);
+        $this->assertSame([], NavigationChecks::shownWhileSwitchedOff($this->edition()));
     }
 
     public function testOldPagesStillRedirectToAnExistingEntry(): void
     {
-        $known = [];
-        foreach (NavigationManifest::entries() as $e) {
-            $known[$e->id] = true;
-        }
-        foreach (Navigation::redirects() as $old => [$entry]) {
-            $this->assertArrayHasKey($entry, $known, 'redirect ' . $old . ' targets unknown entry');
-        }
+        $this->assertSame([], NavigationChecks::brokenRedirects());
     }
 }

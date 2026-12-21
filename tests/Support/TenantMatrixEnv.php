@@ -92,10 +92,7 @@ final class TenantMatrixEnv
     {
         $this->mesh->stop();
         putenv('MOCK_MESH_LOG');
-        foreach (glob($this->transferDir . '/*') ?: [] as $f) {
-            @unlink($f);
-        }
-        @rmdir($this->transferDir);
+        TempDir::remove($this->transferDir, 'rmm_tenant_xfer_');
         @unlink($this->meshLog);
         RmmHarness::closeAll();
     }
