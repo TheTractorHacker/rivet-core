@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace RivetCore\Security\Config;
 
+use RivetCore\Contracts\AccessDenied;
 use RivetCore\Contracts\AccessPolicyInterface;
 use RivetCore\Rmm\Support\Sql;
 use RivetCore\Security\SecurityAbility;
@@ -75,30 +76,79 @@ final class ConfigApprovalService
     }
 
     /**
-     * Opens the approval record of a freshly published revision. Called by {@see ConfigProfileStore::publish()} in its transaction.
+     * What happens to a revision when `$author` publishes it: {@see NOT_REQUIRED}, {@see PENDING} or {@see APPROVED} (the publish is itself the approval).
      *
-     * The revision needs approval (the policy of its layer being on) when the publisher's role needs it, or the role of ANY editor of the body needs it, or
-     * `$forceApproval` says the writers are not known well enough (a publish without the reviewed hash while somebody else wrote the draft, or a writer that
-     * was never recorded). The editors are kept with the revision and none of them may decide on it ({@see decide()}).
+     * Approval is needed (the policy of the layer being on) when the publisher's role OR the role of ANY editor needs it, or when the writers are not known well
+     * enough: somebody else wrote it and the publisher did not say what they reviewed (`$reviewed` false), or a writer was never recorded (user 0).
      *
-     * @param list<ConfigEditor> $editors everybody who wrote the body since the previous revision
+     * Publishing counts as the approval when it is needed and the publisher reviewed the very content (`$reviewed`: they sent the matching hash), their role may
+     * approve under the policy and they hold `config.approve`, and they wrote no part of it: they are not among `$editors` (everybody back to the last approved
+     * revision) and no writer is unrecorded. So a technician's change is approved by the super admin or manager who looked at exactly that and published it, nobody
+     * approves their own work, and without the hash it never counts.
+     *
+     * @param list<ConfigEditor> $editors everybody who wrote the content since the last approved revision
+     * @return array{0:string,1:bool} the status and whether the writers were not known well enough (forced)
+     */
+    public function outcome(ConfigActor $author, string $layer, int $clientId, array $editors, bool $reviewed): array
+    {
+        $policy = $this->policy($clientId);
+        $needs = $policy->needsApproval($author->role, $layer);
+        foreach ($editors as $e) {
+            $needs = $needs || $policy->needsApproval($e->role, $layer);
+        }
+        $others = array_filter($editors, static fn (ConfigEditor $e): bool => $e->userId !== $author->userId);
+        $unknown = array_filter($editors, static fn (ConfigEditor $e): bool => $e->isUnknown()) !== [];
+        $forced = $unknown || (!$reviewed && $others !== []);
+        $needs = $needs || ($forced && $policy->forLayer($layer)->enabled);
+        if (!$needs) {
+            return [self::NOT_REQUIRED, $forced];
+        }
+        $wrote = array_filter($editors, static fn (ConfigEditor $e): bool => $e->userId === $author->userId) !== [];
+        if ($reviewed && !$unknown && !$wrote && $policy->mayApprove($author->role, $layer) && $this->mayDecide($author, $clientId)) {
+            return [self::APPROVED, $forced];
+        }
+
+        return [self::PENDING, $forced];
+    }
+
+    private function mayDecide(ConfigActor $actor, int $clientId): bool
+    {
+        try {
+            $this->access->require($actor->userId, SecurityAbility::CONFIG_APPROVE, $clientId);
+
+            return true;
+        } catch (AccessDenied) {
+            return false;
+        }
+    }
+
+    /**
+     * Opens the approval record of a freshly published revision, as {@see outcome()} says. Called by {@see ConfigProfileStore::publish()} in its transaction.
+     * An approval by publishing is a real approval row decided by the publisher at that moment, audited as approved by publishing.
+     *
+     * @param list<ConfigEditor> $editors everybody who wrote the content since the last approved revision (the draft's editors and those of earlier unapproved revisions)
+     * @param bool $reviewed the publisher sent the hash of the body they reviewed
      * @internal
      */
-    public function open(ConfigActor $author, ConfigRevision $rev, array $editors = [], bool $forceApproval = false): string
+    public function open(ConfigActor $author, ConfigRevision $rev, array $editors = [], bool $reviewed = false): string
     {
-        $policy = $this->policy($rev->clientId);
-        $needs = $policy->needsApproval($author->role, $rev->layer);
-        foreach ($editors as $e) {
-            $needs = $needs || $policy->needsApproval($e->role, $rev->layer);
+        [$status, $forced] = $this->outcome($author, $rev->layer, $rev->clientId, $editors, $reviewed);
+        $now = $this->sql->utcNow();
+        if ($status === self::APPROVED) {
+            $this->sql->run(
+                'INSERT INTO security_config_approval (client_id, revision_id, status, requested_by, requested_role, decided_by, decided_role, reason, created_at, decided_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                [$rev->clientId, $rev->id, $status, $author->userId, $author->role, $author->userId, $author->role, 'Approved by publishing.', $now, $now]
+            );
+            $this->audit->record(ConfigAudit::APPROVAL_APPROVED, $author->userId, 'security_config_revision', $rev->id, 'Revision approved by publishing.', ['client_id' => $rev->clientId, 'revision' => $rev->id, 'role' => $author->role, 'author' => $author->userId, 'by_publishing' => true, 'editors' => count($editors)]);
+
+            return $status;
         }
-        $needs = $needs || ($forceApproval && $policy->forLayer($rev->layer)->enabled);
-        $status = $needs ? self::PENDING : self::NOT_REQUIRED;
         $this->sql->run(
             'INSERT INTO security_config_approval (client_id, revision_id, status, requested_by, requested_role, created_at) VALUES (?, ?, ?, ?, ?, ?)',
-            [$rev->clientId, $rev->id, $status, $author->userId, $author->role, $this->sql->utcNow()]
+            [$rev->clientId, $rev->id, $status, $author->userId, $author->role, $now]
         );
         if ($status === self::PENDING) {
-            $this->audit->record(ConfigAudit::APPROVAL_REQUESTED, $author->userId, 'security_config_revision', $rev->id, 'Approval requested.', ['client_id' => $rev->clientId, 'revision' => $rev->id, 'role' => $author->role, 'editors' => count($editors), 'forced' => $forceApproval]);
+            $this->audit->record(ConfigAudit::APPROVAL_REQUESTED, $author->userId, 'security_config_revision', $rev->id, 'Approval requested.', ['client_id' => $rev->clientId, 'revision' => $rev->id, 'role' => $author->role, 'editors' => count($editors), 'forced' => $forced]);
         }
 
         return $status;

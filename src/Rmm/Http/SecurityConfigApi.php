@@ -69,6 +69,8 @@ final class SecurityConfigApi
             $route = ['POST' => [SecurityAbility::CONFIG_EDIT, 'validateProfile']];
         } elseif ($n === 3 && $a === 'profiles' && $id !== null && $verb === 'publish') {
             $route = ['POST' => [SecurityAbility::CONFIG_EDIT, 'publishProfile']];
+        } elseif ($n === 3 && $a === 'profiles' && $id !== null && $verb === 'publish_outcome') {
+            $route = ['GET' => [SecurityAbility::CONFIG_EDIT, 'publishOutcome']];
         } elseif ($n === 3 && $a === 'profiles' && $id !== null && $verb === 'revisions') {
             $route = ['GET' => [SecurityAbility::VIEW, 'listRevisions']];
         } elseif ($n === 1 && $a === 'revisions') {
@@ -159,6 +161,10 @@ final class SecurityConfigApi
                 $rev = $this->profiles->publish($actor, $client, $id, $reviewed);
 
                 return SecurityHttp::json($rev->unchanged ? 200 : 201, $this->revision($rev, false));
+            case 'publishOutcome':
+                $o = $this->profiles->publishOutcome($actor, $client, $id, ($req->query['with_hash'] ?? '1') !== '0');
+
+                return SecurityHttp::json(200, ['outcome' => $o, 'approves_by_publishing' => $o === ConfigApprovalService::APPROVED]);
             case 'listRevisions':
                 return SecurityHttp::json(200, ['items' => array_map(fn (ConfigRevision $r): array => $this->revision($r, false), $this->profiles->revisions($uid, $client, $id))]);
             case 'revisionQueue':

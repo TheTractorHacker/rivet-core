@@ -134,7 +134,8 @@ final class ConfigApprovalBindingTest extends TestCase
     {
         $id = $this->draft($this->admin);
         $this->profiles->updateBody($this->tech, 5, $id, '{"interval":99}');
-        $rev = $this->profiles->publish($this->admin, 5, $id, $this->profiles->get(12, 5, $id)->contentHash());
+        // without the hash of what was reviewed the technician's change waits
+        $rev = $this->profiles->publish($this->admin, 5, $id);
         $this->assertSame(ConfigApprovalService::PENDING, $this->approvalStatus($rev->id), 'the technician wrote it');
         $this->assertFalse($this->approvals->isDeployable(5, $rev->id));
         try {
@@ -191,9 +192,10 @@ final class ConfigApprovalBindingTest extends TestCase
         $id = $this->draft($this->tech);
         $r1 = $this->profiles->publish($this->tech, 5, $id);
         $this->assertSame(ConfigApprovalService::PENDING, $this->approvalStatus($r1->id));
+        $this->approvals->approve($this->manager, 5, $r1->id);
         $this->profiles->updateBody($this->admin, 5, $id, '{"interval":8}');
         $r2 = $this->profiles->publish($this->admin, 5, $id);
-        $this->assertSame(ConfigApprovalService::NOT_REQUIRED, $this->approvalStatus($r2->id), 'the technician wrote revision 1, not revision 2');
+        $this->assertSame(ConfigApprovalService::NOT_REQUIRED, $this->approvalStatus($r2->id), 'the technician wrote revision 1 (approved), not revision 2');
         $this->assertSame([11], array_map('intval', array_column($this->db->fetchAll('SELECT user_id FROM security_config_editor WHERE revision_id = ?', [$r1->id]), 'user_id')));
         $this->assertSame([12], array_map('intval', array_column($this->db->fetchAll('SELECT user_id FROM security_config_editor WHERE revision_id = ?', [$r2->id]), 'user_id')));
         $this->assertSame(0, (int) $this->db->fetchOne('SELECT COUNT(*) c FROM security_config_editor WHERE revision_id = 0')['c']);
@@ -363,6 +365,110 @@ final class ConfigApprovalBindingTest extends TestCase
         $this->assertGreaterThan(0, (int) $this->db->fetchOne('SELECT COUNT(*) c FROM security_config_editor WHERE revision_id = ? AND user_id = 13', [$rev])['c']);
         $this->expectException(\LogicException::class);
         $this->approvals->approve($this->manager, 5, $rev);
+    }
+
+    // ---------------------------------------------------------------- publishing as approval
+
+    /** @return array<string,array{0:int,1:string}> */
+    private function people(): array
+    {
+        return ['technician' => [19, 'technician'], 'manager' => [16, 'manager'], 'super_admin' => [18, 'super_admin']];
+    }
+
+    private function resetState(): void
+    {
+        foreach (array_merge(self::TABLES, ['audit_events']) as $t) {
+            $this->db->execute("DELETE FROM `$t`");
+        }
+    }
+
+    public function testPublishingCountsAsApprovalTableOfWritersPublishersAndHashes(): void
+    {
+        $this->policy->grant(19, [SecurityAbility::CONFIG_EDIT, SecurityAbility::VIEW]);
+        $this->policy->grant(18, true);
+        $this->policy->grant(16, [SecurityAbility::CONFIG_APPROVE, SecurityAbility::CONFIG_EDIT, SecurityAbility::VIEW]);
+        $writers = ['technician' => $this->tech, 'manager' => $this->manager, 'super_admin' => $this->admin, 'unknown' => null, 'unknown_unrecorded' => null];
+        $P = ConfigApprovalService::PENDING;
+        $N = ConfigApprovalService::NOT_REQUIRED;
+        $A = ConfigApprovalService::APPROVED;
+        // writer => publisher => status with the matching hash
+        $matching = [
+            'technician' => ['technician' => $P, 'manager' => $A, 'super_admin' => $A],
+            'manager' => ['technician' => $P, 'manager' => $A, 'super_admin' => $A],
+            'super_admin' => ['technician' => $P, 'manager' => $A, 'super_admin' => $N],
+            'unknown' => ['technician' => $P, 'manager' => $A, 'super_admin' => $A],
+            'unknown_unrecorded' => ['technician' => $P, 'manager' => $P, 'super_admin' => $P],
+        ];
+        foreach ($writers as $wName => $w) {
+            foreach ($this->people() as $pName => [$uid, $role]) {
+                $pub = new ConfigActor($uid, $role);
+                foreach (['matching', 'stale', 'missing'] as $hashKind) {
+                    $this->resetState();
+                    if ($w !== null) {
+                        $id = $this->draft($w);
+                    } else {
+                        $id = $this->legacyProfile($wName === 'unknown' ? 17 : null, $wName === 'unknown' ? 17 : null, 'tbl');
+                    }
+                    $hash = match ($hashKind) {
+                        'matching' => $this->profiles->get(12, 5, $id)->contentHash(),
+                        'stale' => str_repeat('0', 64),
+                        default => null,
+                    };
+                    $label = "writer=$wName publisher=$pName hash=$hashKind";
+                    $planned = $this->profiles->publishOutcome($pub, 5, $id, $hashKind === 'matching');
+                    if ($hashKind === 'stale') {
+                        try {
+                            $this->profiles->publish($pub, 5, $id, $hash);
+                            $this->fail("published on a stale hash ($label)");
+                        } catch (ConfigConflict) {
+                            $this->addToAssertionCount(1);
+                        }
+                        continue;
+                    }
+                    $rev = $this->profiles->publish($pub, 5, $id, $hash);
+                    $want = $hashKind === 'matching' ? $matching[$wName][$pName] : $P;
+                    $this->assertSame($want, $this->approvalStatus($rev->id), $label);
+                    $this->assertSame($want, $planned, "the preview agrees ($label)");
+                    if ($want === $A) {
+                        $rec = $this->approvals->record(5, $rev->id);
+                        $this->assertSame([$uid, $role, 'Approved by publishing.'], [$rec['decided_by'], $rec['decided_role'], $rec['reason']], $label);
+                        $this->assertTrue($this->approvals->isDeployable(5, $rev->id), $label);
+                        $this->assertSame(1, (int) $this->db->fetchOne("SELECT COUNT(*) c FROM audit_events WHERE event_type = 'security.config.approval_approved'")['c'], $label);
+                    }
+                }
+            }
+        }
+    }
+
+    public function testNobodyApprovesTheirOwnWorkByPublishing(): void
+    {
+        // the same person wrote and publishes: a technician and a manager wait (the policy), a super admin needs nothing
+        foreach ([[$this->tech, ConfigApprovalService::PENDING], [$this->manager, ConfigApprovalService::PENDING], [$this->admin, ConfigApprovalService::NOT_REQUIRED]] as [$who, $want]) {
+            $this->resetState();
+            $id = $this->draft($who);
+            $rev = $this->profiles->publish($who, 5, $id, $this->profiles->get($who->userId, 5, $id)->contentHash());
+            $this->assertSame($want, $this->approvalStatus($rev->id), $who->role);
+        }
+        // a manager who only touched the draft (whitespace) cannot approve a technician's change by publishing it
+        $this->resetState();
+        $id = $this->draft($this->tech);
+        $this->profiles->updateBody($this->manager, 5, $id, '{"interval": 5}');
+        $rev = $this->profiles->publish($this->manager, 5, $id, $this->profiles->get(13, 5, $id)->contentHash());
+        $this->assertSame(ConfigApprovalService::PENDING, $this->approvalStatus($rev->id));
+        $this->assertSame('pending', $this->profiles->publishOutcome($this->manager, 5, $id));
+    }
+
+    public function testApprovalByPublishingNeedsTheApproveAbilityAndAnApprovingRole(): void
+    {
+        $this->policy->grant(16, [SecurityAbility::CONFIG_EDIT, SecurityAbility::VIEW]);   // a manager without config.approve
+        $id = $this->draft($this->tech);
+        $rev = $this->profiles->publish($this->manager2, 5, $id, $this->profiles->get(11, 5, $id)->contentHash());
+        $this->assertSame(ConfigApprovalService::PENDING, $this->approvalStatus($rev->id));
+        $this->approvals->setPolicy($this->admin, 5, new ApprovalPolicy(true, ['technician'], ['super_admin'], ['super_admin']));   // managers no longer approve
+        $this->policy->grant(16, [SecurityAbility::CONFIG_APPROVE, SecurityAbility::CONFIG_EDIT, SecurityAbility::VIEW]);
+        $id2 = $this->draft($this->tech, '{"interval":6}', 'q');
+        $rev2 = $this->profiles->publish($this->manager2, 5, $id2, $this->profiles->get(11, 5, $id2)->contentHash());
+        $this->assertSame(ConfigApprovalService::PENDING, $this->approvalStatus($rev2->id));
     }
 
     // ---------------------------------------------------------------- M1

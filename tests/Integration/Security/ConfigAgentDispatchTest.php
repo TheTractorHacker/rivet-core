@@ -353,6 +353,14 @@ final class ConfigAgentDispatchTest extends TestCase
         $this->assertSame([], $this->jobs('sec_config_apply'));
     }
 
+    public function testRestPublishOutcomeTellsWhetherPublishingApproves(): void
+    {
+        $this->all();
+        [, $p] = $this->call('POST', ['security_config', 'profiles'], [], ['client_id' => $this->a, 'provider' => 'clamav', 'name' => 'O', 'format' => 'json', 'layer' => 'client', 'body' => self::BODY]);
+        [$s, $o] = $this->call('GET', ['security_config', 'profiles', (string) $p['id'], 'publish_outcome'], ['client_id' => (string) $this->a]);
+        $this->assertSame([200, 'not_required', false], [$s, $o['outcome'], $o['approves_by_publishing']], 'the super admin wrote it');
+    }
+
     public function testRestPublishTakesTheHashAndRefusesAStaleOne(): void
     {
         $this->all();
