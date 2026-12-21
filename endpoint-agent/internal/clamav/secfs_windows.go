@@ -296,11 +296,9 @@ func protectHandle(h windows.Handle, f finalize) error {
 		}
 		return windows.SetSecurityInfo(h, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, acl, nil)
 	case f.Inherit:
-		acl, err := windows.ACLFromEntries(nil, nil)
-		if err != nil {
-			return err
-		}
-		return windows.SetSecurityInfo(h, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.UNPROTECTED_DACL_SECURITY_INFORMATION, nil, nil, acl, nil)
+		// an empty (not NULL) ACL, unprotected: the file then takes the ACL its directory hands down
+		empty := [8]byte{2, 0, 8, 0, 0, 0, 0, 0} // ACL{AclRevision 2, AclSize 8, AceCount 0}
+		return windows.SetSecurityInfo(h, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.UNPROTECTED_DACL_SECURITY_INFORMATION, nil, nil, (*windows.ACL)(unsafe.Pointer(&empty[0])), nil)
 	}
 	return nil
 }
