@@ -316,6 +316,7 @@ final class ConfigAgentDispatchTest extends TestCase
             $p = json_decode((string) $j['params_json'], true);
             $by[$p['file']] = $p['preserve'] ?? null;
         }
+        ksort($by);
         $this->assertSame(['clamd.conf' => 'User', 'freshclam.conf' => 'DatabaseOwner'], $by);
     }
 

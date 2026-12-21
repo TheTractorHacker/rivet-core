@@ -110,7 +110,7 @@ final class SecurityConfigListRoutesTest extends TestCase
         ++$n;
         $this->h->db->execute("INSERT INTO endpoint_agent_devices (install_id, hostname, os, client_id, link_state, last_ip, first_seen_at) VALUES (?, ?, 'linux', ?, 'linked', '10.0.0.5', ?)", [sprintf('00000000-0000-4000-8000-%012d', $n + 9300), $host, $client, gmdate('Y-m-d H:i:s')]);
         $id = (int) $this->h->db->fetchOne('SELECT LAST_INSERT_ID() AS id')['id'];
-        $this->h->db->execute('INSERT INTO rmm_device_state (device_id, platform, capabilities_json) VALUES (?, ?, ?)', [$id, 'linux', json_encode(['securitycfg:apply', 'securitycfg:hash'])]);
+        $this->h->db->execute('INSERT INTO rmm_device_state (device_id, platform, capabilities_json) VALUES (?, ?, ?)', [$id, 'linux', json_encode(['securitycfg:apply', 'securitycfg:hash', 'securitycfg:preserve'])]);
 
         return $id;
     }
