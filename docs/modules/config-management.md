@@ -52,6 +52,12 @@ damaged policy row falls back to the strict default.
 applies to their own and everybody else's changes. The check looks at the actor's role and never at the policy being written, so no policy (nobody exempt, nobody
 approving, a layer that shuts everything) can lock the super admin out of changing it again. Any other role gets a `LogicException` (REST `409`).
 
+### Deleted profiles
+
+Deleting a profile keeps its revisions (deployments and the audit trail refer to them) but they can no longer be used: approvals still waiting on them are closed as
+rejected ("The profile was deleted.", audited), `approve()` and `reject()` of such a revision throw a `LogicException` (REST `409`), `isDeployable()` is false,
+`ConfigDeploymentService::create()` and `start()` refuse it, an already started deployment sends nothing more, and the approvals queue does not list it as pending.
+
 ### Publishing is bound to what was reviewed
 
 - **The hash.** `ConfigProfile::contentHash()` is the hash of the draft body ({@see ConfigRevision::hashOf()}); the REST profile object carries it as `content_hash`.

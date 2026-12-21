@@ -69,6 +69,9 @@ final class ConfigDeploymentService
         if (!$rev->intact()) {
             throw new \LogicException('The revision does not match its hash; it will not be deployed.');
         }
+        if (!$this->approvals->profileExists($clientId, $revisionId)) {
+            throw new \LogicException('The profile of this revision was deleted; the revision will not be deployed.');
+        }
         $devices = self::ids($deviceIds);
         $tests = self::ids($testDeviceIds);
         if ($devices === [] || count($devices) > self::MAX_DEVICES) {
@@ -155,6 +158,9 @@ final class ConfigDeploymentService
                 throw new \LogicException('Only a draft or a deployment awaiting approval can be started (it is ' . $from->value . ').');
             }
             $revisionId = (int) $dep['revision_id'];
+            if (!$this->approvals->profileExists($clientId, $revisionId)) {
+                throw new \LogicException('The profile of this revision was deleted; the deployment cannot be started.');
+            }
             $rec = $this->approvals->record($clientId, $revisionId);
             if ($rec !== null && $rec['status'] === ConfigApprovalService::REJECTED) {
                 throw new \LogicException('The revision was rejected; it cannot be deployed.');

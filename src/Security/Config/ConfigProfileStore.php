@@ -83,18 +83,25 @@ final class ConfigProfileStore
         return $this->mustGet($clientId, $id);
     }
 
-    /** Deletes the profile; its revisions stay (deployments and the audit trail refer to them). */
+    /**
+     * Deletes the profile; its revisions stay (deployments and the audit trail refer to them), but they can no longer be approved or deployed: an approval
+     * still waiting is closed as rejected, audited, so nothing offers it any more.
+     */
     public function delete(ConfigActor $actor, int $clientId, int $id): bool
     {
         $this->gate->require();
         $this->access->require($actor->userId, SecurityAbility::CONFIG_EDIT, $clientId);
-        $n = $this->sql->run('DELETE FROM security_config_profile WHERE client_id = ? AND id = ?', [$clientId, $id]);
-        if ($n > 0) {
-            $this->sql->run('DELETE FROM security_config_editor WHERE client_id = ? AND profile_id = ? AND revision_id = 0', [$clientId, $id]);
-            $this->audit->record(ConfigAudit::PROFILE_DELETED, $actor->userId, 'security_config_profile', $id, 'Configuration profile deleted.', ['client_id' => $clientId]);
-        }
 
-        return $n > 0;
+        return $this->sql->transaction(function () use ($actor, $clientId, $id): bool {
+            $n = $this->sql->run('DELETE FROM security_config_profile WHERE client_id = ? AND id = ?', [$clientId, $id]);
+            if ($n > 0) {
+                $this->sql->run('DELETE FROM security_config_editor WHERE client_id = ? AND profile_id = ? AND revision_id = 0', [$clientId, $id]);
+                $this->approvals->closeForDeletedProfile($actor, $clientId, $id);
+                $this->audit->record(ConfigAudit::PROFILE_DELETED, $actor->userId, 'security_config_profile', $id, 'Configuration profile deleted.', ['client_id' => $clientId]);
+            }
+
+            return $n > 0;
+        });
     }
 
     /**
@@ -261,6 +268,9 @@ final class ConfigProfileStore
         if ($approval !== null) {
             $from .= ' AND a.status = ?';
             $p[] = $approval;
+            if ($approval === ConfigApprovalService::PENDING) {
+                $from .= ' AND p.id IS NOT NULL';   // nobody can decide on a revision whose profile was deleted (see ConfigApprovalService::decide())
+            }
         }
         $total = (int) $this->sql->val('SELECT COUNT(*) ' . $from, $p);
         $rows = $this->sql->all('SELECT r.id, r.profile_id, p.name AS profile_name, r.provider, r.number, r.content_hash, r.created_by, r.created_by_role, r.created_at, '

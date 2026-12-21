@@ -135,12 +135,43 @@ final class ConfigApprovalService
             'decided_by' => $r['decided_by'] === null ? null : (int) $r['decided_by'], 'decided_role' => $r['decided_role'] === null ? null : (string) $r['decided_role'], 'reason' => (string) $r['reason']];
     }
 
-    /** True when the revision may be deployed: approved, or approval was not required of its author. A revision without a record is not deployable. */
+    /**
+     * True when the revision may be deployed: approved, or approval was not required of its author, and its profile still exists. A revision without a record,
+     * or whose profile was deleted, is not deployable.
+     */
     public function isDeployable(int $clientId, int $revisionId): bool
     {
         $r = $this->record($clientId, $revisionId);
 
-        return $r !== null && in_array($r['status'], [self::APPROVED, self::NOT_REQUIRED], true);
+        return $r !== null && in_array($r['status'], [self::APPROVED, self::NOT_REQUIRED], true) && $this->profileExists($clientId, $revisionId);
+    }
+
+    /** Whether the profile of a revision still exists (a deleted profile leaves its revisions behind). */
+    public function profileExists(int $clientId, int $revisionId): bool
+    {
+        return $this->sql->one('SELECT r.id FROM security_config_revision r JOIN security_config_profile p ON p.client_id = r.client_id AND p.id = r.profile_id WHERE r.client_id = ? AND r.id = ?', [$clientId, $revisionId]) !== null;
+    }
+
+    /**
+     * Closes the approvals still waiting on the revisions of a profile that was just deleted: rejected, with the reason, by the person who deleted it, audited.
+     *
+     * @internal
+     */
+    public function closeForDeletedProfile(ConfigActor $actor, int $clientId, int $profileId): int
+    {
+        $rows = $this->sql->all("SELECT a.revision_id FROM security_config_approval a JOIN security_config_revision r ON r.client_id = a.client_id AND r.id = a.revision_id WHERE a.client_id = ? AND r.profile_id = ? AND a.status = 'pending'", [$clientId, $profileId]);
+        $n = 0;
+        foreach ($rows as $r) {
+            $rev = (int) $r['revision_id'];
+            $closed = $this->sql->run("UPDATE security_config_approval SET status = 'rejected', decided_by = ?, decided_role = ?, reason = ?, decided_at = ? WHERE client_id = ? AND revision_id = ? AND status = 'pending'",
+                [$actor->userId, $actor->role, 'The profile was deleted.', $this->sql->utcNow(), $clientId, $rev]);
+            if ($closed === 1) {
+                ++$n;
+                $this->audit->record(ConfigAudit::APPROVAL_REJECTED, $actor->userId, 'security_config_revision', $rev, 'Revision rejected: its profile was deleted.', ['client_id' => $clientId, 'revision' => $rev, 'role' => $actor->role, 'profile_deleted' => true]);
+            }
+        }
+
+        return $n;
     }
 
     public function approve(ConfigActor $actor, int $clientId, int $revisionId, string $reason = ''): void
@@ -161,6 +192,9 @@ final class ConfigApprovalService
         $rec = $this->record($clientId, $revisionId);
         if ($rev === null || $rec === null) {
             throw new \InvalidArgumentException('No such revision for this client.');
+        }
+        if (!$this->profileExists($clientId, $revisionId)) {
+            throw new \LogicException('The profile of this revision was deleted; the revision can no longer be approved or rejected.');
         }
         if ($rec['status'] !== self::PENDING) {
             throw new \LogicException('This revision is not waiting for a decision (' . $rec['status'] . ').');

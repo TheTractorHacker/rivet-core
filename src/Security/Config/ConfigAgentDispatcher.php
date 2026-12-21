@@ -71,6 +71,9 @@ final class ConfigAgentDispatcher
             return $out;
         }
         $rev = $this->profiles->revision($clientId, (int) $dep['revision_id']);
+        if ($rev !== null && $this->sql->one('SELECT id FROM security_config_profile WHERE client_id = ? AND id = ?', [$clientId, $rev->profileId]) === null) {
+            return $out;   // the profile was deleted after the deployment started: nothing more is sent from it (cancel the deployment)
+        }
         $devices = $this->sql->all("SELECT device_id FROM security_config_deployment_device WHERE client_id = ? AND deployment_id = ? AND state = 'queued' ORDER BY device_id LIMIT " . ConfigDeploymentService::MAX_DEVICES, [$clientId, $deploymentId]);
         foreach ($devices as $d) {
             $deviceId = (int) $d['device_id'];

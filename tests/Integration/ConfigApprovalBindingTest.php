@@ -255,6 +255,62 @@ final class ConfigApprovalBindingTest extends TestCase
         $this->assertSame(ConfigApprovalService::APPROVED, $this->approvalStatus($rev));
     }
 
+    // ---------------------------------------------------------------- a deleted profile leaves nothing to approve or deploy
+
+    public function testDeletingAProfileClosesItsPendingApprovalAndNothingCanUseTheRevision(): void
+    {
+        $id = $this->draft($this->tech);
+        $rev = $this->profiles->publish($this->tech, 5, $id);
+        $this->assertSame(ConfigApprovalService::PENDING, $this->approvalStatus($rev->id));
+        $this->assertTrue($this->profiles->delete($this->tech, 5, $id));
+        $this->assertSame(ConfigApprovalService::REJECTED, $this->approvalStatus($rev->id), 'closed, not left offering a decision');
+        $this->assertSame([], $this->profiles->approvalQueue(12, 5, ConfigApprovalService::PENDING, 50, 0)['rows']);
+        $this->assertSame(1, (int) $this->db->fetchOne("SELECT COUNT(*) c FROM audit_events WHERE event_type = 'security.config.approval_rejected'")['c']);
+        try {
+            $this->approvals->approve($this->manager, 5, $rev->id);
+            $this->fail('approved a revision whose profile was deleted');
+        } catch (\LogicException $e) {
+            $this->assertStringContainsString('deleted', $e->getMessage());
+            $this->assertStringStartsNotWith('No such', $e->getMessage(), 'REST answers 409, not 404');
+        }
+        $this->assertFalse($this->approvals->isDeployable(5, $rev->id));
+        $this->expectException(\LogicException::class);
+        $this->deploy->create($this->admin, 5, $rev->id, [1]);
+    }
+
+    public function testAnApprovedButUndeployedRevisionOfADeletedProfileCannotBeDeployed(): void
+    {
+        $rev = $this->profiles->publish($this->admin, 5, $id = $this->draft($this->admin));
+        $this->assertTrue($this->approvals->isDeployable(5, $rev->id));
+        $dep = $this->deploy->create($this->admin, 5, $rev->id, [1]);   // a draft deployment made before the delete
+        $this->profiles->delete($this->admin, 5, $id);
+        $this->assertFalse($this->approvals->isDeployable(5, $rev->id));
+        try {
+            $this->deploy->create($this->admin, 5, $rev->id, [2]);
+            $this->fail('a new deployment of a deleted profile');
+        } catch (\LogicException $e) {
+            $this->assertStringContainsString('deleted', $e->getMessage());
+        }
+        try {
+            $this->deploy->start($this->admin, 5, $dep);
+            $this->fail('started a deployment of a deleted profile');
+        } catch (\LogicException $e) {
+            $this->assertStringContainsString('deleted', $e->getMessage());
+        }
+    }
+
+    public function testALegacyPendingApprovalOfADeletedProfileIsNotListedOrDecidable(): void
+    {
+        $id = $this->legacyProfile(11, 11, 'gone');
+        $rev = $this->profiles->publish($this->tech, 5, $id);
+        // a profile deleted before this fix left its approval pending
+        $this->db->execute('DELETE FROM security_config_profile WHERE id = ?', [$id]);
+        $this->assertSame(ConfigApprovalService::PENDING, $this->approvalStatus($rev->id));
+        $this->assertSame([], $this->profiles->approvalQueue(12, 5, ConfigApprovalService::PENDING, 50, 0)['rows']);
+        $this->expectException(\LogicException::class);
+        $this->approvals->approve($this->manager, 5, $rev->id);
+    }
+
     // ---------------------------------------------------------------- M1
 
     public function testOnlyASuperAdminChangesTheApprovalPolicy(): void
