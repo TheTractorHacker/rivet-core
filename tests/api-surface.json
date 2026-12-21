@@ -12365,6 +12365,17 @@
                 "testUnknownScopesInTheRefsAreIgnored": "testUnknownScopesInTheRefsAreIgnored(): void"
             }
         },
+        "RivetCore\\Testing\\NavigationChecks": {
+            "kind": "final class",
+            "methods": {
+                "brokenRedirects": "static brokenRedirects(): array",
+                "duplicateLabels": "static duplicateLabels(RivetCore\\Navigation\\ManifestContext $full): array",
+                "emptyHubs": "static emptyHubs(string $edition): array",
+                "missingUrls": "static missingUrls(RivetCore\\Navigation\\ManifestContext $full, Closure $urlForEntry): array",
+                "run": "static run(RivetCore\\Navigation\\ManifestContext $full, Closure $urlForEntry): array",
+                "shownWhileSwitchedOff": "static shownWhileSwitchedOff(string $edition): array"
+            }
+        },
         "RivetCore\\Testing\\NavigationConformanceTestCase": {
             "kind": "abstract class",
             "extends": "PHPUnit\\Framework\\TestCase",

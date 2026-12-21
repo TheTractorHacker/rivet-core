@@ -7,6 +7,7 @@ namespace RivetCore\Tests\Unit\Navigation;
 use PHPUnit\Framework\TestCase;
 use RivetCore\Navigation\ManifestContext;
 use RivetCore\Navigation\Navigation;
+use RivetCore\Testing\NavigationChecks;
 
 final class NavigationTest extends TestCase
 {
@@ -100,6 +101,35 @@ final class NavigationTest extends TestCase
     {
         $r = Navigation::redirects();
         $this->assertSame(['assets', 'trash'], $r['asset_trash']);
-        $this->assertSame(['alerts', 'agent_alerts'], $r['rmm_alerts']);
+        $this->assertSame(['alerts', 'open'], $r['rmm_alerts']);
+    }
+
+    public function testPlainCallableChecksPassAndReportAMissingUrl(): void
+    {
+        $full = new ManifestContext('msp', ['alerting', 'logs', 'scripts', 'policies', 'patching', 'software_deploy', 'inventory_software'], static fn (): bool => true, static fn (): bool => true);
+        $this->assertSame([], NavigationChecks::run($full, static fn (string $id): ?string => '/' . $id));
+        $this->assertContains('no URL for entry logs', NavigationChecks::run($full, static fn (string $id): ?string => $id === 'logs' ? null : '/' . $id));
+    }
+
+    public function testPatchingSoftwareAndLogsNeedTheirAbility(): void
+    {
+        $only = static fn (string ...$granted): ManifestContext => new ManifestContext('msp', ['patching', 'software_deploy', 'inventory_software', 'logs'], static fn (string $a): bool => in_array($a, $granted, true), static fn (): bool => true);
+        $tabs = static function (ManifestContext $ctx): array {
+            $out = [];
+            foreach (Navigation::visible($ctx) as $hub) {
+                foreach ($hub['entries'] as $e) {
+                    $out[$e['id']] = array_column($e['tabs'], 'id');
+                }
+            }
+
+            return $out;
+        };
+        $none = $tabs($only());
+        $this->assertArrayNotHasKey('patching_software', $none);
+        $this->assertArrayNotHasKey('logs', $none);
+        $this->assertSame(['patch_compliance', 'patch_approvals', 'patch_policies'], $tabs($only('patch.view'))['patching_software']);
+        $this->assertSame(['catalog', 'assignments', 'software_report'], $tabs($only('software.view'))['patching_software']);
+        $this->assertArrayHasKey('logs', $tabs($only('job.run_saved')));
     }
 }
+
