@@ -1223,7 +1223,7 @@ final class ConfigDeploymentService
      */
     private function atomically(callable $f): mixed
     {
-        if ($this->txDepth > 0 || $this->sql->inTransaction()) {
+        if ($this->txDepth > 0 || $this->sql->inTransaction() !== false) {   // true: open; null: cannot tell, so nothing is repeated either
             // inside a transaction that is not ours to restart (this service's own outer one, or the caller's): the work joins it and a deadlock goes up as the error it is.
             // Doing the work again would run it outside the transaction the database already rolled back, and report a success that lost the caller's own writes.
             return $this->sql->transaction($f);
