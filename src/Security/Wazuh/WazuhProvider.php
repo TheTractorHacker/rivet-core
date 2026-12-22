@@ -298,6 +298,29 @@ final class WazuhProvider implements SecurityProvider, DetailedSharedHealthProvi
         return ['conn' => $conn, 'indexer' => new WazuhIndexerClient($conn, $this->transport), 'links' => $r['links'], 'waiting' => $r['waiting']];
     }
 
+    /**
+     * Is this agent still the computer its link was made with? Asks the manager for **this agent only**, fresh (never the short cache), so a package list is
+     * stored only for the right computer even when the manager was rebuilt and handed the id out again while the Indexer was read. Fails closed.
+     */
+    /** @var array<string,WazuhManagerClient> connection identity => client used by {@see stillReadable()} */
+    private array $checkClients = [];
+
+    public function stillReadable(int $clientId, string $agentId, int $deviceId): bool
+    {
+        $conn = $this->safeResolve($clientId);
+        if ($conn === null || $conn->identity === '' || $this->linkStore === null) {
+            return false;
+        }
+        try {
+            // one client (one sign-in, token kept in memory) for all the checks of a run
+            $agent = ($this->checkClients[$conn->identity] ??= new WazuhManagerClient($conn, $this->transport, $this->clock))->agent($agentId);
+        } catch (\Throwable) {
+            return false;
+        }
+
+        return $this->linkStore->sameComputer($clientId, $conn->identity, $deviceId, $agentId, $agent);
+    }
+
     /** @var list<array{agent_id:string,device_id:int}> the linked agents the last {@see queryEvents()} did not read because the manager's agent is not the one the link was made with */
     private array $waiting = [];
 

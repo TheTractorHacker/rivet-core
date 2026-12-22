@@ -373,13 +373,9 @@ final class WazuhScheduledSync
             if ($sources === []) {
                 return;
             }
-            // is the agent still the computer the link was made with? asked right before rows are replaced, from a fresh read of the manager's agent list
-            // (never the short cache: an id that was handed out again after the first read must not store another computer's apps)
-            $still = function (int $client, string $agentId, int $deviceId): bool {
-                $src = $this->provider->packageSource($client, true);
-
-                return $src !== null && ($src['links'][$agentId] ?? null) === $deviceId;
-            };
+            // is the agent still the computer the link was made with? asked right before rows are replaced, for that one agent, fresh (never the short cache):
+            // an id that was handed out again after the first read must not store another computer's apps, and no full agent list is read for it
+            $still = fn (int $client, string $agentId, int $deviceId): bool => $this->provider->stillReadable($client, $agentId, $deviceId);
             $this->packageRuns = $this->packages->runAll($sources, hrtime(true) + $this->packageBudgetSeconds * 1_000_000_000, $still) + $this->packageRuns;
         } catch (\Throwable $e) {
             error_log('security wazuh packages: ' . get_class($e));

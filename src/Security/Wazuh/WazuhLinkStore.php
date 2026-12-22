@@ -244,6 +244,17 @@ final class WazuhLinkStore
         return ['links' => $links, 'waiting' => $waiting];
     }
 
+    /**
+     * Whether the agent the manager lists under this id is still the computer the link was made with. `$agent` null (not on the manager) is no conflict: the
+     * link is kept as {@see readable()} keeps it. False when there is no active link for the device and agent, or when the identity differs.
+     */
+    public function sameComputer(int $clientId, string $connectionKey, int $deviceId, string $agentId, ?WazuhAgent $agent): bool
+    {
+        $r = $this->sql->one('SELECT agent_name, agent_registered FROM security_wazuh_link WHERE client_id = ? AND connection_key = ? AND device_id = ? AND agent_id = ? AND suspended_at IS NULL', [$clientId, $connectionKey, $deviceId, $agentId]);
+
+        return $r !== null && ($agent === null || !self::identityDiffers((string) $r['agent_name'], (string) $r['agent_registered'], $agent));
+    }
+
     /** Runs the steps as one database transaction. */
     public function atomically(callable $steps): void
     {

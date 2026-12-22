@@ -83,6 +83,27 @@ final class WazuhManagerClient implements WazuhManagerApi
         return array_values($out);
     }
 
+    /**
+     * One agent by id (`agents_list`): what a caller needs to ask when it only wants to know whether this agent is still the same computer.
+     *
+     * @return WazuhAgent|null null when the manager has no such agent
+     * @throws WazuhException when the answer is not the one asked for
+     */
+    public function agent(string $id): ?WazuhAgent
+    {
+        if (preg_match('/^\d{3,}$/D', $id) !== 1) {
+            return null;
+        }
+        $d = $this->getJson('/agents?agents_list=' . $id . '&limit=2');
+        $items = $d['data']['affected_items'] ?? null;
+        if (!is_array($items) || (int) ($d['error'] ?? 0) !== 0 || count($items) > 1) {
+            throw new WazuhException('Unexpected agent answer.', WazuhException::PROTOCOL);
+        }
+        $a = isset($items[0]) && is_array($items[0]) ? WazuhAgent::fromApi($items[0]) : null;
+
+        return $a !== null && $a->id === $id ? $a : null;
+    }
+
     public function agentStatusSummary(): array
     {
         $d = $this->getJson('/agents/summary/status');

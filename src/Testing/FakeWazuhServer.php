@@ -33,6 +33,9 @@ final class FakeWazuhServer implements WazuhTransport
     private array $tokens = [];
     /** @var list<string> "METHOD path" of every request */
     public array $log = [];
+
+    /** How many agent records the manager's agent list answered so far (what a test counts to see how much a caller asked for). */
+    public int $agentsReturned = 0;
     public int $logins = 0;
     public ?string $failWith = null; // 'unreachable' or 'tls'
     public ?string $lastCaPem = null;
@@ -200,8 +203,15 @@ final class FakeWazuhServer implements WazuhTransport
         if ($path === '/agents' && $r->method === 'GET') {
             $limit = max(1, min(500, (int) ($q['limit'] ?? 500)));
             $offset = max(0, (int) ($q['offset'] ?? 0));
+            $all = $this->agents;
+            if (isset($q['agents_list'])) {
+                $want = explode(',', (string) $q['agents_list']);
+                $all = array_values(array_filter($all, static fn (array $a): bool => in_array((string) ($a['id'] ?? ''), $want, true)));
+            }
+            $page = array_slice($all, $offset, $limit);
+            $this->agentsReturned += count($page);
 
-            return $this->items(array_slice($this->agents, $offset, $limit), count($this->agents));
+            return $this->items($page, count($all));
         }
         if ($path === '/agents/summary/status' && $r->method === 'GET') {
             $c = ['active' => 0, 'disconnected' => 0, 'never_connected' => 0, 'pending' => 0, 'total' => 0];

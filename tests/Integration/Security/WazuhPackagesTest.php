@@ -554,4 +554,26 @@ final class WazuhPackagesTest extends WazuhHardeningTestCase
         $this->assertSame(0, $this->rows("SELECT COUNT(*) c FROM security_wazuh_package WHERE name = 'otherpkg'"), 'another computer\'s apps are not stored under this one');
         $this->assertSame(1, $this->rows("SELECT COUNT(*) c FROM security_wazuh_package_state WHERE device_id = ? AND cut_reason = 'identity'", [$this->dev['a1']]));
     }
+
+    public function testTheIdentityCheckAsksForTheOneAgentNotTheWholeList(): void
+    {
+        $this->fleet(25, 1, 1, 'Fixed in 9.9.9', true);
+        for ($i = 1; $i <= 1975; ++$i) {
+            $this->wazuh->addAgent(sprintf('%04d', 1000 + $i), 'filler' . $i, '10.20.' . intdiv($i, 250) . '.' . ($i % 250));   // a fleet of 2000
+        }
+        $this->sync();
+        $this->assertSame(25, $this->rows('SELECT COUNT(*) c FROM security_wazuh_package_state WHERE complete = 1'));
+        $this->h->db->execute('UPDATE security_wazuh_package_state SET read_at = ?', [gmdate('Y-m-d H:i:s', time() - 7200)]);
+        $provider = $this->h->module->wazuhProvider();
+        $src = $provider->packageSource($this->a);
+        $this->assertNotNull($src);
+        $this->wazuh->log = [];
+        $this->wazuh->agentsReturned = 0;
+        $out = (new PackageSync(new PackageStore($this->h->module->sql())))->run($this->a, $src['conn'], $src['indexer'], $src['links'], [], hrtime(true) + 60_000_000_000, fn (int $c, string $agent, int $device): bool => $provider->stillReadable($c, $agent, $device));
+        $this->assertSame(25, $out['read']);
+        $agentCalls = array_filter(array_map('json_encode', $this->wazuh->log), static fn (string $l): bool => str_contains($l, '/agents?'));
+        $this->assertCount(25, $agentCalls, 'one small manager call per computer replaced');
+        $this->assertSame(25, $this->wazuh->agentsReturned, 'one agent record per call, not 2000');
+        $this->assertLessThanOrEqual(1, count(array_filter($this->wazuh->log, static fn (string $l): bool => str_contains($l, 'authenticate'))), 'one sign-in for all the checks');
+    }
 }
