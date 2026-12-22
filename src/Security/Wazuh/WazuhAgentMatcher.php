@@ -20,15 +20,17 @@ final class WazuhAgentMatcher
      * @param array<string,true> $rejected pairs a person decided against (`"<agent id>|<device id>"`): never linked, never offered
      * @param array<string,true>|null $duplicateNames normalised agent names that several agents of the manager share (null: found in `$agents`; pass it when
      *                                                 matching one agent at a time). An agent with such a name is ambiguous, never linked.
+     * @param list<int> $replaceable devices whose link is to an agent that is missing from the manager: a present agent that fits such a computer by the same
+     *                               rules may take it over (the old link is replaced, see {@see WazuhLinkStore::link()})
      */
-    public static function match(array $agents, array $devices, array $links, array $rejected = [], ?array $duplicateNames = null): WazuhSyncResult
+    public static function match(array $agents, array $devices, array $links, array $rejected = [], ?array $duplicateNames = null, array $replaceable = []): WazuhSyncResult
     {
         $duplicateNames ??= self::duplicateNames($agents);
         $linked = [];
         $already = [];
         $ambiguous = [];
         $unmatched = [];
-        $takenDevices = array_flip(array_map('intval', array_values($links)));
+        $takenDevices = array_diff_key(array_flip(array_map('intval', array_values($links))), array_flip($replaceable));
         $byName = [];
         $byIp = [];
         foreach ($devices as $d) {
@@ -43,12 +45,12 @@ final class WazuhAgentMatcher
                 continue;
             }
             $name = self::norm($a->name);
-            $h = $name === '' ? [] : array_values(array_filter(array_unique($byName[$name] ?? []), static fn (int $dev): bool => !isset($rejected[$a->id . '|' . $dev])));
+            $h = $name === '' ? [] : array_values(array_filter(array_unique($byName[$name] ?? []), static fn (int $dev): bool => !self::rejected($rejected, $a, $dev)));
             $i = [];
             foreach ([$a->ip, $a->registerIp] as $ip) {
                 if ($ip !== null && self::usableIp($ip)) {
                     foreach ($byIp[strtolower($ip)] ?? [] as $dev) {
-                        if (!isset($rejected[$a->id . '|' . $dev])) {
+                        if (!self::rejected($rejected, $a, $dev)) {
                             $i[$dev] = $dev;
                         }
                     }
@@ -94,6 +96,12 @@ final class WazuhAgentMatcher
         }
 
         return array_map(static fn (int $_): bool => true, array_filter($count, static fn (int $c): bool => $c > 1));
+    }
+
+    /** @param array<string,true> $rejected */
+    private static function rejected(array $rejected, WazuhAgent $a, int $device): bool
+    {
+        return isset($rejected[$a->id . '|' . $device]) || isset($rejected['name:' . self::norm($a->name) . '|' . $device]);
     }
 
     private static function norm(string $host): string

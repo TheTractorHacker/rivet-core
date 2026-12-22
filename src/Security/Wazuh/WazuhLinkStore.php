@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace RivetCore\Security\Wazuh;
 
 use RivetCore\Rmm\Support\Sql;
+use RivetCore\Security\SecurityAudit;
 
 /**
  * Wazuh agent links that know which connection made them (`security_wazuh_link.connection_key`, see {@see WazuhConnectionIdentity}), the suggestions of a
@@ -23,21 +24,48 @@ final class WazuhLinkStore
     /** ... over at least this long, before its link is ended. */
     public const MISSING_SECONDS = 86400;
 
+    /** Suspended by migration 0075: the same agent for the same computer restores it. */
+    public const SUSPENDED_MIGRATION = 'migration';
+    /** Suspended because the agent behind the id is not the one the link was made with: only a person restores or discards it. */
+    public const SUSPENDED_IDENTITY = 'identity';
+    /** Links changed at once before a connection is held: at least this many ... */
+    public const HOLD_MIN_LINKS = 3;
+    /** ... and more than this share of the connection's links (percent). */
+    public const HOLD_PERCENT = 20;
+    public const AUDIT_LINK_SUSPENDED = 'security.wazuh.link_suspended';
+    public const AUDIT_LINK_REPLACED = 'security.wazuh.link_replaced';
+
     private readonly WazuhLinkPurger $purger;
 
-    public function __construct(private readonly Sql $sql)
+    public function __construct(private readonly Sql $sql, private readonly ?SecurityAudit $audit = null)
     {
-        $this->purger = new WazuhLinkPurger($sql);
+        $this->purger = new WazuhLinkPurger($sql, $audit);
     }
 
-    /** @return array<string,int> agent id => device id, the links of this client made by the connection with this key */
-    public function linksFor(int $clientId, string $connectionKey): array
+    /**
+     * @param bool $withHeld also the links that are suspended because their agent's identity changed (a person decides those): the matcher must not offer
+     *                       their agent or computer to anything else
+     * @return array<string,int> agent id => device id, the links of this client made by the connection with this key
+     */
+    public function linksFor(int $clientId, string $connectionKey, bool $withHeld = false): array
     {
         if ($connectionKey === '') {
             return [];
         }
         $out = [];
-        foreach ($this->sql->all('SELECT agent_id, device_id FROM security_wazuh_link WHERE client_id = ? AND connection_key = ? AND suspended_at IS NULL', [$clientId, $connectionKey]) as $r) {
+        $held = $withHeld ? ' OR (suspended_reason = ? AND suspended_at IS NOT NULL)' : '';
+        foreach ($this->sql->all('SELECT agent_id, device_id FROM security_wazuh_link WHERE client_id = ? AND connection_key = ? AND (suspended_at IS NULL' . $held . ')', $withHeld ? [$clientId, $connectionKey, self::SUSPENDED_IDENTITY] : [$clientId, $connectionKey]) as $r) {
+            $out[(string) $r['agent_id']] = (int) $r['device_id'];
+        }
+
+        return $out;
+    }
+
+    /** @return array<string,int> agent id => device id of the active links of this connection whose agent was missing from the last complete agent read */
+    public function missingLinks(int $clientId, string $connectionKey): array
+    {
+        $out = [];
+        foreach ($this->sql->all('SELECT agent_id, device_id FROM security_wazuh_link WHERE client_id = ? AND connection_key = ? AND suspended_at IS NULL AND missing_count > 0', [$clientId, $connectionKey]) as $r) {
             $out[(string) $r['agent_id']] = (int) $r['device_id'];
         }
 
@@ -46,9 +74,11 @@ final class WazuhLinkStore
 
     /**
      * Stores the link under the connection's key, together with the agent it was made with (`$agentName`, `$registeredAt`: a manager that reuses an id for
-     * another machine changes them, see {@see verifyBinding()}). A link of this agent or device made by another connection is replaced. A suspended link
-     * (migration 0075) of the same agent and device is restored, with its findings, as if it had never been suspended; one of another agent or device is ended.
-     * The device must belong to the client. A link is a person's or the sync's decision: it clears an earlier rejection of this pair.
+     * another machine changes them, see {@see bindingChanges()}). A link of this agent or device made by another connection is replaced. A link that
+     * migration 0075 suspended, of the same agent and device, is restored with its findings as if it had never been suspended; a suspended link of another agent
+     * or computer is ended and its findings stay (visible). A link of this computer to another agent of this connection that is missing from the manager is
+     * replaced the same way: its findings stay, and are resolved only by a later complete read of the new agent. The device must belong to the client. A link
+     * is a person's or the sync's decision: it clears an earlier rejection of this pair.
      */
     public function link(int $clientId, int $deviceId, string $agentId, string $connectionKey, ?string $agentName = null, ?string $registeredAt = null): void
     {
@@ -60,15 +90,23 @@ final class WazuhLinkStore
         }
         $agentId = mb_substr($agentId, 0, 64);
         $restore = false;
-        foreach ($this->sql->all('SELECT agent_id, device_id FROM security_wazuh_link WHERE client_id = ? AND suspended_at IS NOT NULL AND (agent_id = ? OR device_id = ?)', [$clientId, $agentId, $deviceId]) as $r) {
-            if ((string) $r['agent_id'] === $agentId && (int) $r['device_id'] === $deviceId) {
+        foreach ($this->sql->all('SELECT agent_id, device_id, suspended_reason FROM security_wazuh_link WHERE client_id = ? AND suspended_at IS NOT NULL AND (agent_id = ? OR device_id = ?)', [$clientId, $agentId, $deviceId]) as $r) {
+            if ((string) $r['agent_id'] === $agentId && (int) $r['device_id'] === $deviceId && in_array((string) $r['suspended_reason'], ['', self::SUSPENDED_MIGRATION], true)) {
                 $restore = true;
                 $this->sql->run('DELETE FROM security_wazuh_link WHERE client_id = ? AND agent_id = ?', [$clientId, $agentId]);
             } else {
-                $this->purger->purgeAgents($clientId, [(string) $r['agent_id']]);   // the computer or the agent belongs to something else now
+                $this->purger->purgeAgents($clientId, [(string) $r['agent_id']], 'replaced_by_confirmed_link', false);   // the findings stay, visible
             }
         }
-        $this->sql->run('DELETE FROM security_wazuh_link WHERE client_id = ? AND (agent_id = ? OR device_id = ?) AND connection_key <> ?', [$clientId, $agentId, $deviceId, $connectionKey]);
+        $gone = array_map(static fn (array $r): string => (string) $r['agent_id'], $this->sql->all('SELECT agent_id FROM security_wazuh_link WHERE client_id = ? AND device_id = ? AND agent_id <> ? AND connection_key = ? AND suspended_at IS NULL AND missing_count > 0', [$clientId, $deviceId, $agentId, $connectionKey]));
+        if ($gone !== []) {
+            $this->purger->purgeAgents($clientId, $gone, 'agent_replaced', false);
+            $this->audit?->record(self::AUDIT_LINK_REPLACED, null, 'client', $clientId, 'Wazuh agent replaced by a new agent of the same computer', ['client_id' => $clientId, 'device_id' => $deviceId, 'old_agent_ids' => $gone, 'new_agent_id' => $agentId]);
+        }
+        $foreign = array_map(static fn (array $r): string => (string) $r['agent_id'], $this->sql->all('SELECT agent_id FROM security_wazuh_link WHERE client_id = ? AND (agent_id = ? OR device_id = ?) AND connection_key <> ? AND suspended_at IS NULL', [$clientId, $agentId, $deviceId, $connectionKey]));
+        if ($foreign !== []) {
+            $this->purger->purgeAgents($clientId, $foreign, 'replaced_by_another_connection', false);   // audited; the findings stay
+        }
         $this->sql->run(
             'INSERT INTO security_wazuh_link (client_id, agent_id, device_id, linked_at, connection_key, agent_name, agent_registered) VALUES (?, ?, ?, ?, ?, ?, ?)
              ON DUPLICATE KEY UPDATE agent_name = IF(agent_name = \'\', VALUES(agent_name), agent_name), agent_registered = IF(agent_registered = \'\', VALUES(agent_registered), agent_registered)',
@@ -81,17 +119,18 @@ final class WazuhLinkStore
     }
 
     /**
-     * Ends the link of a device, resolves what was imported through it and **remembers the decision**: the pair is stored as rejected, and no sync (automatic
-     * name match, group mapping or suggestion) links it again until a person confirms it. @return string|null the agent id that was unlinked
+     * Ends the link of a device (active or suspended), resolves what was imported through it (a person's decision) and **remembers the decision**: the pair is
+     * stored as rejected under the connection that made the link (`$currentKey` for a link from before the keys existed), and no sync (automatic name match,
+     * group mapping or suggestion) links it again until a person confirms it. @return string|null the agent id that was unlinked
      */
-    public function unlinkDevice(int $clientId, int $deviceId): ?string
+    public function unlinkDevice(int $clientId, int $deviceId, ?string $currentKey = null): ?string
     {
         $row = $this->sql->one('SELECT agent_id, connection_key, agent_name FROM security_wazuh_link WHERE client_id = ? AND device_id = ?', [$clientId, $deviceId]);
         if ($row === null) {
             return null;
         }
         $agent = (string) $row['agent_id'];
-        $key = (string) $row['connection_key'];
+        $key = (string) $row['connection_key'] !== '' ? (string) $row['connection_key'] : (string) $currentKey;
         if ($key !== '') {
             $this->sql->run(
                 "INSERT INTO security_wazuh_suggestion (connection_key, agent_id, agent_name, client_id, device_id, state, created_at, decided_at) VALUES (?, ?, ?, ?, ?, 'rejected', ?, ?)
@@ -99,56 +138,88 @@ final class WazuhLinkStore
                 [$key, $agent, (string) $row['agent_name'], $clientId, $deviceId, $this->sql->utcNow(), $this->sql->utcNow()]
             );
         }
-        $this->purger->purgeAgents($clientId, [$agent]);
+        $this->purger->purgeAgents($clientId, [$agent], 'unlinked_by_a_person');
 
         return $agent;
     }
 
-    /** @return array<string,true> the pairs a person decided against under this connection, as `"<agent id>|<device id>"` */
+    /**
+     * @return array<string,true> the pairs a person decided against under this connection, as `"<agent id>|<device id>"` and as `"name:<normalised agent
+     *                            name>|<device id>"` (an agent that enrols again under a new id is the same computer)
+     */
     public function rejectedPairs(string $connectionKey): array
     {
         $out = [];
-        foreach ($this->sql->all("SELECT agent_id, device_id FROM security_wazuh_suggestion WHERE connection_key = ? AND state = 'rejected' LIMIT 20000", [$connectionKey]) as $r) {
+        foreach ($this->sql->all("SELECT agent_id, agent_name, device_id FROM security_wazuh_suggestion WHERE connection_key = ? AND state = 'rejected' LIMIT 20000", [$connectionKey]) as $r) {
             $out[(string) $r['agent_id'] . '|' . (int) $r['device_id']] = true;
+            if ((string) $r['agent_name'] !== '') {
+                $out['name:' . self::norm((string) $r['agent_name']) . '|' . (int) $r['device_id']] = true;
+            }
         }
 
         return $out;
     }
 
     /**
-     * Compares the agents the manager lists now with the ones this client's links were made with. A link whose agent has another name or registration date
-     * is not the same agent (the manager reused the id): it is ended, its findings resolved, and the matching starts over. A link made before these were
-     * recorded adopts the current values. Call it with a complete agent list only.
+     * Links of this connection whose agent is not the one the link was made with, from a **complete** agent list: the registration instant differs (compared as
+     * instants, not as text: `Z` and `+00:00` are the same), or the registration is unknown on one side and the name differs. A computer that was renamed
+     * keeps its agent (same registration) and only adopts the new name. A link made before these were recorded adopts the current values. Read-only apart from
+     * adopting values; nothing is ended here.
      *
+     * @param list<int> $clients
      * @param list<WazuhAgent> $agents
-     * @return int links ended
+     * @return list<array{client_id:int,agent_id:string}>
      */
-    public function verifyBinding(int $clientId, string $connectionKey, array $agents): int
+    public function bindingChanges(array $clients, string $connectionKey, array $agents): array
     {
+        if ($clients === []) {
+            return [];
+        }
         $byId = [];
         foreach ($agents as $a) {
             $byId[$a->id] = $a;
         }
-        $ended = [];
-        foreach ($this->sql->all('SELECT agent_id, agent_name, agent_registered FROM security_wazuh_link WHERE client_id = ? AND connection_key = ? AND suspended_at IS NULL', [$clientId, $connectionKey]) as $r) {
+        $in = implode(',', array_fill(0, count($clients), '?'));
+        $changed = [];
+        foreach ($this->sql->all("SELECT client_id, agent_id, agent_name, agent_registered FROM security_wazuh_link WHERE client_id IN ($in) AND connection_key = ? AND suspended_at IS NULL", [...$clients, $connectionKey]) as $r) {
             $a = $byId[(string) $r['agent_id']] ?? null;
             if ($a === null) {
                 continue;
             }
             $name = self::norm((string) $r['agent_name']);
-            $reg = (string) $r['agent_registered'];
-            $changed = ($name !== '' && $name !== self::norm($a->name)) || ($reg !== '' && $a->registeredAt !== null && $reg !== mb_substr($a->registeredAt, 0, 40));
-            if ($changed) {
-                $ended[] = (string) $r['agent_id'];
-            } elseif ($name === '' || $reg === '') {
-                $this->sql->run(
-                    'UPDATE security_wazuh_link SET agent_name = IF(agent_name = \'\', ?, agent_name), agent_registered = IF(agent_registered = \'\', ?, agent_registered) WHERE client_id = ? AND agent_id = ?',
-                    [mb_substr($a->name, 0, 190), mb_substr((string) $a->registeredAt, 0, 40), $clientId, (string) $r['agent_id']]
-                );
+            $was = self::instant((string) $r['agent_registered']);
+            $now = self::instant($a->registeredAt);
+            $differs = $was !== null && $now !== null ? $was !== $now : ($name !== '' && $name !== self::norm($a->name));
+            if ($differs) {
+                $changed[] = ['client_id' => (int) $r['client_id'], 'agent_id' => (string) $r['agent_id']];
+                continue;
+            }
+            if ($name === '' || (string) $r['agent_registered'] === '' || $name !== self::norm($a->name)) {
+                $this->adopt((int) $r['client_id'], $a);
             }
         }
 
-        return $ended === [] ? 0 : $this->purger->purgeAgents($clientId, $ended);
+        return $changed;
+    }
+
+    /** Takes the agent's current name and registration into the link (a link made before they were recorded, a renamed computer, a person accepting a change). */
+    public function adopt(int $clientId, WazuhAgent $a): void
+    {
+        $this->sql->run('UPDATE security_wazuh_link SET agent_name = ?, agent_registered = ? WHERE client_id = ? AND agent_id = ?', [mb_substr($a->name, 0, 190), mb_substr((string) $a->registeredAt, 0, 40), $clientId, $a->id]);
+    }
+
+    /** A time the manager wrote as text, as a Unix time; null when it is not a time at all (never a reason to end anything). */
+    public static function instant(?string $text): ?int
+    {
+        $text = trim((string) $text);
+        if ($text === '') {
+            return null;
+        }
+        try {
+            return (new \DateTimeImmutable($text, new \DateTimeZone('UTC')))->getTimestamp();
+        } catch (\Throwable) {
+            return null;
+        }
     }
 
     private static function norm(string $name): string
@@ -157,8 +228,32 @@ final class WazuhLinkStore
     }
 
     /**
+     * Hides the links (and their findings) of agents whose identity changed. Nothing is resolved and nothing is deleted: a person restores or discards them
+     * ({@see hiddenLinks()}). Audited.
+     *
+     * @param list<string> $agentIds
+     */
+    public function suspendIdentity(int $clientId, array $agentIds): int
+    {
+        $n = 0;
+        $now = $this->sql->utcNow();
+        foreach ($agentIds as $agent) {
+            $this->sql->run(
+                "UPDATE security_finding SET suspended_at = ? WHERE client_id = ? AND provider = 'wazuh' AND suspended_at IS NULL AND external_id IN (?, ?, ?)",
+                [$now, $clientId, 'agent:' . $agent . ':vulnerability', 'agent:' . $agent . ':sca', 'agent:' . $agent . ':fim']
+            );
+            $n += $this->sql->run("UPDATE security_wazuh_link SET suspended_at = ?, suspended_reason = ? WHERE client_id = ? AND agent_id = ? AND suspended_at IS NULL", [$now, self::SUSPENDED_IDENTITY, $clientId, $agent]);
+        }
+        if ($n > 0) {
+            $this->audit?->record(self::AUDIT_LINK_SUSPENDED, null, 'client', $clientId, 'Wazuh agent links hidden: the agent is not the one they were made with', ['client_id' => $clientId, 'reason' => self::SUSPENDED_IDENTITY, 'count' => $n, 'agent_ids' => array_slice($agentIds, 0, 50)]);
+        }
+
+        return $n;
+    }
+
+    /**
      * Suspended links (migration 0075) of the clients that the manager still lists, whose computer still exists: what a person is asked to confirm when the
-     * sync does not restore them by itself.
+     * sync does not restore them by itself. Links hidden for a changed identity are not offered (a person discards or restores them from the hidden list).
      *
      * @param list<WazuhAgent> $agents
      * @param list<int> $clients
@@ -177,8 +272,8 @@ final class WazuhLinkStore
         $out = [];
         foreach ($this->sql->all(
             "SELECT l.client_id, l.agent_id, l.device_id FROM security_wazuh_link l JOIN endpoint_agent_devices d ON d.device_id = l.device_id AND d.client_id = l.client_id
-              WHERE l.suspended_at IS NOT NULL AND l.client_id IN ($in) AND d.revoked_at IS NULL AND d.retired_at IS NULL LIMIT 5000",
-            $clients
+              WHERE l.suspended_at IS NOT NULL AND l.suspended_reason <> ? AND l.client_id IN ($in) AND d.revoked_at IS NULL AND d.retired_at IS NULL LIMIT 5000",
+            [self::SUSPENDED_IDENTITY, ...$clients]
         ) as $r) {
             $a = $byId[(string) $r['agent_id']] ?? null;
             if ($a !== null) {
@@ -197,25 +292,35 @@ final class WazuhLinkStore
     {
         $ids = array_map(static fn (array $r): string => (string) $r['agent_id'], $this->sql->all('SELECT agent_id FROM security_wazuh_link WHERE client_id = ? AND connection_key <> ? AND suspended_at IS NULL', [$clientId, $connectionKey]));
 
-        return $ids === [] ? 0 : $this->purger->purgeAgents($clientId, $ids);
+        return $ids === [] ? 0 : $this->purger->purgeAgents($clientId, $ids, 'other_connection');
+    }
+
+    /** @param list<int> $clients @return int the active links of this connection (the base of "many links changed at once") */
+    public function activeCount(array $clients, string $connectionKey): int
+    {
+        if ($clients === []) {
+            return 0;
+        }
+
+        return (int) $this->sql->val('SELECT COUNT(*) FROM security_wazuh_link WHERE client_id IN (' . implode(',', array_fill(0, count($clients), '?')) . ') AND connection_key = ? AND suspended_at IS NULL', [...$clients, $connectionKey]);
     }
 
     /**
-     * Counts an absence for each of this connection's links whose agent is missing from a **complete** agent read, and ends a link only when its agent was
-     * missing from `MISSING_READS` such reads in a row over at least `MISSING_SECONDS`. An agent that is listed again starts again. An empty list never ends
-     * anything (an empty answer is not evidence that the fleet is gone).
+     * Counts an absence for each of this connection's links whose agent is missing from a **complete** agent read; an agent that is listed again starts again.
+     * An empty list counts nothing (an empty answer is not evidence that the fleet is gone). Returns the agents that were missing from `MISSING_READS` reads in
+     * a row over at least `MISSING_SECONDS`: **due**, not yet ended ({@see endMissing()}), because many at once is a reason to stop and ask.
      *
      * @param list<string> $presentAgentIds every agent id the manager listed
-     * @return int links ended
+     * @return list<string> agent ids that are due
      */
-    public function pruneVanished(int $clientId, string $connectionKey, array $presentAgentIds): int
+    public function trackMissing(int $clientId, string $connectionKey, array $presentAgentIds): array
     {
         if ($presentAgentIds === []) {
-            return 0;
+            return [];
         }
         $present = array_flip($presentAgentIds);
         $now = $this->sql->utcNow();
-        $gone = [];
+        $due = [];
         $back = [];
         foreach ($this->sql->all('SELECT agent_id, missing_count, missing_since FROM security_wazuh_link WHERE client_id = ? AND connection_key = ? AND suspended_at IS NULL', [$clientId, $connectionKey]) as $r) {
             $agent = (string) $r['agent_id'];
@@ -227,17 +332,82 @@ final class WazuhLinkStore
             }
             $since = (string) ($r['missing_since'] ?? '') !== '' ? (string) $r['missing_since'] : $now;
             $n = (int) $r['missing_count'] + 1;
+            $this->sql->run('UPDATE security_wazuh_link SET missing_count = ?, missing_since = ? WHERE client_id = ? AND agent_id = ?', [$n, $since, $clientId, $agent]);
             if ($n >= self::MISSING_READS && strtotime($since . ' UTC') <= strtotime($now . ' UTC') - self::MISSING_SECONDS) {
-                $gone[] = $agent;
-            } else {
-                $this->sql->run('UPDATE security_wazuh_link SET missing_count = ?, missing_since = ? WHERE client_id = ? AND agent_id = ?', [$n, $since, $clientId, $agent]);
+                $due[] = $agent;
             }
         }
         foreach ($back as $agent) {
             $this->sql->run('UPDATE security_wazuh_link SET missing_count = 0, missing_since = NULL WHERE client_id = ? AND agent_id = ?', [$clientId, $agent]);
         }
 
-        return $gone === [] ? 0 : $this->purger->purgeAgents($clientId, $gone);
+        return $due;
+    }
+
+    /** @return list<string> the agents of this connection that are missing for long enough to be ended ({@see trackMissing()}) */
+    public function dueMissing(int $clientId, string $connectionKey): array
+    {
+        $rows = $this->sql->all('SELECT agent_id FROM security_wazuh_link WHERE client_id = ? AND connection_key = ? AND suspended_at IS NULL AND missing_count >= ? AND missing_since <= ?', [$clientId, $connectionKey, self::MISSING_READS, $this->sql->utcAt(-self::MISSING_SECONDS)]);
+
+        return array_map(static fn (array $r): string => (string) $r['agent_id'], $rows);
+    }
+
+    /**
+     * Ends the links of agents that stayed missing ({@see trackMissing()}). Their findings are **not** resolved (a missing agent says nothing about the
+     * computer); they stay visible and are resolved later by a complete read of an agent that is present for the same computer. Audited.
+     *
+     * @param list<string> $agentIds
+     */
+    public function endMissing(int $clientId, array $agentIds): int
+    {
+        return $agentIds === [] ? 0 : $this->purger->purgeAgents($clientId, $agentIds, 'agent_missing_from_the_manager', false);
+    }
+
+    /**
+     * @param list<int> $clients
+     * @return list<array{client_id:int,device_id:int,device_hostname:?string,agent_id:string,agent_name:string,reason:string,suspended_at:string,findings_hidden:int}>
+     */
+    public function hiddenLinks(array $clients = []): array
+    {
+        $where = $clients === [] ? '' : ' AND l.client_id IN (' . implode(',', array_fill(0, count($clients), '?')) . ')';
+        $out = [];
+        foreach ($this->sql->all(
+            "SELECT l.client_id, l.device_id, l.agent_id, l.agent_name, l.suspended_reason, l.suspended_at, d.hostname,
+                    (SELECT COUNT(*) FROM security_finding f WHERE f.client_id = l.client_id AND f.provider = 'wazuh' AND f.suspended_at IS NOT NULL AND f.status = 'open'
+                        AND f.external_id IN (CONCAT('agent:', l.agent_id, ':vulnerability'), CONCAT('agent:', l.agent_id, ':sca'), CONCAT('agent:', l.agent_id, ':fim'))) AS hidden
+               FROM security_wazuh_link l LEFT JOIN endpoint_agent_devices d ON d.device_id = l.device_id AND d.client_id = l.client_id
+              WHERE l.suspended_at IS NOT NULL$where ORDER BY l.suspended_at, l.client_id, l.device_id LIMIT 1000",
+            $clients
+        ) as $r) {
+            $out[] = ['client_id' => (int) $r['client_id'], 'device_id' => (int) $r['device_id'], 'device_hostname' => is_string($r['hostname'] ?? null) ? $r['hostname'] : null, 'agent_id' => (string) $r['agent_id'],
+                'agent_name' => (string) $r['agent_name'], 'reason' => (string) ($r['suspended_reason'] !== '' ? $r['suspended_reason'] : self::SUSPENDED_MIGRATION), 'suspended_at' => gmdate('Y-m-d\TH:i:s\Z', (int) strtotime((string) $r['suspended_at'] . ' UTC')),
+                'findings_hidden' => (int) $r['hidden']];
+        }
+
+        return $out;
+    }
+
+    /** @return array{agent_id:string,reason:string}|null the suspended link of a device */
+    public function hiddenLink(int $clientId, int $deviceId): ?array
+    {
+        $r = $this->sql->one('SELECT agent_id, suspended_reason FROM security_wazuh_link WHERE client_id = ? AND device_id = ? AND suspended_at IS NOT NULL', [$clientId, $deviceId]);
+
+        return $r === null ? null : ['agent_id' => (string) $r['agent_id'], 'reason' => (string) $r['suspended_reason']];
+    }
+
+    /** A person confirmed a hidden link: it becomes an active link of this connection again, with its findings, adopting the agent's current identity. */
+    public function restoreHidden(int $clientId, int $deviceId, string $connectionKey, WazuhAgent $agent): bool
+    {
+        $n = $this->sql->run(
+            "UPDATE security_wazuh_link SET suspended_at = NULL, suspended_reason = '', connection_key = ?, agent_name = ?, agent_registered = ?, missing_count = 0, missing_since = NULL WHERE client_id = ? AND device_id = ? AND agent_id = ? AND suspended_at IS NOT NULL",
+            [$connectionKey, mb_substr($agent->name, 0, 190), mb_substr((string) $agent->registeredAt, 0, 40), $clientId, $deviceId, $agent->id]
+        );
+        if ($n === 1) {
+            $this->sql->run("UPDATE security_finding SET suspended_at = NULL WHERE client_id = ? AND provider = 'wazuh' AND suspended_at IS NOT NULL AND external_id IN (?, ?, ?)", [$clientId, 'agent:' . $agent->id . ':vulnerability', 'agent:' . $agent->id . ':sca', 'agent:' . $agent->id . ':fim']);
+            $this->sql->run('DELETE FROM security_wazuh_suggestion WHERE connection_key = ? AND agent_id = ? AND device_id = ?', [$connectionKey, $agent->id, $deviceId]);
+        }
+
+        return $n === 1;
     }
 
     /** @return list<int> every client that has an enrolled device (for "is this name unique in the whole company") */
@@ -276,7 +446,7 @@ final class WazuhLinkStore
 
     /**
      * Records what a sync found: each entry is an agent and a device that a person may confirm. New pairs are stored as pending, a pair already rejected stays
-     * rejected, a pending pair of this connection that is not in the list any more is removed, and every suggestion of another connection is removed.
+     * rejected, and a pending pair of this connection that is not in the list any more is removed. Nothing of another connection is touched, and no rejection is ever removed here.
      *
      * @param list<array{agent_id:string,agent_name:string,client_id:int,device_id:int}> $found
      */
@@ -291,9 +461,8 @@ final class WazuhLinkStore
             );
             $keep[$f['agent_id'] . '|' . $f['device_id']] = true;
         }
-        foreach ($this->sql->all("SELECT id, agent_id, device_id, connection_key, state FROM security_wazuh_suggestion WHERE state = 'pending' OR connection_key <> ? LIMIT 20000", [$connectionKey]) as $r) {
-            $stale = (string) $r['connection_key'] !== $connectionKey || ($r['state'] === self::PENDING && !isset($keep[$r['agent_id'] . '|' . $r['device_id']]));
-            if ($stale) {
+        foreach ($this->sql->all("SELECT id, agent_id, device_id FROM security_wazuh_suggestion WHERE state = 'pending' AND connection_key = ? LIMIT 20000", [$connectionKey]) as $r) {
+            if (!isset($keep[$r['agent_id'] . '|' . $r['device_id']])) {
                 $this->sql->run('DELETE FROM security_wazuh_suggestion WHERE id = ?', [(int) $r['id']]);
             }
         }
@@ -302,13 +471,13 @@ final class WazuhLinkStore
     /**
      * @return list<array{id:int,agent_id:string,agent_name:string,client_id:int,device_id:int,device_hostname:?string,state:string,created_at:string}>
      */
-    public function suggestions(string $state = self::PENDING, int $limit = 500): array
+    public function suggestions(string $state = self::PENDING, int $limit = 500, ?string $pendingKey = null): array
     {
         $out = [];
         foreach ($this->sql->all(
             'SELECT s.id, s.agent_id, s.agent_name, s.client_id, s.device_id, s.state, s.created_at, d.hostname FROM security_wazuh_suggestion s
-               LEFT JOIN endpoint_agent_devices d ON d.device_id = s.device_id AND d.client_id = s.client_id WHERE s.state = ? ORDER BY s.id LIMIT ' . max(1, min(self::MAX_SUGGESTIONS, $limit)),
-            [$state]
+               LEFT JOIN endpoint_agent_devices d ON d.device_id = s.device_id AND d.client_id = s.client_id WHERE s.state = ?' . ($state === self::PENDING && $pendingKey !== null ? ' AND s.connection_key = ?' : '') . ' ORDER BY s.id LIMIT ' . max(1, min(self::MAX_SUGGESTIONS, $limit)),
+            $state === self::PENDING && $pendingKey !== null ? [$state, $pendingKey] : [$state]
         ) as $r) {
             $out[] = ['id' => (int) $r['id'], 'agent_id' => (string) $r['agent_id'], 'agent_name' => (string) $r['agent_name'], 'client_id' => (int) $r['client_id'], 'device_id' => (int) $r['device_id'],
                 'device_hostname' => is_string($r['hostname'] ?? null) ? $r['hostname'] : null, 'state' => (string) $r['state'], 'created_at' => gmdate('Y-m-d\TH:i:s\Z', (int) strtotime((string) $r['created_at'] . ' UTC'))];

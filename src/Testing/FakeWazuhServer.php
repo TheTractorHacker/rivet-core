@@ -57,6 +57,28 @@ final class FakeWazuhServer implements WazuhTransport
         return $this;
     }
 
+    /** Takes an agent off the manager (as if it were deleted there), with whatever the Indexer holds for it. */
+    public function removeAgent(string $id): self
+    {
+        $this->agents = array_values(array_filter($this->agents, static fn (array $a): bool => $a['id'] !== $id));
+        $this->vulns = array_values(array_filter($this->vulns, static fn (array $v): bool => $v['agent'] !== $id));
+        $this->sca = array_values(array_filter($this->sca, static fn (array $v): bool => $v['agent'] !== $id));
+        $this->fim = array_values(array_filter($this->fim, static fn (string $a): bool => $a !== $id));
+
+        return $this;
+    }
+
+    /** Forgets what the Indexer reports for one agent, or for every agent (the findings are fixed on the endpoints). */
+    public function clearFindings(?string $agent = null): self
+    {
+        $keep = static fn (string $a): bool => $agent !== null && $a !== $agent;
+        $this->vulns = array_values(array_filter($this->vulns, static fn (array $v): bool => $keep($v['agent'])));
+        $this->sca = array_values(array_filter($this->sca, static fn (array $v): bool => $keep($v['agent'])));
+        $this->fim = array_values(array_filter($this->fim, $keep));
+
+        return $this;
+    }
+
     public function addVulnerability(string $agent, string $severity): self
     {
         $this->vulns[] = ['agent' => $agent, 'severity' => $severity];
