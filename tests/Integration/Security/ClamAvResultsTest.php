@@ -51,6 +51,7 @@ final class ClamAvResultsTest extends TestCase
     private SecurityFindingStore $findings;
     private FindingDetailStore $details;
     private InMemoryRmmEvents $bus;
+    private InMemoryRmmBridge $bridge;
 
     protected function setUp(): void
     {
@@ -60,11 +61,12 @@ final class ClamAvResultsTest extends TestCase
         }
         $this->db = new MysqliDatabase($m);
         (new MigrationRunner($this->db, CoreMigrations::all(), new FixedClock()))->run();
-        foreach (['clamav_job', 'clamav_quarantine', 'clamav_schedule', 'clamav_finding_detail', 'security_finding', 'security_device_state', 'endpoint_agent_jobs', 'rmm_device_state', 'audit_events'] as $t) {
+        foreach (['clamav_job', 'clamav_quarantine', 'clamav_schedule', 'clamav_finding_detail', 'security_finding', 'security_device_state', 'endpoint_agent_jobs', 'rmm_device_state', 'security_alert_state', 'audit_events'] as $t) {
             $this->db->execute("DELETE FROM `$t`");
         }
         $this->sql = new Sql($this->db, new FixedClock());
-        $settings = new RmmSettings($this->sql, new InMemorySecretBox(), new InMemoryRmmBridge());
+        $this->bridge = new InMemoryRmmBridge();
+        $settings = new RmmSettings($this->sql, new InMemorySecretBox(), $this->bridge);
         $settings->set(['features_json' => json_encode(['jobs' => true, 'security_config' => true, 'security_providers' => true, 'clamav' => true])]);
         $registry = JobTypeRegistry::withDefaults();
         ClamAvJobTypes::register($registry);
@@ -73,7 +75,7 @@ final class ClamAvResultsTest extends TestCase
         $this->details = new FindingDetailStore($this->sql);
         $this->bus = new InMemoryRmmEvents();
         $this->svc = new ClamAvService($this->sql, new JobService($this->sql, $settings, $registry), $settings, $this->findings, new SecurityDeviceStateStore($this->sql), $this->quarantine,
-            new SecurityAudit(new AuditService($this->db, new NullRequestContext())), null, new RmmEventPublisher($this->sql, $this->bus));
+            new SecurityAudit(new AuditService($this->db, new NullRequestContext())), null, new RmmEventPublisher($this->sql, $this->bus), $this->bridge);
     }
 
     /** @return array<string,mixed> */

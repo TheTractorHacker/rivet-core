@@ -10628,7 +10628,7 @@
                 "OFF": "The ClamAV integration is switched off on this server."
             },
             "methods": {
-                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Rmm\\Job\\JobService $jobs, RivetCore\\Rmm\\Settings\\RmmSettings $settings, RivetCore\\Security\\SecurityFindingStore $findings, RivetCore\\Security\\SecurityDeviceStateStore $states, RivetCore\\Security\\ClamAv\\QuarantineStore $quarantine, RivetCore\\Security\\SecurityAudit $audit = RivetCore\\Security\\SecurityAudit, ?RivetCore\\Contracts\\AccessPolicyInterface $policy = NULL, ?RivetCore\\Rmm\\Support\\RmmEventPublisher $events = NULL)",
+                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Rmm\\Job\\JobService $jobs, RivetCore\\Rmm\\Settings\\RmmSettings $settings, RivetCore\\Security\\SecurityFindingStore $findings, RivetCore\\Security\\SecurityDeviceStateStore $states, RivetCore\\Security\\ClamAv\\QuarantineStore $quarantine, RivetCore\\Security\\SecurityAudit $audit = RivetCore\\Security\\SecurityAudit, ?RivetCore\\Contracts\\AccessPolicyInterface $policy = NULL, ?RivetCore\\Rmm\\Support\\RmmEventPublisher $events = NULL, ?RivetCore\\Rmm\\Contracts\\RmmBridgeInterface $bridge = NULL)",
                 "applyJob": "applyJob(array $dev, array $job): bool",
                 "applyPending": "applyPending(int $limit, callable $deviceLookup): int",
                 "cancelScan": "cancelScan(array $dev, ?int $actorUserId, string $jobId): array",
@@ -13490,6 +13490,7 @@
         "RivetCore\\Rmm\\Vuln\\Version\\SemverVersion",
         "RivetCore\\Rmm\\Vuln\\Version\\WindowsVersion",
         "RivetCore\\Rmm\\Vuln\\VulnStore",
+        "RivetCore\\Security\\ClamAv\\ClamAvActionAlerts",
         "RivetCore\\Security\\ClamAv\\Migration\\ClamAvFindingDetailSchema",
         "RivetCore\\Security\\ClamAv\\Migration\\ClamAvSchema",
         "RivetCore\\Security\\ClamAv\\Migration\\Migration0068ClamAv",

@@ -5,8 +5,8 @@ declare(strict_types=1);
 namespace RivetCore\Security\ClamAv;
 
 use RivetCore\Contracts\AccessPolicyInterface;
+use RivetCore\Rmm\Contracts\RmmBridgeInterface;
 use RivetCore\Rmm\Job\JobService;
-use RivetCore\Rmm\RmmEvent;
 use RivetCore\Rmm\Settings\RmmSettings;
 use RivetCore\Rmm\Support\RmmEventPublisher;
 use RivetCore\Rmm\Support\Sql;
@@ -33,8 +33,10 @@ use RivetCore\Security\Severity;
  * `cu:`), never dropped and never offered for quarantine; when the count of infected files is above the list, or the scan is flagged `findings_ambiguous`, one
  * finding per device records that detections could not be listed (external id `cl:`, see {@see FindingOutcome::markOf()}). A quarantine, restore or delete job
  * that did not go through is recorded on the finding ({@see FindingDetailStore}, {@see FindingOutcome}), in the audit log (`clamav.<quarantine|restore|delete>.failed`)
- * and as an `rmm.security.alert_opened` event; the finding stays as it was (open). A quarantine that left other hard links is recorded the same way and the finding is
- * not resolved. With the optional `$events` publisher the event reaches the edition's bus; without it nothing is published (the rest is recorded all the same).
+ * and as an alert (see {@see ClamAvActionAlerts}: a `security_alert_state` row and the edition's bridge alert, then `rmm.security.alert_opened` with the real alert id;
+ * one alert per finding, held item or file, closed when a later request succeeds or the finding is resolved); the finding stays as it was (open). A quarantine that
+ * left other hard links is recorded the same way and the finding is not resolved. The alert needs the optional last arguments `$events` and `$bridge` (the module
+ * passes both); without a bridge no alert is opened (the rest is recorded all the same).
  *
  * @api
  */
@@ -42,6 +44,7 @@ final class ClamAvService
 {
     private readonly SecurityAccess $access;
     private readonly FindingDetailStore $details;
+    private readonly ?ClamAvActionAlerts $alerts;
 
     public function __construct(
         private readonly Sql $sql,
@@ -52,10 +55,12 @@ final class ClamAvService
         private readonly QuarantineStore $quarantine,
         private readonly SecurityAudit $audit = new SecurityAudit(),
         ?AccessPolicyInterface $policy = null,
-        private readonly ?RmmEventPublisher $events = null,
+        ?RmmEventPublisher $events = null,
+        ?RmmBridgeInterface $bridge = null,
     ) {
         $this->access = new SecurityAccess($policy);
         $this->details = new FindingDetailStore($sql, $policy);
+        $this->alerts = $bridge === null ? null : new ClamAvActionAlerts($sql, $settings, $bridge, $events);
     }
 
     public const HISTORY_MAX = 200;
@@ -406,6 +411,7 @@ final class ClamAvService
             }
             $n += $this->applyJob($dev, $j) ? 1 : 0;
         }
+        $this->alerts?->closeResolved();   // an alert of a failed quarantine whose finding was resolved or ignored meanwhile
 
         return $n;
     }
@@ -514,10 +520,18 @@ final class ClamAvService
                 if ($remain) {
                     // The file that was named is held, but the content is still reachable under another name: the finding stays open and says so.
                     $this->details->recordOutcome($client, $findingId, FindingOutcome::LINKS_REMAIN, 'hard_linked', $links, (string) $led['job_id']);
-                    $this->raise($dev, $led, $findingId, 'quarantine', 'hard_linked', FindingOutcome::LINKS_REMAIN, $links, 'warning');
+                    $this->raise($dev, $led, $findingId, null, 'quarantine', 'hard_linked', FindingOutcome::LINKS_REMAIN, $links, 'warning');
                 } elseif ($by !== null) {
                     $this->findings->setStatus($by, $client, $findingId, FindingStatus::Resolved);
                     $this->details->clearOutcome($client, $findingId);
+                }
+            }
+            if (!$remain) {
+                if ($findingId !== null) {
+                    $this->alerts?->close($client, ClamAvActionAlerts::findingKey($findingId));
+                }
+                if (is_string($item['original_path'] ?? null)) {
+                    $this->alerts?->close($client, ClamAvActionAlerts::pathKey($device, $item['original_path']));
                 }
             }
 
@@ -535,6 +549,7 @@ final class ClamAvService
         };
         if ($to !== null) {
             $this->quarantine->setStatus($by, $client, $recId, $to, false);
+            $this->alerts?->close($client, ClamAvActionAlerts::recordKey($recId));
         }
     }
 
@@ -582,7 +597,7 @@ final class ClamAvService
         }
         $this->audit->record('clamav.' . $action . '.failed', $led['requested_by'] === null ? null : (int) $led['requested_by'], 'endpoint_agent_device', (int) $dev['device_id'], 'ClamAV ' . $action . ' did not go through',
             ['client_id' => $client, 'device_id' => (int) $dev['device_id'], 'job_id' => (string) $led['job_id'], 'job_state' => $state, 'reason' => $reason, 'finding_id' => $findingId, 'record_id' => $recordId]);
-        $this->raise($dev, $led, $findingId, $action, $reason, $outcome, null, 'error');
+        $this->raise($dev, $led, $findingId, $recordId, $action, $reason, $outcome, null, 'error');
     }
 
     private function findingExists(int $clientId, int $findingId): bool
@@ -591,23 +606,36 @@ final class ClamAvService
     }
 
     /**
-     * Publishes `rmm.security.alert_opened` (the event {@see \RivetCore\Security\SecurityAlerter} publishes for a finding) for an action that did not go through, so the
-     * edition's subscribers hear of it. There is no bridge alert behind it: `alert_id` is 0 and `source` says `clamav_action`. Fields: kind `finding`, provider
-     * `clamav`, severity, alert_id, dedupe_key (`clamav:<job id>`), title (a fixed sentence), finding_id (or null), action (`quarantine`, `restore`, `delete`),
-     * reason (the closed code), source. Needs the optional publisher; never throws.
+     * Opens the alert of an action that did not go through ({@see ClamAvActionAlerts::open()}: one per finding, held item or file, so a retry that fails again opens
+     * nothing). Fields of the `rmm.security.alert_opened` event beyond the common ones: `finding_id` (or null), `action` (`quarantine`, `restore`, `delete`) and
+     * `reason` (the closed code). Needs the optional bridge; never throws.
      *
      * @param array<string,mixed> $dev
      * @param array<string,mixed> $led
      */
-    private function raise(array $dev, array $led, ?int $findingId, string $action, string $reason, string $outcome, ?int $links, string $severity): void
+    private function raise(array $dev, array $led, ?int $findingId, ?int $recordId, string $action, string $reason, string $outcome, ?int $links, string $severity): void
     {
+        if ($this->alerts === null) {
+            return;
+        }
         try {
-            $this->events?->emit(RmmEvent::SECURITY_ALERT_OPENED, $dev, [
-                'kind' => 'finding', 'provider' => ClamAvProtocol::PROVIDER, 'severity' => $severity, 'alert_id' => 0, 'dedupe_key' => 'clamav:' . (string) $led['job_id'],
-                'title' => mb_substr('ClamAV: ' . FindingOutcome::describe($outcome, $reason, $links), 0, 300), 'finding_id' => $findingId, 'action' => $action, 'reason' => $reason, 'source' => 'clamav_action',
-            ]);
+            if ($action === 'quarantine') {
+                $key = null;
+                if ($findingId !== null) {
+                    $key = ClamAvActionAlerts::findingKey($findingId);
+                } else {
+                    $params = json_decode((string) $this->sql->val('SELECT params_json FROM endpoint_agent_jobs WHERE job_id = ?', [(string) $led['job_id']]), true);
+                    if (is_array($params) && is_string($params['path'] ?? null)) {
+                        $key = ClamAvActionAlerts::pathKey((int) $dev['device_id'], $params['path']);
+                    }
+                }
+            } else {
+                $key = $recordId === null ? null : ClamAvActionAlerts::recordKey($recordId);
+            }
+            $key ??= 'clamav:job:' . (string) $led['job_id'];
+            $this->alerts->open($dev, $key, $action === 'quarantine' ? $findingId : null, $severity, 'ClamAV: ' . FindingOutcome::describe($outcome, $reason, $links), ['finding_id' => $findingId, 'action' => $action, 'reason' => $reason]);
         } catch (\Throwable $e) {
-            error_log('clamav: event failed: ' . get_class($e));
+            error_log('clamav: alert failed: ' . get_class($e));
         }
     }
 }
