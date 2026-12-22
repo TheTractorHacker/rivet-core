@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"time"
 
 	"rivetit-agent/internal/remote"
 )
@@ -32,12 +33,14 @@ type Record struct {
 }
 
 type quarantineOut struct {
-	V      int      `json:"v"`
-	OK     bool     `json:"ok"`
-	Action string   `json:"action"`
-	Item   *Record  `json:"item,omitempty"`
-	Items  []Record `json:"items,omitempty"`
-	More   bool     `json:"truncated,omitempty"`
+	// Warning is a fixed code (permissions_not_restored): the action went through and something it should also have done did not.
+	Warning string   `json:"warning,omitempty"`
+	V       int      `json:"v"`
+	OK      bool     `json:"ok"`
+	Action  string   `json:"action"`
+	Item    *Record  `json:"item,omitempty"`
+	Items   []Record `json:"items,omitempty"`
+	More    bool     `json:"truncated,omitempty"`
 }
 
 var (
@@ -111,7 +114,9 @@ func (e Engine) Quarantine(ctx context.Context, raw json.RawMessage, maxOut int)
 		out.Item = &rec
 	case ActRestore:
 		rec, err := e.restore(p.ID)
-		if err != nil {
+		if errors.Is(err, errPermsNotRestored) {
+			out.Warning = errPermsNotRestored.Error() // the file is back; its permissions could not be restored
+		} else if err != nil {
 			return remote.Fail(errCode(err), map[string]any{"message": clip(errMessage(err), maxDetail)})
 		}
 		out.Item = &rec
@@ -183,6 +188,9 @@ func hashHeld(h *heldFile) (string, error) {
 	return hex.EncodeToString(hh.Sum(nil)), nil
 }
 
+// testPostRestoreProtectFails makes the step after the rename of a restore fail (tests only).
+var testPostRestoreProtectFails bool
+
 // moveHeld moves the held file to name in dst without replacing anything.
 //
 // On one file system it is a rename, after pre was applied to the open file (so it never exists under its final name with the wrong owner or mode).
@@ -191,7 +199,7 @@ func hashHeld(h *heldFile) (string, error) {
 // is removed afterwards. Whatever fails, nothing is left behind in dst. post (best effort, after a rename) gives the moved file its final permissions.
 func moveHeld(h *heldFile, dst *secureDir, name string, pre, post finalize, sum string, forceCopy bool) error {
 	err := moveHeldTo(h, dst, name, pre, post, sum, forceCopy)
-	if err != nil && !forceCopy {
+	if err != nil && !forceCopy && !errors.Is(err, errPermsNotRestored) {
 		h.reprotect(pre) // pre was put on the held file before the move; a move that failed must not leave the file with it
 	}
 	return err
@@ -210,8 +218,12 @@ func moveHeldTo(h *heldFile, dst *secureDir, name string, pre, post finalize, su
 		err := h.moveTo(dst, name)
 		if err == nil {
 			_ = h.protect(post)
-			if pre.ACL != "" && !pre.Skip {
-				_ = h.protect(finalize{ACL: pre.ACL, Inherit: true})
+			// A restore (it has Inherit, with or without a recorded ACL) takes its permissions after the rename: inside the private quarantine
+			// folder an inheriting ACL would be completed from that folder and the file would end up readable for SYSTEM and Administrators only.
+			if (pre.ACL != "" || pre.Inherit) && !pre.Skip {
+				if perr := h.protect(finalize{ACL: pre.ACL, Inherit: true}); perr != nil || testPostRestoreProtectFails {
+					return errPermsNotRestored // the file is back, its permissions are not
+				}
 			}
 			return nil
 		}
@@ -310,12 +322,15 @@ func (e Engine) quarantineFile(ctx context.Context, path, threat, wantSHA string
 	if wantSHA != "" && wantSHA != c.sum {
 		return Record{}, errHashMismatch
 	}
-	found, err := e.confirmInfected(ctx, []string{path}, confirmTime)
+	cr, err := e.confirmInfected(ctx, []string{path}, time.Now().Add(confirmTime))
 	if err != nil {
 		return Record{}, err
 	}
-	sig, hit := found[path]
+	sig, hit := cr.Found[path]
 	if !hit {
+		if cr.Unreadable[path] {
+			return Record{}, errVerifyFailure // the scanner could not read the file: the answer is not "clean", it is "not known" (scan_failed)
+		}
 		return Record{}, errNotInfected
 	}
 	pd, err := openSecureDirRO(filepath.Dir(path)) // the file leaves through its own handle: the parent is only read
@@ -462,10 +477,14 @@ func (e Engine) restore(id string) (Record, error) {
 	defer pd.Close()
 	// restored without any execute bit, with the recorded owner and group, set on the open file before it gets its final name
 	pre := finalize{Perm: os.FileMode(rec.Mode) & 0o666, SetPerm: true, Owner: rec.Owner, Inherit: true, ACL: rec.ACL}
-	if err := moveHeld(h, pd, filepath.Base(rec.OriginalPath), pre, finalize{}, sum, h.meta.Links > 1); err != nil {
+	err = moveHeld(h, pd, filepath.Base(rec.OriginalPath), pre, finalize{}, sum, h.meta.Links > 1)
+	if err != nil && !errors.Is(err, errPermsNotRestored) {
 		return Record{}, err
 	}
 	_ = qd.removeName(id + ".json")
+	if err != nil {
+		return rec, err // the file is back; the caller reports it with the record, whose ACL stays in the report
+	}
 	return rec, nil
 }
 

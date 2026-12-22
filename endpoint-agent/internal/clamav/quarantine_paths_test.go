@@ -525,3 +525,46 @@ func TestMisplacedFileErrorSaysWhere(t *testing.T) {
 		t.Fatal("the plain error names a place")
 	}
 }
+
+// A restore whose permissions cannot be given after the rename still puts the file back: it is reported as a success with a fixed warning, and the
+// record (with its ACL information) is in the report.
+func TestRestoreThatCannotGivePermissionsReportsItAsAWarning(t *testing.T) {
+	e := qengine(t)
+	f := filepath.Join(t.TempDir(), "a")
+	os.WriteFile(f, []byte("x"), 0o644)
+	m, out := qjob(t, e, `{"action":"quarantine","path":`+jq(f)+`}`)
+	if m == nil {
+		t.Fatal(out)
+	}
+	id := m["item"].(map[string]any)["id"].(string)
+	testPostRestoreProtectFails = true
+	got, out := qjob(t, e, `{"action":"restore","id":"`+id+`"}`)
+	testPostRestoreProtectFails = false
+	if got == nil || got["warning"] != "permissions_not_restored" || got["item"].(map[string]any)["id"] != id {
+		t.Fatalf("%v %q", got, out)
+	}
+	if b, _ := os.ReadFile(f); string(b) != "x" {
+		t.Fatal("the file is not back")
+	}
+	if _, err := os.Stat(filepath.Join(e.StateDir, "quarantine", id+".json")); err == nil {
+		t.Error("the record of a restored file is still there")
+	}
+}
+
+// A file the scanner cannot read is "not known", not "clean".
+func TestQuarantineOfAnUnreadableFileSaysScanFailed(t *testing.T) {
+	f := filepath.Join(t.TempDir(), "a")
+	os.WriteFile(f, []byte("x"), 0o644)
+	r := newReportRunner("", nil)
+	r.fn = func(name string, args []string) (string, string, int, error) {
+		return "WARNING: " + f + ": Can't access file\n" + summaryFor(0), "", 2, nil
+	}
+	e := engine(t, r, binDir(t, "clamscan"))
+	_, out := qjob(t, e, `{"action":"quarantine","path":`+jq(f)+`}`)
+	if !strings.Contains(out, "scan_failed") || strings.Contains(out, "not_infected") {
+		t.Fatalf("%q", out)
+	}
+	if _, err := os.Stat(f); err != nil {
+		t.Fatal("moved")
+	}
+}

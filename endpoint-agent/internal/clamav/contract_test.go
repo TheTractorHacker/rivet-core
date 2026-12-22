@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The contract with the server (RivetCore Security, src/Security/ClamAv). This test writes what the agent really sends (a scan with a confirmed finding,
@@ -78,19 +79,24 @@ func TestClamavAgentReportsMatchTheVectorFile(t *testing.T) {
 	scans := map[string]scenario{}
 
 	scans["confirmed"] = scenario{scan(newReportRunner(list(good)+summaryFor(1), map[string]bool{good: true})),
-		map[string]any{"confirmed": []string{"/srv/scan/bad.exe"}, "unproven": []string{}, "unverified": []string{}, "infected": 1, "ambiguous": false, "scanner": "clamscan"}}
+		map[string]any{"confirmed": []string{"/srv/scan/bad.exe"}, "unproven": []string{}, "unverified": []string{}, "infected": 1, "ambiguous": false, "scanner": "clamscan", "verification": "complete"}}
 	scans["forged_line_is_unverified"] = scenario{scan(newReportRunner(list(good)+root+" ERROR\n"+list(other)+summaryFor(1), map[string]bool{good: true})),
-		map[string]any{"confirmed": []string{"/srv/scan/bad.exe"}, "unproven": []string{}, "unverified": []string{"/srv/scan/other.exe"}, "infected": 2, "ambiguous": true, "scanner": "clamscan"}}
+		map[string]any{"confirmed": []string{"/srv/scan/bad.exe"}, "unproven": []string{}, "unverified": []string{"/srv/scan/other.exe"}, "infected": 2, "ambiguous": true, "scanner": "clamscan", "verification": "partial"}}
 	failed := newReportRunner(list(good)+summaryFor(1), nil)
 	failed.failList = true
 	scans["second_run_failed"] = scenario{scan(failed),
-		map[string]any{"confirmed": []string{}, "unproven": []string{}, "unverified": []string{"/srv/scan/bad.exe"}, "infected": 1, "ambiguous": false, "scanner": "clamscan"}}
+		map[string]any{"confirmed": []string{}, "unproven": []string{}, "unverified": []string{"/srv/scan/bad.exe"}, "infected": 1, "ambiguous": false, "scanner": "clamscan", "verification": "failed"}}
 	scans["line_break_in_a_name"] = scenario{scan(newReportRunner(list(good, forged)+summaryFor(2), map[string]bool{good: true})),
-		map[string]any{"confirmed": []string{"/srv/scan/bad.exe"}, "unproven": []string{}, "unverified": []string{"/srv/scan/other.exe"}, "infected": 2, "ambiguous": true, "scanner": "clamscan"}}
+		map[string]any{"confirmed": []string{"/srv/scan/bad.exe"}, "unproven": []string{}, "unverified": []string{"/srv/scan/other.exe"}, "infected": 2, "ambiguous": true, "scanner": "clamscan", "verification": "partial"}}
 	clean := newReportRunner(summaryFor(0), nil)
 	clean.noFirstHit = true
 	scans["clean"] = scenario{scan(clean),
-		map[string]any{"confirmed": []string{}, "unproven": []string{}, "unverified": []string{}, "infected": 0, "ambiguous": false, "scanner": "clamscan"}}
+		map[string]any{"confirmed": []string{}, "unproven": []string{}, "unverified": []string{}, "infected": 0, "ambiguous": false, "scanner": "clamscan", "verification": ""}}
+
+	testVerifyDeadline = func() time.Time { return time.Now().Add(2 * time.Second) }
+	scans["time_ran_out"] = scenario{scan(newReportRunner(list(good)+summaryFor(1), map[string]bool{good: true})),
+		map[string]any{"confirmed": []string{}, "unproven": []string{}, "unverified": []string{"/srv/scan/bad.exe"}, "infected": 1, "ambiguous": false, "scanner": "clamscan", "verification": "time_ran_out"}}
+	testVerifyDeadline = nil
 
 	// quarantine: one file moved, with its record
 	e := qengine(t)

@@ -93,51 +93,80 @@ func (e Engine) scanTool(ctx context.Context, list string) (bin string, args []s
 	return "", nil, false
 }
 
-// confirmInfected scans the given paths (clean absolute paths, one per line of a private list file) in one run and returns, for each that was reported
-// infected, the signature name. An error means the answer is not known: the tool is missing, the run failed or timed out, or the output was cut.
-func (e Engine) confirmInfected(ctx context.Context, paths []string, timeout time.Duration) (map[string]string, error) {
+// confirmResult is what the second run said: the signature of each listed path it called infected, and the listed paths it could not read.
+type confirmResult struct {
+	Found      map[string]string
+	Unreadable map[string]bool
+}
+
+// confirmInfected scans the given paths (clean absolute paths, one per line of a private list file) in one run and returns what it reported. An error
+// means the answer is not known: the tool is missing, the run failed or timed out, or the output was cut or not as expected. When the only thing wrong
+// is that listed files turned into directories that the scanner walked (their own lines cannot be believed), those entries are taken out and the rest is
+// scanned once more, within the time that is left; never more than one extra round.
+func (e Engine) confirmInfected(ctx context.Context, paths []string, until time.Time) (confirmResult, error) {
+	r, culprits, err := e.confirmOnce(ctx, paths, until)
+	if err == nil || len(culprits) == 0 {
+		return r, err
+	}
+	gone := map[string]bool{}
+	for _, c := range culprits {
+		gone[c] = true
+	}
+	var rest []string
+	for _, p := range paths {
+		if !gone[p] {
+			rest = append(rest, p)
+		}
+	}
+	r, _, err = e.confirmOnce(ctx, rest, until)
+	return r, err
+}
+
+func (e Engine) confirmOnce(ctx context.Context, paths []string, until time.Time) (confirmResult, []string, error) {
+	none := confirmResult{Found: map[string]string{}, Unreadable: map[string]bool{}}
 	if len(paths) == 0 {
-		return map[string]string{}, nil
+		return none, nil, nil
 	}
 	if len(paths) > maxVerifyPaths {
-		return nil, errVerifyFailure
+		return none, nil, errVerifyFailure
 	}
 	var list strings.Builder
 	want := make(map[string]bool, len(paths))
 	for _, p := range paths {
 		if !absClean(p) {
-			return nil, errPathNotClean
+			return none, nil, errPathNotClean
 		}
 		list.WriteString(p)
 		list.WriteByte('\n')
 		want[p] = true
 	}
+	timeout := time.Until(until)
 	if timeout < verifyMinTime {
-		return nil, errVerifyTime
+		return none, nil, errVerifyTime
 	}
 	if list.Len() > maxVerifyList {
-		return nil, errVerifyFailure
+		return none, nil, errVerifyFailure
 	}
 	dir, err := os.MkdirTemp("", "rivet-scan-")
 	if err != nil {
-		return nil, errVerifyFailure
+		return none, nil, errVerifyFailure
 	}
 	defer os.RemoveAll(dir)
 	file := filepath.Join(dir, "files")
 	if err := os.WriteFile(file, []byte(list.String()), 0o600); err != nil {
-		return nil, errVerifyFailure
+		return none, nil, errVerifyFailure
 	}
 	bin, args, ok := e.scanTool(ctx, file)
 	if !ok {
-		return nil, errScanUnavail
+		return none, nil, errScanUnavail
 	}
 	res, err := e.runner().Run(ctx, bin, args, verifyOutCap, timeout)
-	// Exit 2 is what a list entry that is gone gives (clamscan and clamdscan both report it as a line of its own); the lines decide, not the code.
 	if errors.Is(err, context.DeadlineExceeded) {
-		return nil, errVerifyTime
+		return none, nil, errVerifyTime
 	}
+	// Exit 2 is what a list entry that is gone gives (clamscan and clamdscan both report it as a line of its own); the lines decide, not the code.
 	if err != nil || res.Truncated || res.ExitCode < 0 || res.ExitCode > 2 {
-		return nil, errVerifyFailure
+		return none, nil, errVerifyFailure
 	}
 	return parseConfirm(string(res.Stdout), want)
 }
@@ -147,9 +176,22 @@ const infectedCount = "Infected files: "
 // parseConfirm reads the output of the second run. It is strict on purpose: every line before the summary must be a FOUND line for a listed path or
 // the tool's own message about a listed path that could not be read. Any other line (the path of a file the scanner found by itself, such as when a
 // listed file was swapped for a directory, or the text of a name with a line break) fails the whole run, so nothing from it is believed. The count in
-// the summary must match the lines that were taken.
-func parseConfirm(out string, want map[string]bool) (map[string]string, error) {
-	found := map[string]string{}
+// the summary must match the lines that were taken. When a bad line starts with a listed path and a separator (a listed file that became a directory),
+// that listed path is returned too, so that the caller can leave it out and ask again. Lines that cannot be traced are no reason not to ask again (a
+// file name with a line break in the walked directory prints some of its text on a line of its own): nothing of this run is believed either way, and
+// the second run is read as strictly as the first.
+func parseConfirm(out string, want map[string]bool) (confirmResult, []string, error) {
+	r := confirmResult{Found: map[string]string{}, Unreadable: map[string]bool{}}
+	var culprits []string
+	bad := func(line string) {
+		for p := range want {
+			if strings.HasPrefix(line, p+"/") {
+				culprits = append(culprits, p)
+				return
+			}
+		}
+	}
+	failed := false
 	inSummary, count := false, -1
 	for _, line := range strings.Split(out, "\n") {
 		line = strings.TrimRight(line, "\r")
@@ -157,7 +199,7 @@ func parseConfirm(out string, want map[string]bool) (map[string]string, error) {
 			if rest, ok := strings.CutPrefix(line, infectedCount); ok {
 				n, err := strconv.Atoi(strings.TrimSpace(rest))
 				if err != nil || count >= 0 {
-					return nil, errVerifyFailure
+					failed = true
 				}
 				count = n
 			}
@@ -173,39 +215,47 @@ func parseConfirm(out string, want map[string]bool) (map[string]string, error) {
 			// every name in the list is clean, so the longest prefix that is one of them, followed by ": ", is the file
 			for i := len(body) - 2; i > 0; i-- {
 				if body[i] == ':' && body[i+1] == ' ' && want[body[:i]] {
-					if _, dup := found[body[:i]]; dup {
-						return nil, errVerifyFailure
+					if _, dup := r.Found[body[:i]]; dup {
+						failed = true
 					}
-					found[body[:i]], ok = clip(body[i+2:], maxThreat), true
+					r.Found[body[:i]], ok = clip(body[i+2:], maxThreat), true
 					break
 				}
 			}
 			if !ok {
-				return nil, errVerifyFailure
+				failed = true
+				bad(line)
 			}
-		case unreadable(line, want):
 		default:
-			return nil, errVerifyFailure
+			if p, ok := unreadablePath(line, want); ok {
+				r.Unreadable[p] = true
+			} else {
+				failed = true
+				bad(line)
+			}
 		}
 	}
-	if !inSummary || count != len(found) {
-		return nil, errVerifyFailure
+	if failed || !inSummary || count != len(r.Found) {
+		if failed && len(culprits) > 0 {
+			return confirmResult{Found: map[string]string{}, Unreadable: map[string]bool{}}, culprits, errVerifyFailure
+		}
+		return confirmResult{Found: map[string]string{}, Unreadable: map[string]bool{}}, nil, errVerifyFailure
 	}
-	return found, nil
+	return r, nil, nil
 }
 
-// unreadable reports whether the line is the scanner saying it could not read a listed path (clamscan: "WARNING: P: Can't access file", clamdscan:
+// unreadablePath reports the listed path the line is the scanner's note about, when it is one (clamscan: "WARNING: P: Can't access file", clamdscan:
 // "ERROR: Can't access file P"). The path stays unverified.
-func unreadable(line string, want map[string]bool) bool {
+func unreadablePath(line string, want map[string]bool) (string, bool) {
 	if p, ok := strings.CutPrefix(line, "ERROR: Can't access file "); ok {
-		return want[p]
+		return p, want[p]
 	}
 	if p, ok := strings.CutPrefix(line, "WARNING: "); ok {
 		if p, ok = strings.CutSuffix(p, ": Can't access file"); ok {
-			return want[p]
+			return p, want[p]
 		}
 	}
-	return false
+	return "", false
 }
 
 // VerifyTimeRanOut is the `verification` value when the time budget of the job was used up before the second run could finish: nothing is verified.
@@ -246,7 +296,8 @@ func (e Engine) verifyFindings(ctx context.Context, findings []Finding, until ti
 		}
 		return "failed"
 	}
-	infected, err := e.confirmInfected(ctx, paths, time.Until(until))
+	cr, err := e.confirmInfected(ctx, paths, until)
+	infected := cr.Found
 	if errors.Is(err, errVerifyTime) {
 		return VerifyTimeRanOut
 	}

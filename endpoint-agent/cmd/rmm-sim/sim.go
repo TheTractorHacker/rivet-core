@@ -126,13 +126,15 @@ func (s *sim) do(ctx context.Context, endpoint string, body []byte, token, ip st
 	resp, err := s.client.Do(req)
 	r := reply{latency: time.Since(t0)}
 	s.inflight.Add(-1)
+	if err != nil && ctx.Err() != nil {
+		// The run ended while this request was on its way and the client cut it off. It is not a request of the measurement: it has no answer to count, and
+		// counting it in the total (but under no status) made the total one larger than the answers (requests=100, 200:99) in whichever run ended mid-request.
+		r.err = ctx.Err()
+		return r
+	}
 	s.reqs.Add(1)
 	s.bytesOut.Add(uint64(len(body)))
 	if err != nil {
-		if ctx.Err() != nil {
-			r.err = ctx.Err()
-			return r // the run ended: not an error of the server
-		}
 		r.err = err
 		s.hist.add(r.latency)
 		s.count("transport")

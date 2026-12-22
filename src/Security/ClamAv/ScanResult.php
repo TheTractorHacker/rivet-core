@@ -23,6 +23,13 @@ namespace RivetCore\Security\ClamAv;
  */
 final class ScanResult
 {
+    /**
+     * How the agent's second scan (the one that confirms the findings) went, as a fixed code a host can show; `''` when the agent did not say (an older agent, or
+     * nothing to confirm). `complete`: every finding was confirmed; `partial`: some were not; `failed`: the second scan gave no usable answer, nothing is confirmed;
+     * `time_ran_out`: no time was left for it, nothing is confirmed (raise the scan's `max_minutes`). Any other value is read as `''`.
+     */
+    public const VERIFICATION = ['complete', 'partial', 'failed', 'time_ran_out'];
+
     /** @param list<array{path:string,threat:string,unverified?:bool,verified?:bool,sha256?:string}> $findings */
     public function __construct(
         public readonly string $scanner,
@@ -34,6 +41,7 @@ final class ScanResult
         public readonly ?\DateTimeImmutable $startedAt,
         public readonly ?\DateTimeImmutable $endedAt,
         public readonly bool $findingsAmbiguous = false,
+        public readonly string $verification = '',
     ) {
     }
 
@@ -110,7 +118,9 @@ final class ScanResult
         $infected = $int($raw['infected_files'] ?? null);
         $errors = $int($raw['error_files'] ?? null);
 
-        return new self($scanner, $scanned, max($infected, count($findings)), $errors, ($raw['truncated'] ?? false) === true, $findings, self::time($raw['started_at'] ?? null), self::time($raw['ended_at'] ?? null), self::flag($raw['findings_ambiguous'] ?? null) || $bad || $skipped || $dropped);
+        $verification = is_string($raw['verification'] ?? null) && in_array($raw['verification'], self::VERIFICATION, true) ? $raw['verification'] : '';
+
+        return new self($scanner, $scanned, max($infected, count($findings)), $errors, ($raw['truncated'] ?? false) === true, $findings, self::time($raw['started_at'] ?? null), self::time($raw['ended_at'] ?? null), self::flag($raw['findings_ambiguous'] ?? null) || $bad || $skipped || $dropped, $verification);
     }
 
     /** `infected` when the scan counts a detection or says its list is ambiguous; `clean` only when neither. */
