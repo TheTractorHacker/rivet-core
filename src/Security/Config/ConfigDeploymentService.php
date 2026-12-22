@@ -9,7 +9,6 @@ use RivetCore\Rmm\Support\Sql;
 use RivetCore\Security\DeployStep;
 use RivetCore\Security\ProviderRegistry;
 use RivetCore\Security\SecurityAbility;
-use RivetCore\Security\SecurityAccess;
 use RivetCore\Security\SecurityAudit;
 
 /**
@@ -31,7 +30,10 @@ final class ConfigDeploymentService
 {
     public const MAX_DEVICES = 1000;
 
-    private readonly SecurityAccess $access;
+    private readonly ConfigAccess $access;
+
+    /** True while a company-wide rollout method (which has checked the company-wide right) drives the department deployments of the rollout. */
+    private bool $viaRollout = false;
     private readonly ConfigGate $gate;
 
     /**
@@ -50,9 +52,10 @@ final class ConfigDeploymentService
         private readonly SecurityAudit $audit = new SecurityAudit(),
         ?AccessPolicyInterface $policy = null,
         private readonly ?\Closure $deviceContext = null,
+        private readonly ?ConfigCompanyScope $company = null,
     ) {
         $this->gate = $gate ?? ConfigGate::closed();
-        $this->access = new SecurityAccess($policy);
+        $this->access = new ConfigAccess($policy, $company);
     }
 
     /**
@@ -64,8 +67,16 @@ final class ConfigDeploymentService
     public function create(ConfigActor $actor, int $clientId, int $revisionId, array $deviceIds, array $testDeviceIds = [], ?\DateTimeImmutable $scheduledAt = null): int
     {
         $this->gate->require();
-        $this->access->require($actor->userId, SecurityAbility::CONFIG_DEPLOY, $clientId);
-        $rev = $this->profiles->revision($clientId, $revisionId) ?? throw new \InvalidArgumentException('No such revision for this client.');
+        if ($clientId <= 0) {
+            throw new \InvalidArgumentException('A deployment belongs to a department; a company-wide revision is deployed with createRollout().');
+        }
+        if (!$this->viaRollout) {
+            $this->access->require($actor->userId, SecurityAbility::CONFIG_DEPLOY, $clientId);
+        }
+        $rev = $this->profiles->revision($clientId, $revisionId, true) ?? throw new \InvalidArgumentException('No such revision for this client.');
+        if ($rev->clientId === 0 && !$this->viaRollout) {
+            throw new ConfigConflict('This revision is company-wide: it is deployed to all departments with createRollout(), by a person with access to all departments.');
+        }
         if (!$rev->intact()) {
             throw new \LogicException('The revision does not match its hash; it will not be deployed.');
         }
@@ -93,23 +104,32 @@ final class ConfigDeploymentService
             $at = gmdate('Y-m-d H:i:s', $scheduledAt->getTimestamp());
         }
 
-        return $this->sql->transaction(function () use ($actor, $clientId, $rev, $devices, $tests, $at): int {
-            $now = $this->sql->utcNow();
-            $id = $this->sql->insert(
-                "INSERT INTO security_config_deployment (client_id, revision_id, state, scheduled_at, created_by, created_at, updated_at) VALUES (?, ?, 'draft', ?, ?, ?, ?)",
-                [$clientId, $rev->id, $at, $actor->userId, $now, $now]
-            );
-            foreach ($devices as $d) {
-                $prev = $this->sql->val('SELECT revision_id FROM security_config_applied WHERE client_id = ? AND device_id = ? AND profile_id = ?', [$clientId, $d, $rev->profileId]);
-                $this->sql->run(
-                    "INSERT INTO security_config_deployment_device (client_id, deployment_id, device_id, wave, state, previous_revision_id, updated_at) VALUES (?, ?, ?, ?, 'draft', ?, ?)",
-                    [$clientId, $id, $d, in_array($d, $tests, true) ? 'test' : 'main', $prev === null || $prev === false ? null : (int) $prev, $now]
-                );
-            }
-            $this->audit->record(ConfigAudit::DEPLOYMENT_CREATED, $actor->userId, 'security_config_deployment', $id, 'Deployment created.', ['client_id' => $clientId, 'revision' => $rev->id, 'devices' => count($devices), 'test_devices' => count($tests), 'scheduled' => $at, 'role' => $actor->role]);
+        return $this->sql->transaction(fn (): int => $this->insertDeployment($actor, $clientId, $rev, $devices, $tests, $at, null));
+    }
 
-            return $id;
-        });
+    /**
+     * Writes one department deployment with its device rows (every row carries the device's own department as `client_id`).
+     *
+     * @param list<int> $devices
+     * @param list<int> $tests
+     */
+    private function insertDeployment(ConfigActor $actor, int $clientId, ConfigRevision $rev, array $devices, array $tests, ?string $at, ?int $rolloutId): int
+    {
+        $now = $this->sql->utcNow();
+        $id = $this->sql->insert(
+            "INSERT INTO security_config_deployment (client_id, revision_id, state, scheduled_at, rollout_id, created_by, created_at, updated_at) VALUES (?, ?, 'draft', ?, ?, ?, ?, ?)",
+            [$clientId, $rev->id, $at, $rolloutId, $actor->userId, $now, $now]
+        );
+        foreach ($devices as $d) {
+            $prev = $this->sql->val('SELECT revision_id FROM security_config_applied WHERE client_id = ? AND device_id = ? AND profile_id = ?', [$clientId, $d, $rev->profileId]);
+            $this->sql->run(
+                "INSERT INTO security_config_deployment_device (client_id, deployment_id, device_id, wave, state, previous_revision_id, updated_at) VALUES (?, ?, ?, ?, 'draft', ?, ?)",
+                [$clientId, $id, $d, in_array($d, $tests, true) ? 'test' : 'main', $prev === null || $prev === false ? null : (int) $prev, $now]
+            );
+        }
+        $this->audit->record(ConfigAudit::DEPLOYMENT_CREATED, $actor->userId, 'security_config_deployment', $id, 'Deployment created.', ['client_id' => $clientId, 'revision' => $rev->id, 'devices' => count($devices), 'test_devices' => count($tests), 'scheduled' => $at, 'role' => $actor->role, 'rollout' => $rolloutId]);
+
+        return $id;
     }
 
     /**
@@ -124,7 +144,7 @@ final class ConfigDeploymentService
      */
     public function unreachedDevices(ConfigRevision $rev, int $clientId, array $devices): array
     {
-        if ($rev->layer === ConfigLayer::CLIENT) {
+        if ($rev->layer === ConfigLayer::CLIENT || $rev->layer === ConfigLayer::COMPANY) {
             return [];
         }
         $facts = [];
@@ -154,9 +174,15 @@ final class ConfigDeploymentService
     public function start(ConfigActor $actor, int $clientId, int $deploymentId): DeploymentState
     {
         $this->gate->require();
-        $this->access->require($actor->userId, SecurityAbility::CONFIG_DEPLOY, $clientId);
+        $this->requireDeploy($actor, $clientId, $deploymentId);
 
-        return $this->sql->transaction(function () use ($actor, $clientId, $deploymentId): DeploymentState {
+        return $this->startOne($actor, $clientId, $deploymentId, null);
+    }
+
+    /** @param bool|null $companyHasTest whether the rollout this deployment belongs to has a test wave anywhere (null: look at this deployment only) */
+    private function startOne(ConfigActor $actor, int $clientId, int $deploymentId, ?bool $companyHasTest): DeploymentState
+    {
+        return $this->sql->transaction(function () use ($actor, $clientId, $deploymentId, $companyHasTest): DeploymentState {
             $dep = $this->deployment($clientId, $deploymentId);
             $from = DeploymentState::from((string) $dep['state']);
             if (!in_array($from, [DeploymentState::Draft, DeploymentState::AwaitingApproval], true)) {
@@ -179,7 +205,7 @@ final class ConfigDeploymentService
                 return $to;
             }
             $this->moveDeployment($clientId, $deploymentId, $from, $to, $actor->userId, $actor->role);
-            $hasTest = (int) $this->sql->val("SELECT COUNT(*) FROM security_config_deployment_device WHERE client_id = ? AND deployment_id = ? AND wave = 'test'", [$clientId, $deploymentId]) > 0;
+            $hasTest = $companyHasTest ?? (int) $this->sql->val("SELECT COUNT(*) FROM security_config_deployment_device WHERE client_id = ? AND deployment_id = ? AND wave = 'test'", [$clientId, $deploymentId]) > 0;
             $this->moveDevices($clientId, $deploymentId, $hasTest ? 'test' : null, $to, $actor->userId);
 
             return $to;
@@ -191,12 +217,15 @@ final class ConfigDeploymentService
     {
         $this->gate->require();
         $n = 0;
-        $rows = $this->sql->all("SELECT id FROM security_config_deployment WHERE client_id = ? AND state = 'scheduled' AND scheduled_at <= ? ORDER BY id LIMIT 200", [$clientId, $this->sql->utcNow()]);
+        $rows = $this->sql->all("SELECT id, rollout_id FROM security_config_deployment WHERE client_id = ? AND state = 'scheduled' AND scheduled_at <= ? ORDER BY id LIMIT 200", [$clientId, $this->sql->utcNow()]);
         foreach ($rows as $r) {
             $id = (int) $r['id'];
-            $this->sql->transaction(function () use ($clientId, $id, &$n): void {
+            $this->sql->transaction(function () use ($clientId, $id, $r, &$n): void {
                 $this->moveDeployment($clientId, $id, DeploymentState::Scheduled, DeploymentState::Queued, null, 'system');
-                $hasTest = (int) $this->sql->val("SELECT COUNT(*) FROM security_config_deployment_device WHERE client_id = ? AND deployment_id = ? AND wave = 'test'", [$clientId, $id]) > 0;
+                // a department deployment of a rollout waits for the test wave of the whole company, not only of its own devices
+                $hasTest = $r['rollout_id'] !== null
+                    ? (int) $this->sql->val("SELECT COUNT(*) FROM security_config_deployment_device dd JOIN security_config_deployment d ON d.id = dd.deployment_id WHERE d.rollout_id = ? AND dd.wave = 'test'", [(int) $r['rollout_id']]) > 0
+                    : (int) $this->sql->val("SELECT COUNT(*) FROM security_config_deployment_device WHERE client_id = ? AND deployment_id = ? AND wave = 'test'", [$clientId, $id]) > 0;
                 $this->moveDevices($clientId, $id, $hasTest ? 'test' : null, DeploymentState::Queued, null);
                 $n++;
             });
@@ -209,7 +238,7 @@ final class ConfigDeploymentService
     public function promote(ConfigActor $actor, int $clientId, int $deploymentId): void
     {
         $this->gate->require();
-        $this->access->require($actor->userId, SecurityAbility::CONFIG_DEPLOY, $clientId);
+        $this->requireDeploy($actor, $clientId, $deploymentId);
         $this->sql->transaction(function () use ($actor, $clientId, $deploymentId): void {
             $dep = $this->deployment($clientId, $deploymentId);
             if ($dep['state'] !== DeploymentState::Queued->value || $dep['promoted_at'] !== null) {
@@ -233,7 +262,7 @@ final class ConfigDeploymentService
     public function cancel(ConfigActor $actor, int $clientId, int $deploymentId): void
     {
         $this->gate->require();
-        $this->access->require($actor->userId, SecurityAbility::CONFIG_DEPLOY, $clientId);
+        $this->requireDeploy($actor, $clientId, $deploymentId);
         $this->sql->transaction(function () use ($actor, $clientId, $deploymentId): void {
             $dep = $this->deployment($clientId, $deploymentId);
             $this->moveDeployment($clientId, $deploymentId, DeploymentState::from((string) $dep['state']), DeploymentState::Canceled, $actor->userId, $actor->role);
@@ -245,7 +274,7 @@ final class ConfigDeploymentService
     public function retry(ConfigActor $actor, int $clientId, int $deploymentId, int $deviceId): void
     {
         $this->gate->require();
-        $this->access->require($actor->userId, SecurityAbility::CONFIG_DEPLOY, $clientId);
+        $this->requireDeploy($actor, $clientId, $deploymentId);
         $this->sql->transaction(function () use ($actor, $clientId, $deploymentId, $deviceId): void {
             $dep = $this->deployment($clientId, $deploymentId);
             if ($dep['state'] !== DeploymentState::Queued->value) {
@@ -266,7 +295,7 @@ final class ConfigDeploymentService
     public function requestRollback(ConfigActor $actor, int $clientId, int $deploymentId, int $deviceId): int
     {
         $this->gate->require();
-        $this->access->require($actor->userId, SecurityAbility::CONFIG_DEPLOY, $clientId);
+        $this->requireDeploy($actor, $clientId, $deploymentId);
 
         return $this->sql->transaction(function () use ($actor, $clientId, $deploymentId, $deviceId): int {
             $row = $this->deviceRow($clientId, $deploymentId, $deviceId);
@@ -332,7 +361,7 @@ final class ConfigDeploymentService
 
         return $this->sql->transaction(function () use ($clientId, $deploymentId, $deviceId, $reportedHash, $healthy, $detail): DeploymentState {
             $dep = $this->deployment($clientId, $deploymentId);
-            $rev = $this->profiles->revision($clientId, (int) $dep['revision_id']) ?? throw new \LogicException('The deployment\'s revision is missing.');
+            $rev = $this->profiles->revision($clientId, (int) $dep['revision_id'], true) ?? throw new \LogicException('The deployment\'s revision is missing.');
             $row = $this->deviceRow($clientId, $deploymentId, $deviceId);
             if ($row['state'] !== DeploymentState::Verifying->value) {
                 throw new \LogicException('A device is verified only while it is verifying (it is ' . $row['state'] . ').');
@@ -378,7 +407,7 @@ final class ConfigDeploymentService
             $note = '';
             $reported = strtolower(trim($reportedHash));
             if ($row['previous_revision_id'] !== null) {
-                $prev = $this->profiles->revision($clientId, (int) $row['previous_revision_id']);
+                $prev = $this->profiles->revision($clientId, (int) $row['previous_revision_id'], true);
                 if ($prev === null || preg_match('/^[0-9a-f]{64}$/D', $reported) !== 1 || !hash_equals($prev->contentHash, $reported)) {
                     $note = 'The restored configuration does not match the previous revision.';
                 }
@@ -408,7 +437,7 @@ final class ConfigDeploymentService
         }
         $reports = array_map(ConfigAgentJobs::parseReport(...), $outputs);
         $dep = $this->deployment($clientId, $deploymentId);
-        $rev = $this->profiles->revision($clientId, (int) $dep['revision_id']) ?? throw new \LogicException('The deployment\'s revision is missing.');
+        $rev = $this->profiles->revision($clientId, (int) $dep['revision_id'], true) ?? throw new \LogicException('The deployment\'s revision is missing.');
         $current = fn (): DeploymentState => DeploymentState::from((string) $this->deviceRow($clientId, $deploymentId, $deviceId)['state']);
         $walk = [DeploymentState::Downloading, DeploymentState::Validating, DeploymentState::Applying, DeploymentState::Verifying];
         $failed = array_values(array_filter($reports, static fn (array $r): bool => !$r['ok'] || in_array('failed', $r['states'], true)));
@@ -469,7 +498,7 @@ final class ConfigDeploymentService
         $this->gate->require();
         $dep = $this->deployment($clientId, $deploymentId);
         $this->deviceRow($clientId, $deploymentId, $deviceId);
-        $rev = $this->profiles->revision($clientId, (int) $dep['revision_id']) ?? throw new \LogicException('The deployment\'s revision is missing.');
+        $rev = $this->profiles->revision($clientId, (int) $dep['revision_id'], true) ?? throw new \LogicException('The deployment\'s revision is missing.');
         if (!$rev->intact() || !$this->approvals->isDeployable($clientId, $rev->id)) {
             throw new \LogicException('The revision is not deployable.');
         }
@@ -546,7 +575,7 @@ final class ConfigDeploymentService
         $this->access->require($actorUserId, SecurityAbility::VIEW, $clientId);
         $limit = max(1, min(200, $limit));
         $offset = max(0, $offset);
-        $join = 'FROM security_config_deployment d LEFT JOIN security_config_revision r ON r.client_id = d.client_id AND r.id = d.revision_id WHERE d.client_id = ?';
+        $join = 'FROM security_config_deployment d LEFT JOIN security_config_revision r ON r.id = d.revision_id AND r.client_id IN (d.client_id, 0) WHERE d.client_id = ?';
         $cols = 'd.id, d.revision_id, r.profile_id, r.content_hash, d.state, d.rollback_of, d.scheduled_at, d.promoted_at, d.created_by, d.created_at, d.updated_at';
         if ($state === null) {
             $total = (int) $this->sql->val('SELECT COUNT(*) ' . $join, [$clientId]);
@@ -619,6 +648,397 @@ final class ConfigDeploymentService
         return array_map(static fn (array $r): array => ['device_id' => (int) $r['device_id'], 'wave' => (string) $r['wave'], 'state' => (string) $r['state'], 'error' => (string) $r['error'],
             'verified_hash' => $r['verified_hash'] === null ? null : (string) $r['verified_hash'], 'previous_revision_id' => $r['previous_revision_id'] === null ? null : (int) $r['previous_revision_id']],
             $this->sql->all('SELECT * FROM security_config_deployment_device WHERE client_id = ? AND deployment_id = ? ORDER BY device_id', [$clientId, $deploymentId]));
+    }
+
+    // ------------------------------------------------------------------ company-wide rollouts
+
+    /**
+     * Deploys a company-wide revision. It makes ONE DEPARTMENT DEPLOYMENT per department of the devices (owned by that department's `client_id`, pointing at the
+     * company revision, tied together by the rollout id), so the device rows, the applied record, drift and the department's own views keep the device's real
+     * department and a department sees nothing of the others. Everything happens in one transaction and under a lock on the profile: a second request for the same
+     * profile (a double click, two people) finds the devices busy and changes nothing.
+     *
+     * A device is NOT included (and listed in `skipped` with a reason) when a more specific profile of the same provider (client, site, group, OS or device
+     * layer) already applies to it, because the most specific layer wins and a company rollout must not overwrite it; or when it is still in an unfinished
+     * deployment of this profile. The test devices are chosen for the whole company ({@see promoteRollout()} waits for them all); a department without one
+     * waits for the company-wide promote. Needs `config.deploy` on the company subject ({@see ConfigAccess}).
+     *
+     * @param list<int> $deviceIds
+     * @param list<int> $testDeviceIds
+     * @return array{rollout_id:int,deployments:list<array{client_id:int,deployment_id:int,devices:int}>,skipped:list<array{device_id:int,reason:string}>}
+     * @throws ConfigConflict when nothing is left to deploy
+     */
+    public function createRollout(ConfigActor $actor, int $revisionId, array $deviceIds, array $testDeviceIds = [], ?\DateTimeImmutable $scheduledAt = null): array
+    {
+        $this->gate->require();
+        $this->access->requireCompany($actor->userId, SecurityAbility::CONFIG_DEPLOY);
+        $scope = $this->company ?? throw new \LogicException('Company-wide configuration is not switched on.');
+        $rev = $this->profiles->revision(0, $revisionId) ?? throw new \InvalidArgumentException('No such company-wide revision.');
+        if (!$rev->intact()) {
+            throw new \LogicException('The revision does not match its hash; it will not be deployed.');
+        }
+        if (!$this->approvals->profileExists(0, $revisionId)) {
+            throw new \LogicException('The profile of this revision was deleted; the revision will not be deployed.');
+        }
+        $devices = self::ids($deviceIds);
+        $tests = self::ids($testDeviceIds);
+        if ($devices === [] || count($devices) > self::MAX_DEVICES) {
+            throw new \InvalidArgumentException('A deployment targets 1 to ' . self::MAX_DEVICES . ' devices.');
+        }
+        if (array_diff($tests, $devices) !== []) {
+            throw new \InvalidArgumentException('The test devices must be among the devices.');
+        }
+        $dept = $scope->departmentsOf($devices);
+        if (array_diff($devices, array_keys($dept)) !== []) {
+            throw new \InvalidArgumentException('A device is unknown.');
+        }
+        $byDept = [];
+        foreach ($devices as $d) {
+            $byDept[(int) $dept[$d]][] = $d;
+        }
+        foreach ($byDept as $c => $ids) {
+            if ($c <= 0 || array_diff($ids, array_map('intval', ($this->deviceScope)($c, $ids))) !== []) {
+                throw new \InvalidArgumentException('A device does not belong to a department.');
+            }
+        }
+        $at = null;
+        if ($scheduledAt !== null) {
+            if ($scheduledAt->getTimestamp() <= $this->sql->time()) {
+                throw new \InvalidArgumentException('The schedule must be in the future.');
+            }
+            $at = gmdate('Y-m-d H:i:s', $scheduledAt->getTimestamp());
+        }
+
+        return $this->sql->transaction(function () use ($actor, $rev, $devices, $tests, $at, $byDept): array {
+            $this->sql->one('SELECT id FROM security_config_profile WHERE client_id = 0 AND id = ? FOR UPDATE', [$rev->profileId])
+                ?? throw new \LogicException('The profile of this revision was deleted; the revision will not be deployed.');
+            $skipped = [];
+            $busy = $this->busyDevices($rev->profileId, $devices);
+            $over = $this->overriddenDevices($rev, $devices);
+            $left = [];
+            foreach ($devices as $d) {
+                if (isset($over[$d])) {
+                    $skipped[] = ['device_id' => $d, 'reason' => 'A more specific ' . $over[$d] . ' profile already applies to this device.'];
+                } elseif (isset($busy[$d])) {
+                    $skipped[] = ['device_id' => $d, 'reason' => 'The device is still in an unfinished deployment of this profile.'];
+                } else {
+                    $left[$d] = $d;
+                }
+            }
+            $asked = count($tests);
+            $tests = array_values(array_filter($tests, static fn (int $t): bool => isset($left[$t])));
+            if ($left === []) {
+                throw new ConfigConflict('Nothing to deploy: every device already has a more specific profile or an unfinished deployment of this profile.');
+            }
+            if ($asked > 0 && $tests === []) {
+                // a canary was asked for and none of its devices can be used: do not silently turn it into a full rollout
+                throw new ConfigConflict('None of the test devices can be used (see the skipped devices); choose others.');
+            }
+            $now = $this->sql->utcNow();
+            $rolloutId = $this->sql->insert(
+                'INSERT INTO security_config_rollout (revision_id, profile_id, created_by, created_by_role, created_at) VALUES (?, ?, ?, ?, ?)',
+                [$rev->id, $rev->profileId, $actor->userId, $actor->role, $now]
+            );
+            $out = [];
+            foreach ($byDept as $c => $ids) {
+                $mine = array_values(array_filter($ids, static fn (int $d): bool => isset($left[$d])));
+                if ($mine === []) {
+                    continue;
+                }
+                $id = $this->insertDeployment($actor, (int) $c, $rev, $mine, array_values(array_intersect($tests, $mine)), $at, $rolloutId);
+                $out[] = ['client_id' => (int) $c, 'deployment_id' => $id, 'devices' => count($mine)];
+            }
+            $this->audit->record(ConfigAudit::ROLLOUT_CREATED, $actor->userId, 'security_config_rollout', $rolloutId, 'Company-wide rollout created.', ['revision' => $rev->id, 'profile' => $rev->profileId, 'departments' => count($out), 'devices' => count($left), 'test_devices' => count($tests), 'skipped' => count($skipped), 'role' => $actor->role]);
+
+            return ['rollout_id' => $rolloutId, 'deployments' => $out, 'skipped' => $skipped];
+        });
+    }
+
+    /**
+     * Devices of the list that are in an unfinished deployment (any department) of a revision of the profile.
+     *
+     * @param list<int> $devices
+     * @return array<int,true>
+     */
+    private function busyDevices(int $profileId, array $devices): array
+    {
+        $out = [];
+        foreach (array_chunk($devices, 500) as $chunk) {
+            $in = implode(',', array_fill(0, count($chunk), '?'));
+            foreach ($this->sql->all(
+                "SELECT DISTINCT dd.device_id FROM security_config_deployment_device dd JOIN security_config_deployment d ON d.id = dd.deployment_id JOIN security_config_revision r ON r.id = d.revision_id WHERE r.profile_id = ? AND dd.device_id IN ($in) AND dd.state NOT IN ('successful', 'failed', 'rolled_back', 'canceled')",
+                [$profileId, ...$chunk]
+            ) as $r) {
+                $out[(int) $r['device_id']] = true;
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * Devices that already run a profile of the same provider from a more specific layer than the company (client, site, group, OS or device): the most specific
+     * layer wins, so a company rollout leaves them alone. Judged by what was VERIFIED on the device (the applied record), the same record that drift uses.
+     *
+     * @param list<int> $devices
+     * @return array<int,string> device id => the layer of the profile that applies
+     */
+    private function overriddenDevices(ConfigRevision $rev, array $devices): array
+    {
+        $out = [];
+        foreach (array_chunk($devices, 500) as $chunk) {
+            $in = implode(',', array_fill(0, count($chunk), '?'));
+            foreach ($this->sql->all(
+                "SELECT a.device_id, r.layer FROM security_config_applied a JOIN security_config_revision r ON r.id = a.revision_id JOIN security_config_profile p ON p.id = a.profile_id WHERE a.device_id IN ($in) AND r.provider = ? AND r.layer <> 'company' ORDER BY a.device_id",
+                [...$chunk, $rev->provider]
+            ) as $r) {
+                $out[(int) $r['device_id']] = (string) $r['layer'];
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * The department deployments of a rollout. Company-wide right needed; nobody else learns how many departments there are.
+     *
+     * @return list<array{client_id:int,deployment_id:int,state:string,counts:array<string,int>}>
+     */
+    public function rolloutStatus(ConfigActor $actor, int $rolloutId): array
+    {
+        $this->gate->require();
+        $this->access->requireCompany($actor->userId, SecurityAbility::VIEW);
+
+        return $this->children($rolloutId, true);
+    }
+
+    /**
+     * @return list<array{client_id:int,deployment_id:int,state:string,counts:array<string,int>}>
+     */
+    private function children(int $rolloutId, bool $withCounts): array
+    {
+        $rows = $this->sql->all('SELECT id, client_id, state FROM security_config_deployment WHERE rollout_id = ? ORDER BY client_id, id', [$rolloutId]);
+        if ($rows === []) {
+            throw new \InvalidArgumentException('No such rollout.');
+        }
+        $out = [];
+        foreach ($rows as $r) {
+            $counts = [];
+            if ($withCounts) {
+                foreach ($this->sql->all('SELECT state, COUNT(*) AS n FROM security_config_deployment_device WHERE client_id = ? AND deployment_id = ? GROUP BY state', [(int) $r['client_id'], (int) $r['id']]) as $c) {
+                    $counts[(string) $c['state']] = (int) $c['n'];
+                }
+            }
+            $out[] = ['client_id' => (int) $r['client_id'], 'deployment_id' => (int) $r['id'], 'state' => self::aggregate(DeploymentState::from((string) $r['state']), $counts)->value, 'counts' => $counts];
+        }
+
+        return $out;
+    }
+
+    /**
+     * Starts every department deployment of the rollout: awaiting approval while the revision is not approved (call again after it is), then the test wave
+     * of the whole company; the rest waits for {@see promoteRollout()}. Returns the department deployments.
+     *
+     * @return list<array{client_id:int,deployment_id:int,state:string,counts:array<string,int>}>
+     */
+    public function startRollout(ConfigActor $actor, int $rolloutId): array
+    {
+        $this->gate->require();
+        $this->access->requireCompany($actor->userId, SecurityAbility::CONFIG_DEPLOY);
+        $kids = $this->children($rolloutId, false);
+        $hasTest = (int) $this->sql->val("SELECT COUNT(*) FROM security_config_deployment_device dd JOIN security_config_deployment d ON d.id = dd.deployment_id WHERE d.rollout_id = ? AND dd.wave = 'test'", [$rolloutId]) > 0;
+        $this->sql->transaction(function () use ($actor, $kids, $hasTest): void {
+            $this->rolling(function () use ($actor, $kids, $hasTest): void {
+                foreach ($kids as $k) {
+                    $this->startOne($actor, $k['client_id'], $k['deployment_id'], $hasTest);
+                }
+            });
+        });
+
+        return $this->children($rolloutId, true);
+    }
+
+    /**
+     * Releases the main wave of every department, when the test devices of the whole company are done: at least one test device is `successful` and every
+     * test device that is still in the group is `successful`. A test device that cannot report (offline, broken) is taken out of the group with
+     * {@see removeTestDevice()}; it never blocks the company for ever, but a promote without one real success is refused.
+     */
+    public function promoteRollout(ConfigActor $actor, int $rolloutId): void
+    {
+        $this->gate->require();
+        $this->access->requireCompany($actor->userId, SecurityAbility::CONFIG_DEPLOY);
+        $this->sql->transaction(function () use ($actor, $rolloutId): void {
+            $ro = $this->sql->one('SELECT promoted_at FROM security_config_rollout WHERE id = ? FOR UPDATE', [$rolloutId]) ?? throw new \InvalidArgumentException('No such rollout.');
+            if ($ro['promoted_at'] !== null) {
+                throw new ConfigConflict('This rollout is already promoted.');
+            }
+            $kids = $this->children($rolloutId, false);
+            foreach ($kids as $k) {
+                if ($k['state'] !== DeploymentState::Queued->value) {
+                    throw new ConfigConflict('Every department deployment must be started and running before the rest is released.');
+                }
+            }
+            $tests = $this->sql->all("SELECT dd.state FROM security_config_deployment_device dd JOIN security_config_deployment d ON d.id = dd.deployment_id WHERE d.rollout_id = ? AND dd.wave = 'test'", [$rolloutId]);
+            if ($tests === []) {
+                throw new ConfigConflict('This rollout has no test devices left; at least one test device must be successful before the rest is released.');
+            }
+            foreach ($tests as $t) {   // the list is not empty, so one real success is there when no other state is
+                if ($t['state'] !== DeploymentState::Successful->value) {
+                    throw new ConfigConflict('Every test device must be successful, or be taken out of the test group with a reason, before the rest is released.');
+                }
+            }
+            $now = $this->sql->utcNow();
+            $this->sql->run('UPDATE security_config_rollout SET promoted_at = ? WHERE id = ?', [$now, $rolloutId]);
+            $this->rolling(function () use ($actor, $kids, $now): void {
+                foreach ($kids as $k) {
+                    $this->sql->run('UPDATE security_config_deployment SET promoted_at = ?, updated_at = ? WHERE client_id = ? AND id = ?', [$now, $now, $k['client_id'], $k['deployment_id']]);
+                    foreach ($this->sql->all("SELECT device_id FROM security_config_deployment_device WHERE client_id = ? AND deployment_id = ? AND wave = 'main' AND state = 'draft'", [$k['client_id'], $k['deployment_id']]) as $r) {
+                        $this->setDevice($k['client_id'], $k['deployment_id'], (int) $r['device_id'], DeploymentState::Queued, '', $actor->userId);
+                    }
+                }
+            });
+            $this->audit->record(ConfigAudit::ROLLOUT_PROMOTED, $actor->userId, 'security_config_rollout', $rolloutId, 'Company-wide rollout promoted.', ['rollout' => $rolloutId, 'departments' => count($kids), 'test_devices' => count($tests), 'role' => $actor->role]);
+        });
+    }
+
+    /**
+     * Takes a test device out of the test group (it becomes a main-wave device) with a recorded reason, so one device that cannot report does not hold the
+     * company back for ever. Not allowed while it is working or after the rollout was promoted. Audited with the reason.
+     */
+    public function removeTestDevice(ConfigActor $actor, int $rolloutId, int $deviceId, string $reason): void
+    {
+        $this->gate->require();
+        $this->access->requireCompany($actor->userId, SecurityAbility::CONFIG_DEPLOY);
+        $reason = trim($reason);
+        if (mb_strlen($reason) < 3 || mb_strlen($reason) > 200) {
+            throw new \InvalidArgumentException('A reason of 3 to 200 characters is required.');
+        }
+        $this->sql->transaction(function () use ($actor, $rolloutId, $deviceId, $reason): void {
+            $ro = $this->sql->one('SELECT promoted_at FROM security_config_rollout WHERE id = ? FOR UPDATE', [$rolloutId]) ?? throw new \InvalidArgumentException('No such rollout.');
+            if ($ro['promoted_at'] !== null) {
+                throw new ConfigConflict('This rollout is already promoted.');
+            }
+            $row = $this->sql->one("SELECT dd.client_id, dd.deployment_id, dd.state FROM security_config_deployment_device dd JOIN security_config_deployment d ON d.id = dd.deployment_id WHERE d.rollout_id = ? AND dd.device_id = ? AND dd.wave = 'test'", [$rolloutId, $deviceId])
+                ?? throw new \InvalidArgumentException('No such test device in this rollout.');
+            $state = DeploymentState::from((string) $row['state']);
+            if ($state === DeploymentState::Successful || $state->inFlight()) {
+                throw new ConfigConflict('A test device that is working or has succeeded stays in the group (it is ' . $state->value . ').');
+            }
+            $this->sql->run("UPDATE security_config_deployment_device SET wave = 'main', updated_at = ? WHERE client_id = ? AND deployment_id = ? AND device_id = ? AND wave = 'test'", [$this->sql->utcNow(), (int) $row['client_id'], (int) $row['deployment_id'], $deviceId]);
+            $this->audit->record(ConfigAudit::ROLLOUT_TEST_REMOVED, $actor->userId, 'security_config_rollout', $rolloutId, 'Test device taken out of the test group.', ['rollout' => $rolloutId, 'device' => $deviceId, 'state' => $state->value, 'reason' => $reason, 'role' => $actor->role]);
+        });
+    }
+
+    /** Cancels what has not reached a device yet in every department deployment of the rollout. */
+    public function cancelRollout(ConfigActor $actor, int $rolloutId): void
+    {
+        $this->gate->require();
+        $this->access->requireCompany($actor->userId, SecurityAbility::CONFIG_DEPLOY);
+        $kids = $this->children($rolloutId, false);
+        $this->sql->transaction(function () use ($actor, $kids): void {
+            $this->rolling(function () use ($actor, $kids): void {
+                foreach ($kids as $k) {
+                    if (!DeploymentState::from($k['state'])->isTerminal()) {
+                        $this->cancel($actor, $k['client_id'], $k['deployment_id']);
+                    }
+                }
+            });
+        });
+    }
+
+    /** Puts a failed or offline device of the rollout back in the queue (a person's decision). */
+    public function retryRolloutDevice(ConfigActor $actor, int $rolloutId, int $deviceId): void
+    {
+        $this->gate->require();
+        $this->access->requireCompany($actor->userId, SecurityAbility::CONFIG_DEPLOY);
+        $k = $this->childOfDevice($rolloutId, $deviceId);
+        $this->rolling(fn () => $this->retry($actor, $k['client_id'], $k['deployment_id'], $deviceId));
+    }
+
+    /**
+     * Rolls a device of the rollout back to the revision it ran before, as a new department deployment (already started).
+     *
+     * @return array{client_id:int,deployment_id:int}
+     */
+    public function rollbackRolloutDevice(ConfigActor $actor, int $rolloutId, int $deviceId): array
+    {
+        $this->gate->require();
+        $this->access->requireCompany($actor->userId, SecurityAbility::CONFIG_DEPLOY);
+        $k = $this->childOfDevice($rolloutId, $deviceId);
+
+        return ['client_id' => $k['client_id'], 'deployment_id' => (int) $this->rolling(fn () => $this->requestRollback($actor, $k['client_id'], $k['deployment_id'], $deviceId))];
+    }
+
+    /** @return array{client_id:int,deployment_id:int} */
+    private function childOfDevice(int $rolloutId, int $deviceId): array
+    {
+        $r = $this->sql->one('SELECT dd.client_id, dd.deployment_id FROM security_config_deployment_device dd JOIN security_config_deployment d ON d.id = dd.deployment_id WHERE d.rollout_id = ? AND dd.device_id = ?', [$rolloutId, $deviceId])
+            ?? throw new \InvalidArgumentException('No such device in this rollout.');
+
+        return ['client_id' => (int) $r['client_id'], 'deployment_id' => (int) $r['deployment_id']];
+    }
+
+    /**
+     * The devices that the company-wide profile does not cover yet: a device that was never deployed to, runs an older revision, or moved to another department
+     * (its applied record is under the old one), plus the devices a more specific profile overrides (reason `more_specific`, covered on purpose). Deploy the
+     * ones that are `not_deployed` or `older_revision` with {@see createRollout()}. Needs the company-wide view right.
+     *
+     * @return list<array{device_id:int,client_id:int,reason:string}>
+     */
+    public function uncovered(ConfigActor $actor, int $profileId, int $limit = 5000): array
+    {
+        $this->gate->require();
+        $this->access->requireCompany($actor->userId, SecurityAbility::VIEW);
+        $scope = $this->company ?? throw new \LogicException('Company-wide configuration is not switched on.');
+        $latest = $this->sql->one(
+            "SELECT r.id, r.provider FROM security_config_revision r JOIN security_config_approval a ON a.client_id = r.client_id AND a.revision_id = r.id WHERE r.client_id = 0 AND r.profile_id = ? AND a.status IN ('approved', 'not_required') ORDER BY r.number DESC LIMIT 1",
+            [$profileId]
+        );
+        if ($latest === null) {
+            return [];
+        }
+        $rev = $this->profiles->revision(0, (int) $latest['id']) ?? throw new \LogicException('The revision is missing.');
+        $devices = $scope->devices(max(1, min(20000, $limit)));
+        $out = [];
+        $ids = array_map('intval', array_keys($devices));
+        $over = $this->overriddenDevices($rev, $ids);
+        foreach ($devices as $d => $c) {
+            $d = (int) $d;
+            $applied = $this->sql->val('SELECT revision_id FROM security_config_applied WHERE client_id = ? AND device_id = ? AND profile_id = ?', [(int) $c, $d, $profileId]);
+            if ($applied !== null && $applied !== false && (int) $applied === $rev->id) {
+                continue;
+            }
+            $out[] = ['device_id' => $d, 'client_id' => (int) $c, 'reason' => isset($over[$d]) ? 'more_specific' : ($applied === null || $applied === false ? 'not_deployed' : 'older_revision')];
+        }
+
+        return $out;
+    }
+
+    /**
+     * What a department person may do with a deployment: a deployment of a company-wide revision belongs to its rollout and to the company-wide right, so a
+     * person with the right on this department only is refused (the message names nothing of the other departments). Everything else as before.
+     */
+    private function requireDeploy(ConfigActor $actor, int $clientId, int $deploymentId): void
+    {
+        if ($this->viaRollout) {
+            return;   // a rollout method checked the company-wide right
+        }
+        $this->access->require($actor->userId, SecurityAbility::CONFIG_DEPLOY, $clientId);
+        $rev = $this->sql->val('SELECT revision_id FROM security_config_deployment WHERE client_id = ? AND id = ?', [$clientId, $deploymentId]);
+        if ($rev !== null && $rev !== false && $this->sql->one('SELECT id FROM security_config_revision WHERE client_id = 0 AND id = ?', [(int) $rev]) !== null) {
+            throw new ConfigConflict('This deployment is part of the company-wide configuration. Only a person with access to all departments changes it.');
+        }
+    }
+
+    private function rolling(callable $f): mixed
+    {
+        $was = $this->viaRollout;
+        $this->viaRollout = true;
+        try {
+            return $f();
+        } finally {
+            $this->viaRollout = $was;
+        }
     }
 
     // ------------------------------------------------------------------ internals

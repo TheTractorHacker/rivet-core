@@ -7,7 +7,6 @@ namespace RivetCore\Security\Config;
 use RivetCore\Contracts\AccessPolicyInterface;
 use RivetCore\Rmm\Support\Sql;
 use RivetCore\Security\SecurityAbility;
-use RivetCore\Security\SecurityAccess;
 use RivetCore\Security\SecurityAudit;
 
 /**
@@ -24,7 +23,7 @@ final class ConfigDriftDetector
     public const IGNORED = 'ignored';
     public const RESOLVED = 'resolved';
 
-    private readonly SecurityAccess $access;
+    private readonly ConfigAccess $access;
     private readonly ConfigGate $gate;
 
     public function __construct(
@@ -32,9 +31,10 @@ final class ConfigDriftDetector
         ?ConfigGate $gate = null,
         private readonly SecurityAudit $audit = new SecurityAudit(),
         ?AccessPolicyInterface $policy = null,
+        ?ConfigCompanyScope $company = null,
     ) {
         $this->gate = $gate ?? ConfigGate::closed();
-        $this->access = new SecurityAccess($policy);
+        $this->access = new ConfigAccess($policy, $company);
     }
 
     /**
@@ -118,6 +118,11 @@ final class ConfigDriftDetector
     {
         $this->gate->require();
         $this->access->require($actor->userId, SecurityAbility::CONFIG_DEPLOY, $clientId);
+        // a drift on a company-wide profile is the company's to decide: a department only sees it
+        $owner = $this->sql->val('SELECT p.client_id FROM security_config_drift d JOIN security_config_profile p ON p.id = d.profile_id WHERE d.client_id = ? AND d.id = ?', [$clientId, $driftId]);
+        if ($owner !== null && $owner !== false && (int) $owner === 0) {
+            $this->access->requireCompany($actor->userId, SecurityAbility::CONFIG_DEPLOY);
+        }
         if (!in_array($decision, [self::ACCEPTED, self::IGNORED], true)) {
             throw new \InvalidArgumentException('A decision is accepted or ignored.');
         }

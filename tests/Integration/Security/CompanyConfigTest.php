@@ -1,0 +1,658 @@
+<?php
+
+declare(strict_types=1);
+
+namespace RivetCore\Tests\Integration\Security;
+
+use PHPUnit\Framework\TestCase;
+use RivetCore\Contracts\AccessDenied;
+use RivetCore\Contracts\AccessPolicyInterface;
+use RivetCore\Crypto\Envelope;
+use RivetCore\Crypto\KeyRing;
+use RivetCore\Database\DatabaseInterface;
+use RivetCore\Migration\CoreMigrations;
+use RivetCore\Migration\MigrationRunner;
+use RivetCore\Rmm\Authz\RmmPrincipal;
+use RivetCore\Rmm\Http\RmmRequest;
+use RivetCore\Rmm\Http\RmmResponse;
+use RivetCore\Security\Config\ConfigActor;
+use RivetCore\Security\Config\ConfigCompanyScope;
+use RivetCore\Security\Config\ConfigConflict;
+use RivetCore\Security\Config\ConfigFormat;
+use RivetCore\Security\Config\ConfigInheritance;
+use RivetCore\Security\Config\ConfigLayer;
+use RivetCore\Security\Config\ConfigRevision;
+use RivetCore\Security\Config\Migration0079ConfigRollouts;
+use RivetCore\Security\SecurityRoleResolver;
+use RivetCore\Testing\FakeWazuhServer;
+use RivetCore\Tests\Support\RmmHarness;
+
+/**
+ * Company-wide configuration profiles (one configuration for the whole company, owned by client 0) against a scratch database (skipped without one): the
+ * switch, the layer order, who may act, one deployment per department with the real department on every device row, the canary across departments, the more
+ * specific layer winning at deployment, a device that moves, and the "0" / "-1" department lists that mean no department.
+ */
+final class CompanyConfigTest extends TestCase
+{
+    private const SUPER = 1;
+    private const MANAGER = 2;
+    private const LIM_A = 3;
+    private const LIM_B = 4;
+    private const ZERO = 5;
+    private const MINUS = 6;
+    private const NONE = 7;
+    private const BODY = '{"clamd.MaxThreads": 8, "freshclam.Checks": 12}';
+
+    private RmmHarness $h;
+    private int $a;
+    private int $b;
+    private DeptPolicy $policy;
+    private DbCompanyScope $scope;
+    /** @var array<string,true> */
+    private array $reported = [];
+
+    protected function setUp(): void
+    {
+        if (!getenv('RIVETCORE_TEST_DB_NAME') || !str_contains((string) getenv('RIVETCORE_TEST_DB_NAME'), 'scratch')) {
+            $this->markTestSkipped('RIVETCORE_TEST_DB_NAME (a scratch database) not set.');
+        }
+        $this->policy = new DeptPolicy();
+        $roles = new class implements SecurityRoleResolver {
+            public function roleOf(int $userId, int $clientId): string
+            {
+                return match ($userId) {
+                    CompanyConfigTest::SUPER => 'super_admin',
+                    CompanyConfigTest::MANAGER => 'manager',
+                    default => 'technician',
+                };
+            }
+        };
+        $this->h = new RmmHarness(options: ['security_envelope' => new Envelope(KeyRing::single(random_bytes(32), 'k1')), 'security_roles' => $roles, 'wazuh_transport' => new FakeWazuhServer(),
+            'config_company_scope' => $this->scope = new DbCompanyScope()], policy: $this->policy);
+        $this->scope->db = $this->h->db;
+        (new MigrationRunner($this->h->db, CoreMigrations::all(), $this->h->clock))->run();
+        foreach (['security_job_run', 'security_config_job', 'security_config_profile', 'security_config_revision', 'security_config_approval', 'security_config_deployment', 'security_config_deployment_device', 'security_config_applied',
+            'security_config_drift', 'security_config_setting', 'security_config_editor', 'security_config_rollout', 'endpoint_agent_jobs'] as $t) {
+            $this->h->mysqli->query("DELETE FROM `$t`");
+        }
+        $this->h->module->settings()->set(['features_json' => json_encode(['jobs' => true, 'security_config' => true, 'security_providers' => true, 'clamav' => true, 'config_management' => true])]);
+        $this->h->enable();
+        $this->a = $this->h->clientA;
+        $this->b = $this->h->clientB;
+        $this->policy->visible = fn (int $u): ?array => $this->h->tenancy->visibleClientIds($u);
+        $this->h->tenancy->restrictUser(self::LIM_A, [$this->a]);
+        $this->h->tenancy->restrictUser(self::LIM_B, [$this->b]);
+        $this->h->tenancy->restrictUser(self::ZERO, [0]);
+        $this->h->tenancy->restrictUser(self::MINUS, [-1]);
+        $this->h->tenancy->restrictUser(self::NONE, []);
+        $this->reported = [];
+    }
+
+    protected function tearDown(): void
+    {
+        RmmHarness::closeAll();
+    }
+
+    private function actor(int $uid): ConfigActor
+    {
+        return new ConfigActor($uid, match ($uid) {
+            self::SUPER => 'super_admin',
+            self::MANAGER => 'manager',
+            default => 'technician',
+        });
+    }
+
+    private function device(int $client, string $host, string $os = 'linux'): int
+    {
+        static $n = 0;
+        ++$n;
+        $this->h->db->execute("INSERT INTO endpoint_agent_devices (install_id, hostname, os, client_id, link_state, last_ip, first_seen_at) VALUES (?, ?, ?, ?, 'linked', '10.0.0.5', ?)", [sprintf('00000000-0000-4000-8000-%012d', $n + 7000), $host, $os, $client, gmdate('Y-m-d H:i:s')]);
+        $id = (int) $this->h->db->fetchOne('SELECT LAST_INSERT_ID() AS id')['id'];
+        $this->h->db->execute('INSERT INTO rmm_device_state (device_id, platform, capabilities_json) VALUES (?, ?, ?)', [$id, $os, json_encode(['securitycfg:apply', 'securitycfg:hash', 'securitycfg:preserve'])]);
+
+        return $id;
+    }
+
+    /** A published company-wide revision made by the super admin (needs no approval). */
+    private function companyRevision(string $name = 'Company', string $body = self::BODY): ConfigRevision
+    {
+        $p = $this->h->module->configProfiles()->create($this->actor(self::SUPER), 0, 'clamav', $name, ConfigFormat::Json, ConfigLayer::COMPANY, '', $body);
+
+        return $this->h->module->configProfiles()->publish($this->actor(self::SUPER), 0, $p->id);
+    }
+
+    /** A published department revision (client layer) of a department. */
+    private function deptRevision(int $client, string $name, string $body = '{"clamd.MaxThreads": 4}'): ConfigRevision
+    {
+        $p = $this->h->module->configProfiles()->create($this->actor(self::SUPER), $client, 'clamav', $name, ConfigFormat::Json, ConfigLayer::CLIENT, '', $body);
+
+        return $this->h->module->configProfiles()->publish($this->actor(self::SUPER), $client, $p->id);
+    }
+
+    /**
+     * @param array<string,mixed>|null $body
+     * @return array{0:int,1:array<string,mixed>}
+     */
+    private function call(string $method, array $seg, array $query = [], ?array $body = null, int $as = self::SUPER): array
+    {
+        $stream = null;
+        if ($body !== null) {
+            $stream = fopen('php://memory', 'w+');
+            fwrite($stream, (string) json_encode($body));
+            rewind($stream);
+        }
+        $res = $this->h->module->technicianApi()->handle(new RmmRequest($method, 'endpoint_devices', $seg, $query, [], '127.0.0.1', null, true, null, $stream), new RmmPrincipal($as, 'u' . $as));
+        $this->assertInstanceOf(RmmResponse::class, $res);
+        $json = json_decode($res->body, true);
+
+        return [$res->status, is_array($json) ? $json : []];
+    }
+
+    /** @return list<array<string,mixed>> */
+    private function jobs(?int $device = null): array
+    {
+        return $this->h->db->fetchAll("SELECT * FROM endpoint_agent_jobs WHERE type = 'sec_config_apply'" . ($device === null ? '' : ' AND device_id = ' . $device) . ' ORDER BY created_at, job_id');
+    }
+
+    private function state(int $dep, int $device): string
+    {
+        return (string) $this->h->db->fetchOne('SELECT state FROM security_config_deployment_device WHERE deployment_id = ? AND device_id = ?', [$dep, $device])['state'];
+    }
+
+    /** The agent of a device reports every apply job it was sent (once) as successful. */
+    private function agentSucceeds(int $device, string $hash): void
+    {
+        foreach ($this->jobs($device) as $j) {
+            if (isset($this->reported[(string) $j['job_id']])) {
+                continue;
+            }
+            $this->reported[(string) $j['job_id']] = true;
+            $file = (string) json_decode((string) $j['params_json'], true)['file'];
+            $now = gmdate('Y-m-d\TH:i:s\Z');
+            $out = (string) json_encode(['v' => 1, 'ok' => true, 'file' => $file, 'states' => ['downloading', 'validating', 'applying', 'verifying', 'successful'], 'effective_hash' => $hash, 'present' => true, 'healthy' => true, 'rolled_back' => false]);
+            $this->h->module->jobs()->report((array) $this->h->module->devices()->find($device), ['job_id' => $j['job_id'], 'attempt' => 1, 'state' => 'succeeded', 'output' => $out, 'exit_code' => 0, 'started_at' => $now, 'finished_at' => $now]);
+        }
+    }
+
+    // ------------------------------------------------------------------ the switch
+
+    public function testWithTheSwitchOffNothingChangesAndNothingCompanyWideIsReachable(): void
+    {
+        $rev = $this->companyRevision();   // made while the switch was on
+        $dev = $this->device($this->a, 'a1');
+        $this->scope->on = false;
+        $profiles = $this->h->module->configProfiles();
+        foreach ([fn () => $profiles->create($this->actor(self::SUPER), 0, 'clamav', 'X', ConfigFormat::Json, ConfigLayer::COMPANY, '', self::BODY),
+            fn () => $profiles->get(self::SUPER, 0, $rev->profileId),
+            fn () => $this->h->module->configDeployments()->createRollout($this->actor(self::SUPER), $rev->id, [$dev])] as $f) {
+            try {
+                $f();
+                $this->fail('a company-wide action worked with the switch off');
+            } catch (AccessDenied) {
+                $this->addToAssertionCount(1);
+            }
+        }
+        $this->assertSame([], $profiles->companyApplies(self::LIM_A, $this->a));
+        $this->assertNull($profiles->revision($this->a, $rev->id, true), 'a department does not see a company revision while it is off');
+        $this->assertFalse($this->h->module->configApprovals()->isDeployable($this->a, $rev->id));
+        [$s, $j] = $this->call('GET', ['security_config', 'company', 'profiles']);
+        $this->assertSame([404, 'disabled'], [$s, $j['code'] ?? null]);
+        // a department works as before
+        $d = $this->deptRevision($this->a, 'Dept');
+        $dep = $this->h->module->configDeployments()->create($this->actor(self::SUPER), $this->a, $d->id, [$dev]);
+        $this->assertGreaterThan(0, $dep);
+        // and a client profile cannot be created with the owner id 0, nor a company layer under a department
+        $this->scope->on = true;
+        $this->expectException(\InvalidArgumentException::class);
+        $profiles->create($this->actor(self::SUPER), $this->a, 'clamav', 'Bad', ConfigFormat::Json, ConfigLayer::COMPANY, '', self::BODY);
+    }
+
+    public function testTheCompanyLayerIsTheLeastSpecificOne(): void
+    {
+        $this->assertSame(0, ConfigLayer::RANK[ConfigLayer::COMPANY]);
+        $mk = static fn (int $id, string $layer, string $ref, string $body): ConfigRevision => new ConfigRevision($id, $layer === 'company' ? 0 : 5, $id, 1, 'clamav', 1, ConfigFormat::Json, $layer, $ref, $body, ConfigRevision::hashOf('clamav', 1, ConfigFormat::Json, $body), 1, 'super_admin', '2026-01-01 00:00:00');
+        // the order of the input does not matter: company, then client, then device, the most specific last
+        $all = [$mk(3, 'device', '9', '{"a":3}'), $mk(1, 'company', '', '{"a":1,"b":1,"c":1}'), $mk(2, 'client', '', '{"a":2,"b":2}')];
+        $r = ConfigInheritance::resolve($all, ['device_id' => 9]);
+        $this->assertSame('{"a":3,"b":2,"c":1}', $r['body']);
+        $this->assertSame('company', $r['sources']['c']['layer']);
+        $this->assertSame('client', $r['sources']['b']['layer']);
+        $this->assertSame('device', $r['sources']['a']['layer']);
+        // a device that is not the one named is only reached by the company and the client layers
+        $r2 = ConfigInheritance::resolve($all, ['device_id' => 8]);
+        $this->assertSame('{"a":2,"b":2,"c":1}', $r2['body']);
+        $this->expectException(\InvalidArgumentException::class);
+        ConfigLayer::checkRef(ConfigLayer::COMPANY, '5');
+    }
+
+    // ------------------------------------------------------------------ who may act, approval
+
+    public function testOnlyAPersonWithAccessToAllDepartmentsActsOnTheCompanyAndTheApprovalRulesStay(): void
+    {
+        $profiles = $this->h->module->configProfiles();
+        // a department-limited person is refused even though the policy answers by role only (it says yes to the company subject)
+        foreach ([self::LIM_A, self::LIM_B] as $u) {
+            try {
+                $profiles->create($this->actor($u), 0, 'clamav', 'No', ConfigFormat::Json, ConfigLayer::COMPANY, '', self::BODY);
+                $this->fail('a limited person created a company profile');
+            } catch (AccessDenied) {
+                $this->addToAssertionCount(1);
+            }
+        }
+        // a manager (all departments) may write; the manager's own change needs a second approval from somebody else
+        $p = $profiles->create($this->actor(self::MANAGER), 0, 'clamav', 'Co', ConfigFormat::Json, ConfigLayer::COMPANY, '', self::BODY);
+        $rev = $profiles->publish($this->actor(self::MANAGER), 0, $p->id);
+        $approvals = $this->h->module->configApprovals();
+        $this->assertSame('pending', $approvals->record(0, $rev->id)['status']);
+        $this->assertFalse($approvals->isDeployable(0, $rev->id));
+        try {
+            $approvals->approve($this->actor(self::MANAGER), 0, $rev->id);
+            $this->fail('an author approved their own change');
+        } catch (\LogicException) {
+            $this->addToAssertionCount(1);
+        }
+        try {
+            $approvals->approve($this->actor(self::LIM_A), 0, $rev->id);
+            $this->fail('a limited person approved a company revision');
+        } catch (AccessDenied) {
+            $this->addToAssertionCount(1);
+        }
+        $approvals->approve($this->actor(self::SUPER), 0, $rev->id);
+        $this->assertTrue($approvals->isDeployable(0, $rev->id));
+        // a super admin's own revision needs none
+        $this->assertSame('not_required', $this->h->module->configApprovals()->record(0, $this->companyRevision('Own')->id)['status']);
+    }
+
+    public function testALimitedPersonSeesAtMostThatACompanyProfileAppliesToTheirDepartment(): void
+    {
+        $rev = $this->companyRevision('Antivirus');
+        $profiles = $this->h->module->configProfiles();
+        $items = $profiles->companyApplies(self::LIM_A, $this->a);
+        $this->assertCount(1, $items);
+        $this->assertSame(['profile_id', 'name', 'provider', 'revision', 'published_at'], array_keys($items[0]), 'name, provider and revision: no body, no hash, nothing of other departments');
+        $this->assertSame('Antivirus', $items[0]['name']);
+        $this->assertStringNotContainsString('MaxThreads', json_encode($items));
+        try {
+            $profiles->companyApplies(self::LIM_A, $this->b);
+            $this->fail('a department read another department');
+        } catch (AccessDenied) {
+            $this->addToAssertionCount(1);
+        }
+        try {
+            $profiles->get(self::LIM_A, 0, $rev->profileId);
+            $this->fail('the company profile text was read by a limited person');
+        } catch (AccessDenied) {
+            $this->addToAssertionCount(1);
+        }
+        $this->assertNull($profiles->revision($this->a, $rev->id), 'the strict lookup of a department route never finds a company revision');
+        [$s] = $this->call('GET', ['security_config', 'revisions', (string) $rev->id], ['client_id' => (string) $this->a], null, self::LIM_A);
+        $this->assertSame(404, $s);
+        [$s, $j] = $this->call('GET', ['security_config', 'company_applies'], ['client_id' => (string) $this->a], null, self::LIM_A);
+        $this->assertSame(200, $s);
+        $this->assertSame(['Antivirus'], array_column($j['items'], 'name'));
+        [$s] = $this->call('GET', ['security_config', 'company', 'profiles'], [], null, self::LIM_A);
+        $this->assertSame(403, $s);
+        [$s] = $this->call('POST', ['security_config', 'company', 'profiles'], [], ['provider' => 'clamav', 'name' => 'Z', 'format' => 'json', 'body' => self::BODY], self::LIM_A);
+        $this->assertSame(403, $s);
+        [$s] = $this->call('POST', ['security_config', 'company', 'profiles'], [], ['provider' => 'clamav', 'name' => 'Z', 'format' => 'json', 'body' => self::BODY], self::SUPER);
+        $this->assertSame(201, $s, 'the REST route and the store agree: all departments and a role may');
+    }
+
+    public function testListsHoldingOnlyZeroOrMinusOneAreNoDepartmentAndNeverTheCompany(): void
+    {
+        $rev = $this->companyRevision();
+        $dev = $this->device($this->a, 'a1');
+        $profiles = $this->h->module->configProfiles();
+        foreach ([self::ZERO, self::MINUS, self::NONE] as $u) {
+            foreach ([
+                fn () => $profiles->create($this->actor($u), 0, 'clamav', 'X' . $u, ConfigFormat::Json, ConfigLayer::COMPANY, '', self::BODY),
+                fn () => $this->h->module->configDeployments()->createRollout($this->actor($u), $rev->id, [$dev]),
+                fn () => $this->h->module->configApprovals()->approve($this->actor($u), 0, $rev->id),
+                fn () => $profiles->create($this->actor($u), $this->a, 'clamav', 'D' . $u, ConfigFormat::Json, ConfigLayer::CLIENT, '', self::BODY),
+                fn () => $profiles->companyApplies($u, $this->a),
+            ] as $i => $f) {
+                try {
+                    $f();
+                    $this->fail("user $u action $i worked");
+                } catch (AccessDenied) {
+                    $this->addToAssertionCount(1);
+                }
+            }
+            [$s] = $this->call('POST', ['security_config', 'company', 'profiles'], [], ['provider' => 'clamav', 'name' => 'Q' . $u, 'format' => 'json', 'body' => self::BODY], $u);
+            $this->assertSame(403, $s);
+        }
+        // Core never put the owner id to the policy as a client for a configuration ability
+        foreach ($this->policy->asked as [$user, $ability, $type, $id]) {
+            if ($type === 'client' && (int) $id === 0 && (str_starts_with($ability, 'config.') || str_starts_with($ability, 'security.'))) {
+                $this->fail("the policy was asked $ability on client 0 for user $user");
+            }
+        }
+        // a host that wrongly answers yes for everybody does not open it: Core also looks at its own tenancy
+        $this->assertTrue($this->scope->holdsAllDepartments(self::ZERO));
+    }
+
+    // ------------------------------------------------------------------ rollouts
+
+    public function testARolloutMakesOneDeploymentPerDepartmentWithTheRealDepartmentOnEveryRowAndACanaryAcrossThem(): void
+    {
+        $rev = $this->companyRevision();
+        [$a1, $a2] = [$this->device($this->a, 'a1'), $this->device($this->a, 'a2')];
+        [$b1, $b2] = [$this->device($this->b, 'b1'), $this->device($this->b, 'b2')];
+        [$s, $made] = $this->call('POST', ['security_config', 'company', 'rollouts'], [], ['revision_id' => $rev->id, 'device_ids' => [$a1, $a2, $b1, $b2], 'test_device_ids' => [$a1]]);
+        $this->assertSame(201, $s, json_encode($made));
+        $this->assertCount(2, $made['deployments']);
+        $this->assertSame([], $made['skipped']);
+        $rollout = (int) $made['rollout_id'];
+        $depOf = [];
+        foreach ($made['deployments'] as $d) {
+            $depOf[$d['client_id']] = (int) $d['deployment_id'];
+            $this->assertSame($rollout, (int) $this->h->db->fetchOne('SELECT rollout_id FROM security_config_deployment WHERE id = ?', [$d['deployment_id']])['rollout_id']);
+        }
+        $this->assertSame([$this->a, $this->b], array_keys($depOf));
+        foreach ([[$a1, $this->a], [$a2, $this->a], [$b1, $this->b], [$b2, $this->b]] as [$dev, $client]) {
+            $row = $this->h->db->fetchOne('SELECT client_id, deployment_id FROM security_config_deployment_device WHERE device_id = ?', [$dev]);
+            $this->assertSame([$client, $depOf[$client]], [(int) $row['client_id'], (int) $row['deployment_id']], 'a device row carries its own department');
+        }
+
+        // a department person sees only their own part, their own devices and counts, and may not change it
+        $svc = $this->h->module->configDeployments();
+        $page = $svc->page(self::LIM_A, $this->a, null, 50, 0);
+        $this->assertSame(1, $page['total']);
+        $this->assertSame(['draft' => 2], $page['rows'][0]['counts']);
+        $this->assertSame(['draft' => 2], $svc->status(self::LIM_A, $this->a, $depOf[$this->a])['counts']);
+        foreach ([fn () => $svc->page(self::LIM_A, $this->b, null, 50, 0), fn () => $svc->status(self::LIM_A, $this->b, $depOf[$this->b]), fn () => $svc->devices(self::LIM_A, $this->b, $depOf[$this->b])] as $f) {
+            try {
+                $f();
+                $this->fail('another department was readable');
+            } catch (AccessDenied) {
+                $this->addToAssertionCount(1);
+            }
+        }
+        $lim = $this->actor(self::LIM_A);
+        $dep = $depOf[$this->a];
+        $msgs = [];
+        foreach ([fn () => $svc->start($lim, $this->a, $dep), fn () => $svc->promote($lim, $this->a, $dep), fn () => $svc->cancel($lim, $this->a, $dep),
+            fn () => $svc->retry($lim, $this->a, $dep, $a1), fn () => $svc->requestRollback($lim, $this->a, $dep, $a1)] as $f) {
+            try {
+                $f();
+                $this->fail('a department person changed their part of a company rollout');
+            } catch (ConfigConflict $e) {
+                $msgs[] = $e->getMessage();
+            }
+        }
+        $this->assertSame(1, count(array_unique($msgs)));
+        $this->assertDoesNotMatchRegularExpression('/\d/', $msgs[0], 'nothing about how many departments or devices there are');
+        [$s] = $this->call('POST', ['security_config', 'deployments', (string) $dep, 'start'], ['client_id' => (string) $this->a], ['client_id' => $this->a], self::LIM_A);
+        $this->assertSame(409, $s);
+
+        // start: only the company-wide test device moves; the departments without one wait for the promote
+        [$s, $j] = $this->call('POST', ['security_config', 'company', 'rollouts', (string) $rollout, 'start'], [], []);
+        $this->assertSame(200, $s, json_encode($j));
+        $this->assertSame('queued', $this->state($depOf[$this->a], $a1));
+        $this->assertSame(['draft', 'draft', 'draft'], [$this->state($depOf[$this->a], $a2), $this->state($depOf[$this->b], $b1), $this->state($depOf[$this->b], $b2)]);
+        $this->assertCount(2, $this->jobs($a1));
+        $this->assertSame([], $this->jobs($b1));
+        [$s] = $this->call('POST', ['security_config', 'company', 'rollouts', (string) $rollout, 'promote'], [], []);
+        $this->assertSame(409, $s, 'the test device has not succeeded');
+        $this->agentSucceeds($a1, $rev->contentHash);
+        $this->assertSame('successful', $this->state($depOf[$this->a], $a1));
+        [$s, $j] = $this->call('POST', ['security_config', 'company', 'rollouts', (string) $rollout, 'promote'], [], []);
+        $this->assertSame(200, $s, json_encode($j));
+        foreach ([$a2, $b1, $b2] as $d) {
+            $this->assertCount(2, $this->jobs($d));
+            $this->agentSucceeds($d, $rev->contentHash);
+        }
+        foreach ($this->jobs($b1) as $job) {
+            $this->assertSame($this->b, (int) $job['client_id'], 'the job of a device carries its own department');
+        }
+        foreach ([[$a1, $this->a], [$a2, $this->a], [$b1, $this->b], [$b2, $this->b]] as [$dev, $client]) {
+            $this->assertSame($rev->id, (int) $this->h->db->fetchOne('SELECT revision_id FROM security_config_applied WHERE device_id = ? AND client_id = ?', [$dev, $client])['revision_id']);
+        }
+        $this->assertSame('successful', $this->state($depOf[$this->b], $b2));
+        // drift is per device in its own department
+        $this->assertSame(1, $this->h->module->configAgent()->checkDrift($this->b, $b1)['queued'] > 0 ? 1 : 0);
+        // the limited person's drift list is their department's only
+        $this->assertSame([], $this->h->module->configDrift()->list(self::LIM_A, $this->a));
+    }
+
+    public function testATestDeviceThatCannotReportCanBeTakenOutWithAReasonButOneRealSuccessIsNeeded(): void
+    {
+        $rev = $this->companyRevision();
+        [$a1, $a2] = [$this->device($this->a, 'a1'), $this->device($this->a, 'a2')];
+        $b1 = $this->device($this->b, 'b1');
+        $svc = $this->h->module->configDeployments();
+        $su = $this->actor(self::SUPER);
+        $made = $svc->createRollout($su, $rev->id, [$a1, $a2, $b1], [$a1, $b1]);
+        $ro = $made['rollout_id'];
+        $svc->startRollout($su, $ro);
+        $this->agentSucceeds($a1, $rev->contentHash);
+        try {
+            $svc->promoteRollout($su, $ro);
+            $this->fail('promoted with a test device that never answered');
+        } catch (ConfigConflict) {
+            $this->addToAssertionCount(1);
+        }
+        try {
+            $svc->removeTestDevice($su, $ro, $b1, 'x');
+            $this->fail('a reason is required');
+        } catch (\InvalidArgumentException) {
+            $this->addToAssertionCount(1);
+        }
+        try {
+            $svc->removeTestDevice($this->actor(self::LIM_B), $ro, $b1, 'device is switched off');
+            $this->fail('a department person took a test device out');
+        } catch (AccessDenied) {
+            $this->addToAssertionCount(1);
+        }
+        try {
+            $svc->removeTestDevice($su, $ro, $a1, 'it is fine');
+            $this->fail('a successful test device must stay');
+        } catch (ConfigConflict) {
+            $this->addToAssertionCount(1);
+        }
+        $svc->removeTestDevice($su, $ro, $b1, 'The device is switched off for the holidays');
+        $logged = $this->h->db->fetchOne("SELECT metadata_json FROM audit_events WHERE event_type = 'security.config.rollout_test_device_removed' ORDER BY id DESC LIMIT 1");
+        $this->assertStringContainsString('switched off for the holidays', (string) ($logged['metadata_json'] ?? $logged['metadata'] ?? json_encode($logged)));
+        $svc->promoteRollout($su, $ro);
+        $this->assertSame('queued', $this->state((int) $this->h->db->fetchOne('SELECT deployment_id FROM security_config_deployment_device WHERE device_id = ?', [$a2])['deployment_id'], $a2));
+
+        // all test devices out: nothing real succeeded, so no promote
+        $rev2 = $this->companyRevision('Second');
+        [$c1, $c2] = [$this->device($this->a, 'c1'), $this->device($this->a, 'c2')];
+        $m2 = $svc->createRollout($su, $rev2->id, [$c1, $c2], [$c1]);
+        $svc->startRollout($su, $m2['rollout_id']);
+        $svc->removeTestDevice($su, $m2['rollout_id'], $c1, 'No answer from this device');
+        $this->expectException(ConfigConflict::class);
+        $svc->promoteRollout($su, $m2['rollout_id']);
+    }
+
+    public function testTheSameDeviceNeverGetsTwoDeploymentsOfOneProfileAtOnce(): void
+    {
+        $rev = $this->companyRevision();
+        [$a1, $a2] = [$this->device($this->a, 'a1'), $this->device($this->a, 'a2')];
+        $svc = $this->h->module->configDeployments();
+        $su = $this->actor(self::SUPER);
+        $first = $svc->createRollout($su, $rev->id, [$a1]);
+        $this->assertCount(1, $first['deployments']);
+        // a double click: nothing is left to deploy, nothing is created
+        try {
+            $svc->createRollout($su, $rev->id, [$a1]);
+            $this->fail('the same device was deployed twice');
+        } catch (ConfigConflict) {
+            $this->addToAssertionCount(1);
+        }
+        $second = $svc->createRollout($su, $rev->id, [$a1, $a2]);
+        $this->assertSame([$a1], array_column($second['skipped'], 'device_id'));
+        $this->assertStringContainsString('unfinished deployment', $second['skipped'][0]['reason']);
+        $this->assertSame(2, (int) $this->h->db->fetchOne('SELECT COUNT(*) c FROM security_config_deployment_device')['c']);
+        $this->assertSame(2, (int) $this->h->db->fetchOne('SELECT COUNT(*) c FROM security_config_rollout')['c']);
+    }
+
+    public function testAMoreSpecificProfileWinsAtDeploymentInBothOrders(): void
+    {
+        $co = $this->companyRevision();
+        [$a1, $a2] = [$this->device($this->a, 'a1'), $this->device($this->a, 'a2')];
+        $b1 = $this->device($this->b, 'b1');
+        $svc = $this->h->module->configDeployments();
+        $su = $this->actor(self::SUPER);
+
+        // order 1: the department profile is already on a1 when the company rolls out: a1 is left alone, with a reason
+        $dept = $this->deptRevision($this->a, 'Dept A');
+        $depA = $svc->create($su, $this->a, $dept->id, [$a1]);
+        $svc->start($su, $this->a, $depA);
+        $this->h->module->configAgent()->dispatchDeployment($this->a, $depA);
+        $this->agentSucceeds($a1, $dept->contentHash);
+        $this->assertSame('successful', $this->state($depA, $a1));
+        $made = $svc->createRollout($su, $co->id, [$a1, $a2, $b1]);
+        $this->assertSame([$a1], array_column($made['skipped'], 'device_id'));
+        $this->assertStringContainsString('client', $made['skipped'][0]['reason']);
+        $this->assertSame(2, array_sum(array_column($made['deployments'], 'devices')));
+        $this->assertSame([$a1], array_column(array_filter($svc->uncovered($su, $co->profileId), static fn (array $r): bool => $r['reason'] === 'more_specific'), 'device_id'));
+
+        // order 2: the company is on b1 first; a department profile may then be deployed to it (the most specific wins), and a later company revision leaves it alone
+        $svc->startRollout($su, $made['rollout_id']);
+        $svc->cancelRollout($su, $made['rollout_id']);
+        $c2 = $svc->createRollout($su, $co->id, [$b1]);
+        $svc->startRollout($su, $c2['rollout_id']);
+        $this->h->module->configAgent()->dispatchQueued();
+        $this->agentSucceeds($b1, $co->contentHash);
+        $deptB = $this->deptRevision($this->b, 'Dept B');
+        $depB = $svc->create($su, $this->b, $deptB->id, [$b1]);
+        $svc->start($su, $this->b, $depB);
+        $this->h->module->configAgent()->dispatchDeployment($this->b, $depB);
+        $this->agentSucceeds($b1, $deptB->contentHash);
+        $this->assertSame('successful', $this->state($depB, $b1));
+        $v2 = $this->h->module->configProfiles();
+        $v2->updateBody($su, 0, $co->profileId, '{"clamd.MaxThreads": 16}');
+        $rev2 = $v2->publish($su, 0, $co->profileId);
+        $again = $svc->createRollout($su, $rev2->id, [$b1, $a2]);
+        $this->assertSame([$b1], array_column($again['skipped'], 'device_id'));
+    }
+
+    public function testADeviceThatMovesDepartmentIsNotSentTheOldDepartmentsPartAndShowsAsNotCoveredYet(): void
+    {
+        $rev = $this->companyRevision();
+        [$a1, $a2] = [$this->device($this->a, 'a1'), $this->device($this->a, 'a2')];
+        $svc = $this->h->module->configDeployments();
+        $su = $this->actor(self::SUPER);
+        $made = $svc->createRollout($su, $rev->id, [$a1, $a2]);
+        $svc->startRollout($su, $made['rollout_id']);
+        // a2 moves to the other department before the jobs go out
+        $this->h->db->execute('UPDATE endpoint_agent_devices SET client_id = ? WHERE device_id = ?', [$this->b, $a2]);
+        $this->h->module->configAgent()->dispatchQueued();
+        $this->assertCount(2, $this->jobs($a1));
+        $this->assertSame([], $this->jobs($a2), 'nothing was sent from the old department');
+        $dep = (int) $made['deployments'][0]['deployment_id'];
+        $this->assertSame('failed', $this->state($dep, $a2));
+        $this->assertStringContainsString('no longer in this department', (string) $this->h->db->fetchOne('SELECT error FROM security_config_deployment_device WHERE device_id = ?', [$a2])['error']);
+        // it is listed under its new department as not covered yet, and a new rollout gives it a deployment of that department
+        $this->agentSucceeds($a1, $rev->contentHash);
+        $gaps = $svc->uncovered($su, $rev->profileId);
+        $this->assertSame([[$a2, $this->b, 'not_deployed']], array_map(static fn (array $r): array => [$r['device_id'], $r['client_id'], $r['reason']], $gaps));
+        $fresh = $this->device($this->a, 'a3');   // a device added later shows up the same way
+        $this->assertContains($fresh, array_column($svc->uncovered($su, $rev->profileId), 'device_id'));
+        $new = $svc->createRollout($su, $rev->id, [$a2, $fresh]);
+        $this->assertEqualsCanonicalizing([$this->a, $this->b], array_column($new['deployments'], 'client_id'));
+    }
+
+    public function testARollbackOfARolloutDeviceBelongsToTheCompanyToo(): void
+    {
+        $co = $this->companyRevision();
+        $a1 = $this->device($this->a, 'a1');
+        $svc = $this->h->module->configDeployments();
+        $su = $this->actor(self::SUPER);
+        $m1 = $svc->createRollout($su, $co->id, [$a1]);
+        $svc->startRollout($su, $m1['rollout_id']);
+        $this->agentSucceeds($a1, $co->contentHash);
+        $profiles = $this->h->module->configProfiles();
+        $profiles->updateBody($su, 0, $co->profileId, '{"clamd.MaxThreads": 32}');
+        $rev2 = $profiles->publish($su, 0, $co->profileId);
+        $m2 = $svc->createRollout($su, $rev2->id, [$a1]);
+        $svc->startRollout($su, $m2['rollout_id']);
+        $this->agentSucceeds($a1, $rev2->contentHash);
+        $back = $svc->rollbackRolloutDevice($su, $m2['rollout_id'], $a1);
+        $this->assertSame($this->a, $back['client_id']);
+        $this->assertSame($co->id, (int) $this->h->db->fetchOne('SELECT revision_id FROM security_config_deployment WHERE id = ?', [$back['deployment_id']])['revision_id']);
+        try {
+            $svc->cancel($this->actor(self::LIM_A), $this->a, $back['deployment_id']);
+            $this->fail('a department person cancelled a company rollback');
+        } catch (ConfigConflict) {
+            $this->addToAssertionCount(1);
+        }
+    }
+
+    public function testMigration0079IsRepeatableAndLeavesExistingDeploymentsOutsideARollout(): void
+    {
+        $dev = $this->device($this->a, 'a1');
+        $d = $this->deptRevision($this->a, 'Plain');
+        $dep = $this->h->module->configDeployments()->create($this->actor(self::SUPER), $this->a, $d->id, [$dev]);
+        $m = new Migration0079ConfigRollouts();
+        $m->up($this->h->db);
+        $m->up($this->h->db);
+        $this->assertSame(1, (int) $this->h->db->fetchOne("SELECT COUNT(*) c FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'security_config_deployment' AND COLUMN_NAME = 'rollout_id'")['c']);
+        $this->assertNull($this->h->db->fetchOne('SELECT rollout_id FROM security_config_deployment WHERE id = ?', [$dep])['rollout_id']);
+    }
+}
+
+/** A policy that answers by ability and role only for the company subject (as an edition's endpoint policy does), and by department for a client. */
+final class DeptPolicy implements AccessPolicyInterface
+{
+    /** @var list<array{0:?int,1:string,2:?string,3:string|int|null}> */
+    public array $asked = [];
+    /** @var \Closure(int):?list<int> */
+    public \Closure $visible;
+
+    public function can(?int $userId, string $ability, ?string $subjectType = null, string|int|null $subjectId = null, array $context = []): bool
+    {
+        $this->asked[] = [$userId, $ability, $subjectType, $subjectId];
+        if ($userId === null || $userId <= 0) {
+            return false;
+        }
+        if ($subjectType !== 'client' || (int) $subjectId === 0) {
+            return true;   // the role is all that is asked (and the RMM gate's "any device" question)
+        }
+        $v = ($this->visible)($userId);
+
+        return $v === null || in_array((int) $subjectId, $v, true);
+    }
+}
+
+/** The host's company scope on the harness's device table. It wrongly says "all departments" for everybody: Core's own look at the tenancy must still refuse. */
+final class DbCompanyScope implements ConfigCompanyScope
+{
+    public bool $on = true;
+    public DatabaseInterface $db;
+
+    public function enabled(): bool
+    {
+        return $this->on;
+    }
+
+    public function holdsAllDepartments(int $userId): bool
+    {
+        return true;
+    }
+
+    public function departmentsOf(array $deviceIds): array
+    {
+        $out = [];
+        if ($deviceIds === []) {
+            return $out;
+        }
+        foreach ($this->db->fetchAll('SELECT device_id, client_id FROM endpoint_agent_devices WHERE client_id > 0 AND device_id IN (' . implode(',', array_fill(0, count($deviceIds), '?')) . ')', array_map('intval', $deviceIds)) as $r) {
+            $out[(int) $r['device_id']] = (int) $r['client_id'];
+        }
+
+        return $out;
+    }
+
+    public function devices(int $limit): array
+    {
+        $out = [];
+        foreach ($this->db->fetchAll('SELECT device_id, client_id FROM endpoint_agent_devices WHERE client_id > 0 ORDER BY device_id LIMIT ' . $limit) as $r) {
+            $out[(int) $r['device_id']] = (int) $r['client_id'];
+        }
+
+        return $out;
+    }
+}

@@ -71,6 +71,7 @@ use RivetCore\Security\ClamAv\Migration\Migration0077ClamAvApplyAttempts;
 use RivetCore\Security\ClamAv\Migration\Migration0078ClamAvApplyClaims;
 use RivetCore\Security\Config\Migration0069ConfigManagement;
 use RivetCore\Security\Config\Migration0074ConfigEditors;
+use RivetCore\Security\Config\Migration0079ConfigRollouts;
 use RivetCore\Security\Migration\Migration0066SecurityFoundation;
 use RivetCore\Security\Migration\Migration0070SecurityDashboard;
 use RivetCore\Security\Migration\Migration0071SecurityWiring;
@@ -165,6 +166,7 @@ final class CoreMigrations
             new Migration0076ClamAvFindingDetail(),
             new Migration0077ClamAvApplyAttempts(),
             new Migration0078ClamAvApplyClaims(),
+            new Migration0079ConfigRollouts(),
         ];
     }
 }

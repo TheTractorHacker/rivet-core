@@ -70,8 +70,8 @@ final class ConfigAgentDispatcher
         if ($dep === null || $dep['state'] !== DeploymentState::Queued->value) {
             return $out;
         }
-        $rev = $this->profiles->revision($clientId, (int) $dep['revision_id']);
-        if ($rev !== null && $this->sql->one('SELECT id FROM security_config_profile WHERE client_id = ? AND id = ?', [$clientId, $rev->profileId]) === null) {
+        $rev = $this->profiles->revision($clientId, (int) $dep['revision_id'], true);
+        if ($rev !== null && $this->sql->one('SELECT id FROM security_config_profile WHERE client_id = ? AND id = ?', [$rev->clientId, $rev->profileId]) === null) {
             return $out;   // the profile was deleted after the deployment started: nothing more is sent from it (cancel the deployment)
         }
         $devices = $this->sql->all("SELECT device_id FROM security_config_deployment_device WHERE client_id = ? AND deployment_id = ? AND state = 'queued' ORDER BY device_id LIMIT " . ConfigDeploymentService::MAX_DEVICES, [$clientId, $deploymentId]);
@@ -125,7 +125,8 @@ final class ConfigAgentDispatcher
         }
         $dev = ($this->deviceLookup)($deviceId);
         if ($dev === null || (int) $dev['client_id'] !== $clientId) {
-            return $this->failDevice($clientId, $deploymentId, $deviceId, 'The device is gone.');
+            // a device that moved to another department is not sent anything by this department's deployment (its new department deploys on its own)
+            return $this->failDevice($clientId, $deploymentId, $deviceId, $dev === null ? 'The device is gone.' : 'The device is no longer in this department. Nothing was sent.');
         }
         $os = (string) ($dev['os'] ?? '');
         if (!in_array($os, ConfigAgentJobs::OSES, true)) {
@@ -283,7 +284,7 @@ final class ConfigAgentDispatcher
 
     private function queueHash(int $clientId, int $deviceId, int $profileId, int $revisionId): bool
     {
-        $rev = $this->profiles->revision($clientId, $revisionId);
+        $rev = $this->profiles->revision($clientId, $revisionId, true);
         $config = $rev !== null && $rev->format === ConfigFormat::Json ? json_decode($rev->body, true) : null;
         $dev = ($this->deviceLookup)($deviceId);
         $os = $dev === null ? '' : (string) ($dev['os'] ?? '');

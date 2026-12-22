@@ -77,7 +77,7 @@ final class ConfigInheritance
     public static function reaches(ConfigRevision $r, array $d): bool
     {
         return match ($r->layer) {
-            ConfigLayer::CLIENT => true,
+            ConfigLayer::COMPANY, ConfigLayer::CLIENT => true,
             ConfigLayer::SITE => isset($d['site_id']) && (string) $d['site_id'] === $r->layerRef,
             ConfigLayer::GROUP => in_array((int) $r->layerRef, array_map('intval', $d['group_ids'] ?? []), true),
             ConfigLayer::OS => isset($d['os']) && $d['os'] === $r->layerRef,

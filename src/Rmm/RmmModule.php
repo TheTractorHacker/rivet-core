@@ -290,6 +290,7 @@ final class RmmModule
     private ?\RivetCore\Security\ClamAv\ClamAvService $clamAvService = null;
     private ?\RivetCore\Security\Config\ConfigApprovalService $configApprovals = null;
     private ?\RivetCore\Security\Config\ConfigProfileStore $configProfiles = null;
+    private ?\RivetCore\Security\Config\ConfigCompanyGuard $configCompanyGuard = null;
     private ?\RivetCore\Security\Config\ConfigAgentDispatcher $configAgent = null;
 
     /** The control database as the services use it: reports its transactions to {@see WriteBehind}, which holds a PostgreSQL store's history writes until the commit. */
@@ -303,7 +304,7 @@ final class RmmModule
     private readonly RmmEventsInterface $events;
 
     /**
-     * @param array{vuln_fetcher?:\RivetCore\Rmm\Vuln\Feed\VulnFeedFetcherInterface,binary_dir?:?string,transfer_dir?:?string,allow_insecure_http?:bool,allow_linux?:bool,host_fallback?:?string,integration_name?:string,installer_prefix?:string,max_upload_bytes?:?int,hosted_max_bytes?:?int,client_label?:string,denial_reasons?:array<string,string>,remote_session_policy?:\RivetCore\Rmm\Contracts\RemoteSessionPolicyStoreInterface,escalation?:RmmEscalationInterface,audit_service?:\RivetCore\Audit\AuditService,threshold_resolver?:ThresholdResolverInterface,cache?:\Psr\SimpleCache\CacheInterface,redis?:\RivetCore\Redis\RedisClientProviderInterface,metric_reader?:RmmMetricReaderInterface,starter_packs?:list<string>,retention_floors?:\RivetCore\Rmm\Settings\RetentionFloorsInterface,postgres?:PostgresConnectionInterface|PostgresConfig|\Closure():(PostgresConnectionInterface|PostgresConfig|null)|null,security_envelope?:\RivetCore\Crypto\EnvelopeInterface,security_roles?:\RivetCore\Security\SecurityRoleResolver,wazuh_transport?:\RivetCore\Security\Wazuh\WazuhTransport} $options
+     * @param array{vuln_fetcher?:\RivetCore\Rmm\Vuln\Feed\VulnFeedFetcherInterface,binary_dir?:?string,transfer_dir?:?string,allow_insecure_http?:bool,allow_linux?:bool,host_fallback?:?string,integration_name?:string,installer_prefix?:string,max_upload_bytes?:?int,hosted_max_bytes?:?int,client_label?:string,denial_reasons?:array<string,string>,remote_session_policy?:\RivetCore\Rmm\Contracts\RemoteSessionPolicyStoreInterface,escalation?:RmmEscalationInterface,audit_service?:\RivetCore\Audit\AuditService,threshold_resolver?:ThresholdResolverInterface,cache?:\Psr\SimpleCache\CacheInterface,redis?:\RivetCore\Redis\RedisClientProviderInterface,metric_reader?:RmmMetricReaderInterface,starter_packs?:list<string>,retention_floors?:\RivetCore\Rmm\Settings\RetentionFloorsInterface,postgres?:PostgresConnectionInterface|PostgresConfig|\Closure():(PostgresConnectionInterface|PostgresConfig|null)|null,security_envelope?:\RivetCore\Crypto\EnvelopeInterface,security_roles?:\RivetCore\Security\SecurityRoleResolver,config_company_scope?:\RivetCore\Security\Config\ConfigCompanyScope,wazuh_transport?:\RivetCore\Security\Wazuh\WazuhTransport} $options
      */
     public function __construct(
         private readonly DatabaseInterface $database,
@@ -769,14 +770,29 @@ final class RmmModule
         );
     }
 
+    /**
+     * The host's company-wide configuration scope (host option `config_company_scope`, a {@see \RivetCore\Security\Config\ConfigCompanyScope}); null when the
+     * host passes none, which is the default and keeps company-wide profiles switched off.
+     */
+    public function configCompany(): ?\RivetCore\Security\Config\ConfigCompanyScope
+    {
+        $c = $this->options['config_company_scope'] ?? null;
+        if (!$c instanceof \RivetCore\Security\Config\ConfigCompanyScope) {
+            return null;
+        }
+
+        // "all departments" is also judged by Core's own tenancy: only an unrestricted person counts (see ConfigCompanyGuard)
+        return $this->configCompanyGuard ??= new \RivetCore\Security\Config\ConfigCompanyGuard($c, fn (int $userId): ?array => $this->authorizer()->visibleClientIds($userId));
+    }
+
     public function configApprovals(): \RivetCore\Security\Config\ConfigApprovalService
     {
-        return $this->configApprovals ??= new \RivetCore\Security\Config\ConfigApprovalService($this->sql(), \RivetCore\Security\Config\ConfigGate::fromSettings($this->settings()), $this->securityAudit(), $this->policy);
+        return $this->configApprovals ??= new \RivetCore\Security\Config\ConfigApprovalService($this->sql(), \RivetCore\Security\Config\ConfigGate::fromSettings($this->settings()), $this->securityAudit(), $this->policy, $this->configCompany());
     }
 
     public function configProfiles(): \RivetCore\Security\Config\ConfigProfileStore
     {
-        return $this->configProfiles ??= new \RivetCore\Security\Config\ConfigProfileStore($this->sql(), $this->securityProviders(), $this->configApprovals(), \RivetCore\Security\Config\ConfigGate::fromSettings($this->settings()), $this->securityAudit(), $this->policy);
+        return $this->configProfiles ??= new \RivetCore\Security\Config\ConfigProfileStore($this->sql(), $this->securityProviders(), $this->configApprovals(), \RivetCore\Security\Config\ConfigGate::fromSettings($this->settings()), $this->securityAudit(), $this->policy, $this->configCompany());
     }
 
     public function configDeployments(): \RivetCore\Security\Config\ConfigDeploymentService
@@ -814,7 +830,7 @@ final class RmmModule
             return $out;
         };
 
-        return new \RivetCore\Security\Config\ConfigDeploymentService($sql, $this->configProfiles(), $this->configApprovals(), $this->securityProviders(), $scope, \RivetCore\Security\Config\ConfigGate::fromSettings($this->settings()), $this->securityAudit(), $this->policy, $context);
+        return new \RivetCore\Security\Config\ConfigDeploymentService($sql, $this->configProfiles(), $this->configApprovals(), $this->securityProviders(), $scope, \RivetCore\Security\Config\ConfigGate::fromSettings($this->settings()), $this->securityAudit(), $this->policy, $context, $this->configCompany());
     }
 
     /** Queues the agent jobs of configuration deployments and drift checks and applies what the agents report (see {@see \RivetCore\Security\Config\ConfigAgentDispatcher}). */
@@ -835,7 +851,7 @@ final class RmmModule
 
     public function configDrift(): \RivetCore\Security\Config\ConfigDriftDetector
     {
-        return new \RivetCore\Security\Config\ConfigDriftDetector($this->sql(), \RivetCore\Security\Config\ConfigGate::fromSettings($this->settings()), $this->securityAudit(), $this->policy);
+        return new \RivetCore\Security\Config\ConfigDriftDetector($this->sql(), \RivetCore\Security\Config\ConfigGate::fromSettings($this->settings()), $this->securityAudit(), $this->policy, $this->configCompany());
     }
 
     private function securityHttp(): \RivetCore\Rmm\Http\SecurityHttp
@@ -868,7 +884,7 @@ final class RmmModule
         $roles = $this->options['security_roles'] ?? null;
 
         return $this->securityConfigApi ??= new \RivetCore\Rmm\Http\SecurityConfigApi($this->securityHttp(), $this->configProfiles(), $this->configApprovals(), $this->configDeployments(), $this->configDrift(),
-            $roles instanceof \RivetCore\Security\SecurityRoleResolver ? $roles : null, $this->configAgent());
+            $roles instanceof \RivetCore\Security\SecurityRoleResolver ? $roles : null, $this->configAgent(), $this->configCompany());
     }
 
     /** The read-only Security dashboard routes (mounted by {@see technicianApi()}; they answer 404 while the `security_config` switch is off). */
