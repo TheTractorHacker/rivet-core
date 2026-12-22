@@ -62,16 +62,22 @@ final class ClamAvActionAlerts
             return false;
         }
         $client = (int) $dev['client_id'];
-        // One alert per subject: an alert of this key is open already.
-        if ($this->sql->val('SELECT id FROM security_alert_state WHERE client_id = ? AND dedupe_key = ? AND resolved_at IS NULL LIMIT 1', [$client, $key]) !== null) {
-            return false;
-        }
+        // One alert per subject: an alert of this key is open already. A row whose alert id is still 0 after a minute is the trace of an attempt that ended between writing
+        // the row and recording the id: it is completed with the same bridge key (the bridge returns the alert it has for a key, see RmmBridgeInterface::openAlert()).
+        $open = $this->sql->one('SELECT episode, alert_id, opened_at FROM security_alert_state WHERE client_id = ? AND dedupe_key = ? AND resolved_at IS NULL ORDER BY episode DESC LIMIT 1', [$client, $key]);
         $integration = $this->settings->integrationId();
-        $episode = 1 + (int) $this->sql->val('SELECT COALESCE(MAX(episode), 0) FROM security_alert_state WHERE client_id = ? AND dedupe_key = ?', [$client, $key]);
-        $inserted = $this->sql->run('INSERT IGNORE INTO security_alert_state (client_id, dedupe_key, episode, kind, provider, finding_id, severity, alert_id, opened_at) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)',
-            [$client, $key, $episode, self::KIND_ACTION, ClamAvProtocol::PROVIDER, $findingId, $severity, $this->sql->utcNow()]);
-        if ($inserted < 1) {
-            return false;
+        if ($open !== null) {
+            if ((int) $open['alert_id'] > 0 || strtotime((string) $open['opened_at'] . ' UTC') > $this->sql->time() - 60) {
+                return false;
+            }
+            $episode = (int) $open['episode'];
+        } else {
+            $episode = 1 + (int) $this->sql->val('SELECT COALESCE(MAX(episode), 0) FROM security_alert_state WHERE client_id = ? AND dedupe_key = ?', [$client, $key]);
+            $inserted = $this->sql->run('INSERT IGNORE INTO security_alert_state (client_id, dedupe_key, episode, kind, provider, finding_id, severity, alert_id, opened_at) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)',
+                [$client, $key, $episode, self::KIND_ACTION, ClamAvProtocol::PROVIDER, $findingId, $severity, $this->sql->utcNow()]);
+            if ($inserted < 1) {
+                return false;
+            }
         }
         $title = mb_substr($title, 0, 300);
         $assetId = ($dev['asset_id'] ?? null) === null || (int) $dev['asset_id'] <= 0 ? null : (int) $dev['asset_id'];
@@ -80,7 +86,9 @@ final class ClamAvActionAlerts
                 ['source' => 'security', 'kind' => 'finding', 'provider' => ClamAvProtocol::PROVIDER, 'finding_id' => $findingId, 'device_id' => (int) $dev['device_id'], 'severity' => $severity === 'error' ? 'high' : 'medium'] + $fields);
         } catch (\Throwable $e) {
             error_log('clamav alerts: open failed: ' . get_class($e));
-            $this->sql->run('DELETE FROM security_alert_state WHERE client_id = ? AND dedupe_key = ? AND episode = ? AND alert_id = 0', [$client, $key, $episode]);
+            if ($open === null) {
+                $this->sql->run('DELETE FROM security_alert_state WHERE client_id = ? AND dedupe_key = ? AND episode = ? AND alert_id = 0', [$client, $key, $episode]);
+            }
 
             return false;
         }

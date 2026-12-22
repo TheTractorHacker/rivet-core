@@ -10629,7 +10629,9 @@
             "kind": "final class",
             "constants": {
                 "HISTORY_MAX": 200,
-                "OFF": "The ClamAV integration is switched off on this server."
+                "MAX_APPLY_ATTEMPTS": 5,
+                "OFF": "The ClamAV integration is switched off on this server.",
+                "STALE_APPLY_SECONDS": 900
             },
             "methods": {
                 "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Rmm\\Job\\JobService $jobs, RivetCore\\Rmm\\Settings\\RmmSettings $settings, RivetCore\\Security\\SecurityFindingStore $findings, RivetCore\\Security\\SecurityDeviceStateStore $states, RivetCore\\Security\\ClamAv\\QuarantineStore $quarantine, RivetCore\\Security\\SecurityAudit $audit = RivetCore\\Security\\SecurityAudit, ?RivetCore\\Contracts\\AccessPolicyInterface $policy = NULL, ?RivetCore\\Rmm\\Support\\RmmEventPublisher $events = NULL, ?RivetCore\\Rmm\\Contracts\\RmmBridgeInterface $bridge = NULL)",
