@@ -9,3 +9,6 @@ d5767b95ca76f03074fdbd7a317d1643d8aea7b1:src/Testing/IncidentStoreConformanceTes
 969fa4c8f38805e6efaba1ce350e270591ec36ee:endpoint-agent/internal/remote/runner_env_test.go:generic-api-key:21
 b29423cc08d6ae3ba68924832f18ae62ed0e0ccc:endpoint-agent/internal/collect/software_run_env_test.go:generic-api-key:13
 b29423cc08d6ae3ba68924832f18ae62ed0e0ccc:endpoint-agent/internal/remote/runner_env_test.go:generic-api-key:21
+# ClamAV results (PR 272): the report redaction test uses the made-up key id "AKIA" + the letters A to P to prove that a secret-shaped key name is masked. It authenticates nothing; the same sample is already used by the Redactor tests. gitleaks scans every pushed branch, so the entry is needed before that branch is merged.
+2154ef04f5af71d108ef367f7ed87367840fdfd9:tests/Integration/Security/ClamAvReportPathTest.php:aws-access-token:349
+2154ef04f5af71d108ef367f7ed87367840fdfd9:tests/Integration/Security/ClamAvReportPathTest.php:aws-access-token:356

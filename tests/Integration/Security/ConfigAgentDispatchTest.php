@@ -26,7 +26,7 @@ use RivetCore\Tests\Support\RmmHarness;
 final class ConfigAgentDispatchTest extends TestCase
 {
     private const SUPER = 1;
-    private const BODY = '{"clamd.MaxThreads": 8}';
+    private const BODY = '{"clamd.MaxThreads": 8, "freshclam.Checks": 12}';
     private const FILES = ['clamd.conf', 'freshclam.conf'];
 
     private RmmHarness $h;
@@ -92,7 +92,7 @@ final class ConfigAgentDispatchTest extends TestCase
         return [$res->status, is_array($json) ? $json : []];
     }
 
-    private function device(int $client, string $host, array $caps = ['securitycfg:apply', 'securitycfg:hash'], string $os = 'linux'): int
+    private function device(int $client, string $host, array $caps = ['securitycfg:apply', 'securitycfg:hash', 'securitycfg:preserve'], string $os = 'linux'): int
     {
         static $n = 0;
         ++$n;
@@ -104,9 +104,9 @@ final class ConfigAgentDispatchTest extends TestCase
     }
 
     /** @return array{0:string,1:int} the revision's content hash and a deployment (draft) of it to the devices */
-    private function deployment(array $devices, array $tests = [], string $name = 'Workstations'): array
+    private function deployment(array $devices, array $tests = [], string $name = 'Workstations', string $body = self::BODY): array
     {
-        [$s, $p] = $this->call('POST', ['security_config', 'profiles'], [], ['client_id' => $this->a, 'provider' => 'clamav', 'name' => $name, 'format' => 'json', 'layer' => 'client', 'body' => self::BODY]);
+        [$s, $p] = $this->call('POST', ['security_config', 'profiles'], [], ['client_id' => $this->a, 'provider' => 'clamav', 'name' => $name, 'format' => 'json', 'layer' => 'client', 'body' => $body]);
         $this->assertSame(201, $s, json_encode($p));
         [$s, $rev] = $this->call('POST', ['security_config', 'profiles', (string) $p['id'], 'publish'], [], ['client_id' => $this->a]);
         $this->assertSame(201, $s, json_encode($rev));
@@ -284,6 +284,150 @@ final class ConfigAgentDispatchTest extends TestCase
         $out = $this->h->module->housekeeping()->run();
         $this->assertSame(1, $out['security_config_dispatched'] ?? null);
         $this->assertCount(2, $this->jobs('sec_config_apply', $dev));
+    }
+
+    public function testASettingsOnlyProfileSendsOnlyTheFileThatHasSettings(): void
+    {
+        $this->all();
+        $dev = $this->device($this->a, 'a1');
+        [$hash, $dep] = $this->deployment([$dev], [], 'ClamdOnly', '{"clamd.MaxThreads": 8}');
+        $this->start($dep);
+        $jobs = $this->jobs('sec_config_apply');
+        $this->assertCount(1, $jobs, 'no header-only freshclam.conf');
+        $p = json_decode((string) $jobs[0]['params_json'], true);
+        $this->assertSame('clamd.conf', $p['file']);
+        $this->assertSame('User', $p['preserve'], 'the privilege-dropping directive on the device is kept');
+        $this->agentReports($dev, (string) $jobs[0]['job_id'], 'succeeded', $this->okReport('clamd.conf', $hash));
+        $this->assertSame('successful', $this->deviceState($dep, $dev));
+
+        // the drift check asks for the managed file only
+        $this->assertSame(1, $this->h->module->configAgent()->checkDrift($this->a, $dev)['queued']);
+        $this->assertCount(1, $this->jobs('sec_config_hash', $dev));
+    }
+
+    public function testEachFileKeepsItsOwnPrivilegeDropDirective(): void
+    {
+        $this->all();
+        $dev = $this->device($this->a, 'a1');
+        [, $dep] = $this->deployment([$dev]);
+        $this->start($dep);
+        $by = [];
+        foreach ($this->jobs('sec_config_apply') as $j) {
+            $p = json_decode((string) $j['params_json'], true);
+            $by[$p['file']] = $p['preserve'] ?? null;
+        }
+        ksort($by);
+        $this->assertSame(['clamd.conf' => 'User', 'freshclam.conf' => 'DatabaseOwner'], $by);
+    }
+
+    public function testAnAgentThatCannotKeepThePrivilegeDropIsNotSentALinuxFile(): void
+    {
+        $this->all();
+        $dev = $this->device($this->a, 'old', ['securitycfg:apply', 'securitycfg:hash']);
+        [, $dep] = $this->deployment([$dev]);
+        $this->start($dep);
+        $this->assertSame('failed', $this->deviceState($dep, $dev));
+        $this->assertStringContainsString('privilege', (string) $this->h->db->fetchOne('SELECT error FROM security_config_deployment_device WHERE deployment_id = ?', [$dep])['error']);
+        $this->assertSame([], $this->jobs('sec_config_apply'), 'nothing was sent that could strip User');
+    }
+
+    public function testWindowsHasNoPrivilegeDropToKeep(): void
+    {
+        $this->all();
+        $dev = $this->device($this->a, 'w1', ['securitycfg:apply', 'securitycfg:hash'], 'windows');
+        [, $dep] = $this->deployment([$dev]);
+        $this->start($dep);
+        $jobs = $this->jobs('sec_config_apply');
+        $this->assertCount(2, $jobs);
+        $this->assertArrayNotHasKey('preserve', json_decode((string) $jobs[0]['params_json'], true));
+    }
+
+    public function testAProfileWithNoSettingsAtAllFailsTheDeviceWithAClearReason(): void
+    {
+        $this->all();
+        $dev = $this->device($this->a, 'a1');
+        [, $dep] = $this->deployment([$dev], [], 'Empty', '{}');
+        $this->start($dep);
+        $this->assertSame('failed', $this->deviceState($dep, $dev));
+        $this->assertStringContainsString('no settings', (string) $this->h->db->fetchOne('SELECT error FROM security_config_deployment_device WHERE deployment_id = ?', [$dep])['error']);
+        $this->assertSame([], $this->jobs('sec_config_apply'));
+    }
+
+    public function testRestPublishOutcomeTellsWhetherPublishingApproves(): void
+    {
+        $this->all();
+        [, $p] = $this->call('POST', ['security_config', 'profiles'], [], ['client_id' => $this->a, 'provider' => 'clamav', 'name' => 'O', 'format' => 'json', 'layer' => 'client', 'body' => self::BODY]);
+        [$s, $o] = $this->call('GET', ['security_config', 'profiles', (string) $p['id'], 'publish_outcome'], ['client_id' => (string) $this->a]);
+        $this->assertSame([200, 'not_required', false], [$s, $o['outcome'], $o['approves_by_publishing']], 'the super admin wrote it');
+    }
+
+    public function testRestPublishTakesTheHashAndRefusesAStaleOne(): void
+    {
+        $this->all();
+        [$s, $p] = $this->call('POST', ['security_config', 'profiles'], [], ['client_id' => $this->a, 'provider' => 'clamav', 'name' => 'H', 'format' => 'json', 'layer' => 'client', 'body' => self::BODY]);
+        $this->assertSame(201, $s);
+        [$s, $r] = $this->call('POST', ['security_config', 'profiles', (string) $p['id'], 'publish'], [], ['client_id' => $this->a, 'content_hash' => str_repeat('0', 64)]);
+        $this->assertSame([409, 'conflict'], [$s, $r['code']]);
+        [$s] = $this->call('POST', ['security_config', 'profiles', (string) $p['id'], 'publish'], [], ['client_id' => $this->a, 'content_hash' => 'nope']);
+        $this->assertSame(422, $s);
+        [$s, $r] = $this->call('POST', ['security_config', 'profiles', (string) $p['id'], 'publish'], [], ['client_id' => $this->a, 'content_hash' => \RivetCore\Security\Config\ConfigRevision::hashOf('clamav', 1, \RivetCore\Security\Config\ConfigFormat::Json, self::BODY)]);
+        $this->assertSame(201, $s, json_encode($r));
+    }
+
+    public function testRestDeploymentRefusesADeviceTheLayerDoesNotReach(): void
+    {
+        $this->all();
+        $d1 = $this->device($this->a, 'a1');
+        $d2 = $this->device($this->a, 'a2');
+        [$s, $p] = $this->call('POST', ['security_config', 'profiles'], [], ['client_id' => $this->a, 'provider' => 'clamav', 'name' => 'Dev', 'format' => 'json', 'layer' => 'device', 'layer_ref' => (string) $d1, 'body' => self::BODY]);
+        $this->assertSame(201, $s, json_encode($p));
+        [, $rev] = $this->call('POST', ['security_config', 'profiles', (string) $p['id'], 'publish'], [], ['client_id' => $this->a]);
+        [$s] = $this->call('POST', ['security_config', 'deployments'], [], ['client_id' => $this->a, 'revision_id' => $rev['id'], 'device_ids' => [$d1, $d2]]);
+        $this->assertSame(422, $s);
+        [$s] = $this->call('POST', ['security_config', 'deployments'], [], ['client_id' => $this->a, 'revision_id' => $rev['id'], 'device_ids' => [$d1]]);
+        $this->assertSame(201, $s);
+
+        // a site layer is checked against the device's site (location)
+        [$s, $p] = $this->call('POST', ['security_config', 'profiles'], [], ['client_id' => $this->a, 'provider' => 'clamav', 'name' => 'Site', 'format' => 'json', 'layer' => 'site', 'layer_ref' => '41', 'body' => self::BODY]);
+        [, $rev] = $this->call('POST', ['security_config', 'profiles', (string) $p['id'], 'publish'], [], ['client_id' => $this->a]);
+        $this->h->db->execute('UPDATE endpoint_agent_devices SET location_id = 41 WHERE device_id = ?', [$d1]);
+        [$s] = $this->call('POST', ['security_config', 'deployments'], [], ['client_id' => $this->a, 'revision_id' => $rev['id'], 'device_ids' => [$d1, $d2]]);
+        $this->assertSame(422, $s);
+        [$s] = $this->call('POST', ['security_config', 'deployments'], [], ['client_id' => $this->a, 'revision_id' => $rev['id'], 'device_ids' => [$d1]]);
+        $this->assertSame(201, $s);
+    }
+
+    public function testAKeyThatRendersNoLineDoesNotSendItsFile(): void
+    {
+        $this->all();
+        $dev = $this->device($this->a, 'a1');
+        [, $dep] = $this->deployment([$dev], [], 'EmptyList', '{"clamd.MaxThreads": 8, "freshclam.PrivateMirror": []}');
+        $this->start($dep);
+        $files = array_map(static fn (array $j): string => json_decode((string) $j['params_json'], true)['file'], $this->jobs('sec_config_apply'));
+        $this->assertSame(['clamd.conf'], $files);
+
+        $w = $this->device($this->a, 'w1', ['securitycfg:apply', 'securitycfg:hash'], 'windows');
+        [, $dep2] = $this->deployment([$w], [], 'WinSocket', '{"clamd.LocalSocket": "/run/clamav/clamd.ctl"}');
+        $this->start($dep2);
+        $this->assertSame('failed', $this->deviceState($dep2, $w));
+        $this->assertSame([], $this->jobs('sec_config_apply', $w), 'a header-only file is never sent');
+    }
+
+    public function testADeviceThatMovedAfterTheDeploymentWasMadeGetsNothingAndAReason(): void
+    {
+        $this->all();
+        $dev = $this->device($this->a, 'a1');
+        $this->h->db->execute('UPDATE endpoint_agent_devices SET location_id = 41 WHERE device_id = ?', [$dev]);
+        [$s, $p] = $this->call('POST', ['security_config', 'profiles'], [], ['client_id' => $this->a, 'provider' => 'clamav', 'name' => 'Site', 'format' => 'json', 'layer' => 'site', 'layer_ref' => '41', 'body' => self::BODY]);
+        $this->assertSame(201, $s, json_encode($p));
+        [, $rev] = $this->call('POST', ['security_config', 'profiles', (string) $p['id'], 'publish'], [], ['client_id' => $this->a]);
+        [$s, $d] = $this->call('POST', ['security_config', 'deployments'], [], ['client_id' => $this->a, 'revision_id' => $rev['id'], 'device_ids' => [$dev]]);
+        $this->assertSame(201, $s, json_encode($d));
+        $this->h->db->execute('UPDATE endpoint_agent_devices SET location_id = 42 WHERE device_id = ?', [$dev]);   // moved to another site
+        $this->start((int) $d['id']);
+        $this->assertSame('failed', $this->deviceState((int) $d['id'], $dev));
+        $this->assertStringContainsString('no longer reached', (string) $this->h->db->fetchOne('SELECT error FROM security_config_deployment_device WHERE deployment_id = ?', [$d['id']])['error']);
+        $this->assertSame([], $this->jobs('sec_config_apply'));
     }
 
     public function testDriftChecksQueueHashJobsAndTheirReportsOpenOrCloseDrift(): void
