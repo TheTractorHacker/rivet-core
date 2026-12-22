@@ -24,11 +24,11 @@ final class WazuhNameMatchTest extends WazuhHardeningTestCase
     public function testByDefaultANameMatchUnderTheCompanyWideConnectionIsOnlyASuggestion(): void
     {
         $this->boot();
-        $this->wazuh->addAgent('001', 'DC01', '203.0.113.9');
+        $this->wazuh->addAgent('001', 'DC01', '10.0.0.5');
         $devA = $this->device($this->a, 'dc01', '10.0.0.5');
         $this->createGlobal();
         $this->syncAll();
-        $this->assertSame([], $this->links(), 'client B\'s server DC01 must not become client A\'s');
+        $this->assertSame([], $this->links(), 'a computer of the same name must not become client A\'s without a person');
 
         [$s, $j] = $this->call(self::SUPER, 'GET', ['wazuh', 'suggestions']);
         $this->assertSame(200, $s);

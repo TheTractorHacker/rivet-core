@@ -37,6 +37,8 @@ final class WazuhManagement
     public const AUDIT_LINK_DISCARDED = 'security.wazuh.link_discarded';
     public const AUDIT_CONNECTION_HELD = 'security.wazuh.connection_held';
     public const AUDIT_REBUILD_ACCEPTED = 'security.wazuh.rebuild_accepted';
+    public const AUDIT_LINK_REFUSED = 'security.wazuh.link_refused';
+    public const AUDIT_LINK_MANUAL = 'security.wazuh.link_manual';
 
     private readonly SecurityAccess $access;
 
@@ -426,6 +428,7 @@ final class WazuhManagement
             $ambiguous[$c][$p['agent_id']] = array_values(array_unique([...($ambiguous[$c][$p['agent_id']] ?? []), $p['device_id']]));
         }
         $this->links?->recordSuggestions($conn->identity, $suggest);
+        $this->links?->dropStaleSuggestions($conn->identity, $agents);   // a name the manager lists twice is not offered: a confirm would be refused
         $out = [];
         foreach ($clients as $c) {
             $out[$c] = new WazuhSyncResult($linked[$c] ?? [], $already[$c] ?? [], $ambiguous[$c] ?? [], $unmatched, count($agents));
@@ -457,6 +460,7 @@ final class WazuhManagement
         foreach ($clients as $c) {
             $this->links->purgeForeign($c, $key);
         }
+        $this->links->dropStaleSuggestions($key, $agents);   // a suggestion for an agent that is another computer now (or whose name is listed twice) is no longer offered
         $identity = $this->links->bindingChanges($clients, $key, $agents);
         $present = array_map(static fn (WazuhAgent $a): string => $a->id, $agents);
         $due = [];
@@ -645,7 +649,7 @@ final class WazuhManagement
      * Name matches of the company-wide connection that wait for a person: one row per agent and candidate device. They show host names of every client, so they
      * need an administrator at the role level: `security.manage` and `wazuh.manager.edit` on client 0 and the `super_admin` role.
      *
-     * @return list<array{id:int,agent_id:string,agent_name:string,client_id:int,device_id:int,device_hostname:?string,state:string,created_at:string}>
+     * @return list<array{id:int,agent_id:string,agent_name:string,client_id:int,device_id:int,device_hostname:?string,state:string,created_at:string,current_agent_name:?string,current_agent_ip:?string,current_agent_state:string}>
      */
     public function suggestions(?int $actorUserId, string $state = WazuhLinkStore::PENDING): array
     {
@@ -656,7 +660,7 @@ final class WazuhManagement
 
         $served = $this->globalScope()?->servedClients() ?? [];
 
-        return $this->links?->suggestions($state, 500, $served === [] ? null : $this->connection($served[0])->identity) ?? [];
+        return $this->withCurrentAgent($this->links?->suggestions($state, 500, $served === [] ? null : $this->connection($served[0])->identity) ?? []);
     }
 
     /**
@@ -689,6 +693,20 @@ final class WazuhManagement
         $byId = self::byId((new WazuhManagerClient($conn, $this->transport))->agents());
         if (!isset($byId[$row['agent_id']])) {
             throw new WazuhException('That agent is not on the manager any more.', WazuhException::REFUSED);
+        }
+        // a suggestion made before a rebuild may name an agent id that belongs to another computer now: the name it was made for (the computer's host name for an
+        // older suggestion that stored none) must be the agent's name, listed once, and the address rule holds
+        $expected = $row['agent_name'];
+        if (WazuhLinkStore::norm($expected) === '') {
+            foreach ($this->directory->candidates($row['client_id']) as $d) {
+                if ($d->deviceId === $row['device_id']) {
+                    $expected = $d->hostname;
+                }
+            }
+        }
+        $why = $this->bindProblem($row['client_id'], $row['device_id'], $expected, $byId[$row['agent_id']], array_values($byId));
+        if ($why !== null) {
+            $this->refuse($actorUserId, $row['client_id'], $row['device_id'], $row['agent_id'], 'confirm', $why);
         }
         $this->putLink($row['client_id'], $row['device_id'], $row['agent_id'], $conn, $byId[$row['agent_id']]);
         $this->links->consume($conn->identity, $row['agent_id']);
@@ -756,13 +774,13 @@ final class WazuhManagement
      * and for clients with a connection of their own alike: `client_id`, `device_id`, `device_hostname`, `agent_id`, `agent_name`, `reason` (`migration` or
      * `identity`), `suspended_at` and `findings_hidden`. They show host names, so this needs an administrator ({@see suggestions()}). `$clientId` narrows to one client.
      *
-     * @return list<array{client_id:int,device_id:int,device_hostname:?string,agent_id:string,agent_name:string,reason:string,suspended_at:string,findings_hidden:int}>
+     * @return list<array{client_id:int,device_id:int,device_hostname:?string,agent_id:string,agent_name:string,reason:string,suspended_at:string,findings_hidden:int,current_agent_name:?string,current_agent_ip:?string,current_agent_state:string}>
      */
     public function hiddenLinks(?int $actorUserId, ?int $clientId = null): array
     {
         $this->requireCompanyAdmin($actorUserId);
 
-        return $this->requireLinks()->hiddenLinks($clientId === null ? [] : [$clientId]);
+        return $this->withCurrentAgent($this->requireLinks()->hiddenLinks($clientId === null ? [] : [$clientId]));
     }
 
     /**
@@ -781,9 +799,15 @@ final class WazuhManagement
             throw new \InvalidArgumentException('No such link.');
         }
         $conn = $this->connection($clientId);
-        $agent = self::byId((new WazuhManagerClient($conn, $this->transport))->agents())[$hidden['agent_id']] ?? null;
+        $listed = (new WazuhManagerClient($conn, $this->transport))->agents();
+        $agent = self::byId($listed)[$hidden['agent_id']] ?? null;
         if ($agent === null) {
             throw new WazuhException('That agent is not on the manager any more.', WazuhException::REFUSED);
+        }
+        // the id alone proves nothing after a rebuild: the same name, listed once, and the address rule; a link without a stored name cannot be shown to be the same
+        $why = $this->bindProblem($clientId, $deviceId, $hidden['agent_name'], $agent, $listed);
+        if ($why !== null) {
+            $this->refuse($actorUserId, $clientId, $deviceId, $hidden['agent_id'], 'restore', $why);
         }
         $links->restoreHidden($clientId, $deviceId, $conn->identity, $agent);
         $this->audit->record(self::AUDIT_LINK_RESTORED, $actorUserId, 'client', $clientId, 'Hidden Wazuh agent link restored', ['client_id' => $clientId, 'device_id' => $deviceId, 'agent_id' => $hidden['agent_id'], 'reason' => $hidden['reason']]);
@@ -805,6 +829,123 @@ final class WazuhManagement
         }
         $links->unlinkDevice($clientId, $deviceId, $this->currentKey($clientId));
         $this->audit->record(self::AUDIT_LINK_DISCARDED, $actorUserId, 'client', $clientId, 'Hidden Wazuh agent link discarded', ['client_id' => $clientId, 'device_id' => $deviceId, 'agent_id' => $hidden['agent_id'], 'reason' => $hidden['reason']]);
+    }
+
+    /**
+     * Adds what the manager lists under each row's agent id now (additive): `current_agent_name`, `current_agent_ip` and `current_agent_state` (`same`: the stored
+     * name is the current one; `different`: another computer has the id now; `gone`: not on the manager; `unknown`: no stored name to compare, or the manager could
+     * not be read). Only called for an administrator, who may see every client's agents; the lists that a person limited to one client may read never carry it.
+     *
+     * @param list<array<string,mixed>> $rows each with `agent_id`, `agent_name` and `client_id`
+     * @return list<array<string,mixed>>
+     */
+    private function withCurrentAgent(array $rows): array
+    {
+        $cache = [];
+        foreach ($rows as $i => $r) {
+            $key = $this->usesGlobal((int) $r['client_id']) ? 0 : (int) $r['client_id'];
+            if (!array_key_exists($key, $cache)) {
+                try {
+                    $cache[$key] = self::byId((new WazuhManagerClient($this->connection((int) $r['client_id']), $this->transport))->agents());
+                } catch (\Throwable) {
+                    $cache[$key] = null;
+                }
+            }
+            $a = $cache[$key][(string) $r['agent_id']] ?? null;
+            $stored = WazuhLinkStore::norm((string) $r['agent_name']);
+            $state = $cache[$key] === null ? 'unknown' : ($a === null ? 'gone' : ($stored === '' ? 'unknown' : ($stored === WazuhLinkStore::norm($a->name) ? 'same' : 'different')));
+            $rows[$i]['current_agent_name'] = $a?->name;
+            $rows[$i]['current_agent_ip'] = $a?->ip;
+            $rows[$i]['current_agent_state'] = $state;
+        }
+
+        return $rows;
+    }
+
+    /**
+     * The ONE check for taking an agent over for a computer on the strength of a name that was stored earlier (accepting a rebuild, restoring a hidden link,
+     * confirming a suggestion): the agent's normalised name equals `$expected`, the manager lists that name exactly once, and, unless automatic matching by name
+     * is on, the address the agent reports is one the computer is known by (a computer with no known address is not checked). Read-only.
+     *
+     * @param list<WazuhAgent> $listed every agent the manager lists
+     * @return string|null why not: `no_name` (nothing to compare with), `name`, `duplicate`, `shared_name` or `address`; null when it may be taken over
+     */
+    private function bindProblem(int $clientId, int $deviceId, string $expected, WazuhAgent $agent, array $listed): ?string
+    {
+        $want = WazuhLinkStore::norm($expected);
+        if ($want === '') {
+            return 'no_name';
+        }
+        $name = WazuhLinkStore::norm($agent->name);
+        if ($want !== $name) {
+            return 'name';
+        }
+        if (count(array_filter($listed, static fn (WazuhAgent $x): bool => WazuhLinkStore::norm($x->name) === $name)) !== 1) {
+            return 'duplicate';
+        }
+        if ($this->usesGlobal($clientId)) {
+            // one manager serves several clients: another computer, of this client or another, that carries the same name makes the name no proof (both may be "dc01")
+            $owners = $this->hostOwners($this->globalScope()?->servedClients() ?? [$clientId]);
+            foreach ($owners[$name] ?? [] as $o) {
+                if ($o !== $clientId . ':' . $deviceId) {
+                    return 'shared_name';
+                }
+            }
+        }
+        if (!$this->autoMatchByName && !$this->addressFits($clientId, $deviceId, $agent)) {
+            return 'address';
+        }
+
+        return null;
+    }
+
+    /**
+     * A confirm that changed nothing: audited, and the answer says how to go on. A person can always link the computer to the agent by hand ({@see linkDevice()}).
+     *
+     * @throws WazuhException always
+     */
+    private function refuse(?int $actorUserId, int $clientId, int $deviceId, string $agentId, string $action, string $reason): never
+    {
+        $this->audit->record(self::AUDIT_LINK_REFUSED, $actorUserId, 'client', $clientId, 'Wazuh agent link refused: the agent is not shown to be the same computer', ['client_id' => $clientId, 'device_id' => $deviceId, 'agent_id' => $agentId, 'action' => $action, 'reason' => $reason]);
+        throw new WazuhException('This agent is not shown to be the same computer as the one the link was made with. Nothing was changed. If it is the right one, link the computer to the agent by hand (POST wazuh/devices/{device_id}/link with client_id and agent_id).', WazuhException::REFUSED);
+    }
+
+    /**
+     * A person picks the agent for a computer: the way out when a restore or a confirm is refused. It is a decision of an administrator (company-wide actions need
+     * `super_admin`), audited, and it clears an earlier rejection of the pair. The agent must be on the manager, the computer one of the client, and the agent not
+     * linked to another computer (of this client or, under the company-wide connection, of another client).
+     *
+     * @throws WazuhException when the agent is not on the manager or belongs to another computer
+     * @throws \InvalidArgumentException when the computer is not one of the client's
+     */
+    public function linkDevice(?int $actorUserId, int $clientId, int $deviceId, string $agentId): void
+    {
+        $this->requireCompanyAdmin($actorUserId);
+        $this->requireSwitches();
+        $links = $this->requireLinks();
+        $conn = $this->connection($clientId);
+        $byId = self::byId((new WazuhManagerClient($conn, $this->transport))->agents());
+        $agent = $byId[$agentId] ?? null;
+        if ($agent === null) {
+            throw new WazuhException('That agent is not on the manager.', WazuhException::REFUSED);
+        }
+        $known = false;
+        foreach ($this->directory->candidates($clientId) as $d) {
+            $known = $known || $d->deviceId === $deviceId;
+        }
+        if (!$known) {
+            throw new \InvalidArgumentException('That device does not belong to this client.');
+        }
+        $clients = $this->usesGlobal($clientId) ? ($this->globalScope()?->servedClients() ?? [$clientId]) : [$clientId];
+        foreach ($clients as $c) {
+            $owned = $this->linksOf($c, $conn, true)[$agentId] ?? null;
+            if ($owned !== null && !($c === $clientId && $owned === $deviceId)) {
+                throw new WazuhException('That agent is linked to another computer.', WazuhException::REFUSED);
+            }
+        }
+        $this->putLink($clientId, $deviceId, $agentId, $conn, $agent);
+        $links->consume($conn->identity, $agentId);
+        $this->audit->record(self::AUDIT_LINK_MANUAL, $actorUserId, 'client', $clientId, 'Wazuh agent linked to a computer by a person', ['client_id' => $clientId, 'device_id' => $deviceId, 'agent_id' => $agentId]);
     }
 
     /**
@@ -830,27 +971,11 @@ final class WazuhManagement
         $conn = $this->connection($clients[0]);
         $agents = (new WazuhManagerClient($conn, $this->transport))->agents();
         $byId = self::byId($agents);
-        $owners = $clientId === SecurityIntegrationStore::GLOBAL_CLIENT_ID ? $this->hostOwners($clients) : [];
         $adopted = 0;
         $hide = [];
         foreach ($links->bindingChanges($clients, $conn->identity, $agents) as $change) {
             $agent = $byId[$change['agent_id']];
-            $name = WazuhLinkStore::norm($agent->name);
-            $same = $change['stored_name'] !== '' && WazuhLinkStore::norm($change['stored_name']) === $name;
-            if ($same && count(array_filter($agents, static fn (WazuhAgent $x): bool => WazuhLinkStore::norm($x->name) === $name)) !== 1) {
-                $same = false;   // the manager itself lists that name twice (another client's computer may be one of them)
-            }
-            if ($same && !$this->autoMatchByName && !$this->addressFits($change['client_id'], $change['device_id'], $agent)) {
-                $same = false;   // names are not the rule here: the address the agent reports must be one the computer is known by
-            }
-            if ($same && $clientId === SecurityIntegrationStore::GLOBAL_CLIENT_ID) {
-                foreach ($owners[$name] ?? [] as $o) {
-                    if ($o !== $change['client_id'] . ':' . $change['device_id']) {
-                        $same = false;   // another computer, of this client or another, carries that name too
-                        break;
-                    }
-                }
-            }
+            $same = $this->bindProblem($change['client_id'], $change['device_id'], $change['stored_name'], $agent, $agents) === null;
             if ($same) {
                 $links->adopt($change['client_id'], $agent);
                 ++$adopted;
@@ -865,6 +990,7 @@ final class WazuhManagement
         foreach ($clients as $c) {
             $links->endMissing($c, $links->dueMissing($c, $conn->identity));
         }
+        $links->dropStaleSuggestions($conn->identity, $agents);
         $this->state->clearHold($clientId);
         $this->audit->record(self::AUDIT_REBUILD_ACCEPTED, $actorUserId, 'client', $clientId, 'Wazuh manager state accepted after a restore or rebuild', ['scope' => $clientId, 'links_adopted' => $adopted, 'links_waiting' => $waiting]);
 

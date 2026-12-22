@@ -107,7 +107,7 @@ final class TenantIsolationMatrixTest extends TestCase
         // clamav/scans (history) and clamav/findings/{id}/quarantine: each names its client, SecurityHttp answers 404 for a client outside the caller's, and the finding and device are looked up inside that client. Cross-client behaviour: tests/Integration/Security/SecurityRoutesRc87Test
         'scans', 'findings',
         // wazuh/suggestions/{id}/confirm and /reject: company-wide decisions of an administrator (role super_admin, checked in WazuhManagement::requireCompanyAdmin), not a client's data. Behaviour: tests/Integration/Security/WazuhNameMatchTest
-        'suggestions', 'confirm', 'hidden_links', 'accept_rebuild', 'restore', 'discard',
+        'suggestions', 'confirm', 'hidden_links', 'accept_rebuild', 'restore', 'discard', 'link',
         // 1.0.0: the execution-context approval policy; a client named in the BODY is checked by ExecPolicySettingsService (ExecutionApprovalChainTest)
         'exec_policy',
     ];

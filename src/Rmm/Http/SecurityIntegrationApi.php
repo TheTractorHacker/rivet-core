@@ -54,6 +54,7 @@ use RivetCore\Security\Wazuh\WazuhManagement;
  *   POST         wazuh/suggestions/{id}/confirm|reject      link or decline a suggestion
  *   GET          wazuh/hidden_links                         links that are hidden until a person decides (administrator; ?client_id= narrows)
  *   POST         wazuh/hidden_links/{device_id}/restore|discard   confirm or end a hidden link (client_id in the body)
+ *   POST         wazuh/devices/{id}/link                    link a computer to an agent by hand (administrator; client_id and agent_id in the body): the way out when a restore or confirm is refused
  *   POST         wazuh/accept_rebuild                       accept the manager's state after a hold ({client_id}: 0 or none is the company-wide connection)
  *   GET|PUT      wazuh/group_mappings[/{group}]             Wazuh group to client mapping of the company-wide connection
  *   POST         wazuh/groups/{name}/assign                 put a linked device's agent into a group
@@ -770,6 +771,9 @@ final class SecurityIntegrationApi
         if ($rest === ['sync_now']) {
             return $method === 'POST' ? $this->wazuhSyncNow($req, $who, $f) : $this->afterGate($who, $f, SecurityHttp::methodNotAllowed());
         }
+        if (count($rest) === 3 && $rest[0] === 'devices' && $rest[2] === 'link' && SecurityHttp::id($rest[1]) !== null) {
+            return $method === 'POST' ? $this->wazuhCompany($req, $who, $f, $method, $rest) : $this->afterGate($who, $f, SecurityHttp::methodNotAllowed());
+        }
         if (count($rest) === 3 && $rest[0] === 'devices' && $rest[2] === 'unlink' && SecurityHttp::id($rest[1]) !== null) {
             return $method === 'POST' ? $this->wazuhUnlink($req, $who, $f, (int) $rest[1]) : $this->afterGate($who, $f, SecurityHttp::methodNotAllowed());
         }
@@ -835,6 +839,7 @@ final class SecurityIntegrationApi
             'suggestions' => $rest === ['suggestions'] ? $method === 'GET' : (count($rest) === 3 && SecurityHttp::id($rest[1]) !== null && in_array($sub, ['confirm', 'reject'], true) && $method === 'POST'),
             'hidden_links' => $rest === ['hidden_links'] ? $method === 'GET' : (count($rest) === 3 && SecurityHttp::id($rest[1]) !== null && in_array($sub, ['restore', 'discard'], true) && $method === 'POST'),
             'accept_rebuild' => $rest === ['accept_rebuild'] && $method === 'POST',
+            'devices' => count($rest) === 3 && $sub === 'link' && SecurityHttp::id($rest[1]) !== null && $method === 'POST',
             default => $rest === ['group_mappings'] ? $method === 'GET' : (count($rest) === 2 && $method === 'PUT'),
         };
         if (!$ok) {
@@ -873,6 +878,16 @@ final class SecurityIntegrationApi
                     $m->discardHiddenLink($who->userId, $c, $dev);
 
                     return SecurityHttp::json(200, ['device_id' => $dev, 'discarded' => true]);
+                }
+                if ($what === 'devices') {
+                    $c = $in['client_id'] ?? null;
+                    $agent = $in['agent_id'] ?? null;
+                    if (!is_int($c) || $c <= 0 || !is_string($agent) || $agent === '' || strlen($agent) > 64) {
+                        return SecurityHttp::json(422, ['error' => 'client_id is a client id and agent_id the Wazuh agent id.', 'code' => 'invalid']);
+                    }
+                    $m->linkDevice($who->userId, $c, (int) $rest[1], $agent);
+
+                    return SecurityHttp::json(200, ['device_id' => (int) $rest[1], 'agent_id' => $agent, 'linked' => true]);
                 }
                 if ($what === 'accept_rebuild') {
                     $c = $in['client_id'] ?? 0;

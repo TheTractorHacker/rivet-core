@@ -130,7 +130,11 @@ final class WazuhDoubtTest extends WazuhHardeningTestCase
         [$s, $j] = $this->call(self::SUPER, 'GET', ['wazuh', 'hidden_links']);
         $this->assertSame([200, [[$this->a, $dev, '001', 'migration', 1]]], [$s, array_map(static fn (array $i): array => [$i['client_id'], $i['device_id'], $i['agent_id'], $i['reason'], $i['findings_hidden']], $j['items'])]);
         $this->assertSame(404, $this->call(self::SUPER, 'POST', ['wazuh', 'hidden_links', '999999', 'restore'], [], ['client_id' => $this->a])[0]);
-        $this->assertSame(200, $this->call(self::SUPER, 'POST', ['wazuh', 'hidden_links', (string) $dev, 'restore'], [], ['client_id' => $this->a])[0]);
+        // a link from before names were stored cannot be shown to be the same computer: the restore is refused, changes nothing, and a person links by hand
+        $this->assertSame(409, $this->call(self::SUPER, 'POST', ['wazuh', 'hidden_links', (string) $dev, 'restore'], [], ['client_id' => $this->a])[0]);
+        $this->assertSame([], $this->active($this->a));
+        $this->assertNotNull($this->row($f)['suspended_at']);
+        $this->assertSame(200, $this->call(self::SUPER, 'POST', ['wazuh', 'devices', (string) $dev, 'link'], [], ['client_id' => $this->a, 'agent_id' => '001'])[0]);
         $this->assertSame(['001'], $this->active($this->a));
         $this->assertNull($this->row($f)['suspended_at']);
         $ov = $this->overview();
@@ -159,7 +163,8 @@ final class WazuhDoubtTest extends WazuhHardeningTestCase
         $this->assertSame([], $this->active($this->a));
         $this->consistent('own connection, hidden');
         $this->assertSame(2, count($this->call(self::SUPER, 'GET', ['wazuh', 'hidden_links'])[1]['items']), 'the list covers own connections too');
-        $this->assertSame(200, $this->call(self::SUPER, 'POST', ['wazuh', 'hidden_links', (string) $d1, 'restore'], [], ['client_id' => $this->a])[0]);
+        $this->assertSame(409, $this->call(self::SUPER, 'POST', ['wazuh', 'hidden_links', (string) $d1, 'restore'], [], ['client_id' => $this->a])[0], 'no stored name: refused');
+        $this->assertSame(200, $this->call(self::SUPER, 'POST', ['wazuh', 'devices', (string) $d1, 'link'], [], ['client_id' => $this->a, 'agent_id' => '001'])[0]);
         $this->assertSame(['001'], $this->active($this->a));
         $this->assertSame(200, $this->call(self::SUPER, 'POST', ['wazuh', 'hidden_links', (string) $d2, 'discard'], [], ['client_id' => $this->a])[0]);
         $this->assertSame('resolved', $this->row($f2)['status'], 'a person decided');
@@ -672,5 +677,142 @@ final class WazuhDoubtTest extends WazuhHardeningTestCase
     public function testWhereNamesAreTheRuleNoAddressIsChecked(): void
     {
         $this->assertSame([3, 0], $this->lateEnrolment(true, '10.0.4.1'), 'known limit: with auto-match by name on, the name decides');
+    }
+
+    // ------------------------------------------------------------------ a stored name is the proof, not the agent id
+
+    private function hiddenIdentityLink(int $client, string $agent, int $device, string $name): void
+    {
+        $now = gmdate('Y-m-d H:i:s');
+        $this->h->db->execute('INSERT INTO security_wazuh_link (client_id, agent_id, device_id, linked_at, connection_key, agent_name, agent_registered, suspended_at, suspended_reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)', [$client, $agent, $device, $now, $this->globalKey(), $name, '2026-01-01T00:00:00Z', $now, 'identity']);
+    }
+
+    private function suggestionRow(string $agent, string $name, int $client, int $device): int
+    {
+        $this->h->db->execute("INSERT INTO security_wazuh_suggestion (connection_key, agent_id, agent_name, client_id, device_id, state, created_at) VALUES (?, ?, ?, ?, ?, 'pending', ?)", [$this->globalKey(), $agent, $name, $client, $device, gmdate('Y-m-d H:i:s')]);
+
+        return (int) $this->h->db->fetchOne('SELECT LAST_INSERT_ID() AS id')['id'];
+    }
+
+    public function testRestoringAHiddenLinkAfterARebuildIsRefusedWhenTheIdIsAnotherClientsComputer(): void
+    {
+        $this->boots();
+        $this->createGlobal();
+        $dev = [];
+        foreach (['a1', 'a2', 'a3', 'b1', 'b2', 'b3'] as $i => $n) {
+            $c = $i < 3 ? $this->a : $this->b;
+            $dev[$n] = $this->device($c, $n, '10.0.5.' . ($i + 1));
+            $this->manualLink($c, sprintf('%03d', $i + 1), $dev[$n], $n);
+        }
+        foreach (['b1', 'b2', 'b3', 'a1', 'a2', 'a3'] as $i => $n) {   // rebuilt: client b's computers took ids 001 to 003
+            $this->wazuh->addAgent(sprintf('%03d', $i + 1), $n, '10.9.5.' . ($i + 1), registeredAt: '2026-12-20T00:00:00Z');
+        }
+        $this->sync();
+        $this->assertSame([0, 6], array_values(array_intersect_key($this->accept(), ['adopted' => 0, 'waiting' => 0])));
+        $before = $this->h->db->fetchAll('SELECT client_id, agent_id, device_id, suspended_at, agent_name FROM security_wazuh_link ORDER BY client_id, agent_id');
+        [$s, $j] = $this->call(self::SUPER, 'POST', ['wazuh', 'hidden_links', (string) $dev['a1'], 'restore'], [], ['client_id' => $this->a]);
+        $this->assertSame(409, $s);
+        $this->assertStringContainsString('link the computer to the agent by hand', (string) ($j['error'] ?? ''), 'the refusal says what to do');
+        $this->assertStringNotContainsString('b1', (string) json_encode($j), 'and names nothing of the other client');
+        $this->assertSame($before, $this->h->db->fetchAll('SELECT client_id, agent_id, device_id, suspended_at, agent_name FROM security_wazuh_link ORDER BY client_id, agent_id'), 'a refusal changes nothing');
+        // the list shows what is on the manager now, to the administrator
+        $items = $this->call(self::SUPER, 'GET', ['wazuh', 'hidden_links'])[1]['items'];
+        $a1 = array_values(array_filter($items, fn (array $i): bool => $i['device_id'] === $dev['a1']))[0];
+        $this->assertSame(['different', 'b1', '10.9.5.1'], [$a1['current_agent_state'], $a1['current_agent_name'], $a1['current_agent_ip']]);
+        // a person picks the agent by hand: a1's own new agent is 004
+        $this->assertSame(409, $this->call(self::SUPER, 'POST', ['wazuh', 'devices', (string) $dev['a1'], 'link'], [], ['client_id' => $this->a, 'agent_id' => '999'])[0], 'an agent that is not on the manager');
+        $this->assertSame(409, $this->call(self::SUPER, 'POST', ['wazuh', 'devices', (string) $dev['a1'], 'link'], [], ['client_id' => $this->a, 'agent_id' => '005'])[0], 'an agent that is linked to another computer');
+        $this->assertSame(409, $this->call(self::SUPER, 'POST', ['wazuh', 'devices', (string) $dev['a1'], 'link'], [], ['client_id' => $this->a, 'agent_id' => '004'])[0], 'still held by client b\'s hidden link');
+        $this->assertSame(200, $this->call(self::SUPER, 'POST', ['wazuh', 'hidden_links', (string) $dev['b1'], 'discard'], [], ['client_id' => $this->b])[0]);
+        $this->assertSame(200, $this->call(self::SUPER, 'POST', ['wazuh', 'devices', (string) $dev['a1'], 'link'], [], ['client_id' => $this->a, 'agent_id' => '004'])[0]);
+        $this->assertSame(['004'], $this->active($this->a));
+        // a limited person sees none of this
+        foreach ([self::TECH, self::MANAGER, self::VIEWER, self::SCOPED] as $user) {
+            $this->assertSame(403, $this->call($user, 'GET', ['wazuh', 'hidden_links'])[0]);
+            $this->assertSame(403, $this->call($user, 'POST', ['wazuh', 'hidden_links', (string) $dev['a2'], 'restore'], [], ['client_id' => $this->a])[0]);
+            $this->assertSame(403, $this->call($user, 'POST', ['wazuh', 'devices', (string) $dev['a2'], 'link'], [], ['client_id' => $this->a, 'agent_id' => '005'])[0]);
+        }
+    }
+
+    private function twoDc01(bool $auto): void
+    {
+        $this->boots($auto ? ['wazuh_auto_match_by_name' => true] : []);
+        $this->createGlobal();
+        $a = $this->device($this->a, 'dc01', '10.0.0.1');
+        $this->device($this->b, 'dc01', '10.7.7.7');
+        $this->hiddenIdentityLink($this->a, '001', $a, 'dc01');
+        $this->wazuh->addAgent('001', 'dc01', '10.7.7.7', registeredAt: '2026-12-20T00:00:00Z');   // only client b's dc01 enrolled again
+        [$s] = $this->call(self::SUPER, 'POST', ['wazuh', 'hidden_links', (string) $a, 'restore'], [], ['client_id' => $this->a]);
+        $this->assertSame(409, $s);
+        $this->assertSame([], $this->active($this->a));
+        $this->assertSame(1, $this->rows('SELECT COUNT(*) c FROM security_wazuh_link WHERE client_id = ? AND suspended_at IS NOT NULL', [$this->a]));
+    }
+
+    public function testTwoComputersCalledDc01WhereNamesAreTheRule(): void
+    {
+        $this->twoDc01(true);
+    }
+
+    public function testTwoComputersCalledDc01WhereAddressesAreChecked(): void
+    {
+        $this->twoDc01(false);
+    }
+
+    public function testASuggestionMadeBeforeARebuildIsNotConfirmedForAnotherComputerAndIsDropped(): void
+    {
+        $this->boots();
+        $this->createGlobal();
+        $dev = $this->device($this->a, 'web01', '10.0.6.1');
+        $other = $this->device($this->a, 'web02', '10.0.6.2');
+        $this->wazuh->addAgent('001', 'web01', '10.0.6.1')->addAgent('002', 'web02', '10.0.6.2');
+        $this->sync();
+        $this->assertCount(2, $this->call(self::SUPER, 'GET', ['wazuh', 'suggestions'])[1]['items']);
+        // rebuilt: id 001 is another computer now, and the name web02 is listed twice
+        $this->wazuh->removeAgent('001')->addAgent('001', 'srv-b', '10.9.6.1', registeredAt: '2026-12-20T00:00:00Z');
+        $this->wazuh->addAgent('007', 'web02', '10.9.6.7', registeredAt: '2026-12-20T00:00:00Z');
+        $items = $this->call(self::SUPER, 'GET', ['wazuh', 'suggestions'])[1]['items'];
+        $one = array_values(array_filter($items, static fn (array $i): bool => $i['agent_id'] === '001'))[0];
+        $this->assertSame(['different', 'srv-b'], [$one['current_agent_state'], $one['current_agent_name']], 'the list shows what is there now');
+        $two = array_values(array_filter($items, static fn (array $i): bool => $i['agent_id'] === '002'))[0];
+        foreach ([$one, $two] as $i) {
+            $this->assertSame(409, $this->call(self::SUPER, 'POST', ['wazuh', 'suggestions', (string) $i['id'], 'confirm'])[0]);
+        }
+        $this->assertSame(0, $this->rows('SELECT COUNT(*) c FROM security_wazuh_link'));
+        $this->sync();
+        $left = array_column($this->call(self::SUPER, 'GET', ['wazuh', 'suggestions'])[1]['items'], 'agent_id');
+        $this->assertNotContains('001', $left, 'the old suggestion is dropped');
+        $this->assertNotContains('002', $left);
+        foreach ([self::TECH, self::MANAGER, self::VIEWER, self::SCOPED] as $user) {
+            $this->assertSame(403, $this->call($user, 'GET', ['wazuh', 'suggestions'])[0]);
+            $this->assertSame(403, $this->call($user, 'POST', ['wazuh', 'suggestions', (string) $one['id'], 'confirm'])[0]);
+        }
+    }
+
+    public function testASuggestionWithoutAStoredNameIsComparedWithTheHostName(): void
+    {
+        $this->boots();
+        $this->createGlobal();
+        $good = $this->device($this->a, 'web01', '10.0.7.1');
+        $bad = $this->device($this->a, 'web02', '10.0.7.2');
+        $this->wazuh->addAgent('001', 'web01', '10.0.7.1')->addAgent('002', 'someone-else', '10.0.7.2');
+        $s1 = $this->suggestionRow('001', '', $this->a, $good);
+        $s2 = $this->suggestionRow('002', '', $this->a, $bad);
+        $this->assertSame(409, $this->call(self::SUPER, 'POST', ['wazuh', 'suggestions', (string) $s2, 'confirm'])[0], 'the agent is not called like the computer: refused, and a person links by hand');
+        $this->assertSame(0, $this->rows('SELECT COUNT(*) c FROM security_wazuh_link'));
+        $this->assertSame(200, $this->call(self::SUPER, 'POST', ['wazuh', 'suggestions', (string) $s1, 'confirm'])[0]);
+        $this->assertSame(['001'], $this->active($this->a));
+    }
+
+    public function testAnAddressThatDoesNotFitRefusesAConfirmAndAManualLinkIsTheWayOut(): void
+    {
+        $this->boots();
+        $this->createGlobal();
+        $dev = $this->device($this->a, 'dc01', '10.0.0.5');
+        $this->wazuh->addAgent('001', 'dc01', '203.0.113.9');
+        $this->sync();
+        $id = (int) $this->call(self::SUPER, 'GET', ['wazuh', 'suggestions'])[1]['items'][0]['id'];
+        $this->assertSame(409, $this->call(self::SUPER, 'POST', ['wazuh', 'suggestions', (string) $id, 'confirm'])[0]);
+        $this->assertSame(200, $this->call(self::SUPER, 'POST', ['wazuh', 'devices', (string) $dev, 'link'], [], ['client_id' => $this->a, 'agent_id' => '001'])[0]);
+        $this->assertSame(['001'], $this->active($this->a));
     }
 }

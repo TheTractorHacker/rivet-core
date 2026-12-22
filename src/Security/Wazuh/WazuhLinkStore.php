@@ -429,12 +429,12 @@ final class WazuhLinkStore
         return $out;
     }
 
-    /** @return array{agent_id:string,reason:string}|null the suspended link of a device */
+    /** @return array{agent_id:string,agent_name:string,reason:string}|null the suspended link of a device */
     public function hiddenLink(int $clientId, int $deviceId): ?array
     {
-        $r = $this->sql->one('SELECT agent_id, suspended_reason FROM security_wazuh_link WHERE client_id = ? AND device_id = ? AND suspended_at IS NOT NULL', [$clientId, $deviceId]);
+        $r = $this->sql->one('SELECT agent_id, agent_name, suspended_reason FROM security_wazuh_link WHERE client_id = ? AND device_id = ? AND suspended_at IS NOT NULL', [$clientId, $deviceId]);
 
-        return $r === null ? null : ['agent_id' => (string) $r['agent_id'], 'reason' => (string) $r['suspended_reason']];
+        return $r === null ? null : ['agent_id' => (string) $r['agent_id'], 'agent_name' => (string) $r['agent_name'], 'reason' => (string) $r['suspended_reason']];
     }
 
     /** A person confirmed a hidden link: it becomes an active link of this connection again, with its findings, adopting the agent's current identity. */
@@ -528,12 +528,47 @@ final class WazuhLinkStore
         return $out;
     }
 
-    /** @return array{id:int,connection_key:string,agent_id:string,client_id:int,device_id:int,state:string}|null */
+    /** @return array{id:int,connection_key:string,agent_id:string,agent_name:string,client_id:int,device_id:int,state:string}|null */
     public function suggestion(int $id): ?array
     {
-        $r = $this->sql->one('SELECT id, connection_key, agent_id, client_id, device_id, state FROM security_wazuh_suggestion WHERE id = ?', [$id]);
+        $r = $this->sql->one('SELECT id, connection_key, agent_id, agent_name, client_id, device_id, state FROM security_wazuh_suggestion WHERE id = ?', [$id]);
 
-        return $r === null ? null : ['id' => (int) $r['id'], 'connection_key' => (string) $r['connection_key'], 'agent_id' => (string) $r['agent_id'], 'client_id' => (int) $r['client_id'], 'device_id' => (int) $r['device_id'], 'state' => (string) $r['state']];
+        return $r === null ? null : ['id' => (int) $r['id'], 'connection_key' => (string) $r['connection_key'], 'agent_id' => (string) $r['agent_id'], 'agent_name' => (string) $r['agent_name'], 'client_id' => (int) $r['client_id'], 'device_id' => (int) $r['device_id'], 'state' => (string) $r['state']];
+    }
+
+    /**
+     * Drops the pending suggestions of this connection whose agent is not what was suggested any more: its name changed (a rebuilt manager hands ids out again),
+     * or the manager now lists that name more than once. They are made again by the next sync if they still hold. Decisions (rejected pairs) are never touched.
+     *
+     * @param list<WazuhAgent> $agents
+     * @return int how many were dropped
+     */
+    public function dropStaleSuggestions(string $connectionKey, array $agents): int
+    {
+        if ($connectionKey === '' || $agents === []) {
+            return 0;
+        }
+        $byId = [];
+        $count = [];
+        foreach ($agents as $a) {
+            $byId[$a->id] = self::norm($a->name);
+            $count[self::norm($a->name)] = ($count[self::norm($a->name)] ?? 0) + 1;
+        }
+        $drop = [];
+        foreach ($this->sql->all("SELECT id, agent_id, agent_name FROM security_wazuh_suggestion WHERE connection_key = ? AND state = 'pending'", [$connectionKey]) as $r) {
+            $now = $byId[(string) $r['agent_id']] ?? null;
+            if ($now === null) {
+                continue;   // not on the manager: the sync's own clean-up handles it
+            }
+            if (($count[$now] ?? 0) > 1 || (self::norm((string) $r['agent_name']) !== '' && self::norm((string) $r['agent_name']) !== $now)) {
+                $drop[] = (int) $r['id'];
+            }
+        }
+        foreach ($drop as $id) {
+            $this->sql->run("DELETE FROM security_wazuh_suggestion WHERE id = ? AND state = 'pending'", [$id]);
+        }
+
+        return count($drop);
     }
 
     public function reject(int $id, ?int $actorUserId): bool
