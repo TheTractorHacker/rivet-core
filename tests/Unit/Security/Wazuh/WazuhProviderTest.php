@@ -49,6 +49,48 @@ final class WazuhProviderTest extends TestCase
         $this->assertSame(['active' => 3, 'disconnected' => 1, 'never_connected' => 0, 'pending' => 0, 'total' => 4], $c->agentStatusSummary());
     }
 
+    public function testASingleAgentThatTheManagerDoesNotKnowIsNullInBothAnswersWazuhMayGive(): void
+    {
+        $s = $this->server();
+        $c = new WazuhManagerClient($this->conn(), $s);
+        $this->assertSame('001', $c->agent('001')?->id);
+        // Wazuh 5.0.0 as read from framework/wazuh/agent.py (not run against a real manager): 200, error 1, nothing affected, the id in failed_items with code 1701
+        $this->assertNull($c->agent('099'));
+        // the other answer a manager might give (the 1701 item hidden by exclude_codes): 200, error 0, nothing affected, no failed item
+        $empty = new class($s) implements \RivetCore\Security\Wazuh\WazuhTransport {
+            public function __construct(private readonly \RivetCore\Testing\FakeWazuhServer $inner)
+            {
+            }
+
+            public function send(\RivetCore\Security\Wazuh\WazuhRequest $request): \RivetCore\Security\Wazuh\WazuhResponse
+            {
+                if (str_contains($request->url, 'agents_list=')) {
+                    return new \RivetCore\Security\Wazuh\WazuhResponse(200, (string) json_encode(['data' => ['affected_items' => [], 'total_affected_items' => 0, 'total_failed_items' => 0, 'failed_items' => []], 'error' => 0]));
+                }
+
+                return $this->inner->send($request);
+            }
+        };
+        $this->assertNull((new WazuhManagerClient($this->conn(), $empty))->agent('099'));
+        // another failed item is a failure, never "gone"
+        $other = new class($s) implements \RivetCore\Security\Wazuh\WazuhTransport {
+            public function __construct(private readonly \RivetCore\Testing\FakeWazuhServer $inner)
+            {
+            }
+
+            public function send(\RivetCore\Security\Wazuh\WazuhRequest $request): \RivetCore\Security\Wazuh\WazuhResponse
+            {
+                if (str_contains($request->url, 'agents_list=')) {
+                    return new \RivetCore\Security\Wazuh\WazuhResponse(200, (string) json_encode(['data' => ['affected_items' => [], 'total_affected_items' => 0, 'total_failed_items' => 1, 'failed_items' => [['error' => ['code' => 4000, 'message' => 'Permission denied'], 'id' => ['099']]]], 'error' => 1]));
+                }
+
+                return $this->inner->send($request);
+            }
+        };
+        $this->expectException(WazuhException::class);
+        (new WazuhManagerClient($this->conn(), $other))->agent('099');
+    }
+
     public function testExpiredTokenIsRenewedOnce(): void
     {
         $s = $this->server();
