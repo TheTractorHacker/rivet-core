@@ -9,6 +9,7 @@ use RivetCore\Rmm\RmmEvent;
 use RivetCore\Rmm\Settings\RmmSettings;
 use RivetCore\Rmm\Support\RmmEventPublisher;
 use RivetCore\Rmm\Support\Sql;
+use RivetCore\Security\SecurityAudit;
 
 /**
  * The alert for a ClamAV quarantine, restore or delete that did not go through, opened the way {@see \RivetCore\Security\SecurityAlerter} opens one: a row of
@@ -29,12 +30,15 @@ final class ClamAvActionAlerts
     public const KIND_ACTION = 'clamav_action';
     private const PENDING_DELAYS = [60, 300, 900, 3600, 21600];
     private const PENDING_MAX_ATTEMPTS = 20;
+    /** Seconds a housekeeping run holds a waiting alert while it opens it. */
+    private const PENDING_LEASE = 300;
 
     public function __construct(
         private readonly Sql $sql,
         private readonly RmmSettings $settings,
         private readonly RmmBridgeInterface $bridge,
         private readonly ?RmmEventPublisher $events = null,
+        private readonly ?SecurityAudit $audit = null,
     ) {
     }
 
@@ -92,14 +96,26 @@ final class ClamAvActionAlerts
             $gone = $dev === null || (int) $dev['client_id'] !== $client
                 || ($finding !== null && $this->sql->val("SELECT COUNT(*) FROM security_finding WHERE client_id = ? AND id = ? AND status NOT IN ('resolved','ignored')", [$client, $finding]) === 0);
             if ($gone || (int) $r['attempts'] >= self::PENDING_MAX_ATTEMPTS) {
-                $this->sql->run('DELETE FROM clamav_alert_pending WHERE client_id = ? AND dedupe_key = ?', [$client, $key]);
+                if ($this->sql->run('DELETE FROM clamav_alert_pending WHERE client_id = ? AND dedupe_key = ? AND attempts = ?', [$client, $key, (int) $r['attempts']]) === 1 && !$gone && $this->audit !== null) {
+                    try {
+                        $this->audit->record('clamav.alert.given_up', null, 'endpoint_agent_device', (int) $r['device_id'], 'A ClamAV alert could not be opened and is not tried again', ['client_id' => $client, 'device_id' => (int) $r['device_id'], 'finding_id' => $finding, 'attempts' => (int) $r['attempts']]);
+                    } catch (\Throwable $e) {
+                        error_log('clamav alerts: audit failed: ' . get_class($e));
+                    }
+                }
 
+                continue;
+            }
+            // One run at a time: the row is claimed by one conditional UPDATE (a lease), and deleted only after the alert is open.
+            if ($this->sql->run('UPDATE clamav_alert_pending SET next_try = ? WHERE client_id = ? AND dedupe_key = ? AND attempts = ? AND next_try <= ?', [$this->sql->utcAt(self::PENDING_LEASE), $client, $key, (int) $r['attempts'], $this->sql->utcNow()]) !== 1) {
                 continue;
             }
             $fields = json_decode((string) $r['fields_json'], true);
             try {
                 $opened = $this->openNow($dev, $key, $finding, (string) $r['severity'], (string) $r['title'], is_array($fields) ? $fields : [], true);
-                $this->sql->run('DELETE FROM clamav_alert_pending WHERE client_id = ? AND dedupe_key = ?', [$client, $key]);
+                if ($opened || $this->sql->val('SELECT COUNT(*) FROM security_alert_state WHERE client_id = ? AND dedupe_key = ? AND resolved_at IS NULL AND alert_id > 0', [$client, $key]) > 0) {
+                    $this->sql->run('DELETE FROM clamav_alert_pending WHERE client_id = ? AND dedupe_key = ?', [$client, $key]);
+                }   // else another run is opening it right now: the row stays and is looked at again after the lease
                 $n += $opened ? 1 : 0;
             } catch (\Throwable $e) {
                 error_log('clamav alerts: pending open failed: ' . get_class($e));

@@ -72,7 +72,7 @@ final class ClamAvService
     ) {
         $this->access = new SecurityAccess($policy);
         $this->details = new FindingDetailStore($sql, $policy);
-        $this->alerts = $bridge === null ? null : new ClamAvActionAlerts($sql, $settings, $bridge, $events);
+        $this->alerts = $bridge === null ? null : new ClamAvActionAlerts($sql, $settings, $bridge, $events, $this->audit);
     }
 
     public const HISTORY_MAX = 200;
@@ -186,7 +186,7 @@ final class ClamAvService
         if ($f->provider !== ClamAvProtocol::PROVIDER || $f->deviceId !== (int) $dev['device_id'] || $f->clientId !== (int) $dev['client_id']) {
             return FindingOutcome::BLOCK_NOT_CLAMAV;
         }
-        if (str_starts_with($f->externalId, 'cl:')) {
+        if (str_starts_with($f->externalId, 'cl:') || str_starts_with($f->externalId, 'cs:')) {
             return FindingOutcome::BLOCK_UNLISTED;
         }
         if (str_starts_with($f->externalId, 'cu:')) {
@@ -517,19 +517,35 @@ final class ClamAvService
     private function giveUp(array $led, string $token): void
     {
         $id = (string) $led['job_id'];
-        if ($this->sql->run("UPDATE clamav_job SET apply_done_at = ?, result = 'apply_failed', apply_attempts = apply_attempts + 1, apply_token = NULL WHERE job_id = ? AND apply_done_at IS NULL AND apply_token = ?", [$this->sql->utcNow(), $id, $token]) !== 1) {
-            return;
+        if ($this->sql->val('SELECT COUNT(*) FROM clamav_job WHERE job_id = ? AND apply_done_at IS NULL AND apply_token = ?', [$id, $token]) === 0) {
+            return;   // not this claim any more
         }
-        $this->audit->record('clamav.job.apply_failed', null, 'endpoint_agent_device', (int) $led['device_id'], 'A ClamAV job result could not be applied; it is not tried again',
-            ['client_id' => (int) $led['client_id'], 'device_id' => (int) $led['device_id'], 'job_id' => $id, 'type' => (string) $led['type'], 'attempts' => self::MAX_APPLY_ATTEMPTS]);
         if ((string) $led['type'] === ClamAvProtocol::JOB_SCAN) {
+            // The device's notice comes first: the job is marked done only once it exists. If it cannot be written now the claim stays and the housekeeping pass
+            // (the stale take-back, which gives up again) writes it later.
             try {
+                $client = (int) $led['client_id'];
                 $now = new \DateTimeImmutable('@' . $this->sql->time());
-                $this->findings->record(new SecurityFinding(ClamAvProtocol::PROVIDER, (int) $led['client_id'], (int) $led['device_id'], Severity::Medium, self::KIND_RESULT_LOST,
+                $fid = $this->findings->record(new SecurityFinding(ClamAvProtocol::PROVIDER, $client, (int) $led['device_id'], Severity::High, self::KIND_RESULT_LOST,
                     'A ClamAV scan result could not be saved. Scan this computer again.', '', $now, $now, 'cs:' . (int) $led['device_id']));
+                $this->reopenIgnored($client, $fid);
             } catch (\Throwable $e) {
                 error_log('clamav: the lost-result finding could not be written: ' . get_class($e));
+
+                return;
             }
+        }
+        if ($this->sql->run("UPDATE clamav_job SET apply_done_at = ?, result = 'apply_failed', apply_attempts = apply_attempts + 1, apply_token = NULL WHERE job_id = ? AND apply_done_at IS NULL AND apply_token = ?", [$this->sql->utcNow(), $id, $token]) === 1) {
+            $this->audit->record('clamav.job.apply_failed', null, 'endpoint_agent_device', (int) $led['device_id'], 'A ClamAV job result could not be applied; it is not tried again',
+                ['client_id' => (int) $led['client_id'], 'device_id' => (int) $led['device_id'], 'job_id' => $id, 'type' => (string) $led['type'], 'attempts' => self::MAX_APPLY_ATTEMPTS]);
+        }
+    }
+
+    /** A finding a person ignored is open again (the system applies the report of a scan, not a person); audited as a status change without an actor. */
+    private function reopenIgnored(int $client, int $id): void
+    {
+        if ($this->sql->run("UPDATE security_finding SET status = 'open', status_by = NULL, status_at = ? WHERE client_id = ? AND id = ? AND status = 'ignored'", [$this->sql->utcNow(), $client, $id]) === 1) {
+            $this->audit->record(SecurityAudit::FINDING_STATUS_CHANGED, null, 'security_finding', $id, 'Security finding status changed to open', ['client_id' => $client, 'from' => 'ignored', 'to' => 'open']);
         }
     }
 
@@ -660,7 +676,7 @@ final class ClamAvService
                 }
                 $this->recordUnlisted($client, $device, $seen, $why);
             }
-            $this->resolveResultLost($client, $device);
+            $this->resolveResultLost($client, $device, $led);
             if ($state !== 'succeeded') {
                 $this->audit->record('clamav.scan.late', $led['requested_by'] === null ? null : (int) $led['requested_by'], 'endpoint_agent_device', $device, 'ClamAV scan result received after the job was closed',
                     ['client_id' => $client, 'device_id' => $device, 'job_id' => (string) $led['job_id'], 'job_state' => $state, 'infected_files' => $r->infectedFiles]);
@@ -669,13 +685,84 @@ final class ClamAvService
         $this->sql->run('UPDATE clamav_job SET result = ?, scanned_files = ?, infected_files = ?, ended_at = ? WHERE job_id = ?', [$result, $scanned, $infected, $ended, (string) $led['job_id']]);
     }
 
-    /** A scan of the device was applied: the notice that an earlier scan result was lost is done (resolved, audited). */
-    private function resolveResultLost(int $client, int $device): void
+    /**
+     * A scan of the device was applied: the notice that an earlier scan result was lost is done (resolved, audited, also when a person acknowledged it) only when this
+     * scan settles it: it was created after the lost scan(s) of the last 30 days and covers their paths (a path is covered by the same path or a parent, recursively; a
+     * root covers everything on its drive). When the paths of a lost scan are not known only a scan of a filesystem root (`/` or a drive root) counts.
+     *
+     * @param array<string,mixed> $led the ledger row of the scan that was applied
+     */
+    private function resolveResultLost(int $client, int $device, array $led): void
     {
-        $id = $this->sql->val("SELECT id FROM security_finding WHERE client_id = ? AND provider = ? AND device_id = ? AND external_id = ? AND status = 'open'", [$client, ClamAvProtocol::PROVIDER, $device, 'cs:' . $device]);
-        if ($id !== null && $this->sql->run("UPDATE security_finding SET status = 'resolved', status_by = NULL, status_at = ? WHERE client_id = ? AND id = ? AND status = 'open'", [$this->sql->utcNow(), $client, (int) $id]) === 1) {
-            $this->audit->record(SecurityAudit::FINDING_STATUS_CHANGED, null, 'security_finding', (int) $id, 'Security finding status changed to resolved', ['client_id' => $client, 'from' => 'open', 'to' => 'resolved']);
+        $id = $this->sql->val("SELECT id FROM security_finding WHERE client_id = ? AND provider = ? AND device_id = ? AND external_id = ? AND status IN ('open','acknowledged')", [$client, ClamAvProtocol::PROVIDER, $device, 'cs:' . $device]);
+        if ($id === null) {
+            return;
         }
+        $lost = $this->sql->all("SELECT c.created_at, j.params_json FROM clamav_job c LEFT JOIN endpoint_agent_jobs j ON j.job_id = c.job_id
+            WHERE c.device_id = ? AND c.type = ? AND c.result = 'apply_failed' AND c.created_at > ?", [$device, ClamAvProtocol::JOB_SCAN, $this->sql->utcAt(-30 * 86400)]);
+        $now = $this->scanPathsOf((string) $this->sql->val('SELECT params_json FROM endpoint_agent_jobs WHERE job_id = ?', [(string) $led['job_id']]));
+        $scanned = $now === null ? [] : $now[0];
+        $root = false;
+        foreach ($scanned as $p) {
+            $root = $root || $p === '/' || preg_match('~^[A-Za-z]:[\\\\/]?$~D', $p) === 1;
+        }
+        $need = $lost === [] ? null : [];
+        foreach ($lost as $l) {
+            if ((string) $l['created_at'] >= (string) $led['created_at']) {
+                return;   // this scan is not newer than a lost one
+            }
+            $paths = $this->scanPathsOf((string) ($l['params_json'] ?? ''));
+            if ($paths === null) {
+                $need = null;
+            } elseif ($need !== null) {
+                $need = array_merge($need, $paths[0]);
+            }
+        }
+        if ($need === null) {
+            if (!$root) {
+                return;   // the lost paths are not known: only a scan of a root counts
+            }
+        } else {
+            $recursive = $now[1] ?? true;
+            foreach ($need as $path) {
+                $ok = false;
+                foreach ($scanned as $sp) {
+                    $ok = $ok || self::covers($sp, $path, $recursive);
+                }
+                if (!$ok) {
+                    return;
+                }
+            }
+        }
+        if ($this->sql->run("UPDATE security_finding SET status = 'resolved', status_by = NULL, status_at = ? WHERE client_id = ? AND id = ? AND status IN ('open','acknowledged')", [$this->sql->utcNow(), $client, (int) $id]) === 1) {
+            $this->audit->record(SecurityAudit::FINDING_STATUS_CHANGED, null, 'security_finding', (int) $id, 'Security finding status changed to resolved', ['client_id' => $client, 'to' => 'resolved']);
+        }
+    }
+
+    /** @return array{0:list<string>,1:bool}|null the paths and the recursive flag of a scan job's params, or null when they cannot be read */
+    private function scanPathsOf(string $paramsJson): ?array
+    {
+        $p = json_decode($paramsJson, true);
+        if (!is_array($p) || !is_string($p['paths'] ?? null) || trim($p['paths']) === '') {
+            return null;
+        }
+
+        return [array_values(array_filter(array_map('trim', explode("\n", $p['paths'])), static fn (string $x): bool => $x !== '')), ($p['recursive'] ?? true) !== false];
+    }
+
+    private static function covers(string $scanned, string $path, bool $recursive): bool
+    {
+        $a = rtrim($scanned, '/\\');
+        $b = rtrim($path, '/\\');
+        if (strcasecmp($a, $b) === 0) {
+            return true;
+        }
+        if (!$recursive) {
+            return false;
+        }
+        $sep = strlen($b) > strlen($a) ? $b[strlen($a)] : '';
+
+        return ($sep === '/' || $sep === '\\' || $a === '') && strncasecmp($b, $a, strlen($a)) === 0;
     }
 
     /**
@@ -688,10 +775,7 @@ final class ClamAvService
     {
         $id = $this->findings->record(new SecurityFinding(ClamAvProtocol::PROVIDER, $client, $device, Severity::High, 'malware',
             mb_substr('Detections on this device could not be listed (' . implode('; ', $why) . ')', 0, 300), '', $seen, $seen, 'cl:' . $device));
-        // The report of a scan is applied as the system, not for a person: the finding is reopened by its own statement and audited as a status change without an actor.
-        if ($this->sql->run("UPDATE security_finding SET status = 'open', status_by = NULL, status_at = ? WHERE client_id = ? AND id = ? AND status = 'ignored'", [$this->sql->utcNow(), $client, $id]) === 1) {
-            $this->audit->record(SecurityAudit::FINDING_STATUS_CHANGED, null, 'security_finding', $id, 'Security finding status changed to open', ['client_id' => $client, 'from' => 'ignored', 'to' => 'open']);
-        }
+        $this->reopenIgnored($client, $id);
     }
 
     /**

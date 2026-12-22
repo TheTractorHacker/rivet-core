@@ -99,10 +99,10 @@ final class ClamAvApplyRetryTest extends TestCase
     }
 
     /** A scan report with one finding goes in while every insert into security_finding fails (the injected error half-way). */
-    private function failingScan(): string
+    private function failingScan(array $paths = ['/data'], bool $alsoLostNotice = false): string
     {
-        $this->h->mysqli->query("CREATE TRIGGER clamav_retry_fail_finding BEFORE INSERT ON security_finding FOR EACH ROW BEGIN IF NEW.external_id LIKE 'ca:%' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'injected'; END IF; END");
-        $r = $this->svc()->requestScan($this->devRow(), new ScanRequest(['/data']), self::TECH);
+        $this->h->mysqli->query("CREATE TRIGGER clamav_retry_fail_finding BEFORE INSERT ON security_finding FOR EACH ROW BEGIN IF NEW.external_id LIKE 'ca:%'" . ($alsoLostNotice ? " OR NEW.external_id LIKE 'cs:%'" : '') . " THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'injected'; END IF; END");
+        $r = $this->svc()->requestScan($this->devRow(), new ScanRequest($paths), self::TECH);
         $this->assertTrue($r['ok'], json_encode($r));
         $this->report($r['job_id'], 'succeeded', (string) json_encode(['v' => 1, 'ok' => true, 'scanner' => 'clamscan', 'scanned_files' => 2, 'infected_files' => 1, 'findings' => [['path' => '/data/e.com', 'threat' => 'T', 'verified' => true]]]));
 
@@ -154,13 +154,15 @@ final class ClamAvApplyRetryTest extends TestCase
         $lost = $this->h->db->fetchAll("SELECT * FROM security_finding WHERE external_id = ?", ['cs:' . $this->dev]);
         $this->assertCount(1, $lost, 'the device shows that a scan result could not be saved');
         $this->assertSame('scan_result_lost', $lost[0]['kind']);
+        $this->assertSame('high', $lost[0]['severity'], 'SecurityAlerter alerts for high and critical only');
         $this->assertSame('open', $lost[0]['status']);
         $this->assertStringContainsString('Scan this computer again', $lost[0]['title']);
         $this->dropTriggers();
         $this->assertSame(0, $this->pending(), 'a job that was given up is not tried again');
         $this->assertSame(0, $this->findingCount());
 
-        // the computer is scanned again and the result is saved: the notice is done
+        // the computer is scanned again (the same folder, later) and the result is saved: the notice is done
+        $this->h->db->execute("UPDATE clamav_job SET created_at = DATE_SUB(created_at, INTERVAL 1 HOUR) WHERE result = 'apply_failed'");
         $r = $this->svc()->requestScan($this->devRow(), new ScanRequest(['/data']), self::TECH);
         $this->report($r['job_id'], 'succeeded', (string) json_encode(['v' => 1, 'ok' => true, 'scanner' => 'clamscan', 'scanned_files' => 2, 'infected_files' => 0, 'findings' => []]));
         $this->assertSame('resolved', $this->h->db->fetchOne('SELECT status FROM security_finding WHERE external_id = ?', ['cs:' . $this->dev])['status']);
@@ -316,5 +318,137 @@ final class ClamAvApplyRetryTest extends TestCase
         $this->assertSame($row['applied_at'], $row['apply_done_at']);
         $this->assertSame(0, (int) $row['apply_attempts']);
         $this->assertSame(0, $this->pending(), 'an old applied job is not taken back');
+    }
+
+    /** Gives up a failing scan of $paths (all attempts used) so that the device has its "result lost" finding. */
+    private function lose(array $paths): string
+    {
+        $job = $this->failingScan($paths);
+        for ($i = 0; $i < 10; $i++) {
+            $this->due($job);
+            $this->pending();
+        }
+        $this->dropTriggers();
+        $this->assertSame('apply_failed', $this->ledger($job)['result']);
+
+        return $job;
+    }
+
+    private function cleanScan(array $paths, bool $recursive = true): void
+    {
+        $this->h->db->execute("UPDATE clamav_job SET created_at = DATE_SUB(created_at, INTERVAL 1 HOUR) WHERE result = 'apply_failed'");   // the lost scan was started earlier
+        $r = $this->svc()->requestScan($this->devRow(), new ScanRequest($paths, $recursive), self::TECH);
+        $this->report($r['job_id'], 'succeeded', (string) json_encode(['v' => 1, 'ok' => true, 'scanner' => 'clamscan', 'scanned_files' => 2, 'infected_files' => 0, 'findings' => []]));
+    }
+
+    private function noticeStatus(): string
+    {
+        return (string) $this->h->db->fetchOne('SELECT status FROM security_finding WHERE external_id = ?', ['cs:' . $this->dev])['status'];
+    }
+
+    public function testOnlyAScanThatCoversTheLostPathsSettlesTheNotice(): void
+    {
+        $this->lose(['/data', '/srv/www']);
+        $this->cleanScan(['/other']);
+        $this->assertSame('open', $this->noticeStatus(), 'a scan of another path does not settle it');
+        $this->cleanScan(['/data']);
+        $this->assertSame('open', $this->noticeStatus(), 'one of two lost paths');
+        $this->cleanScan(['/data/sub', '/srv/www']);
+        $this->assertSame('open', $this->noticeStatus(), 'a child is not the path');
+        $this->cleanScan(['/data', '/srv'], false);
+        $this->assertSame('open', $this->noticeStatus(), 'a parent that is not scanned recursively covers nothing below it');
+        $this->cleanScan(['/data', '/srv']);
+        $this->assertSame('resolved', $this->noticeStatus(), 'every lost path is covered');
+    }
+
+    public function testARootScanSettlesAndALostScanOfUnknownPathsNeedsOne(): void
+    {
+        $this->lose(['/data']);
+        $this->cleanScan(['/']);
+        $this->assertSame('resolved', $this->noticeStatus());
+
+        $this->h->db->execute("UPDATE security_finding SET status = 'open' WHERE external_id = ?", ['cs:' . $this->dev]);
+        $this->h->db->execute("UPDATE endpoint_agent_jobs SET params_json = '{}' WHERE job_id IN (SELECT job_id FROM clamav_job WHERE result = 'apply_failed')");
+        $this->cleanScan(['/data']);
+        $this->assertSame('open', $this->noticeStatus(), 'the lost paths are not known: a scan of one folder does not count');
+        $this->cleanScan(['/']);
+        $this->assertSame('resolved', $this->noticeStatus());
+    }
+
+    public function testAScanNotNewerThanTheLostOneSettlesNothingAndAnAcknowledgedNoticeIsResolved(): void
+    {
+        $this->lose(['/data']);
+        $this->h->db->execute("UPDATE security_finding SET status = 'acknowledged' WHERE external_id = ?", ['cs:' . $this->dev]);
+        $r = $this->svc()->requestScan($this->devRow(), new ScanRequest(['/data']), self::TECH);   // created now, after the lost one... but make it older
+        $this->h->db->execute("UPDATE clamav_job SET created_at = DATE_SUB(created_at, INTERVAL 1 DAY) WHERE job_id = ?", [$r['job_id']]);
+        $this->report($r['job_id'], 'succeeded', (string) json_encode(['v' => 1, 'ok' => true, 'scanner' => 'clamscan', 'scanned_files' => 2, 'infected_files' => 0, 'findings' => []]));
+        $this->assertSame('acknowledged', $this->noticeStatus());
+        $this->cleanScan(['/data']);
+        $this->assertSame('resolved', $this->noticeStatus(), 'an acknowledged notice is resolved by the scan that settles it');
+    }
+
+    public function testANewLossReopensAnIgnoredNoticeAndTheNoticeIsNotQuarantinable(): void
+    {
+        $this->lose(['/data']);
+        $this->h->db->execute("UPDATE security_finding SET status = 'ignored' WHERE external_id = ?", ['cs:' . $this->dev]);
+        $this->lose(['/data']);
+        $this->assertSame('open', $this->noticeStatus());
+        $f = $this->h->module->securityFindings()->list(self::TECH, $this->client, null, null, null, 50);
+        $notice = array_values(array_filter($f, static fn ($x): bool => str_starts_with($x->externalId, 'cs:')))[0];
+        $this->assertSame('unlisted', $this->svc()->canQuarantine($this->devRow(), $notice));
+        $this->assertCount(1, $this->h->db->fetchAll("SELECT audit_id FROM audit_events WHERE event_type = 'security.finding.status_changed'"));
+    }
+
+    public function testTheJobIsNotDoneWhileTheNoticeCannotBeWrittenAndHousekeepingWritesItLater(): void
+    {
+        $job = $this->failingScan(['/data'], true);
+        for ($i = 0; $i < 8; $i++) {
+            $this->due($job);
+            $this->pending();
+        }
+        $l = $this->ledger($job);
+        $this->assertNull($l['apply_done_at'], 'not done: the notice does not exist yet');
+        $this->assertNotNull($l['apply_token']);
+        $this->assertCount(0, $this->h->db->fetchAll("SELECT audit_id FROM audit_events WHERE event_type = 'clamav.job.apply_failed'"));
+        $this->dropTriggers();
+        $this->h->db->execute('UPDATE clamav_job SET applied_at = ? WHERE job_id = ?', [gmdate('Y-m-d H:i:s', time() - ClamAvService::STALE_APPLY_SECONDS - 60), $job]);
+        $this->pending();
+        $l = $this->ledger($job);
+        $this->assertSame('apply_failed', $l['result']);
+        $this->assertNotNull($l['apply_done_at']);
+        $this->assertSame('open', $this->noticeStatus());
+    }
+
+    public function testAWaitingAlertIsLeasedAndNotDroppedWhileAnotherRunIsOpeningIt(): void
+    {
+        [$qjob] = $this->findingToQuarantine();
+        $this->h->bridge->failOn = new \RuntimeException('bridge down');
+        $this->h->bridge->failMethod = 'openAlert';
+        $this->report($qjob, 'failed', '{"v":1,"ok":false,"detail":"io_error"}');
+        $this->h->bridge->failOn = null;
+        // run 1 holds the lease: run 2 leaves the row alone
+        $this->h->db->execute('UPDATE clamav_alert_pending SET next_try = ?', [gmdate('Y-m-d H:i:s', time() + 200)]);
+        $this->pending();
+        $this->assertCount(1, $this->h->db->fetchAll('SELECT * FROM clamav_alert_pending'));
+        // the lease ran out while run 1's state row is only seconds old (its bridge call has not returned): run 2 opens nothing and keeps the row
+        $row = $this->h->db->fetchOne('SELECT * FROM clamav_alert_pending');
+        $this->h->db->execute("INSERT INTO security_alert_state (client_id, dedupe_key, episode, kind, provider, severity, alert_id, opened_at) VALUES (?, ?, 1, 'clamav_action', 'clamav', 'error', 0, ?)", [$this->client, $row['dedupe_key'], gmdate('Y-m-d H:i:s')]);
+        $this->h->db->execute('UPDATE clamav_alert_pending SET next_try = ?', [gmdate('Y-m-d H:i:s', time() - 5)]);
+        $this->pending();
+        $this->assertCount(1, $this->h->db->fetchAll('SELECT * FROM clamav_alert_pending'), 'kept: the other run may still fail');
+        $this->assertSame(0, $this->bridgeAlertCount());
+    }
+
+    public function testAWaitingAlertGivenUpAfterTwentyTriesIsAuditedOnce(): void
+    {
+        [$qjob] = $this->findingToQuarantine();
+        $this->h->bridge->failOn = new \RuntimeException('bridge down');
+        $this->h->bridge->failMethod = 'openAlert';
+        $this->report($qjob, 'failed', '{"v":1,"ok":false,"detail":"io_error"}');
+        $this->h->db->execute('UPDATE clamav_alert_pending SET attempts = 20, next_try = ?', [gmdate('Y-m-d H:i:s', time() - 5)]);
+        $this->pending();
+        $this->pending();
+        $this->assertCount(0, $this->h->db->fetchAll('SELECT * FROM clamav_alert_pending'));
+        $this->assertCount(1, $this->h->db->fetchAll("SELECT audit_id FROM audit_events WHERE event_type = 'clamav.alert.given_up'"));
     }
 }
