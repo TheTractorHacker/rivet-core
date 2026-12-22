@@ -743,7 +743,7 @@ final class RmmModule
         $this->registerClamAvJobTypes($this->jobs()->registry());   // the switch may have been turned on after the job service was built
 
         return $this->clamAvService ??= new \RivetCore\Security\ClamAv\ClamAvService($this->sql(), $this->jobs(), $this->settings(), $this->securityFindings(), new \RivetCore\Security\SecurityDeviceStateStore($this->sql()),
-            new \RivetCore\Security\ClamAv\QuarantineStore($this->sql(), $this->securityAudit()), $this->securityAudit(), $this->policy);
+            new \RivetCore\Security\ClamAv\QuarantineStore($this->sql(), $this->securityAudit()), $this->securityAudit(), $this->policy, $this->eventPublisher(), $this->bridge);
     }
 
     private function securityScheduler(): \RivetCore\Security\SecurityScheduler
