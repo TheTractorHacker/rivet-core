@@ -88,8 +88,8 @@ func platformIdentityFor(s session.Session) (*Identity, error) {
 		// its own cause: an NSS (AD, SSSD) outage or a gid without a name is not a root-equivalent group, but it cannot be judged either
 		return nil, contextErr(RefuseIdentityFailed, "group_name_unresolved", nil)
 	}
-	if cause := passwordlessRootRoute(acct, groups); cause != "" {
-		return nil, contextErr(RefusePolicy, cause, nil)
+	if cause, why := passwordlessRootRoute(acct, groups); cause != "" {
+		return nil, contextErr(RefusePolicy, cause, why)
 	}
 	env, dir := userEnv(s, acct)
 	return &Identity{

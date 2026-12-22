@@ -1,0 +1,8 @@
+Matching Defaults entries for bob on 6db25e00a5b5:
+    env_reset, secure_path=/usr/local/sbin\:/usr/local/bin\:/usr/sbin\:/usr/bin\:/sbin\:/bin
+
+Runas and Command-specific defaults for bob:
+    Defaults!/bin/true authenticate
+
+User bob may run the following commands on 6db25e00a5b5:
+    (root) NOPASSWD: /usr/bin/apt-get, PASSWD: /bin/ls

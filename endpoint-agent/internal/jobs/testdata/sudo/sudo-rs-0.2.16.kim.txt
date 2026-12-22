@@ -1,0 +1,2 @@
+User kim may run the following commands on d42dfc29cd69:
+    (ALL) ALL, NOSETENV: !/usr/bin/su

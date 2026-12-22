@@ -1,0 +1,2 @@
+User jane may run the following commands on b58925341471:
+    (env : disk) NOPASSWD: ALL

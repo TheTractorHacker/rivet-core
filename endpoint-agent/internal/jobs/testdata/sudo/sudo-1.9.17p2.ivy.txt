@@ -1,0 +1,8 @@
+Matching Defaults entries for ivy on 6db25e00a5b5:
+    env_reset, secure_path=/usr/local/sbin\:/usr/local/bin\:/usr/sbin\:/usr/bin\:/sbin\:/bin
+
+Runas and Command-specific defaults for ivy:
+    Defaults!/bin/true authenticate
+
+User ivy may run the following commands on 6db25e00a5b5:
+    (root) /usr/bin/apt-get, /usr/bin/apt, /usr/bin/dpkg

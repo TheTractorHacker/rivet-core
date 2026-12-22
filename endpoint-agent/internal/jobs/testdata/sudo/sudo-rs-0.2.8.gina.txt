@@ -1,0 +1,2 @@
+User gina may run the following commands on b58925341471:
+    (root : root) NOPASSWD: ALL

@@ -1,0 +1,8 @@
+Matching Defaults entries for gina on 6db25e00a5b5:
+    env_reset, secure_path=/usr/local/sbin\:/usr/local/bin\:/usr/sbin\:/usr/bin\:/sbin\:/bin
+
+Runas and Command-specific defaults for gina:
+    Defaults!/bin/true authenticate
+
+User gina may run the following commands on 6db25e00a5b5:
+    (gina : root) NOPASSWD: ALL

@@ -1,0 +1,1 @@
+User erin is not allowed to run sudo on d42dfc29cd69.

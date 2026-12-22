@@ -11,9 +11,10 @@ import (
 	"testing"
 )
 
-// No test in this package may run the real sudo or read the real doas.conf: they are switched off here and each test sets its own fake.
+// No test in this package may run the real sudo or read the real doas.conf: the real directories and PATH are switched off here and each test
+// sets its own fake.
 func init() {
-	sudoPaths, doasPaths, doasConfs = nil, nil, nil
+	sudoDirs, doasDirs, doasConfs, doasConfDirs, searchPath = nil, nil, nil, nil, false
 }
 
 const listDefaults = "Matching Defaults entries for alice on host:\n    env_reset, mail_badpass, secure_path=/usr/bin\n\n"
@@ -22,183 +23,403 @@ func rulesOf(lines ...string) string {
 	return "User alice may run the following commands on host:\n" + strings.Join(lines, "\n") + "\n"
 }
 
-func TestParseSudoList(t *testing.T) {
+const (
+	sww  = "sudo_without_password"
+	unv  = "sudo_unverifiable"
+	glob = "sudo_timestamp_global"
+)
+
+// parse runs the parser on a listing and returns its cause.
+func parse(out string, groups ...string) string { return parseSudoList(out, groups).cause }
+
+func TestParseSudoListIsAnAllowList(t *testing.T) {
+	d := func(items string) string {
+		return "Matching Defaults entries for alice on host:\n    " + items + "\n\n"
+	}
 	cases := []struct {
-		name         string
-		out          string
-		groups       []string
-		root, nopass bool
-		global       bool
-		unparsed     bool
+		name string
+		out  string
+		want string
 	}{
-		{"all with password", listDefaults + rulesOf("    (ALL : ALL) ALL"), nil, true, false, false, false},
-		{"all nopasswd", listDefaults + rulesOf("    (ALL : ALL) NOPASSWD: ALL"), nil, true, true, false, false},
-		{"single command nopasswd", listDefaults + rulesOf("    (root) NOPASSWD: /usr/bin/apt-get"), nil, true, true, false, false},
-		{"mixed tags, nopasswd only on the second", listDefaults + rulesOf("    (root) PASSWD: /bin/ls, NOPASSWD: /bin/true"), nil, true, true, false, false},
-		{"passwd resets", listDefaults + rulesOf("    (root) NOPASSWD: /bin/true, PASSWD: /bin/ls"), nil, true, true, false, false},
-		{"other target user, no password", listDefaults + rulesOf("    (postgres) NOPASSWD: /usr/bin/psql"), nil, false, false, false, false},
-		{"all except root is still counted", listDefaults + rulesOf("    (ALL, !root) NOPASSWD: ALL"), nil, true, true, false, false},
-		{"uid 0", listDefaults + rulesOf("    (#0) NOPASSWD: /bin/x"), nil, true, true, false, false},
-		{"group only", listDefaults + rulesOf("    ( : staff) NOPASSWD: /bin/x"), nil, false, false, false, false},
-		{"wrapped command list", listDefaults + rulesOf("    (root) NOPASSWD: /bin/a, /bin/b,", "        /bin/c"), nil, true, true, false, false},
-		{"authenticate off", "Matching Defaults entries for alice on host:\n    env_reset, !authenticate\n\n" + rulesOf("    (ALL) ALL"), nil, true, true, false, false},
-		{"authenticate off, then on again", "Matching Defaults entries for alice on host:\n    !authenticate, authenticate\n\n" + rulesOf("    (ALL) ALL"), nil, true, false, false, false},
-		{"command-specific !authenticate", "Matching Defaults entries for alice on host:\n    env_reset\n\nRunas and Command-specific defaults for alice:\n    Defaults!/bin/x !authenticate\n\n" + rulesOf("    (ALL) /bin/x"), nil, true, true, false, false},
-		{"exempt_group, member", "Matching Defaults entries for alice on host:\n    exempt_group=staff\n\n" + rulesOf("    (ALL) ALL"), []string{"staff"}, true, true, false, false},
-		{"exempt_group, not a member", "Matching Defaults entries for alice on host:\n    exempt_group=staff\n\n" + rulesOf("    (ALL) ALL"), []string{"users"}, true, false, false, false},
-		{"timestamp_type=global", "Matching Defaults entries for alice on host:\n    timestamp_type=global\n\n" + rulesOf("    (ALL) ALL"), nil, true, false, true, false},
-		{"!tty_tickets is global", "Matching Defaults entries for alice on host:\n    !tty_tickets\n\n" + rulesOf("    (ALL) ALL"), nil, true, false, true, false},
-		{"timestamp_type=tty", "Matching Defaults entries for alice on host:\n    timestamp_type=tty\n\n" + rulesOf("    (ALL) ALL"), nil, true, false, false, false},
-		{"unknown heading", "Sudoers entry:\n    RunAsUsers: root\n", nil, false, false, false, true},
-		{"a line that is not a rule", listDefaults + rulesOf("    something odd"), nil, false, false, false, true},
+		{"all with password", listDefaults + rulesOf("    (ALL : ALL) ALL"), ""},
+		{"several rules, all with password", listDefaults + rulesOf("    (root) /bin/ls", "    (postgres) PASSWD: /usr/bin/psql", "    (ALL) NOEXEC: /bin/x"), ""},
+		{"nopasswd all", listDefaults + rulesOf("    (ALL : ALL) NOPASSWD: ALL"), sww},
+		{"nopasswd one command", listDefaults + rulesOf("    (root) NOPASSWD: /usr/bin/apt-get"), sww},
+		{"nopasswd on the second tag", listDefaults + rulesOf("    (root) PASSWD: /bin/ls, NOPASSWD: /bin/true"), sww},
+		{"nopasswd then passwd", listDefaults + rulesOf("    (root) NOPASSWD: /bin/true, PASSWD: /bin/ls"), sww},
+		{"a option before the tag", listDefaults + rulesOf("    (root) CWD=/tmp NOPASSWD: ALL"), sww},
+		{"timeout before the tag", listDefaults + rulesOf("    (ALL) TIMEOUT=300 NOPASSWD: ALL"), sww},
+		{"notbefore before the tag", listDefaults + rulesOf("    (ALL) NOTBEFORE=20250101000000Z NOPASSWD: ALL"), sww},
+		{"nopasswd to another user", listDefaults + rulesOf("    (otheradmin) NOPASSWD: ALL"), sww},
+		{"nopasswd to a user and group", listDefaults + rulesOf("    (env : disk) NOPASSWD: ALL"), sww},
+		{"nopasswd to a group only", listDefaults + rulesOf("    ( : root) NOPASSWD: ALL"), sww},
+		{"nopasswd to a group only, spelled out", listDefaults + rulesOf("    (gina : root) NOPASSWD: ALL"), sww},
+		{"nopasswd uid 0", listDefaults + rulesOf("    (#0) NOPASSWD: /bin/x"), sww},
+		{"wrapped command list", listDefaults + rulesOf("    (root) /bin/a, /bin/b,", "        NOPASSWD: /bin/c"), sww},
+		{"wrapped, all with password", listDefaults + rulesOf("    (root) /bin/a, /bin/b,", "        /bin/c"), ""},
+		{"password and options", listDefaults + rulesOf("    (root) CWD=/tmp TIMEOUT=300 SETENV: /bin/x"), ""},
+		{"unknown option", listDefaults + rulesOf("    (root) FROBNICATE=1 /bin/x"), unv},
+		{"unknown tag", listDefaults + rulesOf("    (root) FROBNICATE: /bin/x"), unv},
+		{"a rule that is not a rule", listDefaults + rulesOf("    something odd"), unv},
+		{"a rule without a command", listDefaults + rulesOf("    (root) NOEXEC:"), unv},
+		{"unknown heading", "Sudoers entry:\n    RunAsUsers: root\n", unv},
+		{"authenticate off", d("env_reset, !authenticate") + rulesOf("    (ALL) ALL"), sww},
+		{"authenticate off for a user", d("Defaults:alice !authenticate") + rulesOf("    (ALL) ALL"), sww},
+		{"global authenticate off, command authenticate on", d("!authenticate") + "Runas and Command-specific defaults for alice:\n    Defaults!/bin/x authenticate\n\n" + rulesOf("    (ALL) ALL"), sww},
+		{"only a command-specific authenticate on", "Runas and Command-specific defaults for alice:\n    Defaults!/bin/x authenticate\n\n" + rulesOf("    (ALL) ALL"), ""},
+		{"command-specific !authenticate", "Runas and Command-specific defaults for alice:\n    Defaults!/bin/x !authenticate\n\n" + rulesOf("    (ALL) /bin/x"), sww},
+		{"unknown setting", d("env_reset, frobnicate=3") + rulesOf("    (ALL) ALL"), unv},
+		{"unknown scoped line", "Runas and Command-specific defaults for alice:\n    Defaults!/bin/x\n\n" + rulesOf("    (ALL) ALL"), unv},
+		{"quoted values with commas", d(`env_reset, env_keep+="A,B C", secure_path=/usr/bin\:/bin`) + rulesOf("    (ALL) ALL"), ""},
+		{"exempt_group, member", d("exempt_group=staff") + rulesOf("    (ALL) ALL"), sww},
+		{"exempt_group by gid", d("exempt_group=#50") + rulesOf("    (ALL) ALL"), sww},
+		{"exempt_group, not a member", d("exempt_group=other") + rulesOf("    (ALL) ALL"), ""},
+		{"exempt_group, odd value", d("exempt_group=+netgroup") + rulesOf("    (ALL) ALL"), unv},
+		{"timestamp_type=global", d("timestamp_type=global") + rulesOf("    (ALL) ALL"), ""}, // judged by askSudo, which knows the sudo
+		{"timestamp_type unknown", d("timestamp_type=weird") + rulesOf("    (ALL) ALL"), unv},
+		{"nothing at all", "", ""},
 	}
 	for _, c := range cases {
-		v := parseSudoList(c.out, c.groups)
-		if v.rootRules != c.root || v.passwordless != c.nopass || v.globalTimestamp != c.global || v.unparsed != c.unparsed {
-			t.Errorf("%s: %+v", c.name, v)
+		if got := parse(c.out, "staff", "#50"); got != c.want {
+			t.Errorf("%s: %q, want %q (%s)", c.name, got, c.want, parseSudoList(c.out, []string{"staff", "#50"}).detail)
 		}
 	}
-	if v := parseSudoList("User alice is not allowed to run sudo on host.\n", nil); !v.noRights {
+	if v := parseSudoList("User alice is not allowed to run sudo on host.\n", nil); !v.noRights || v.cause != "" || v.hasRules {
 		t.Errorf("%+v", v)
 	}
+	if v := parseSudoList("User alice is not allowed to run sudo on host.\n"+rulesOf("    (ALL) ALL"), nil); v.cause != unv {
+		t.Errorf("both: %+v", v)
+	}
 }
 
-// fakeSudo installs a stand-in for sudo (never the real one) that prints the given listing for -l and the given line for -V.
-func fakeSudo(t *testing.T, list string, status int, tsLine string) {
+// fakeSudoIn installs a stand-in for sudo (never the real one) named name in dir: -V prints version, -n -l -U prints the listing (and a warning on
+// stderr, which must never matter) and exits with status. The stand-in refuses to answer unless it is run with the C locale.
+func fakeSudoIn(t *testing.T, dir, name, version, list string, status int) {
 	t.Helper()
-	d := t.TempDir()
-	lf := filepath.Join(d, "list")
-	os.WriteFile(lf, []byte(list), 0o600)
-	script := "#!/bin/sh\ncase \"$*\" in\n*-V*) printf '%s\\n' " + shq("Sudo version 1.9.9") + " " + shq(tsLine) + "; exit 0;;\n*-l*-U*) cat " + lf + "; exit " + strconv.Itoa(status) + ";;\nesac\nexit 2\n"
-	p := filepath.Join(d, "sudo")
-	if err := os.WriteFile(p, []byte(script), 0o755); err != nil {
+	data := filepath.Join(dir, name+".data")
+	os.WriteFile(data+".ver", []byte(version), 0o600)
+	os.WriteFile(data+".list", []byte(list), 0o600)
+	script := "#!/bin/sh\n[ \"$LC_ALL\" = C ] || exit 9\ncase \"$*\" in\n*-V*) cat " + data + ".ver; exit 0;;\n*\"-n -l -U\"*) cat " + data + ".list; echo 'sudo: unable to resolve host x' >&2; exit " + strconv.Itoa(status) + ";;\nesac\nexit 2\n"
+	if err := os.WriteFile(filepath.Join(dir, name), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	oldP, oldT := sudoPaths, sudoTrustAny
-	sudoPaths, sudoTrustAny = []string{p}, true
-	t.Cleanup(func() { sudoPaths, sudoTrustAny = oldP, oldT })
 }
 
-func shq(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+func useSudoDir(t *testing.T, dir string) {
+	oldD, oldT := sudoDirs, sudoTrustAny
+	sudoDirs, sudoTrustAny = []string{dir}, true
+	t.Cleanup(func() { sudoDirs, sudoTrustAny = oldD, oldT })
+}
+
+const (
+	verSudo  = "Sudo version 1.9.17p2\nSudoers policy plugin version 1.9.17p2\nType of authentication timestamp record: tty\n"
+	verSudoG = "Sudo version 1.9.17p2\nType of authentication timestamp record: global\n"
+	verRS    = "sudo-rs 0.2.16\n"
+)
+
+func fakeSudo(t *testing.T, version, list string, status int) {
+	t.Helper()
+	d := t.TempDir()
+	fakeSudoIn(t, d, "sudo", version, list, status)
+	useSudoDir(t, d)
+}
+
+// The listings captured from the real programs in throwaway containers (testdata/sudo), for the accounts of the capture script. The sudoers file had,
+// among others: alice (ALL:ALL) ALL; bob NOPASSWD for one command and PASSWD for another; carol CWD=/tmp NOPASSWD: ALL; dave (otheradmin) NOPASSWD;
+// erin TIMEOUT=5m NOPASSWD: ALL; frank a long command list; gina (gina : root) NOPASSWD; hank "Defaults:hank !authenticate"; ivy a command alias;
+// jane (env : disk) NOPASSWD; kim "ALL, !/bin/su"; lena "Defaults:lena exempt_group=staffx"; zed does not exist.
+func TestRealListings(t *testing.T) {
+	type want = map[string]string
+	table := map[string]want{
+		"sudo-1.9.17p2": {"alice": "", "bob": sww, "carol": sww, "dave": sww, "erin": sww, "frank": "", "gina": sww, "hank": sww, "ivy": "", "jane": sww, "kim": "", "lena": sww, "zed": unv},
+		// sudo-rs refuses the lines it does not know (TIMEOUT, !authenticate, exempt_group) with a warning on stderr: erin has no rule left, hank and lena
+		// are plain password rules.
+		"sudo-rs-0.2.8":  {"alice": "", "bob": sww, "carol": sww, "dave": sww, "erin": "", "frank": "", "gina": sww, "hank": "", "ivy": "", "jane": sww, "kim": "", "lena": "", "zed": unv},
+		"sudo-rs-0.2.16": {"alice": "", "bob": sww, "carol": sww, "dave": sww, "erin": "", "frank": "", "gina": sww, "hank": "", "ivy": "", "jane": sww, "kim": "", "lena": "", "zed": unv},
+	}
+	for flavor, users := range table {
+		version := verSudo
+		if strings.HasPrefix(flavor, "sudo-rs") {
+			version = "sudo-rs " + strings.TrimPrefix(flavor, "sudo-rs-") + "\n"
+		}
+		for u, want := range users {
+			out, err := os.ReadFile(filepath.Join("testdata", "sudo", flavor+"."+u+".txt"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			st, _ := os.ReadFile(filepath.Join("testdata", "sudo", flavor+"."+u+".status"))
+			status, _ := strconv.Atoi(strings.TrimSpace(string(st)))
+			d := t.TempDir()
+			fakeSudoIn(t, d, "sudo", version, string(out), status)
+			useSudoDir(t, d)
+			groups := []string(nil)
+			if u == "lena" {
+				groups = []string{"staffx"}
+			}
+			got, err := askSudo(filepath.Join(d, "sudo"), u, groups)
+			if got != want {
+				t.Errorf("%s %s: %q (%v), want %q", flavor, u, got, err, want)
+			}
+		}
+	}
+}
 
 func TestSudoRouteDecisions(t *testing.T) {
 	a := account{name: "alice", uid: 1000, gid: 1000}
-	tty := "Type of authentication timestamp record: tty"
 	cases := []struct {
-		name   string
-		list   string
-		status int
-		ts     string
-		want   string
+		name    string
+		version string
+		list    string
+		status  int
+		want    string
 	}{
-		{"no sudo rights at all", "User alice is not allowed to run sudo on host.\n", 1, tty, ""},
-		{"in the sudo group, password required", listDefaults + rulesOf("    (ALL : ALL) ALL"), 0, tty, ""},
-		{"passwordless everything", listDefaults + rulesOf("    (ALL : ALL) NOPASSWD: ALL"), 0, tty, "sudo_without_password"},
-		{"passwordless for one command", listDefaults + rulesOf("    (root) NOPASSWD: /usr/bin/systemctl"), 0, tty, "sudo_without_password"},
-		{"!authenticate", "Matching Defaults entries for alice on host:\n    !authenticate\n\n" + rulesOf("    (ALL) ALL"), 0, tty, "sudo_without_password"},
-		{"global timestamps from the listing", "Matching Defaults entries for alice on host:\n    timestamp_type=global\n\n" + rulesOf("    (ALL) ALL"), 0, tty, "sudo_timestamp_global"},
-		{"global timestamps compiled in", listDefaults + rulesOf("    (ALL) ALL"), 0, "Type of authentication timestamp record: global", "sudo_timestamp_global"},
-		{"timestamp type cannot be read", listDefaults + rulesOf("    (ALL) ALL"), 0, "nothing useful", "sudo_unverifiable"},
-		{"rules for another user only", listDefaults + rulesOf("    (postgres) /usr/bin/psql"), 0, "nothing useful", ""},
-		{"sudo fails", "sudo: unable to resolve host\n", 1, tty, "sudo_unverifiable"},
-		{"garbage", "hello\n", 0, tty, "sudo_unverifiable"},
+		{"no sudo rights, exit 1", verSudo, "User alice is not allowed to run sudo on host.\n", 1, ""},
+		{"no sudo rights, exit 0", verRS, "User alice is not allowed to run sudo on host.\n", 0, ""},
+		{"no sudo rights, exit 2", verSudo, "User alice is not allowed to run sudo on host.\n", 2, unv},
+		{"in the sudo group, password required", verSudo, listDefaults + rulesOf("    (ALL : ALL) ALL"), 0, ""},
+		{"passwordless everything", verSudo, listDefaults + rulesOf("    (ALL : ALL) NOPASSWD: ALL"), 0, sww},
+		{"passwordless for one command", verSudo, listDefaults + rulesOf("    (root) NOPASSWD: /usr/bin/systemctl"), 0, sww},
+		{"passwordless for another user", verSudo, listDefaults + rulesOf("    (postgres) NOPASSWD: /usr/bin/psql"), 0, sww},
+		{"!authenticate", verSudo, "Matching Defaults entries for alice on host:\n    !authenticate\n\n" + rulesOf("    (ALL) ALL"), 0, sww},
+		{"global timestamps from the listing", verSudo, "Matching Defaults entries for alice on host:\n    timestamp_type=global\n\n" + rulesOf("    (ALL) ALL"), 0, glob},
+		{"!tty_tickets", verSudo, "Matching Defaults entries for alice on host:\n    !tty_tickets\n\n" + rulesOf("    (ALL) ALL"), 0, glob},
+		{"global timestamps compiled in", verSudoG, listDefaults + rulesOf("    (ALL) ALL"), 0, glob},
+		{"compiled in global, overridden by the listing", verSudoG, "Matching Defaults entries for alice on host:\n    timestamp_type=tty\n\n" + rulesOf("    (ALL) ALL"), 0, ""},
+		{"timestamp type cannot be read", "Sudo version 1.9.17p2\n", listDefaults + rulesOf("    (ALL) ALL"), 0, unv},
+		{"sudo-rs has no timestamp type to read", verRS, listDefaults + rulesOf("    (ALL) ALL"), 0, ""},
+		{"sudo fails", verSudo, "", 1, unv},
+		{"garbage", verSudo, "hello\n", 0, unv},
+		{"a listing with a failing exit status", verSudo, listDefaults + rulesOf("    (ALL) ALL"), 1, unv},
+		{"not a sudo we know", "frob 1.0\n", listDefaults + rulesOf("    (ALL) ALL"), 0, unv},
 	}
 	for _, c := range cases {
-		fakeSudo(t, c.list, c.status, c.ts)
-		if got := sudoRoute(a, nil); got != c.want {
-			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		fakeSudo(t, c.version, c.list, c.status)
+		if got, err := sudoRoute(a, nil); got != c.want {
+			t.Errorf("%s: %q (%v), want %q", c.name, got, err, c.want)
 		}
+	}
+}
+
+// The administrator finds the rule in the error of the refusal (the agent's own log), and the fixed cause is all that is reported.
+func TestRefusalNamesTheRule(t *testing.T) {
+	fakeSudo(t, verSudo, listDefaults+rulesOf("    (root) CWD=/tmp NOPASSWD: /usr/bin/systemctl"), 0)
+	cause, err := passwordlessRootRoute(account{name: "alice"}, nil)
+	if cause != sww || err == nil || !strings.Contains(err.Error(), "CWD=/tmp NOPASSWD: /usr/bin/systemctl") {
+		t.Fatalf("%q %v", cause, err)
+	}
+}
+
+// A second, setuid sudo beside the first (sudo.ws next to a link named sudo) is questioned too, and the account must pass all of them.
+func TestEverySudoIsQuestioned(t *testing.T) {
+	d := t.TempDir()
+	ok := listDefaults + rulesOf("    (ALL) ALL")
+	fakeSudoIn(t, d, "sudo", verSudo, ok, 0)
+	fakeSudoIn(t, d, "sudo.ws", verSudo, listDefaults+rulesOf("    (ALL) NOPASSWD: ALL"), 0)
+	fakeSudoIn(t, d, "sudoedit", verSudo, listDefaults+rulesOf("    (ALL) NOPASSWD: ALL"), 0) // not a sudo: never asked
+	fakeSudoIn(t, d, "sudoreplay.ws", verSudo, listDefaults+rulesOf("    (ALL) NOPASSWD: ALL"), 0)
+	useSudoDir(t, d)
+	if got, err := sudoRoute(account{name: "alice"}, nil); got != sww || !strings.Contains(err.Error(), "sudo.ws") {
+		t.Fatalf("%q %v", got, err)
+	}
+	os.Remove(filepath.Join(d, "sudo.ws"))
+	if got, err := sudoRoute(account{name: "alice"}, nil); got != "" {
+		t.Fatalf("%q %v", got, err)
+	}
+	// a link and its target are one sudo
+	os.Symlink("sudo", filepath.Join(d, "sudo-link"))
+	bins, _ := sudoBinaries()
+	if len(bins) != 1 {
+		t.Fatalf("%v", bins)
+	}
+	// sudo-rs beside it, with its own answer
+	fakeSudoIn(t, d, "sudo-rs", verRS, listDefaults+rulesOf("    (ALL) NOPASSWD: ALL"), 0)
+	if got, _ := sudoRoute(account{name: "alice"}, nil); got != sww {
+		t.Fatalf("%q", got)
+	}
+}
+
+// Without the test switch, a sudo is only a way to root when it is a setuid, root-owned file: the plain files of a test directory are not.
+func TestOnlySetuidSudoCounts(t *testing.T) {
+	d := t.TempDir()
+	fakeSudoIn(t, d, "sudo", verSudo, listDefaults+rulesOf("    (ALL) NOPASSWD: ALL"), 0)
+	oldD := sudoDirs
+	sudoDirs = []string{d}
+	defer func() { sudoDirs = oldD }()
+	if got, err := sudoRoute(account{name: "alice"}, nil); got != "" {
+		t.Fatalf("%q %v", got, err)
+	}
+}
+
+func TestUnreadableSudoDirectoryIsNotJudgedSafe(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads everything")
+	}
+	d := t.TempDir()
+	locked := filepath.Join(d, "locked")
+	os.Mkdir(locked, 0o000)
+	defer os.Chmod(locked, 0o700)
+	useSudoDir(t, locked)
+	if got, _ := sudoRoute(account{name: "alice"}, nil); got != unv {
+		t.Fatalf("%q", got)
 	}
 }
 
 func TestNoSudoInstalledCarriesOn(t *testing.T) {
-	if got := passwordlessRootRoute(account{name: "alice"}, nil); got != "" {
-		t.Fatalf("%q", got)
+	if got, err := passwordlessRootRoute(account{name: "alice"}, nil); got != "" {
+		t.Fatalf("%q %v", got, err)
 	}
 }
 
 func TestSudoThatCannotBeAskedIsNotJudgedSafe(t *testing.T) {
 	d := t.TempDir()
-	p := filepath.Join(d, "sudo")
-	os.WriteFile(p, []byte("#!/bin/sh\nsleep 30\n"), 0o755)
-	oldP, oldT := sudoPaths, sudoTrustAny
-	sudoPaths, sudoTrustAny = []string{p}, false // not root-owned: not trusted
-	defer func() { sudoPaths, sudoTrustAny = oldP, oldT }()
-	if got := sudoRoute(account{name: "alice"}, nil); got != "sudo_unverifiable" {
+	os.WriteFile(filepath.Join(d, "sudo"), []byte("#!/bin/sh\nsleep 30\n"), 0o755)
+	useSudoDir(t, d)
+	if got, _ := sudoRoute(account{name: "alice"}, nil); got != unv {
 		t.Fatalf("%q", got)
 	}
 }
 
-func TestDoasNoPass(t *testing.T) {
+func TestDoasJudge(t *testing.T) {
+	a := account{name: "alice", uid: 1000}
+	g := []string{"wheel"}
 	cases := []struct {
 		conf string
-		want bool
+		want string
 	}{
-		{"permit nopass alice\n", true},
-		{"permit nopass alice as root\n", true},
-		{"permit nopass keepenv alice as root cmd ls\n", true},
-		{"permit persist alice\n", false},
-		{"permit nopass bob\n", false},
-		{"permit nopass :wheel\n", true},
-		{"permit nopass :other\n", false},
-		{"permit nopass alice as postgres\n", false},
-		{"# permit nopass alice\n", false},
-		{"permit nopass setenv { A=1 } alice\n", true},
+		{"permit nopass alice\n", "doas_without_password"},
+		{"permit nopass alice as root\n", "doas_without_password"},
+		{"permit nopass alice as postgres\n", "doas_without_password"},
+		{"permit nopass keepenv alice as root cmd ls\n", "doas_without_password"},
+		{"permit nopass setenv { A=1 B } alice\n", "doas_without_password"},
+		{"permit nopass :wheel\n", "doas_without_password"},
+		{"permit nopass ALL\n", "doas_without_password"},
+		{"permit nopass #1000\n", "doas_unverifiable"}, // # starts a comment: an identity cut off is not understood
+		{"permit persist alice\n", ""},
+		{"permit alice as root\n", ""},
+		{"permit nopass bob\n", ""},
+		{"permit nopass :other\n", ""},
+		{"# permit nopass alice\n", ""},
+		{"permit nopass alice # trailing\n", "doas_without_password"},
+		{"permit nopass \\\n alice\n", "doas_without_password"},
+		{"deny alice\n", ""},
+		{"", ""},
+		{"include /etc/other\n", "doas_unverifiable"},
+		{"permit\n", "doas_unverifiable"},
+		{"permit nopass alice wibble\n", "doas_unverifiable"},
+		{"permit nopass setenv alice\n", "doas_unverifiable"},
+		{"permit nopass \"alice\"\n", "doas_unverifiable"},
 	}
 	for _, c := range cases {
-		got := doasNoPass(c.conf, "alice", []string{"wheel"})
+		got, why := doasJudge(c.conf, a, g)
 		if got != c.want {
-			t.Errorf("%q: %v", c.conf, got)
+			t.Errorf("%q: %q (%s)", c.conf, got, why)
 		}
 	}
 }
 
+func fakeDoas(t *testing.T, embedded string) (dir, conf string) {
+	t.Helper()
+	dir = t.TempDir()
+	conf = filepath.Join(dir, "doas.conf")
+	os.WriteFile(filepath.Join(dir, "doas"), []byte("\x7fELF\x00"+embedded+"\x00more"), 0o755)
+	oldD, oldC, oldCD := doasDirs, doasConfs, doasConfDirs
+	doasDirs, doasConfs, doasConfDirs = []string{dir}, []string{conf}, []string{filepath.Join(dir, "doas.d")}
+	t.Cleanup(func() { doasDirs, doasConfs, doasConfDirs = oldD, oldC, oldCD })
+	return dir, conf
+}
+
 func TestDoasRouteReadsTheConfiguration(t *testing.T) {
-	d := t.TempDir()
-	bin := filepath.Join(d, "doas")
-	os.WriteFile(bin, []byte("x"), 0o755)
-	conf := filepath.Join(d, "doas.conf")
-	oldB, oldC := doasPaths, doasConfs
-	doasPaths, doasConfs = []string{bin}, []string{conf}
-	defer func() { doasPaths, doasConfs = oldB, oldC }()
 	a := account{name: "alice"}
-	if got := doasRoute(a, nil); got != "" {
-		t.Fatalf("no configuration: %q", got)
+	dir, conf := fakeDoas(t, "")
+	// doas is installed, its configuration is not found and the binary does not say where it looks: not judged safe
+	if got, _ := doasRoute(a, nil); got != "doas_unverifiable" {
+		t.Fatalf("no configuration, no path in the binary: %q", got)
 	}
+	// the binary names its path and nothing is there: doas permits nothing
+	other := filepath.Join(dir, "nowhere", "doas.conf")
+	fakeDoas(t, other)
+	if got, err := doasRoute(a, nil); got != "" {
+		t.Fatalf("build path without a file: %q %v", got, err)
+	}
+	_, conf = fakeDoas(t, "")
 	os.WriteFile(conf, []byte("permit persist alice\n"), 0o600)
-	if got := doasRoute(a, nil); got != "" {
-		t.Fatalf("%q", got)
+	if got, err := doasRoute(a, nil); got != "" {
+		t.Fatalf("%q %v", got, err)
 	}
 	os.WriteFile(conf, []byte("permit nopass alice as root\n"), 0o600)
-	if got := doasRoute(a, nil); got != "doas_without_password" {
-		t.Fatalf("%q", got)
+	if got, err := doasRoute(a, nil); got != "doas_without_password" || !strings.Contains(err.Error(), "permit nopass alice as root") {
+		t.Fatalf("%q %v", got, err)
 	}
 	os.Remove(conf)
-	os.Mkdir(conf, 0o700) // unreadable as a file: not judged safe
-	if got := doasRoute(a, nil); got != "sudo_unverifiable" {
+	os.Mkdir(conf, 0o700) // not a readable file: not judged safe
+	if got, _ := doasRoute(a, nil); got != "doas_unverifiable" {
 		t.Fatalf("%q", got)
 	}
 }
 
-// A run against the real sudo in a throwaway root container (it writes /etc/sudoers.d and adds users, so it only runs when asked):
+func TestDoasConfigurationDirectoryAndBuildPath(t *testing.T) {
+	a := account{name: "alice"}
+	dir, conf := fakeDoas(t, "")
+	os.WriteFile(conf, []byte("permit persist alice\n"), 0o600)
+	os.Mkdir(filepath.Join(dir, "doas.d"), 0o700)
+	os.WriteFile(filepath.Join(dir, "doas.d", "x.conf"), []byte("permit nopass :wheel\n"), 0o600)
+	if got, _ := doasRoute(a, []uint32{}); got != "" {
+		t.Fatalf("a group the account is not in: %q", got)
+	}
+	os.WriteFile(filepath.Join(dir, "doas.d", "x.conf"), []byte("permit nopass alice\n"), 0o600)
+	if got, _ := doasRoute(a, nil); got != "doas_without_password" {
+		t.Fatalf("doas.d: %q", got)
+	}
+	// the path the binary was built with
+	os.Remove(filepath.Join(dir, "doas.d", "x.conf"))
+	built := filepath.Join(dir, "etc-elsewhere", "doas.conf")
+	os.Mkdir(filepath.Dir(built), 0o700)
+	os.WriteFile(built, []byte("permit nopass alice\n"), 0o600)
+	os.WriteFile(filepath.Join(dir, "doas"), []byte("\x7fELF\x00"+built+"\x00"), 0o755)
+	if got, _ := doasRoute(a, nil); got != "doas_without_password" {
+		t.Fatalf("build path: %q", got)
+	}
+}
+
+func TestNameSearchSkipsAndDeduplicates(t *testing.T) {
+	d := t.TempDir()
+	for _, n := range []string{"sudo", "sudo.ws", "sudoedit", "sudoreplay.ws", "other"} {
+		os.WriteFile(filepath.Join(d, n), nil, 0o755)
+	}
+	os.Symlink("sudo.ws", filepath.Join(d, "sudo-rs"))
+	got, _ := findByName([]string{d, d}, "sudo", "sudoedit", "sudoreplay")
+	if len(got) != 2 || filepath.Base(got[0]) != "sudo" || filepath.Base(got[1]) != "sudo.ws" {
+		t.Fatalf("%v", got)
+	}
+}
+
+// A real run against the real sudo or sudo-rs in a throwaway root container (it writes /etc/sudoers.d and needs the accounts of the capture script,
+// so it only runs when asked). The flavour is RIVETIT_SUDO_FLAVOR=sudo or sudo-rs.
 //
-//	docker run --rm -e RIVETIT_SUDO_CONTAINER_TEST=1 -v "$PWD":/src -w /src golang:1.27 sh -c 'apt-get update && apt-get install -y sudo && go test -run RealSudo ./internal/jobs'
+//	docker run --rm -e RIVETIT_SUDO_CONTAINER_TEST=1 -e RIVETIT_SUDO_FLAVOR=sudo -v "$PWD":/src -w /src golang:1.27 sh -c \
+//	  'apt-get update && apt-get install -y sudo && for u in alice bob carol dave grace heidi ivan; do useradd -m $u; done && go test -run RealSudo ./internal/jobs'
 func TestRealSudoInAThrowawayContainer(t *testing.T) {
+	flavor := os.Getenv("RIVETIT_SUDO_FLAVOR")
 	if os.Getenv("RIVETIT_SUDO_CONTAINER_TEST") != "1" || os.Geteuid() != 0 {
 		t.Skip("only in a throwaway root container with RIVETIT_SUDO_CONTAINER_TEST=1")
 	}
-	oldP, oldD := sudoPaths, doasPaths
-	sudoPaths = []string{"/usr/bin/sudo"}
-	t.Cleanup(func() { sudoPaths, doasPaths = oldP, oldD })
+	oldD, oldS := sudoDirs, searchPath
+	sudoDirs = []string{"/usr/bin", "/bin", "/usr/sbin", "/usr/lib/cargo/bin"}
+	t.Cleanup(func() { sudoDirs, searchPath = oldD, oldS })
 	conf := "alice ALL=(ALL:ALL) ALL\nbob ALL=(root) NOPASSWD: /usr/bin/apt-get, PASSWD: /bin/ls\nDefaults:carol !authenticate\ncarol ALL=(ALL) /bin/true\n" +
-		"Defaults:dave timestamp_type=global\ndave ALL=(ALL) ALL\ngrace ALL=(postgres) NOPASSWD: /usr/bin/psql\n"
+		"Defaults:dave timestamp_type=global\ndave ALL=(ALL) ALL\ngrace ALL=(postgres) NOPASSWD: /usr/bin/psql\nheidi ALL=(root) CWD=/tmp NOPASSWD: ALL\nivan ALL=(root) /bin/ls\n"
 	if err := os.WriteFile("/etc/sudoers.d/rivetit-test", []byte(conf), 0o440); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.Remove("/etc/sudoers.d/rivetit-test") })
-	for u, want := range map[string]string{"alice": "", "bob": "sudo_without_password", "carol": "sudo_without_password", "dave": "sudo_timestamp_global", "grace": "", "nobody": ""} {
-		if got := sudoRoute(account{name: u}, nil); got != want {
-			t.Errorf("%s: %q, want %q", u, got, want)
+	want := map[string]string{"alice": "", "bob": sww, "carol": sww, "dave": glob, "grace": sww, "heidi": sww, "ivan": "", "nobody": ""}
+	if flavor == "sudo-rs" {
+		// sudo-rs drops the settings it does not know (!authenticate, timestamp_type): those rules are plain password rules for it
+		want["carol"], want["dave"] = "", ""
+	}
+	for u, w := range want {
+		if got, err := sudoRoute(account{name: u}, nil); got != w {
+			t.Errorf("%s %s: %q (%v), want %q", flavor, u, got, err, w)
 		}
 	}
 }
@@ -214,12 +435,15 @@ func TestPlatformIdentityRefusesPasswordlessSudo(t *testing.T) {
 	if _, err := platformIdentityFor(s); err != nil {
 		t.Skipf("this account is refused for another reason: %v", err)
 	}
-	fakeSudo(t, listDefaults+rulesOf("    (ALL : ALL) NOPASSWD: ALL"), 0, "Type of authentication timestamp record: tty")
+	fakeSudo(t, verSudo, listDefaults+rulesOf("    (ALL : ALL) NOPASSWD: ALL"), 0)
 	_, err = platformIdentityFor(s)
-	if reason, cause := refusalOf(err); reason != RefusePolicy || cause != "sudo_without_password" {
+	if reason, cause := refusalOf(err); reason != RefusePolicy || cause != sww {
 		t.Fatalf("%v", err)
 	}
-	fakeSudo(t, "User "+u.Username+" is not allowed to run sudo on host.\n", 1, "")
+	if !strings.Contains(err.Error(), "NOPASSWD: ALL") {
+		t.Fatalf("the log text lacks the rule: %v", err)
+	}
+	fakeSudo(t, verSudo, "User "+u.Username+" is not allowed to run sudo on host.\n", 1)
 	if _, err := platformIdentityFor(s); err != nil {
 		t.Fatalf("an account with no sudo rights was refused: %v", err)
 	}

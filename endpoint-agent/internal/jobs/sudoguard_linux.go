@@ -6,97 +6,176 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
+	"sort"
+	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"rivetit-agent/internal/childenv"
 )
 
 // A current_user job runs with no_new_privs, which stops setuid programs started by the job itself. It does not stop a program started through the
-// user's own service manager (the session bus is part of the job's environment, and the manager is the user's, not the job's), so a user who can reach
-// root without typing a password could reach it from the job. Such an account is refused before anything runs. An account that only belongs to the sudo,
-// wheel or admin group, and has to type a password, is not refused: the job cannot type it.
+// user's own service manager (the session bus is part of the job's environment, and the manager is the user's, not the job's), so an account that can
+// reach root without typing a password could reach it from the job. The rule is therefore turned around: an account may run current_user jobs only when
+// the agent has asked every setuid sudo (and read doas's configuration), the answer is fully understood, and every rule in it needs a password.
+// Anything else is refused: any NOPASSWD on any rule, whoever it runs as; any option, tag, setting or line the parser does not know; an answer that
+// could not be obtained. An account that only belongs to the sudo, wheel or admin group, and has to type a password, is not refused: the job cannot
+// type it.
 //
-// Causes (policy): sudo_without_password, sudo_timestamp_global, sudo_unverifiable, doas_without_password.
+// Causes (policy): sudo_without_password, sudo_timestamp_global, sudo_unverifiable, doas_without_password, doas_unverifiable. The rule that caused a
+// refusal is in the error of the agent's log line "refused job (not executed)", never in the report sent to the server.
 
 var (
-	sudoPaths = []string{"/usr/bin/sudo", "/bin/sudo", "/usr/sbin/sudo", "/usr/local/bin/sudo"}
-	doasPaths = []string{"/usr/bin/doas", "/bin/doas", "/usr/local/bin/doas", "/usr/sbin/doas"}
-	doasConfs = []string{"/etc/doas.conf", "/usr/local/etc/doas.conf"}
-	// sudoTrustAny skips the root-ownership check of the tools (tests only).
+	// sudoDirs are searched for a setuid sudo (together with the directories of PATH); doasDirs the same for doas. Tests point them elsewhere.
+	sudoDirs = []string{"/usr/bin", "/bin", "/usr/sbin", "/sbin", "/usr/local/bin", "/usr/local/sbin", "/run/wrappers/bin", "/run/current-system/sw/bin", "/usr/lib/cargo/bin"}
+	doasDirs = []string{"/usr/bin", "/bin", "/usr/sbin", "/sbin", "/usr/local/bin", "/usr/local/sbin", "/run/wrappers/bin", "/run/current-system/sw/bin"}
+	// doasConfs are files, doasConfDirs directories of files, that doas may read (the installed binary's own configuration path is added).
+	doasConfs    = []string{"/etc/doas.conf", "/usr/local/etc/doas.conf"}
+	doasConfDirs = []string{"/etc/doas.d", "/usr/local/etc/doas.d"}
+	// searchPath adds the directories of PATH to the search (tests switch it off: the real sudo and doas must never be run by a test).
+	searchPath = true
+	// sudoTrustAny takes any executable file for a trusted setuid sudo (tests only).
 	sudoTrustAny bool
 )
 
 const sudoTimeout = 10 * time.Second
 
-func findTool(paths []string) string {
-	for _, p := range paths {
-		fi, err := os.Stat(p)
-		if err == nil && fi.Mode().IsRegular() && (sudoTrustAny || rootOwnedNotWritable(fi)) {
-			return p
-		}
-	}
-	return ""
-}
-
-func toolPresent(paths []string) bool {
-	for _, p := range paths {
-		if _, err := os.Stat(p); err == nil {
-			return true
-		}
-	}
-	return false
-}
-
-// passwordlessRootRoute returns the cause word of a refusal, or "" when the account has no way to root without a password.
-func passwordlessRootRoute(a account, groups []uint32) string {
-	if c := sudoRoute(a, groups); c != "" {
-		return c
+// passwordlessRootRoute returns the cause word of a refusal and the detail for the agent's log (the rule that caused it), or "" when the account has no
+// way to root without a password that the agent can see.
+func passwordlessRootRoute(a account, groups []uint32) (string, error) {
+	if c, err := sudoRoute(a, groups); c != "" {
+		return c, err
 	}
 	return doasRoute(a, groups)
 }
 
-// ---- sudo
+// ---- finding the tools
 
-func sudoRoute(a account, groups []uint32) string {
-	bin := findTool(sudoPaths)
-	if bin == "" {
-		if toolPresent(sudoPaths) {
-			return "sudo_unverifiable" // present but not a root-owned file we can trust to ask
-		}
-		return "" // sudo is not installed
+// pathDirs are the directories of the agent's PATH.
+func pathDirs() []string {
+	if !searchPath {
+		return nil
 	}
-	out, status := runSudo(bin, "-n", "-l", "-U", a.name)
-	if out == nil {
-		return "sudo_unverifiable"
-	}
-	names := groupNames(groups)
-	v := parseSudoList(string(out), names)
-	if v.noRights && !v.rules && !v.unparsed {
-		return "" // sudo says the account has no sudo rights at all (it exits 1 or 0 depending on the version)
-	}
-	if status != 0 || v.unparsed {
-		return "sudo_unverifiable"
-	}
-	if v.passwordless {
-		return "sudo_without_password"
-	}
-	if v.rootRules && v.globalTimestamp {
-		return "sudo_timestamp_global"
-	}
-	if v.rootRules && !v.timestampKnown {
-		// the compiled-in default is read from `sudo -V`; a sudo that does not say is not judged
-		if def := sudoDefaultTimestamp(bin); def == "global" {
-			return "sudo_timestamp_global"
-		} else if def == "" {
-			return "sudo_unverifiable"
+	var out []string
+	for _, d := range filepath.SplitList(os.Getenv("PATH")) {
+		if filepath.IsAbs(d) {
+			out = append(out, d)
 		}
 	}
-	return ""
+	return out
 }
+
+// findByName lists the files in dirs whose name starts with name (the ones skip excludes are not listed), as resolved paths without duplicates.
+// unreadable is set when a directory exists but cannot be read.
+func findByName(dirs []string, name string, skip ...string) (found []string, unreadable error) {
+	seen := map[string]bool{}
+	for _, d := range dirs {
+		ents, err := os.ReadDir(d)
+		if err != nil {
+			if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
+				unreadable = fmt.Errorf("cannot read %s: %w", d, err)
+			}
+			continue
+		}
+		for _, e := range ents {
+			n := e.Name()
+			if !strings.HasPrefix(n, name) {
+				continue
+			}
+			skipIt := false
+			for _, s := range skip {
+				if strings.HasPrefix(n, s) {
+					skipIt = true
+				}
+			}
+			if skipIt {
+				continue
+			}
+			p, err := filepath.EvalSymlinks(filepath.Join(d, n))
+			if err != nil || seen[p] {
+				continue
+			}
+			seen[p] = true
+			found = append(found, p)
+		}
+	}
+	sort.Strings(found)
+	return found, unreadable
+}
+
+func isSetuidRoot(fi os.FileInfo) bool {
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	return ok && fi.Mode().IsRegular() && fi.Mode()&os.ModeSetuid != 0 && st.Uid == 0
+}
+
+// sudoBinaries returns every sudo the account could run to become root: each setuid-root file named sudo* (not sudoedit, sudoreplay) in the known
+// directories and on PATH, links resolved. A setuid sudo that is not a root-owned file nobody else can write, or a directory that cannot be read,
+// makes the answer "unverifiable" (the error).
+func sudoBinaries() (bins []string, unverifiable error) {
+	cands, unreadable := findByName(append(append([]string{}, sudoDirs...), pathDirs()...), "sudo", "sudoedit", "sudoreplay")
+	if unreadable != nil {
+		unverifiable = unreadable
+	}
+	for _, p := range cands {
+		fi, err := os.Stat(p)
+		if err != nil || !fi.Mode().IsRegular() {
+			continue
+		}
+		if sudoTrustAny {
+			if fi.Mode()&0o111 != 0 {
+				bins = append(bins, p)
+			}
+			continue
+		}
+		if fi.Mode()&os.ModeSetuid == 0 {
+			continue // cannot raise anybody to root by itself
+		}
+		if !isSetuidRoot(fi) {
+			continue // setuid to another account: not a way to root
+		}
+		if !rootOwnedNotWritable(fi) {
+			if unverifiable == nil {
+				unverifiable = fmt.Errorf("the setuid sudo %s is writable by others", p)
+			}
+			continue
+		}
+		bins = append(bins, p)
+	}
+	return bins, unverifiable
+}
+
+// runSudoTool runs a tool as the agent (root) with a fixed environment, no input and a short timeout; out is nil when it could not be run. Only stdout is
+// returned: a warning on stderr is never evidence of anything. status is the exit code.
+func runSudoTool(bin string, args ...string) (out []byte, status int) {
+	ctx, cancel := context.WithTimeout(context.Background(), sudoTimeout)
+	defer cancel()
+	c := exec.CommandContext(ctx, bin, args...)
+	c.Env = append(childenv.Base(), "LC_ALL=C", "LANGUAGE=C", "LANG=C")
+	c.Dir = "/"
+	c.WaitDelay = 2 * time.Second // a child that keeps the pipe open must not hold the check past its timeout
+	var o, e bytes.Buffer
+	c.Stdout, c.Stderr = &o, &e
+	err := c.Run()
+	if o.Len() > 1<<20 {
+		return nil, -1
+	}
+	var ee *exec.ExitError
+	switch {
+	case err == nil:
+		return o.Bytes(), 0
+	case errors.As(err, &ee) && ctx.Err() == nil:
+		return o.Bytes(), ee.ExitCode()
+	}
+	return nil, -1
+}
+
+// ---- sudo
 
 func groupNames(groups []uint32) []string {
 	var out []string
@@ -104,41 +183,73 @@ func groupNames(groups []uint32) []string {
 		if n := groupName(g); n != "" {
 			out = append(out, n)
 		}
+		out = append(out, "#"+strconv.FormatUint(uint64(g), 10))
 	}
 	return out
 }
 
-// runSudo runs sudo as the agent (root) with a fixed environment, no input and a short timeout. out is nil when it could not be run; status is the exit code.
-func runSudo(bin string, args ...string) (out []byte, status int) {
-	ctx, cancel := context.WithTimeout(context.Background(), sudoTimeout)
-	defer cancel()
-	c := exec.CommandContext(ctx, bin, args...)
-	c.Env = append(childenv.Base(), "LC_ALL=C", "LANGUAGE=C")
-	c.Dir = "/"
-	c.WaitDelay = 2 * time.Second // a child that keeps the pipe open must not hold the check past its timeout
-	var buf bytes.Buffer
-	c.Stdout, c.Stderr = &buf, &buf
-	err := c.Run()
-	if buf.Len() > 1<<20 {
-		return nil, -1
+func sudoRoute(a account, groups []uint32) (string, error) {
+	bins, unverifiable := sudoBinaries()
+	names := groupNames(groups)
+	for _, bin := range bins {
+		if c, err := askSudo(bin, a.name, names); c != "" {
+			return c, err
+		}
 	}
-	var ee *exec.ExitError
-	switch {
-	case err == nil:
-		return buf.Bytes(), 0
-	case errors.As(err, &ee) && ctx.Err() == nil:
-		return buf.Bytes(), ee.ExitCode()
+	if unverifiable != nil {
+		return "sudo_unverifiable", unverifiable
 	}
-	return nil, -1
+	return "", nil
 }
 
-// sudoDefaultTimestamp reads the compiled-in timestamp_type from `sudo -V` ("Type of authentication timestamp record: tty"); "" when it does not say.
-func sudoDefaultTimestamp(bin string) string {
-	out, status := runSudo(bin, "-V")
-	if out == nil || status != 0 {
-		return ""
+// askSudo questions one sudo about the account.
+func askSudo(bin, user string, groups []string) (string, error) {
+	ver, status := runSudoTool(bin, "-V")
+	first, _, _ := strings.Cut(string(ver), "\n")
+	first = strings.TrimSpace(first)
+	rs := strings.HasPrefix(first, "sudo-rs ")
+	if out := ver; out == nil || status != 0 || (!rs && !strings.HasPrefix(first, "Sudo version ")) {
+		return "sudo_unverifiable", fmt.Errorf("%s: cannot tell which sudo this is", bin)
 	}
-	for _, l := range strings.Split(string(out), "\n") {
+	out, status := runSudoTool(bin, "-n", "-l", "-U", user)
+	if out == nil {
+		return "sudo_unverifiable", fmt.Errorf("%s: sudo -l could not be run", bin)
+	}
+	v := parseSudoList(string(out), groups)
+	switch {
+	case v.noRights && !v.hasRules && v.cause == "":
+		if status != 0 && status != 1 {
+			return "sudo_unverifiable", fmt.Errorf("%s: sudo -l exited with status %d", bin, status)
+		}
+		return "", nil // no sudo rights at all (exit status 0 or 1 depending on the sudo)
+	case v.cause != "":
+		return v.cause, fmt.Errorf("%s: %s", bin, v.detail)
+	case status != 0:
+		return "sudo_unverifiable", fmt.Errorf("%s: sudo -l exited with status %d", bin, status)
+	case !v.hasRules:
+		return "sudo_unverifiable", fmt.Errorf("%s: sudo -l printed no rules and no refusal", bin)
+	}
+	// A ticket another terminal made must not be usable: sudo-rs has no such setting (its tickets are per terminal, or per parent process without one).
+	if !rs {
+		global := v.globalTimestamp
+		if !global && !v.timestampSet {
+			switch def := sudoDefaultTimestamp(ver); def {
+			case "global":
+				global = true
+			case "":
+				return "sudo_unverifiable", fmt.Errorf("%s: the timestamp type is not stated by sudo -V", bin)
+			}
+		}
+		if global {
+			return "sudo_timestamp_global", fmt.Errorf("%s: authentication tickets are shared by all terminals (timestamp_type=global)", bin)
+		}
+	}
+	return "", nil
+}
+
+// sudoDefaultTimestamp reads the compiled-in timestamp_type from the output of `sudo -V` as root; "" when it does not say.
+func sudoDefaultTimestamp(ver []byte) string {
+	for _, l := range strings.Split(string(ver), "\n") {
 		if k, v, ok := strings.Cut(l, ":"); ok && strings.TrimSpace(k) == "Type of authentication timestamp record" {
 			return strings.TrimSpace(v)
 		}
@@ -147,134 +258,209 @@ func sudoDefaultTimestamp(bin string) string {
 }
 
 type sudoVerdict struct {
-	noRights        bool // "is not allowed to run sudo"
-	rules           bool
-	rootRules       bool // a rule that can run something as root, with or without a password
-	passwordless    bool // a root rule that needs no password
-	globalTimestamp bool
-	timestampKnown  bool // the listing itself says what timestamp_type is
-	unparsed        bool // a line was not understood: the answer is not trusted
+	noRights        bool   // "is not allowed to run sudo"
+	hasRules        bool   // at least one rule was read
+	cause           string // refusal cause, "" = nothing found
+	detail          string // the offending rule, setting or line
+	globalTimestamp bool   // the listing says timestamp_type=global (or !tty_tickets)
+	timestampSet    bool   // the listing says the timestamp type (not global)
 }
 
 var (
-	ruleRE   = regexp.MustCompile(`^\s+\(([^)]*)\)\s*(.*)$`)
-	tagRE    = regexp.MustCompile(`^([A-Z_]+):\s*(.*)$`)
-	notAllow = regexp.MustCompile(`is not allowed to run sudo on`)
+	ruleRE     = regexp.MustCompile(`^\s+\(([^)]*)\)\s*(.*)$`)
+	tagRE      = regexp.MustCompile(`^([A-Z_]+):\s*(.*)$`)
+	optRE      = regexp.MustCompile(`^([A-Z_]+)=((?:\\.|[^\s\\])+)\s*(.*)$`)
+	runasRE    = regexp.MustCompile(`^[A-Za-z0-9_@.%#:, !+\-]*$`)
+	defaultRE  = regexp.MustCompile(`^(!?)([a-z_0-9]+)\s*(?:([+\-]?)=\s*(.*))?$`)
+	notAllow   = regexp.MustCompile(`^User \S+ is not allowed to run sudo on \S+\.$`)
+	rulesHead  = regexp.MustCompile(`^User \S+ may run the following commands on \S+:$`)
+	defHead    = regexp.MustCompile(`^Matching Defaults entries for \S+ on \S+:$`)
+	cmdDefHead = regexp.MustCompile(`^Runas and Command-specific defaults for \S+:$`)
 )
 
-// parseSudoList reads the output of `sudo -l -U user`. It is conservative: anything it does not understand sets unparsed, and a rule that may run as
-// root without a password (any command, not only ALL) is passwordless. Defaults are read in order, so the last of a setting wins.
-func parseSudoList(out string, groupNames []string) sudoVerdict {
+// Options and tags sudo prints in front of a command. Anything else is not understood. NOPASSWD is known but refused.
+var (
+	knownOptions = setOf("CWD", "CHROOT", "TIMEOUT", "NOTBEFORE", "NOTAFTER", "ROLE", "TYPE", "PRIVS", "LIMITPRIVS")
+	knownTags    = setOf("PASSWD", "SETENV", "NOSETENV", "EXEC", "NOEXEC", "LOG_INPUT", "NOLOG_INPUT", "LOG_OUTPUT", "NOLOG_OUTPUT", "MAIL", "NOMAIL", "FOLLOW", "NOFOLLOW", "INTERCEPT", "NOINTERCEPT")
+	// Settings that have nothing to do with who has to authenticate (sudoers(5)); the ones that do are handled by name.
+	knownDefaults = setOf(strings.Fields(`always_query_group_plugin always_set_home badpass_message bsdauth_type case_insensitive_group case_insensitive_user
+		closefrom closefrom_override command_timeout compress_io cwd cwd_optional dir_ignore_dot ignore_dot ignore_local_sudoers ignore_unknown_defaults
+		env_check env_delete env_editor env_file env_keep env_reset exec_background fast_glob fdexec fqdn group_plugin ignore_audit_errors ignore_iolog_errors
+		ignore_logfile_errors insults intercept intercept_allow_setid intercept_type intercept_verify iolog_dir iolog_file iolog_flush iolog_group iolog_mode
+		iolog_user lecture lecture_file lecture_status_dir list_pw log_allowed log_denied log_exit_status log_format log_host log_input log_output
+		log_passwords log_server_cabundle log_server_keepalive log_server_peer_cert log_server_peer_key log_server_timeout log_servers log_subcmds
+		log_year logfile logfile_mode loglinelen mail_all_cmnds mail_always mail_badpass mail_no_host mail_no_perms mail_no_user mailerflags mailerpath
+		mailfrom mailsub mailto max_log_size match_group_by_gid maxseq mode_users netgroup_tuple noexec noninteractive_auth nss_other_group_names
+		passprompt passprompt_override passwd_tries path_info pam_acct_mgmt pam_askpass_service pam_login_service pam_service pam_session pam_setcred
+		pam_silent pwfeedback preserve_groups pwfeedback rlimit_as rlimit_core rlimit_cpu rlimit_data rlimit_fsize rlimit_locks rlimit_memlock rlimit_nofile
+		rlimit_nproc rlimit_rss rlimit_stack root_sudo rootpw runas_allow_unknown_id runas_check_shell runas_default runaspw runchroot selinux set_home
+		set_logname set_utmp setenv shell_noargs stay_setuid store_passwords sudoedit_checkdir sudoedit_follow sudoers_locale syslog syslog_badpri
+		syslog_goodpri syslog_maxlen targetpw umask umask_override use_loginclass use_netgroups use_pty user_command_timeouts
+		utmp_runas verifypw visiblepw timestamp_timeout timestampdir timestampowner editor secure_path env_editor`)...)
+)
+
+func setOf(xs ...string) map[string]bool {
+	m := map[string]bool{}
+	for _, x := range xs {
+		m[x] = true
+	}
+	return m
+}
+
+// splitTop splits s at sep, except inside double quotes and after a backslash.
+func splitTop(s string, sep byte) []string {
+	var out []string
+	start, inQ := 0, false
+	for i := 0; i < len(s); i++ {
+		switch {
+		case s[i] == '\\':
+			i++
+		case s[i] == '"':
+			inQ = !inQ
+		case s[i] == sep && !inQ:
+			out = append(out, s[start:i])
+			start = i + 1
+		}
+	}
+	return append(out, s[start:])
+}
+
+// parseSudoList reads the standard output of `sudo -n -l -U user`; groups are the account's group names and "#gid" forms. It accepts only a listing it
+// fully understands in which every rule needs a password: the first line, option, tag, setting or rule that is not like that sets cause and detail.
+func parseSudoList(out string, groups []string) sudoVerdict {
 	var v sudoVerdict
-	authenticate := true
-	var exempt []string
+	fail := func(cause, detail string) {
+		if v.cause == "" {
+			v.cause, v.detail = cause, detail
+		}
+	}
 	section := ""
 	for _, line := range joinContinuations(out) {
-		line = strings.TrimRight(line, "\r ")
 		t := strings.TrimSpace(line)
 		switch {
 		case t == "":
 			continue
-		case notAllow.MatchString(t):
-			v.noRights = true
-			continue
-		case strings.HasPrefix(t, "Matching Defaults entries"), strings.HasPrefix(t, "Runas and Command-specific defaults"):
-			section = "defaults"
-			continue
-		case strings.HasPrefix(t, "User ") && strings.Contains(t, "may run the following commands"):
-			section = "rules"
-			continue
-		case strings.HasPrefix(t, "sudo:"):
-			v.unparsed = true // a diagnostic, not a listing
-			continue
-		}
-		if line[0] != ' ' && line[0] != '\t' {
-			v.unparsed = true // a heading that is not one of the known ones (for example the verbose listing): the format is not the one understood
-			continue
-		}
-		if section == "defaults" {
-			for _, item := range strings.Split(t, ",") {
-				item = strings.TrimSpace(item)
-				if rest, ok := strings.CutPrefix(item, "Defaults"); ok {
-					// "Defaults>root !authenticate", "Defaults!/usr/bin/x !authenticate": limited to a user or command, counted as if it applied to all
-					if _, after, found := strings.Cut(rest, " "); found {
-						item = strings.TrimSpace(after)
-					}
-				}
-				switch {
-				case item == "!authenticate":
-					authenticate = false
-				case item == "authenticate":
-					authenticate = true
-				case item == "!tty_tickets":
-					v.globalTimestamp, v.timestampKnown = true, true
-				case item == "tty_tickets":
-					v.globalTimestamp, v.timestampKnown = false, true
-				case strings.HasPrefix(item, "timestamp_type="):
-					ty := strings.Trim(strings.TrimPrefix(item, "timestamp_type="), `"' `)
-					v.globalTimestamp, v.timestampKnown = ty == "global", true
-				case strings.HasPrefix(item, "exempt_group"):
-					_, val, _ := strings.Cut(item, "=")
-					exempt = append(exempt, strings.Trim(val, `"'% `))
-				}
+		case line[0] != ' ' && line[0] != '\t':
+			switch {
+			case notAllow.MatchString(t):
+				v.noRights, section = true, "none"
+			case defHead.MatchString(t), cmdDefHead.MatchString(t):
+				section = "defaults"
+			case rulesHead.MatchString(t):
+				section = "rules"
+			default:
+				fail("sudo_unverifiable", "unrecognised line in the sudo listing: "+t)
 			}
 			continue
 		}
-		m := ruleRE.FindStringSubmatch(line)
-		if m == nil {
-			v.unparsed = true
-			continue
-		}
-		v.rules = true
-		if !runsAsRoot(m[1]) {
-			continue
-		}
-		v.rootRules = true
-		noPass := false
-		sawCommand := false
-		for _, piece := range strings.Split(m[2], ",") {
-			piece = strings.TrimSpace(piece)
-			for {
-				tm := tagRE.FindStringSubmatch(piece)
-				if tm == nil {
-					break
-				}
-				switch tm[1] {
-				case "NOPASSWD":
-					noPass = true
-				case "PASSWD":
-					noPass = false
-				}
-				piece = tm[2]
+		switch section {
+		case "defaults":
+			for _, item := range splitTop(t, ',') {
+				v.checkDefault(strings.TrimSpace(item), groups, fail)
 			}
-			if piece != "" {
-				sawCommand = true
-				if noPass {
-					v.passwordless = true
-				}
-			}
-		}
-		if !sawCommand {
-			v.unparsed = true
+		case "rules":
+			v.hasRules = true
+			v.checkRule(line, fail)
+		default:
+			fail("sudo_unverifiable", "unrecognised line in the sudo listing: "+t)
 		}
 	}
-	if v.rootRules && !authenticate {
-		v.passwordless = true
-	}
-	if v.rootRules {
-		for _, g := range exempt {
-			if g == "" {
-				v.unparsed = true // an exempt_group the listing did not name: cannot be judged
-				continue
-			}
-			for _, mine := range groupNames {
-				if mine == g {
-					v.passwordless = true
-				}
-			}
-		}
+	if v.noRights && v.hasRules {
+		fail("sudo_unverifiable", "the sudo listing says both that the account has no rights and lists rules")
 	}
 	return v
+}
+
+func (v *sudoVerdict) checkDefault(item string, groups []string, fail func(cause, detail string)) {
+	if rest, ok := strings.CutPrefix(item, "Defaults"); ok && rest != "" && strings.ContainsRune(":!@>", rune(rest[0])) {
+		// "Defaults!/bin/x authenticate", "Defaults:user !authenticate": a setting limited to a user, host or command
+		_, after, found := strings.Cut(rest, " ")
+		if !found {
+			fail("sudo_unverifiable", "unrecognised setting in the sudo listing: "+item)
+			return
+		}
+		item = strings.TrimSpace(after)
+	}
+	m := defaultRE.FindStringSubmatch(item)
+	if m == nil {
+		fail("sudo_unverifiable", "unrecognised setting in the sudo listing: "+item)
+		return
+	}
+	neg, name, val := m[1] == "!", m[2], strings.Trim(strings.TrimSpace(m[4]), `"`)
+	switch name {
+	case "authenticate":
+		if neg { // anywhere, whatever it is limited to: a setting that is limited can only make the answer stricter, never be relied on
+			fail("sudo_without_password", "setting "+item+" switches the password off")
+		}
+	case "exempt_group":
+		if neg || val == "" || strings.ContainsAny(val, ",+ ") {
+			fail("sudo_unverifiable", "unrecognised exempt_group setting: "+item)
+			return
+		}
+		for _, g := range groups {
+			if g == strings.TrimPrefix(val, "%") {
+				fail("sudo_without_password", "the account is in the group of "+item+", which needs no password")
+			}
+		}
+	case "timestamp_type":
+		switch val {
+		case "global":
+			v.globalTimestamp = true
+		case "tty", "ppid", "kernel":
+			v.timestampSet = true
+		default:
+			fail("sudo_unverifiable", "unrecognised timestamp_type: "+item)
+		}
+	case "tty_tickets":
+		if neg {
+			v.globalTimestamp = true
+		} else {
+			v.timestampSet = true
+		}
+	default:
+		if !knownDefaults[name] {
+			fail("sudo_unverifiable", "unrecognised setting in the sudo listing: "+item)
+		}
+	}
+}
+
+func (v *sudoVerdict) checkRule(line string, fail func(cause, detail string)) {
+	m := ruleRE.FindStringSubmatch(line)
+	if m == nil || !runasRE.MatchString(m[1]) {
+		fail("sudo_unverifiable", "unrecognised rule in the sudo listing: "+strings.TrimSpace(line))
+		return
+	}
+	rule := strings.TrimSpace(line)
+	for _, item := range splitTop(m[2], ',') {
+		rest := strings.TrimSpace(item)
+		for {
+			if om := optRE.FindStringSubmatch(rest); om != nil {
+				if !knownOptions[om[1]] {
+					fail("sudo_unverifiable", "unrecognised option "+om[1]+" in the rule "+rule)
+					return
+				}
+				rest = om[3]
+				continue
+			}
+			if tm := tagRE.FindStringSubmatch(rest); tm != nil {
+				switch {
+				case tm[1] == "NOPASSWD":
+					fail("sudo_without_password", "the rule "+rule+" needs no password")
+					return
+				case !knownTags[tm[1]]:
+					fail("sudo_unverifiable", "unrecognised tag "+tm[1]+" in the rule "+rule)
+					return
+				}
+				rest = tm[2]
+				continue
+			}
+			break
+		}
+		if strings.TrimSpace(rest) == "" {
+			fail("sudo_unverifiable", "a rule without a command: "+rule)
+			return
+		}
+	}
 }
 
 // joinContinuations returns the lines of a listing, with the wrapped continuation of a rule (indented, not starting with "(") joined to its rule.
@@ -285,7 +471,7 @@ func joinContinuations(out string) []string {
 		l = strings.TrimRight(l, "\r ")
 		t := strings.TrimSpace(l)
 		if t != "" && l[0] != ' ' && l[0] != '\t' {
-			inRules, lastRule = strings.Contains(t, "may run the following commands"), false
+			inRules, lastRule = rulesHead.MatchString(t), false
 		} else if inRules && t != "" && !ruleRE.MatchString(l) && lastRule {
 			lines[len(lines)-1] += " " + t
 			continue
@@ -297,82 +483,161 @@ func joinContinuations(out string) []string {
 	return lines
 }
 
-// runsAsRoot reads the "(runas : group)" part of a rule: any user list that names root, uid 0 or ALL (even with exclusions: a negated name has been
-// bypassed before) may become root.
-func runsAsRoot(spec string) bool {
-	users, _, _ := strings.Cut(spec, ":")
-	for _, u := range strings.Split(users, ",") {
-		u = strings.TrimSpace(u)
-		switch u {
-		case "ALL", "root", "#0":
-			return true
-		}
-		if strings.HasPrefix(u, "#") && strings.Trim(u[1:], "0") == "" {
-			return true
-		}
-	}
-	return false
-}
-
 // ---- doas
 
-// doasRoute reads doas.conf: a `permit nopass` rule for the account (or a group it is in) that is not limited to another target user. Where doas is
-// installed and its configuration cannot be read, the account is not judged safe.
-func doasRoute(a account, groups []uint32) string {
-	if !toolPresent(doasPaths) {
-		return ""
+// doasRoute reads the configuration doas reads. Where doas is installed and a configuration it may use cannot be read or is not understood, the
+// account is not judged safe; a permit nopass rule that matches the account (or a group of it, or everybody), whoever it runs as, refuses it.
+func doasRoute(a account, groups []uint32) (string, error) {
+	bins, unreadable := findByName(append(append([]string{}, doasDirs...), pathDirs()...), "doas", "doas-")
+	var real []string
+	for _, p := range bins {
+		if fi, err := os.Stat(p); err == nil && fi.Mode().IsRegular() && fi.Mode()&0o111 != 0 {
+			real = append(real, p)
+		}
+	}
+	if len(real) == 0 {
+		if unreadable != nil {
+			return "doas_unverifiable", unreadable
+		}
+		return "", nil
+	}
+	confs := append([]string{}, doasConfs...)
+	embedded := 0
+	for _, p := range real { // the path this very build reads is in the binary
+		for _, c := range embeddedConfPaths(p) {
+			confs = append(confs, c)
+			embedded++
+		}
 	}
 	var data []byte
 	found := false
-	for _, p := range doasConfs {
+	read := func(p string) error {
 		b, err := os.ReadFile(p)
-		if err == nil {
-			data, found = append(data, b...), true
-			data = append(data, '\n')
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return "sudo_unverifiable"
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+			return err
+		}
+		data, found = append(data, append(b, '\n')...), true
+		return nil
+	}
+	seen := map[string]bool{}
+	for _, p := range confs {
+		if seen[p] {
+			continue
+		}
+		seen[p] = true
+		if err := read(p); err != nil {
+			return "doas_unverifiable", fmt.Errorf("doas is installed and %s cannot be read: %w", p, err)
+		}
+	}
+	for _, d := range doasConfDirs {
+		ents, err := os.ReadDir(d)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+				continue
+			}
+			return "doas_unverifiable", fmt.Errorf("doas is installed and %s cannot be read: %w", d, err)
+		}
+		for _, e := range ents {
+			if err := read(filepath.Join(d, e.Name())); err != nil {
+				return "doas_unverifiable", fmt.Errorf("doas is installed and %s cannot be read: %w", filepath.Join(d, e.Name()), err)
+			}
 		}
 	}
 	if !found {
-		return "" // doas refuses to run without a configuration
+		if embedded > 0 {
+			return "", nil // the build names its configuration path and there is no file there: doas permits nothing
+		}
+		return "doas_unverifiable", errors.New("doas is installed and no configuration file was found (the build's own path could not be read from the binary)")
 	}
-	if doasNoPass(string(data), a.name, groupNames(groups)) {
-		return "doas_without_password"
+	cause, detail := doasJudge(string(data), a, groupNames(groups))
+	if cause != "" {
+		return cause, errors.New(detail)
 	}
-	return ""
+	return "", nil
 }
 
-func doasNoPass(conf, user string, groups []string) bool {
+var embeddedPathRE = regexp.MustCompile(`/[A-Za-z0-9_./+-]*doas[A-Za-z0-9_.-]*\.conf`)
+
+// embeddedConfPaths returns the paths ending in doas.conf that the binary contains (the configuration path of this build).
+func embeddedConfPaths(bin string) []string {
+	f, err := os.Open(bin)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	b := make([]byte, 8<<20)
+	n, _ := f.Read(b)
+	seen := map[string]bool{}
+	var out []string
+	for _, m := range embeddedPathRE.FindAll(b[:n], -1) {
+		if p := string(m); !seen[p] && filepath.IsAbs(p) {
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// doasJudge reads doas.conf: every line must be blank, a comment or a permit/deny rule it understands; any `permit ... nopass` rule whose identity is
+// the account, one of its groups or ALL (and whatever it runs as) is refused.
+func doasJudge(conf string, a account, groups []string) (cause, detail string) {
 	for _, line := range strings.Split(strings.ReplaceAll(conf, "\\\n", " "), "\n") {
 		if i := strings.IndexByte(line, '#'); i >= 0 {
 			line = line[:i]
 		}
 		f := strings.Fields(line)
-		if len(f) < 3 || f[0] != "permit" {
+		if len(f) == 0 {
 			continue
+		}
+		unknown := func() (string, string) {
+			return "doas_unverifiable", "doas configuration line not understood: " + strings.TrimSpace(line)
+		}
+		if (f[0] != "permit" && f[0] != "deny") || len(f) < 2 {
+			return unknown()
 		}
 		nopass := false
 		i := 1
+	opts:
 		for ; i < len(f); i++ {
-			switch {
-			case f[i] == "nopass":
+			switch f[i] {
+			case "nopass":
 				nopass = true
-				continue
-			case f[i] == "nolog" || f[i] == "persist" || f[i] == "keepenv":
-				continue
-			case f[i] == "setenv":
-				for i < len(f) && !strings.HasSuffix(f[i], "}") {
+			case "nolog", "persist", "keepenv":
+			case "setenv":
+				if i+1 >= len(f) || f[i+1] != "{" {
+					return unknown()
+				}
+				for i < len(f) && f[i] != "}" {
 					i++
 				}
-				continue
+				if i >= len(f) {
+					return unknown()
+				}
+			default:
+				break opts
 			}
-			break
 		}
-		if !nopass || i >= len(f) {
-			continue
+		if i >= len(f) || strings.ContainsAny(f[i], `"'{}`) {
+			return unknown()
 		}
 		who := f[i]
-		match := who == user || who == "ALL"
+		for j := i + 1; j < len(f); j++ { // the rest is "as target" and "cmd command args..."
+			if f[j] == "cmd" {
+				break
+			}
+			if f[j] == "as" && j+1 < len(f) {
+				j++
+				continue
+			}
+			return unknown()
+		}
+		if f[0] == "deny" || !nopass {
+			continue
+		}
+		match := who == a.name || who == "ALL" || who == "#"+strconv.Itoa(a.uid)
 		if g, ok := strings.CutPrefix(who, ":"); ok {
 			for _, mine := range groups {
 				if mine == g {
@@ -380,19 +645,9 @@ func doasNoPass(conf, user string, groups []string) bool {
 				}
 			}
 		}
-		if !match {
-			continue
-		}
-		target := "root"
-		for j := i + 1; j+1 < len(f); j++ {
-			if f[j] == "as" {
-				target = f[j+1]
-				break
-			}
-		}
-		if target == "root" || target == "ALL" {
-			return true
+		if match {
+			return "doas_without_password", "the doas rule \"" + strings.TrimSpace(line) + "\" needs no password"
 		}
 	}
-	return false
+	return "", ""
 }
