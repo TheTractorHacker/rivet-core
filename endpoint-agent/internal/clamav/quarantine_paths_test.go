@@ -543,6 +543,9 @@ func TestRestoreThatCannotGivePermissionsIsRefusedAndKeepsTheFile(t *testing.T) 
 	if got != nil || !strings.Contains(out, "permissions_not_restored") {
 		t.Fatalf("%v %q", got, out)
 	}
+	if !strings.Contains(out, "quarantine at "+e.StateDir[:20]) || !strings.Contains(out, "restore again") {
+		t.Errorf("the text does not say where the file is and what to do: %q", out)
+	}
 	if _, err := os.Stat(f); err == nil {
 		t.Fatal("the file was left at its original place")
 	}
@@ -579,5 +582,107 @@ func TestQuarantineOfAnUnreadableFileSaysScanFailed(t *testing.T) {
 	}
 	if _, err := os.Stat(f); err != nil {
 		t.Fatal("moved")
+	}
+}
+
+// A cross-volume restore whose permissions cannot be given is permissions_not_restored (not io_error); the file and its record stay in the quarantine.
+func TestCrossDeviceRestoreThatCannotGivePermissionsIsRefused(t *testing.T) {
+	e := qengine(t)
+	dir := t.TempDir()
+	f := filepath.Join(dir, "a")
+	os.WriteFile(f, []byte("x"), 0o644)
+	m, _ := qjob(t, e, `{"action":"quarantine","path":`+jq(f)+`}`)
+	id := m["item"].(map[string]any)["id"].(string)
+	testForceCrossDevice, testCopyApplyFails = true, true
+	_, out := qjob(t, e, `{"action":"restore","id":"`+id+`"}`)
+	testForceCrossDevice, testCopyApplyFails = false, false
+	if !strings.Contains(out, "permissions_not_restored") || strings.Contains(out, "io_error") {
+		t.Fatalf("%q", out)
+	}
+	if _, err := os.Stat(f); err == nil {
+		t.Error("a file is at the original path")
+	}
+	for _, n := range []string{id + ".json", id + ".bin"} {
+		if _, err := os.Stat(filepath.Join(e.StateDir, "quarantine", n)); err != nil {
+			t.Errorf("%s: %v", n, err)
+		}
+	}
+	if ents, _ := os.ReadDir(dir); len(ents) != 0 {
+		t.Errorf("left behind: %v", ents)
+	}
+}
+
+func strand(t *testing.T) (e Engine, id, f string) {
+	t.Helper()
+	e = qengine(t)
+	f = filepath.Join(t.TempDir(), "a")
+	os.WriteFile(f, []byte("x"), 0o644)
+	m, out := qjob(t, e, `{"action":"quarantine","path":`+jq(f)+`}`)
+	if m == nil {
+		t.Fatal(out)
+	}
+	id = m["item"].(map[string]any)["id"].(string)
+	testPostRestoreProtectFails, testSendBackFails = true, true
+	got, out := qjob(t, e, `{"action":"restore","id":"`+id+`"}`)
+	testPostRestoreProtectFails, testSendBackFails = false, false
+	if got != nil || !strings.Contains(out, "restore_incomplete") || !strings.Contains(out, f) || !strings.Contains(out, "restore again") {
+		t.Fatalf("%v %q", got, out)
+	}
+	return
+}
+
+// A restore that could not move the file back leaves it private at its place; the item stays in the list as restore_incomplete, a second restore finishes
+// it, and the record is not lost.
+func TestStrandedRestoreCanBeFinished(t *testing.T) {
+	e, id, f := strand(t)
+	if b, _ := os.ReadFile(f); string(b) != "x" {
+		t.Fatal("the file is not at its place")
+	}
+	m, out := qjob(t, e, `{"action":"list"}`)
+	if m == nil || m["items"].([]any)[0].(map[string]any)["state"] != "restore_incomplete" {
+		t.Fatalf("%v %q", m, out)
+	}
+	m, out = qjob(t, e, `{"action":"restore","id":"`+id+`"}`)
+	if m == nil {
+		t.Fatal(out)
+	}
+	for _, n := range []string{id + ".json", id + ".stranded"} {
+		if _, err := os.Stat(filepath.Join(e.StateDir, "quarantine", n)); err == nil {
+			t.Errorf("%s is still there", n)
+		}
+	}
+	if b, _ := os.ReadFile(f); string(b) != "x" {
+		t.Fatal("the file is gone")
+	}
+	if fi, _ := os.Stat(f); fi.Mode().Perm()&0o111 != 0 {
+		t.Errorf("mode %v", fi.Mode())
+	}
+}
+
+// A delete of a stranded item removes the file where it lies and the record; it never removes only the record. A file that is not the quarantined one
+// is left alone and the record stays.
+func TestStrandedDeleteRemovesTheFileToo(t *testing.T) {
+	e, id, f := strand(t)
+	os.WriteFile(f, []byte("not the same"), 0o644)
+	if _, out := qjob(t, e, `{"action":"delete","id":"`+id+`"}`); !strings.Contains(out, "tampered") {
+		t.Fatalf("%q", out)
+	}
+	if b, _ := os.ReadFile(f); string(b) != "not the same" {
+		t.Fatal("a file that is not ours was touched")
+	}
+	if _, err := os.Stat(filepath.Join(e.StateDir, "quarantine", id+".json")); err != nil {
+		t.Fatal("the record was removed")
+	}
+	os.WriteFile(f, []byte("x"), 0o644)
+	if m, out := qjob(t, e, `{"action":"delete","id":"`+id+`"}`); m == nil {
+		t.Fatal(out)
+	}
+	if _, err := os.Stat(f); err == nil {
+		t.Error("the file lies there")
+	}
+	for _, n := range []string{id + ".json", id + ".stranded"} {
+		if _, err := os.Stat(filepath.Join(e.StateDir, "quarantine", n)); err == nil {
+			t.Errorf("%s is still there", n)
+		}
 	}
 }

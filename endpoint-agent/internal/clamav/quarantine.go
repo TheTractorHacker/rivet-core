@@ -30,6 +30,7 @@ type Record struct {
 	Owner         *Owner `json:"owner,omitempty"`       // the owner and group the file had (Linux, macOS), given back by a restore
 	HardLinked    int    `json:"hard_linked,omitempty"` // how many other names the file had when it was scanned: copies of it remain
 	ACL           string `json:"acl,omitempty"`         // Windows: the file's DACL (SDDL), given back by a restore
+	State         string `json:"state,omitempty"`       // only in a list: "restore_incomplete" when a restore left the file at its original path (see restore)
 }
 
 type quarantineOut struct {
@@ -64,7 +65,11 @@ func errMessage(err error) string {
 		return "the scanner does not report this file as infected now; a path that the scanner is set to exclude (clamd ExcludePath) looks the same, so check its settings"
 	case errors.Is(err, errNoRelRename):
 		return "this Windows does not rename a file relative to a directory handle; the move is refused rather than done unsafely"
-	case errors.Is(err, errMisplacedFile), errors.Is(err, errPermsNotRestored), errors.Is(err, errRestoreStranded):
+	case errors.Is(err, errPermsNotRestored):
+		return "restore refused, its permissions could not be given; fix the cause and restore again, or delete it; the file stays in the quarantine at" + whereIs(err)
+	case errors.Is(err, errRestoreStranded):
+		return "restore not finished; restore again to finish, or delete it to remove file and record; the file (private) is at" + whereIs(err)
+	case errors.Is(err, errMisplacedFile):
 		var m *misplacedError
 		if errors.As(err, &m) {
 			return "the moved file did not arrive in the directory that was held and could not be put back; it is at " + m.Where
@@ -72,6 +77,31 @@ func errMessage(err error) string {
 		return "the moved file did not arrive in the directory that was held; it was put back or copied back: check this device"
 	}
 	return err.Error()
+}
+
+// reprotectErr is a refusal for permissions (errPermsNotRestored) that came from the copy path: the held source was already given the recorded owner and
+// mode, so it must be made private again, unlike a refusal after a rename (where the file was moved back and made private already).
+type reprotectErr struct{ err error }
+
+func (r *reprotectErr) Error() string { return r.err.Error() }
+func (r *reprotectErr) Unwrap() error { return r.err }
+
+// pathError is an error that also says where the file is now. Its text is the code of the wrapped error.
+type pathError struct {
+	err  error
+	Path string
+}
+
+func (p *pathError) Error() string { return p.err.Error() }
+func (p *pathError) Unwrap() error { return p.err }
+
+// whereIs is " <path>" for an error that says where the file is, else "".
+func whereIs(err error) string {
+	var p *pathError
+	if errors.As(err, &p) && p.Path != "" {
+		return " " + p.Path
+	}
+	return ""
 }
 
 func (e Engine) ensureDir() error {
@@ -187,6 +217,9 @@ func hashHeld(h *heldFile) (string, error) {
 // testPostRestoreProtectFails makes the step after the rename of a restore fail (tests only).
 var testPostRestoreProtectFails bool
 
+// testSendBackFails makes the move back of a refused restore fail, and testCopyApplyFails makes the permissions of a restored copy fail (tests only).
+var testSendBackFails, testCopyApplyFails bool
+
 // moveHeld moves the held file to name in dst without replacing anything.
 //
 // On one file system it is a rename, after pre was applied to the open file (so it never exists under its final name with the wrong owner or mode).
@@ -195,7 +228,8 @@ var testPostRestoreProtectFails bool
 // is removed afterwards. Whatever fails, nothing is left behind in dst. post (best effort, after a rename) gives the moved file its final permissions.
 func moveHeld(h *heldFile, dst *secureDir, name string, pre, post finalize, sum string, forceCopy bool) error {
 	err := moveHeldTo(h, dst, name, pre, post, sum, forceCopy)
-	if err != nil && !forceCopy && !errors.Is(err, errPermsNotRestored) && !errors.Is(err, errRestoreStranded) {
+	var rp *reprotectErr
+	if err != nil && !forceCopy && (errors.As(err, &rp) || (!errors.Is(err, errPermsNotRestored) && !errors.Is(err, errRestoreStranded))) {
 		h.reprotect(pre) // pre was put on the held file before the move; a move that failed must not leave the file with it
 	}
 	return err
@@ -260,7 +294,14 @@ func moveHeldTo(h *heldFile, dst *secureDir, name string, pre, post finalize, su
 		fin = post
 	}
 	fin.Skip = false
-	if err := fin.apply(out); err != nil {
+	applyErr := fin.apply(out)
+	if applyErr == nil && pre.Inherit && testCopyApplyFails {
+		applyErr = errors.New("test")
+	}
+	if err := applyErr; err != nil {
+		if pre.Inherit { // a restore: the permissions of the file could not be given; the source is untouched and stays in the quarantine
+			return fail(&reprotectErr{errPermsNotRestored})
+		}
 		return fail(err)
 	}
 	if err := out.Sync(); err != nil {
@@ -287,7 +328,7 @@ func moveHeldTo(h *heldFile, dst *secureDir, name string, pre, post finalize, su
 // moved back it stays private where it is, and the error says so.
 func (h *heldFile) sendBack(srcDir *secureDir, srcName string, pre finalize) error {
 	h.reprotect(pre)
-	if srcDir == nil || h.moveTo(srcDir, srcName) != nil {
+	if srcDir == nil || testSendBackFails || h.moveTo(srcDir, srcName) != nil {
 		return errRestoreStranded
 	}
 	return errPermsNotRestored
@@ -473,6 +514,9 @@ func (e Engine) restore(id string) (Record, error) {
 		if errors.Is(err, errNotRegular) {
 			return Record{}, errTampered
 		}
+		if errors.Is(err, os.ErrNotExist) && qd.has(id+strandedSuffix) {
+			return finishStranded(qd, rec, id, false) // an earlier restore left the file at its place: finish it
+		}
 		return Record{}, err
 	}
 	defer h.Close()
@@ -491,9 +535,79 @@ func (e Engine) restore(id string) (Record, error) {
 	// restored without any execute bit, with the recorded owner and group, set on the open file before it gets its final name
 	pre := finalize{Perm: os.FileMode(rec.Mode) & 0o666, SetPerm: true, Owner: rec.Owner, Inherit: true, ACL: rec.ACL}
 	err = moveHeld(h, pd, filepath.Base(rec.OriginalPath), pre, finalize{}, sum, h.meta.Links > 1)
+	switch {
+	case errors.Is(err, errPermsNotRestored):
+		return Record{}, &pathError{errPermsNotRestored, filepath.Join(real, id+".bin")}
+	case errors.Is(err, errRestoreStranded):
+		// the file lies at its original path, private: remember that, so that the next restore finishes it and a delete removes it
+		if f, cerr := qd.createExcl(id+strandedSuffix, 0o600); cerr == nil {
+			f.Close()
+		}
+		return Record{}, &pathError{errRestoreStranded, rec.OriginalPath}
+	case err != nil:
+		return Record{}, err
+	}
+	_ = qd.removeName(id + ".json")
+	return rec, nil
+}
+
+// strandedSuffix names the marker file of a restore that left the file at its original path (restore_incomplete).
+const strandedSuffix = ".stranded"
+
+// finishStranded handles an item whose restore left the file at its original path with the private permissions (the marker exists, the payload is
+// gone). The file there must still hash to the recorded SHA-256. Restoring gives it its permissions and removes the record; deleting removes the file
+// and the record. A file that is gone is not an error for a delete.
+func finishStranded(qd *secureDir, rec Record, id string, del bool) (Record, error) {
+	pd, err := openSecureDir(filepath.Dir(rec.OriginalPath))
+	if err != nil {
+		if del && errors.Is(err, os.ErrNotExist) {
+			err = nil
+		}
+		if err != nil {
+			return Record{}, err
+		}
+		_ = qd.removeName(id + strandedSuffix)
+		_ = qd.removeName(id + ".json")
+		return rec, nil
+	}
+	defer pd.Close()
+	h, err := pd.openRegular(filepath.Base(rec.OriginalPath))
+	if err != nil {
+		if del && errors.Is(err, os.ErrNotExist) {
+			_ = qd.removeName(id + strandedSuffix)
+			_ = qd.removeName(id + ".json")
+			return rec, nil
+		}
+		if errors.Is(err, errNotRegular) {
+			return Record{}, errTampered
+		}
+		return Record{}, err
+	}
+	defer h.Close()
+	sum, err := hashHeld(h)
 	if err != nil {
 		return Record{}, err
 	}
+	if sum != rec.SHA256 {
+		return Record{}, errTampered // not the file that was quarantined: neither finished nor removed
+	}
+	if del {
+		if err := h.removeSource(); err != nil {
+			return Record{}, err
+		}
+	} else {
+		pre := finalize{Perm: os.FileMode(rec.Mode) & 0o666, SetPerm: true, Owner: rec.Owner, Inherit: true, ACL: rec.ACL}
+		early := pre
+		early.ACL = ""
+		if err := early.apply(h.f); err != nil {
+			return Record{}, &pathError{errRestoreStranded, rec.OriginalPath}
+		}
+		if err := h.protect(finalize{ACL: pre.ACL, Inherit: true}); err != nil || testPostRestoreProtectFails {
+			h.reprotect(pre)
+			return Record{}, &pathError{errRestoreStranded, rec.OriginalPath}
+		}
+	}
+	_ = qd.removeName(id + strandedSuffix)
 	_ = qd.removeName(id + ".json")
 	return rec, nil
 }
@@ -510,6 +624,9 @@ func (e Engine) deleteItem(id string) (Record, error) {
 	rec, err := readRecordIn(qd, id)
 	if err != nil {
 		return Record{}, err
+	}
+	if qd.has(id + strandedSuffix) {
+		return finishStranded(qd, rec, id, true)
 	}
 	if err := qd.removeName(id + ".bin"); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return Record{}, err
@@ -537,6 +654,9 @@ func (e Engine) list() ([]Record, bool) {
 			break
 		}
 		if r, err := e.readRecord(id); err == nil {
+			if _, serr := os.Lstat(filepath.Join(e.quarantineDir(), id+strandedSuffix)); serr == nil {
+				r.State = "restore_incomplete"
+			}
 			items = append(items, r)
 		}
 	}
