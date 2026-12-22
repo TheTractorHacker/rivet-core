@@ -98,6 +98,12 @@ final class SecurityHttp
         return null;
     }
 
+    /** @return list<int>|null the clients the caller may see at all; null = every client */
+    public function visibleClients(RmmPrincipal $who): ?array
+    {
+        return $this->authz->visibleClientIds($who->userId);
+    }
+
     public function can(int $userId, string $ability, int $client): bool
     {
         try {

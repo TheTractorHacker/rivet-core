@@ -5714,7 +5714,8 @@
                 "notFound": "static notFound(): RivetCore\\Rmm\\Http\\RmmResponse",
                 "paging": "static paging(RivetCore\\Rmm\\Http\\RmmRequest $req): ?array",
                 "scope": "scope(RivetCore\\Rmm\\Authz\\RmmPrincipal $who, int $client, ?string $ability): ?RivetCore\\Rmm\\Http\\RmmResponse",
-                "time": "static time(?DateTimeInterface $t): ?string"
+                "time": "static time(?DateTimeInterface $t): ?string",
+                "visibleClients": "visibleClients(RivetCore\\Rmm\\Authz\\RmmPrincipal $who): ?array"
             }
         },
         "RivetCore\\Rmm\\Http\\SecurityIntegrationApi": {
@@ -5725,11 +5726,12 @@
                     "security_findings",
                     "security_state",
                     "clamav",
-                    "wazuh"
+                    "wazuh",
+                    "security_apps"
                 ]
             },
             "methods": {
-                "__construct": "__construct(RivetCore\\Rmm\\Http\\SecurityHttp $http, RivetCore\\Rmm\\Settings\\RmmSettings $settings, RivetCore\\Rmm\\Device\\DeviceRepository $devices, RivetCore\\Rmm\\Support\\Sql $sql, Closure $registry, Closure $integrations, Closure $findings, Closure $states, Closure $clamav, Closure $quarantine, Closure $wazuh, ?RivetCore\\Security\\SecurityRoleResolver $roles = NULL, ?Closure $wazuhSync = NULL)",
+                "__construct": "__construct(RivetCore\\Rmm\\Http\\SecurityHttp $http, RivetCore\\Rmm\\Settings\\RmmSettings $settings, RivetCore\\Rmm\\Device\\DeviceRepository $devices, RivetCore\\Rmm\\Support\\Sql $sql, Closure $registry, Closure $integrations, Closure $findings, Closure $states, Closure $clamav, Closure $quarantine, Closure $wazuh, ?RivetCore\\Security\\SecurityRoleResolver $roles = NULL, ?Closure $wazuhSync = NULL, ?Closure $apps = NULL)",
                 "fleet": "fleet(RivetCore\\Rmm\\Http\\RmmRequest $req, RivetCore\\Rmm\\Authz\\RmmPrincipal $who, array $seg): RivetCore\\Rmm\\Http\\RmmResponse"
             }
         },
@@ -8052,6 +8054,7 @@
                 "vulnerabilityActions": "vulnerabilityActions(): RivetCore\\Rmm\\Vuln\\VulnActions",
                 "vulnerabilityReader": "vulnerabilityReader(): RivetCore\\Rmm\\Vuln\\VulnReadModel",
                 "wazuhManagement": "wazuhManagement(bool $asSystem = false): ?RivetCore\\Security\\Wazuh\\WazuhManagement",
+                "wazuhPackageReader": "wazuhPackageReader(): ?RivetCore\\Security\\Wazuh\\Packages\\WazuhPackageReader",
                 "wazuhProvider": "wazuhProvider(): ?RivetCore\\Security\\Wazuh\\WazuhProvider",
                 "wazuhSync": "wazuhSync(bool $asSystem = false): ?RivetCore\\Security\\Wazuh\\WazuhScheduledSync",
                 "wazuhSyncState": "wazuhSyncState(?int $actorUserId, int $clientId): ?array"
@@ -10505,6 +10508,46 @@
                 "usesNetwork": "usesNetwork(): bool"
             }
         },
+        "RivetCore\\Security\\AppsToUpdate\\AppsQuery": {
+            "kind": "final class",
+            "constants": {
+                "MAX_LIMIT": 100,
+                "SEVERITIES": [
+                    "low",
+                    "medium",
+                    "high",
+                    "critical"
+                ],
+                "SORTS": [
+                    "severity",
+                    "computers",
+                    "cves",
+                    "score",
+                    "name"
+                ]
+            },
+            "methods": {
+                "__construct": "__construct(?int $clientId = NULL, ?string $minSeverity = NULL, ?bool $fix = NULL, string $search = '', string $sort = 'severity', ?bool $desc = NULL, int $limit = 50, int $offset = 0)"
+            },
+            "properties": {
+                "clientId": "readonly ?int",
+                "desc": "readonly bool",
+                "fix": "readonly ?bool",
+                "limit": "readonly int",
+                "minSeverity": "readonly ?string",
+                "offset": "readonly int",
+                "search": "readonly string",
+                "sort": "readonly string"
+            }
+        },
+        "RivetCore\\Security\\AppsToUpdate\\AppsToUpdateSource": {
+            "kind": "interface",
+            "methods": {
+                "byApp": "byApp(?int $actorUserId, ?array $visibleClientIds, RivetCore\\Security\\AppsToUpdate\\AppsQuery $query): array",
+                "byDevice": "byDevice(?int $actorUserId, ?array $visibleClientIds, int $clientId, int $deviceId, RivetCore\\Security\\AppsToUpdate\\AppsQuery $query): ?array",
+                "cves": "cves(?int $actorUserId, ?array $visibleClientIds, int $clientId, int $deviceId, string $name, string $type, string $version): ?array"
+            }
+        },
         "RivetCore\\Security\\BaselineChanges": {
             "kind": "final class",
             "methods": {
@@ -11708,6 +11751,38 @@
                 "send": "send(RivetCore\\Security\\Wazuh\\WazuhRequest $request): RivetCore\\Security\\Wazuh\\WazuhResponse"
             }
         },
+        "RivetCore\\Security\\Wazuh\\Packages\\PackageText": {
+            "kind": "final class",
+            "constants": {
+                "MAX_NAME": 190,
+                "MAX_TYPE": 24,
+                "MAX_VERSION": 100,
+                "OS_NAME": "Operating system updates",
+                "OS_TYPE": "os"
+            },
+            "methods": {
+                "clean": "static clean(mixed $v, int $max): string",
+                "cveId": "static cveId(mixed $v): string",
+                "fixedIn": "static fixedIn(mixed $condition): ?string",
+                "highest": "static highest(string $type, array $versions): ?string",
+                "rank": "static rank(string $severity): int",
+                "schemeOf": "static schemeOf(string $type): ?string",
+                "severity": "static severity(mixed $s): string"
+            }
+        },
+        "RivetCore\\Security\\Wazuh\\Packages\\WazuhPackageReader": {
+            "kind": "final class",
+            "implements": [
+                "RivetCore\\Security\\AppsToUpdate\\AppsToUpdateSource"
+            ],
+            "methods": {
+                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, ?RivetCore\\Contracts\\AccessPolicyInterface $policy = NULL)",
+                "byApp": "byApp(?int $actorUserId, ?array $visibleClientIds, RivetCore\\Security\\AppsToUpdate\\AppsQuery $query): array",
+                "byDevice": "byDevice(?int $actorUserId, ?array $visibleClientIds, int $clientId, int $deviceId, RivetCore\\Security\\AppsToUpdate\\AppsQuery $query): ?array",
+                "cves": "cves(?int $actorUserId, ?array $visibleClientIds, int $clientId, int $deviceId, string $name, string $type, string $version): ?array",
+                "scope": "scope(?int $actorUserId, ?array $visibleClientIds, ?int $clientId = NULL): array"
+            }
+        },
         "RivetCore\\Security\\Wazuh\\SqlWazuhDeviceDirectory": {
             "kind": "final class",
             "implements": [
@@ -11863,7 +11938,7 @@
             },
             "methods": {
                 "link": "static link(RivetCore\\Security\\Wazuh\\WazuhConnection $conn, string $agentId, string $kind): string",
-                "summarise": "summarise(int $clientId, RivetCore\\Security\\Wazuh\\WazuhConnection $conn, RivetCore\\Security\\Wazuh\\WazuhIndexerClient $indexer, array $links, DateTimeImmutable $now, bool $includeFim = true): array"
+                "summarise": "summarise(int $clientId, RivetCore\\Security\\Wazuh\\WazuhConnection $conn, RivetCore\\Security\\Wazuh\\WazuhIndexerClient $indexer, array $links, DateTimeImmutable $now, bool $includeFim = true, array $packageText = []): array"
             },
             "properties": {
                 "kindStatus": "array",
@@ -11898,7 +11973,8 @@
                 "__construct": "__construct(RivetCore\\Security\\Wazuh\\WazuhConnection $conn, RivetCore\\Security\\Wazuh\\WazuhTransport $transport)",
                 "fimFilesByAgent": "fimFilesByAgent(array $agentIds): array",
                 "scaFailedByAgent": "scaFailedByAgent(array $agentIds): array",
-                "vulnerabilitiesBySeverity": "vulnerabilitiesBySeverity(array $agentIds): array"
+                "vulnerabilitiesBySeverity": "vulnerabilitiesBySeverity(array $agentIds): array",
+                "vulnerablePackagesPage": "vulnerablePackagesPage(string $agentId, ?array $after, int $size = 500): array"
             }
         },
         "RivetCore\\Security\\Wazuh\\WazuhLinkStore": {
@@ -12034,7 +12110,7 @@
                 "ID": "wazuh"
             },
             "methods": {
-                "__construct": "__construct(RivetCore\\Security\\Wazuh\\WazuhConnectionResolver $connections, RivetCore\\Security\\Wazuh\\WazuhTransport $transport, ?RivetCore\\Security\\Wazuh\\WazuhDeviceDirectory $directory = NULL, ?RivetCore\\Contracts\\ClockInterface $clock = NULL, ?RivetCore\\Security\\Wazuh\\WazuhCompatibility $compatibility = NULL, ?RivetCore\\Security\\Wazuh\\WazuhLinkStore $linkStore = NULL)",
+                "__construct": "__construct(RivetCore\\Security\\Wazuh\\WazuhConnectionResolver $connections, RivetCore\\Security\\Wazuh\\WazuhTransport $transport, ?RivetCore\\Security\\Wazuh\\WazuhDeviceDirectory $directory = NULL, ?RivetCore\\Contracts\\ClockInterface $clock = NULL, ?RivetCore\\Security\\Wazuh\\WazuhCompatibility $compatibility = NULL, ?RivetCore\\Security\\Wazuh\\WazuhLinkStore $linkStore = NULL, ?RivetCore\\Security\\Wazuh\\Packages\\PackageSummary $packages = NULL)",
                 "actions": "actions(): array",
                 "clientView": "clientView(RivetCore\\Security\\ProviderHealth $full): RivetCore\\Security\\ProviderHealth",
                 "configSchema": "configSchema(): array",
@@ -12047,6 +12123,7 @@
                 "lastKindStatus": "lastKindStatus(): array",
                 "lastReadWasComplete": "lastReadWasComplete(): bool",
                 "lastWaiting": "lastWaiting(): array",
+                "packageSource": "packageSource(int $clientId): ?array",
                 "queryEvents": "queryEvents(int $clientId, DateTimeImmutable $since): ?array",
                 "render": "render(array $config, string $os): string",
                 "sharedHealth": "sharedHealth(int $clientId): RivetCore\\Security\\ProviderHealth",
@@ -12084,10 +12161,12 @@
             "kind": "final class",
             "constants": {
                 "MANUAL_COOLDOWN_SECONDS": 60,
+                "PACKAGE_BUDGET_SECONDS": 90,
                 "REPLACEMENT_SECONDS": 86400
             },
             "methods": {
-                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Security\\Wazuh\\WazuhManagement $management, RivetCore\\Security\\Wazuh\\WazuhProvider $provider, RivetCore\\Security\\SecurityFindingStore $findings, ?RivetCore\\Security\\Wazuh\\WazuhSyncStateStore $state = NULL, int $manualCooldownSeconds = 60)",
+                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Security\\Wazuh\\WazuhManagement $management, RivetCore\\Security\\Wazuh\\WazuhProvider $provider, RivetCore\\Security\\SecurityFindingStore $findings, ?RivetCore\\Security\\Wazuh\\WazuhSyncStateStore $state = NULL, int $manualCooldownSeconds = 60, ?RivetCore\\Security\\Wazuh\\Packages\\PackageSync $packages = NULL, int $packageBudgetSeconds = 90)",
+                "lastPackageRuns": "lastPackageRuns(): array",
                 "run": "run(): array",
                 "syncConnection": "syncConnection(RivetCore\\Security\\SecuritySystemActor|int|null $actor, int $clientId): array"
             }
@@ -12435,6 +12514,7 @@
                 "addFimFile": "addFimFile(string $agent): RivetCore\\Testing\\FakeWazuhServer",
                 "addScaCheck": "addScaCheck(string $agent, string $result): RivetCore\\Testing\\FakeWazuhServer",
                 "addVulnerability": "addVulnerability(string $agent, string $severity): RivetCore\\Testing\\FakeWazuhServer",
+                "addVulnerabilityDoc": "addVulnerabilityDoc(string $agent, string $cve, string $severity, ?float $score, ?string $package, string $version = '', string $type = 'deb', ?string $condition = NULL, bool $evaluating = false, string $detectedAt = '2026-12-01T10:00:00Z'): RivetCore\\Testing\\FakeWazuhServer",
                 "agentGroups": "agentGroups(string $id): array",
                 "clearFindings": "clearFindings(?string $agent = NULL): RivetCore\\Testing\\FakeWazuhServer",
                 "expireTokens": "expireTokens(): void",
@@ -12444,12 +12524,14 @@
             },
             "properties": {
                 "apiVersion": "string",
+                "failSearchNumber": "?int",
                 "failWith": "?string",
                 "indexerBase": "string",
                 "lastCaPem": "?string",
                 "log": "array",
                 "logins": "int",
-                "managerBase": "string"
+                "managerBase": "string",
+                "searches": "int"
             }
         },
         "RivetCore\\Testing\\FixtureVulnFeedFetcher": {
@@ -13749,15 +13831,21 @@
         "RivetCore\\Security\\Migration\\Migration0072SecurityConfigJobs",
         "RivetCore\\Security\\Migration\\Migration0073WazuhSyncState",
         "RivetCore\\Security\\Migration\\Migration0075WazuhConnectionHardening",
+        "RivetCore\\Security\\Migration\\Migration0081WazuhVulnerablePackages",
         "RivetCore\\Security\\Migration\\SecurityConfigJobSchema",
         "RivetCore\\Security\\Migration\\SecurityDashboardSchema",
         "RivetCore\\Security\\Migration\\SecuritySchema",
         "RivetCore\\Security\\Migration\\SecurityWazuhHardeningSchema",
+        "RivetCore\\Security\\Migration\\SecurityWazuhPackageSchema",
         "RivetCore\\Security\\Migration\\SecurityWazuhSyncStateSchema",
         "RivetCore\\Security\\Migration\\SecurityWiringSchema",
         "RivetCore\\Security\\SecurityAccess",
         "RivetCore\\Security\\SecurityCoverage",
         "RivetCore\\Security\\SecuritySystemActor",
+        "RivetCore\\Security\\Wazuh\\Packages\\PackageRows",
+        "RivetCore\\Security\\Wazuh\\Packages\\PackageStore",
+        "RivetCore\\Security\\Wazuh\\Packages\\PackageSummary",
+        "RivetCore\\Security\\Wazuh\\Packages\\PackageSync",
         "RivetCore\\Security\\Wazuh\\WazuhLinkPurger",
         "RivetCore\\Support\\SecretString",
         "RivetCore\\Testing\\InMemoryIncidentStore",
@@ -13857,7 +13945,8 @@
         "0075_wazuh_connection_hardening",
         "0076_clamav_finding_detail",
         "0077_clamav_apply_attempts",
-        "0078_clamav_apply_claims"
+        "0078_clamav_apply_claims",
+        "0081_wazuh_vulnerable_packages"
     ],
     "tables": {
         "audit_chain_checkpoint": {

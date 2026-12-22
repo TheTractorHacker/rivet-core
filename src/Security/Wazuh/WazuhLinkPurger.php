@@ -81,6 +81,14 @@ final class WazuhLinkPurger
             foreach ($byClient as $client => $ids) {
                 foreach (array_chunk($ids, 100) as $chunk) {
                     $n += $this->sql->run('DELETE FROM security_wazuh_link WHERE client_id = ? AND agent_id IN (' . implode(',', array_fill(0, count($chunk), '?')) . ')', [$client, ...$chunk]);
+                    // the stored list of vulnerable packages of those computers goes with the link (migration 0081; an install that has not run it has nothing to remove)
+                    try {
+                        (new \RivetCore\Security\Wazuh\Packages\PackageStore($this->sql))->purgeAgents($client, $chunk);
+                    } catch (\Throwable $e) {
+                        if ($e->getCode() !== 1146 && !str_contains($e->getMessage(), "doesn't exist")) {
+                            error_log('security wazuh packages: ' . get_class($e));
+                        }
+                    }
                     $ext = [];
                     foreach ($chunk as $id) {
                         foreach (self::KINDS as $k) {

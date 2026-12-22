@@ -74,7 +74,7 @@ abstract class WazuhHardeningTestCase extends TestCase
         $transport = $wrap instanceof \Closure ? $wrap($this->wazuh) : $this->wazuh;
         $this->h = new RmmHarness(options: ['security_envelope' => $this->env, 'security_roles' => $roles, 'wazuh_transport' => $transport] + $moduleOptions + ['wazuh_sync_cooldown' => 0], policy: $policy);
         (new MigrationRunner($this->h->db, CoreMigrations::all(), $this->h->clock))->run();
-        foreach (['security_integration', 'security_finding', 'security_device_state', 'security_provider_health', 'security_alert_state', 'security_wazuh_link', 'security_job_run', 'security_wazuh_sync_state', 'security_wazuh_suggestion', 'security_wazuh_group_map'] as $t) {
+        foreach (['security_integration', 'security_finding', 'security_device_state', 'security_provider_health', 'security_alert_state', 'security_wazuh_link', 'security_job_run', 'security_wazuh_sync_state', 'security_wazuh_suggestion', 'security_wazuh_group_map', 'security_wazuh_package', 'security_wazuh_package_state'] as $t) {
             $this->h->mysqli->query("DELETE FROM `$t`");
         }
         $this->h->module->settings()->set(['features_json' => json_encode(['security_config' => true, 'security_providers' => true, 'wazuh' => true, 'clamav' => true, 'jobs' => true])]);

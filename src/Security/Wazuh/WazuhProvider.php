@@ -38,6 +38,7 @@ final class WazuhProvider implements SecurityProvider, DetailedSharedHealthProvi
         private readonly ?ClockInterface $clock = null,
         private readonly ?WazuhCompatibility $compatibility = null,
         private readonly ?WazuhLinkStore $linkStore = null,
+        private readonly ?Packages\PackageSummary $packages = null,
     ) {
     }
 
@@ -265,7 +266,7 @@ final class WazuhProvider implements SecurityProvider, DetailedSharedHealthProvi
             $this->waiting = $r['waiting'];
             $now = $this->now();
             $summary = new WazuhFindingsSummary();
-            $found = $summary->summarise($clientId, $conn, new WazuhIndexerClient($conn, $this->transport), $links, $now);
+            $found = $summary->summarise($clientId, $conn, new WazuhIndexerClient($conn, $this->transport), $links, $now, true, $this->packages?->texts($clientId, $links) ?? []);
             $this->complete = $summary->missingKinds === [];
             $this->kinds = $summary->kindStatus;
         } catch (\Throwable) {
@@ -273,6 +274,28 @@ final class WazuhProvider implements SecurityProvider, DetailedSharedHealthProvi
         }
 
         return array_values(array_filter($found, static fn ($f): bool => $f->lastSeen >= $since));
+    }
+
+    /**
+     * What the package sync of {@see \RivetCore\Security\Wazuh\Packages\PackageSync} needs for one client: its connection, an Indexer client and the agents
+     * that may be read now (the links in force of this connection, minus the ones that wait for a person, which are listed apart). Null when the client has no
+     * connection or Indexer or the manager's agents cannot be read.
+     *
+     * @return array{conn:WazuhConnection,indexer:WazuhIndexerClient,links:array<string,int>,waiting:list<array{agent_id:string,device_id:int}>}|null
+     */
+    public function packageSource(int $clientId): ?array
+    {
+        $conn = $this->safeResolve($clientId);
+        if ($conn === null || !$conn->hasIndexer() || $this->directory === null || $conn->identity === '') {
+            return null;
+        }
+        try {
+            $r = $this->readableLinks($clientId, $conn);
+        } catch (\Throwable) {
+            return null;
+        }
+
+        return ['conn' => $conn, 'indexer' => new WazuhIndexerClient($conn, $this->transport), 'links' => $r['links'], 'waiting' => $r['waiting']];
     }
 
     /** @var list<array{agent_id:string,device_id:int}> the linked agents the last {@see queryEvents()} did not read because the manager's agent is not the one the link was made with */

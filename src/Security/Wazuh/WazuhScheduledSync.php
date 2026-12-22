@@ -30,6 +30,9 @@ use RivetCore\Security\SecuritySystemActor;
  */
 final class WazuhScheduledSync
 {
+    /** Time one run may spend on reading the vulnerable-packages lists of all its clients (the rest is read by the next run). */
+    public const PACKAGE_BUDGET_SECONDS = 90;
+
     /** A manual sync of one connection is refused when the connection was synced less than this many seconds ago. */
     public const MANUAL_COOLDOWN_SECONDS = 60;
 
@@ -43,6 +46,8 @@ final class WazuhScheduledSync
         private readonly SecurityFindingStore $findings,
         private readonly ?WazuhSyncStateStore $state = null,
         private readonly int $manualCooldownSeconds = self::MANUAL_COOLDOWN_SECONDS,
+        private readonly ?Packages\PackageSync $packages = null,
+        private readonly int $packageBudgetSeconds = self::PACKAGE_BUDGET_SECONDS,
     ) {
     }
 
@@ -223,6 +228,7 @@ final class WazuhScheduledSync
                 $before = $res['findings'];
                 $complete = true;
                 $kinds = ['vulnerability' => 'ok', 'sca' => 'ok', 'fim' => 'ok'];
+                $packageDeadline = hrtime(true) + $this->packageBudgetSeconds * 1_000_000_000;
                 foreach ($import as $client) {
                     // one client of the company-wide connection at a time, never while that client's own run is going on
                     $clientLock = $global && $clientId === SecurityIntegrationStore::GLOBAL_CLIENT_ID ? $this->lockName('0:' . $client) : null;
@@ -232,6 +238,7 @@ final class WazuhScheduledSync
                         continue;
                     }
                     try {
+                        $this->readPackages($client, $packageDeadline);   // before the findings, so their text can say which apps need updating
                         $complete = $this->importFindings($client, $res, $health->status === HealthStatus::Ok, $kinds) && $complete;
                     } catch (\Throwable $e) {
                         ++$res['failed'];
@@ -318,6 +325,35 @@ final class WazuhScheduledSync
     private function storeFailure(int $scope, \Throwable $e, bool $agentsRead): void
     {
         $this->state?->recordFailure($scope, $e instanceof WazuhException ? $e->getMessage() : ($agentsRead ? 'The Wazuh findings could not be imported.' : 'The Wazuh sync failed.'));
+    }
+
+    /** @var array<int,array{read:int,cut:int,failed:int,left:int,stopped:?string}> client id => what the last run of the package sync did */
+    private array $packageRuns = [];
+
+    /**
+     * What the last runs did with the vulnerable-packages list, per client (for the status page and tests).
+     *
+     * @return array<int,array{read:int,cut:int,failed:int,left:int,stopped:?string}>
+     */
+    public function lastPackageRuns(): array
+    {
+        return $this->packageRuns;
+    }
+
+    /** Never breaks the sync: a package list that cannot be read is shown as it was, with its age. */
+    private function readPackages(int $client, int $deadline): void
+    {
+        if ($this->packages === null) {
+            return;
+        }
+        try {
+            $src = $this->provider->packageSource($client);
+            if ($src !== null) {
+                $this->packageRuns[$client] = $this->packages->run($client, $src['conn'], $src['indexer'], $src['links'], $src['waiting'], $deadline);
+            }
+        } catch (\Throwable $e) {
+            error_log('security wazuh packages: ' . get_class($e));
+        }
     }
 
     /**
