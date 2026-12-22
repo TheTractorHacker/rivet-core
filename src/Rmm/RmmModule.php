@@ -303,7 +303,7 @@ final class RmmModule
     private readonly RmmEventsInterface $events;
 
     /**
-     * @param array{vuln_fetcher?:\RivetCore\Rmm\Vuln\Feed\VulnFeedFetcherInterface,binary_dir?:?string,transfer_dir?:?string,allow_insecure_http?:bool,allow_linux?:bool,host_fallback?:?string,integration_name?:string,installer_prefix?:string,max_upload_bytes?:?int,hosted_max_bytes?:?int,client_label?:string,denial_reasons?:array<string,string>,remote_session_policy?:\RivetCore\Rmm\Contracts\RemoteSessionPolicyStoreInterface,escalation?:RmmEscalationInterface,audit_service?:\RivetCore\Audit\AuditService,threshold_resolver?:ThresholdResolverInterface,cache?:\Psr\SimpleCache\CacheInterface,redis?:\RivetCore\Redis\RedisClientProviderInterface,metric_reader?:RmmMetricReaderInterface,starter_packs?:list<string>,retention_floors?:\RivetCore\Rmm\Settings\RetentionFloorsInterface,postgres?:PostgresConnectionInterface|PostgresConfig|\Closure():(PostgresConnectionInterface|PostgresConfig|null)|null,security_envelope?:\RivetCore\Crypto\EnvelopeInterface,security_roles?:\RivetCore\Security\SecurityRoleResolver,wazuh_transport?:\RivetCore\Security\Wazuh\WazuhTransport,wazuh_auto_match_by_name?:bool,wazuh_sync_cooldown?:int,wazuh_request_timeout?:int|float,wazuh_slow_memory?:int} $options
+     * @param array{vuln_fetcher?:\RivetCore\Rmm\Vuln\Feed\VulnFeedFetcherInterface,binary_dir?:?string,transfer_dir?:?string,allow_insecure_http?:bool,allow_linux?:bool,host_fallback?:?string,integration_name?:string,installer_prefix?:string,max_upload_bytes?:?int,hosted_max_bytes?:?int,client_label?:string,denial_reasons?:array<string,string>,remote_session_policy?:\RivetCore\Rmm\Contracts\RemoteSessionPolicyStoreInterface,escalation?:RmmEscalationInterface,audit_service?:\RivetCore\Audit\AuditService,threshold_resolver?:ThresholdResolverInterface,cache?:\Psr\SimpleCache\CacheInterface,redis?:\RivetCore\Redis\RedisClientProviderInterface,metric_reader?:RmmMetricReaderInterface,starter_packs?:list<string>,retention_floors?:\RivetCore\Rmm\Settings\RetentionFloorsInterface,postgres?:PostgresConnectionInterface|PostgresConfig|\Closure():(PostgresConnectionInterface|PostgresConfig|null)|null,security_envelope?:\RivetCore\Crypto\EnvelopeInterface,security_roles?:\RivetCore\Security\SecurityRoleResolver,wazuh_transport?:\RivetCore\Security\Wazuh\WazuhTransport,wazuh_auto_match_by_name?:bool,wazuh_sync_cooldown?:int,wazuh_request_timeout?:int|float,wazuh_request_total?:int|float,wazuh_slow_memory?:int} $options
      */
     public function __construct(
         private readonly DatabaseInterface $database,
@@ -690,8 +690,9 @@ final class RmmModule
 
     /**
      * `$budgeted` is the transport of a page request: option `wazuh_request_timeout` (seconds in total for everything the request asks of the manager and the
-     * Indexer, 1 to 30, default 5) and `wazuh_slow_memory` (seconds a manager that did not answer in time is not asked again, 0 to 600, default 60; 0 = no
-     * memory); not per connection. The scheduled sync and the manual sync are not budgeted (they keep the transport's own, longer limit).
+     * Indexer, per manager or Indexer address, bounds 0.2 to 30, default 5), `wazuh_request_total` (the cap for the whole request over all addresses, default 20, at
+     * least the per-address limit, at most 60) and `wazuh_slow_memory` (seconds a manager that did not answer in time is not asked again, 0 to 600, default 60; 0 = no
+     * memory); not per connection. The scheduled sync, "sync now", the sync by hand, accepting a rebuild and linking a computer by hand are not budgeted (they keep the transport's own, longer limit; {@see WazuhManagement::longClient()}).
      */
     private function wazuhTransport(bool $budgeted = false): \RivetCore\Security\Wazuh\WazuhTransport
     {
@@ -702,12 +703,15 @@ final class RmmModule
         }
         $limit = $this->options['wazuh_request_timeout'] ?? 5;
         $remember = $this->options['wazuh_slow_memory'] ?? 60;
+        $own = max(0.2, min(30.0, (float) $limit));
+        $total = max($own, min(60.0, (float) ($this->options['wazuh_request_total'] ?? 20)));
 
         return new \RivetCore\Security\Wazuh\BudgetedWazuhTransport(
             $inner,
-            max(0.2, min(30.0, (float) $limit)),
+            $own,
             new \RivetCore\Security\Wazuh\WazuhSlowMemory($this->sql()),
             max(0, min(600, $remember)),
+            $total,
         );
     }
 
@@ -733,7 +737,7 @@ final class RmmModule
 
         return new \RivetCore\Security\Wazuh\WazuhManagement($res, $this->wazuhTransport($budgeted ?? !$asSystem), new \RivetCore\Security\Wazuh\SqlWazuhDeviceDirectory($this->sql()), $this->securityAudit(), $asSystem ? null : $this->policy, static fn (string $f): bool => $settings->featureOn($f), new \RivetCore\Security\Wazuh\WazuhSyncStateStore($this->sql()),
             new \RivetCore\Security\Wazuh\WazuhLinkStore($this->sql(), $this->securityAudit()), ($this->options['wazuh_auto_match_by_name'] ?? false) === true,
-            ($r = $this->options['security_roles'] ?? null) instanceof \RivetCore\Security\SecurityRoleResolver ? $r : null, new \RivetCore\Security\Wazuh\WazuhAgentSnapshotStore($this->sql()));
+            ($r = $this->options['security_roles'] ?? null) instanceof \RivetCore\Security\SecurityRoleResolver ? $r : null, new \RivetCore\Security\Wazuh\WazuhAgentSnapshotStore($this->sql()), new \RivetCore\Security\Wazuh\WazuhSlowMemory($this->sql()), $this->wazuhTransport(false));
     }
 
     /**

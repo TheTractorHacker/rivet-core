@@ -11705,7 +11705,7 @@
                 "RivetCore\\Security\\Wazuh\\WazuhTransport"
             ],
             "methods": {
-                "__construct": "__construct(RivetCore\\Security\\Wazuh\\WazuhTransport $inner, float $budgetSeconds = 5.0, ?RivetCore\\Security\\Wazuh\\WazuhSlowMemory $memory = NULL, int $rememberSeconds = 60)",
+                "__construct": "__construct(RivetCore\\Security\\Wazuh\\WazuhTransport $inner, float $budgetSeconds = 5.0, ?RivetCore\\Security\\Wazuh\\WazuhSlowMemory $memory = NULL, int $rememberSeconds = 60, float $totalSeconds = 20.0)",
                 "originOf": "static originOf(string $url): string",
                 "send": "send(RivetCore\\Security\\Wazuh\\WazuhRequest $request): RivetCore\\Security\\Wazuh\\WazuhResponse"
             }
@@ -11783,9 +11783,11 @@
             },
             "methods": {
                 "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql)",
-                "forget": "forget(string $connectionKey): void",
+                "forgetScope": "forgetScope(int $clientId): void",
+                "lock": "lock(string $connectionKey, int $waitSeconds = 0): bool",
                 "read": "read(string $connectionKey): ?array",
-                "write": "write(string $connectionKey, array $agents): void"
+                "unlock": "unlock(string $connectionKey): void",
+                "write": "write(string $connectionKey, array $agents, int $clientId = 0): void"
             }
         },
         "RivetCore\\Security\\Wazuh\\WazuhCompatibility": {
@@ -11874,6 +11876,7 @@
                 "NOT_FOUND": 7,
                 "PROTOCOL": 5,
                 "REFUSED": 4,
+                "SKIPPED": 9,
                 "TIMEOUT": 8,
                 "TLS": 2,
                 "UNREACHABLE": 1
@@ -11961,6 +11964,7 @@
                 "linksFor": "linksFor(int $clientId, string $connectionKey, bool $withHeld = false): array",
                 "missingLinks": "missingLinks(int $clientId, string $connectionKey): array",
                 "norm": "static norm(string $name): string",
+                "purgeAgent": "purgeAgent(int $clientId, string $agentId): void",
                 "purgeForeign": "purgeForeign(int $clientId, string $connectionKey): int",
                 "readable": "readable(int $clientId, string $connectionKey, array $agents): array",
                 "recordSuggestions": "recordSuggestions(string $connectionKey, array $found): void",
@@ -11992,10 +11996,12 @@
                 "AUDIT_REBUILD_ACCEPTED": "security.wazuh.rebuild_accepted",
                 "AUDIT_SUGGESTION_CONFIRMED": "security.wazuh.suggestion_confirmed",
                 "AUDIT_SUGGESTION_REJECTED": "security.wazuh.suggestion_rejected",
+                "AUTH_PAUSE_SECONDS": 300,
+                "FAILED_PAUSE_SECONDS": 60,
                 "REFRESH_MIN_SECONDS": 15
             },
             "methods": {
-                "__construct": "__construct(RivetCore\\Security\\Wazuh\\WazuhConnectionResolver $connections, RivetCore\\Security\\Wazuh\\WazuhTransport $transport, RivetCore\\Security\\Wazuh\\WazuhDeviceDirectory $directory, RivetCore\\Security\\SecurityAudit $audit = RivetCore\\Security\\SecurityAudit, ?RivetCore\\Contracts\\AccessPolicyInterface $policy = NULL, ?Closure $featureOn = NULL, ?RivetCore\\Security\\Wazuh\\WazuhSyncStateStore $state = NULL, ?RivetCore\\Security\\Wazuh\\WazuhLinkStore $links = NULL, bool $autoMatchByName = false, ?RivetCore\\Security\\SecurityRoleResolver $roles = NULL, ?RivetCore\\Security\\Wazuh\\WazuhAgentSnapshotStore $snapshots = NULL)",
+                "__construct": "__construct(RivetCore\\Security\\Wazuh\\WazuhConnectionResolver $connections, RivetCore\\Security\\Wazuh\\WazuhTransport $transport, RivetCore\\Security\\Wazuh\\WazuhDeviceDirectory $directory, RivetCore\\Security\\SecurityAudit $audit = RivetCore\\Security\\SecurityAudit, ?RivetCore\\Contracts\\AccessPolicyInterface $policy = NULL, ?Closure $featureOn = NULL, ?RivetCore\\Security\\Wazuh\\WazuhSyncStateStore $state = NULL, ?RivetCore\\Security\\Wazuh\\WazuhLinkStore $links = NULL, bool $autoMatchByName = false, ?RivetCore\\Security\\SecurityRoleResolver $roles = NULL, ?RivetCore\\Security\\Wazuh\\WazuhAgentSnapshotStore $snapshots = NULL, ?RivetCore\\Security\\Wazuh\\WazuhSlowMemory $slow = NULL, ?RivetCore\\Security\\Wazuh\\WazuhTransport $longTransport = NULL)",
                 "acceptRebuild": "acceptRebuild(?int $actorUserId, int $clientId): array",
                 "agentOverview": "agentOverview(?int $actorUserId, array $clientIds, bool $refresh = false): array",
                 "agents": "agents(?int $actorUserId, int $clientId): array",

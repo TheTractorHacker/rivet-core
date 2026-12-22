@@ -23,4 +23,6 @@ final class WazuhException extends \RuntimeException
     public const NOT_FOUND = 7;
     /** The manager or Indexer did not answer within the time a page request may wait ({@see BudgetedWazuhTransport}). */
     public const TIMEOUT = 8;
+    /** A page request used up its time before this call: the manager was not asked at all (nothing is known about it). */
+    public const SKIPPED = 9;
 }

@@ -874,7 +874,7 @@ final class SecurityIntegrationApi
             $group = static fn (WazuhGroup $g): array => ['name' => $g->name, 'agent_count' => $g->agentCount];
             $body = [
                 'connections' => array_map(static fn (array $c): array => ['scope' => $c['scope'], 'client_ids' => $c['clients'], 'read_at' => SecurityHttp::time($c['read_at']), 'age_seconds' => $c['age_seconds'],
-                    'source' => $c['live'] ? 'live' : ($c['stored'] ? 'stored' : 'none'), 'error' => $c['error'], 'waiting' => $c['waiting']], $r['connections']),
+                    'source' => $c['live'] ? 'live' : ($c['stored'] ? 'stored' : 'none'), 'error' => $c['error'], 'waiting' => $c['waiting'], 'complete' => $c['complete'], 'agents_total' => $c['agents_total'], 'paused_until' => SecurityHttp::time($c['paused_until'])], $r['connections']),
                 'items' => array_map(static fn (array $i): array => ['client_id' => $i['client_id']] + $row($i['agent']) + ['device_id' => $i['device_id']], $r['items']),
                 'groups' => array_map($group, $r['groups']),
             ];

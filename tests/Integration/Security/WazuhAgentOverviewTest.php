@@ -391,4 +391,236 @@ final class WazuhAgentOverviewTest extends WazuhHardeningTestCase
         $this->assertContains(null, $slow->limits);
         $this->assertNotNull($dev);
     }
+
+    /**
+     * Two managers behind one transport, each with its own delay; honours the request's time limit; $deny makes a manager refuse every sign-in.
+     *
+     * @return object{delay:array<string,int>,deny:array<string,bool>,reached:array<string,int>}
+     */
+    private function bootTwo(array $delay, array $options, ?FakeWazuhServer $second = null): object
+    {
+        $second ??= new FakeWazuhServer('https://wazuh2.example.test:55000', 'https://wazuh2.example.test:9200');
+        $state = new class($delay) {
+            /** @var array<string,bool> */
+            public array $deny = [];
+            /** @var array<string,int> */
+            public array $reached = [];
+            public ?FakeWazuhServer $second = null;
+
+            public function __construct(public array $delay)
+            {
+            }
+        };
+        $state->second = $second;
+        $this->boot(['wazuh_transport' => static function (FakeWazuhServer $w) use ($state): WazuhTransport {
+            return new class($w, $state) implements WazuhTransport {
+                public function __construct(private readonly FakeWazuhServer $one, private readonly object $st)
+                {
+                }
+
+                public function send(WazuhRequest $request): WazuhResponse
+                {
+                    $which = str_contains($request->url, 'wazuh2.') ? 'b' : 'a';
+                    $this->st->reached[$which] = ($this->st->reached[$which] ?? 0) + 1;
+                    $d = $this->st->delay[$which] ?? 0;
+                    if ($request->timeoutMs !== null && $d > $request->timeoutMs) {
+                        usleep($request->timeoutMs * 1000);
+
+                        throw new WazuhException('The Wazuh server did not answer in time.', WazuhException::TIMEOUT);
+                    }
+                    usleep($d * 1000);
+                    if (($this->st->deny[$which] ?? false) && str_contains($request->url, '/security/user/authenticate')) {
+                        return new WazuhResponse(401, '{"title":"Unauthorized"}');
+                    }
+
+                    return $which === 'b' ? $this->st->second->send($request) : $this->one->send($request);
+                }
+            };
+        }] + $options);
+
+        return $state;
+    }
+
+    private function twoManagers(): void
+    {
+        $this->wazuh->addAgent('001', 'a1', '10.0.0.11', groups: ['grp-a']);
+        $this->wazuh->log = [];
+        $this->device($this->a, 'a1', '10.0.0.11');
+        $this->device($this->b, 'b1', '10.0.1.11');
+        $this->createOwn($this->a);
+        $this->createOwn($this->b, self::SUPER, ['manager_url' => 'https://wazuh2.example.test:55000', 'api_user' => 'wazuh-wui', 'indexer_url' => 'https://wazuh2.example.test:9200', 'indexer_user' => 'admin']);
+    }
+
+    public function testEachConnectionHasItsOwnBudgetAndAHealthyOneIsNeverMarkedSlow(): void
+    {
+        $st = $this->bootTwo(['a' => 0, 'b' => 0], ['wazuh_request_timeout' => 1]);
+        $st->second->addAgent('001', 'b1', '10.0.1.11');
+        $this->twoManagers();
+        $this->call(self::SUPER, 'POST', ['wazuh', 'sync'], [], ['client_id' => $this->a]);
+        $this->call(self::SUPER, 'POST', ['wazuh', 'sync'], [], ['client_id' => $this->b]);
+        $this->h->db->execute('UPDATE security_wazuh_agent_snapshot SET read_at = ?', [gmdate('Y-m-d H:i:s', time() - 600)]);
+        $this->h->db->execute('DELETE FROM security_wazuh_slow_origin');
+        // A needs 600 ms per call (sign-in and list: 1.2 s, more than its second), B answers in 200 ms
+        $st->delay = ['a' => 600, 'b' => 200];
+        $j = $this->overview(self::SUPER, ['client_ids' => $this->a . ',' . $this->b, 'refresh' => '1']);
+        $src = [];
+        foreach ($j['connections'] as $c) {
+            $src[$c['client_ids'][0]] = $c;
+        }
+        $this->assertSame('stored', $src[$this->a]['source'], 'A ran out of its own second and shows its stored list');
+        $this->assertNotNull($src[$this->a]['error']);
+        $this->assertSame('live', $src[$this->b]['source'], 'B got its own full second although A was slow');
+        $this->assertNull($src[$this->b]['error']);
+        $this->assertSame(0, $this->rows("SELECT COUNT(*) c FROM security_wazuh_slow_origin WHERE origin LIKE '%wazuh2%'"), 'a healthy manager is not marked slow');
+        // B is asked as before on the next page
+        $st->reached = [];
+        $j = $this->overview(self::SUPER, ['client_ids' => (string) $this->b, 'refresh' => '1']);
+        $this->assertSame('stored', $j['connections'][0]['source'], 'asked a moment ago: the stored list of B is young');
+    }
+
+    public function testAConnectionThatDidNotGetATurnIsNotAskedAndNotMarked(): void
+    {
+        $st = $this->bootTwo(['a' => 0, 'b' => 0], ['wazuh_request_timeout' => 1, 'wazuh_request_total' => 1]);
+        $st->second->addAgent('001', 'b1', '10.0.1.11');
+        $this->twoManagers();
+        $this->call(self::SUPER, 'POST', ['wazuh', 'sync'], [], ['client_id' => $this->a]);
+        $this->call(self::SUPER, 'POST', ['wazuh', 'sync'], [], ['client_id' => $this->b]);
+        $this->h->db->execute('UPDATE security_wazuh_agent_snapshot SET read_at = ?', [gmdate('Y-m-d H:i:s', time() - 600)]);
+        $this->h->db->execute('DELETE FROM security_wazuh_slow_origin');
+        $st->delay = ['a' => 5000, 'b' => 0];   // A uses the whole request time
+        $st->reached = [];
+        $j = $this->overview(self::SUPER, ['client_ids' => $this->a . ',' . $this->b, 'refresh' => '1']);
+        $src = [];
+        foreach ($j['connections'] as $c) {
+            $src[$c['client_ids'][0]] = $c;
+        }
+        $this->assertSame(1, $st->reached['a'] ?? 0);
+        $this->assertArrayNotHasKey('b', $st->reached, 'B was not asked at all');
+        $this->assertSame('stored', $src[$this->b]['source']);
+        $this->assertStringContainsString('not asked', (string) $src[$this->b]['error']);
+        $this->assertGreaterThan(0, $src[$this->b]['age_seconds']);
+        $bKey = (string) ($this->h->db->fetchOne('SELECT connection_key k FROM security_wazuh_link WHERE client_id = ? LIMIT 1', [$this->b])['k'] ?? 'none');
+        $this->assertSame(0, $this->rows("SELECT COUNT(*) c FROM security_wazuh_slow_origin WHERE origin LIKE '%wazuh2%' OR origin = ?", ['live:' . $bKey]), 'not asked is not a failure of B');
+    }
+
+    public function testAWholeLargeFleetFitsOneBudgetAndALongListIsSaidToBeCut(): void
+    {
+        $st = $this->bootTwo(['a' => 100], ['wazuh_request_timeout' => 5]);
+        $this->createOwn($this->a);
+        for ($k = 1; $k <= 5000; ++$k) {
+            $this->wazuh->addAgent(sprintf('%03d', $k + 10), 'host' . $k, '10.1.' . intdiv($k, 250) . '.' . ($k % 250), groups: ['g' . ($k % 7)]);
+        }
+        $t = microtime(true);
+        $j = $this->overview(self::SUPER, ['client_ids' => (string) $this->a, 'refresh' => '1']);
+        $took = microtime(true) - $t;
+        $this->assertSame('live', $j['connections'][0]['source'], 'sign-in and 10 pages of 500 agents at 100 ms each fit into 5 seconds');
+        $this->assertLessThan(5.0, $took);
+        $this->assertSame(5000, $j['connections'][0]['agents_total']);
+        $this->assertTrue($j['connections'][0]['complete']);
+        $this->assertSame(5000, $this->rows('SELECT agents_total c FROM security_wazuh_agent_snapshot'));
+        // a list above the limit is stored cut and says so
+        $key = (string) $this->h->db->fetchOne('SELECT connection_key k FROM security_wazuh_agent_snapshot')['k'];
+        $big = [];
+        for ($k = 0; $k < \RivetCore\Security\Wazuh\WazuhAgentSnapshotStore::MAX_AGENTS + 5; ++$k) {
+            $big[] = new \RivetCore\Security\Wazuh\WazuhAgent(sprintf('%06d', $k + 1), 'h' . $k, null, null, 'active', null, [], null, null, null);
+        }
+        $store = new \RivetCore\Security\Wazuh\WazuhAgentSnapshotStore($this->h->module->sql());
+        $store->write($key, $big);
+        $r = $store->read($key);
+        $this->assertFalse($r['complete']);
+        $this->assertSame(\RivetCore\Security\Wazuh\WazuhAgentSnapshotStore::MAX_AGENTS + 5, $r['total']);
+        $this->assertCount(\RivetCore\Security\Wazuh\WazuhAgentSnapshotStore::MAX_AGENTS, $r['agents']);
+        $j = $this->overview(self::SUPER, ['client_ids' => (string) $this->a]);
+        $this->assertFalse($j['connections'][0]['complete']);
+        $this->assertStringContainsString('not complete', (string) $j['connections'][0]['error']);
+    }
+
+    public function testARefusedSignInIsNotTriedAgainForFiveMinutes(): void
+    {
+        $st = $this->bootTwo(['a' => 0], []);
+        $this->wazuh->addAgent('001', 'a1', '10.0.0.11');
+        $this->device($this->a, 'a1', '10.0.0.11');
+        $this->createOwn($this->a);
+        $this->call(self::SUPER, 'POST', ['wazuh', 'sync'], [], ['client_id' => $this->a]);
+        $this->h->db->execute('UPDATE security_wazuh_agent_snapshot SET read_at = ?', [gmdate('Y-m-d H:i:s', time() - 600)]);
+        $st->deny['a'] = true;
+        $st->reached = [];
+        $j = $this->overview(self::SUPER, ['client_ids' => (string) $this->a, 'refresh' => '1']);
+        $this->assertSame(1, $st->reached['a'], 'one sign-in, refused');
+        $this->assertStringContainsString('refused the credentials', (string) $j['connections'][0]['error']);
+        $this->assertStringContainsString('5 minutes', (string) $j['connections'][0]['error']);
+        $this->assertSame('stored', $j['connections'][0]['source']);
+        $j = $this->overview(self::SUPER, ['client_ids' => (string) $this->a, 'refresh' => '1']);
+        $this->assertSame(1, $st->reached['a'], 'no second attempt while it waits');
+        $this->assertNotNull($j['connections'][0]['paused_until']);
+        $this->assertStringContainsString('not asked again until', (string) $j['connections'][0]['error']);
+        // a successful read ends the wait
+        $this->h->db->execute('UPDATE security_wazuh_slow_origin SET until_at = ?', [gmdate('Y-m-d H:i:s', time() - 5)]);
+        $st->deny['a'] = false;
+        $j = $this->overview(self::SUPER, ['client_ids' => (string) $this->a, 'refresh' => '1']);
+        $this->assertSame('live', $j['connections'][0]['source']);
+    }
+
+    public function testTwoRefreshesAtOnceReadOnceAndTheOtherShowsTheStoredList(): void
+    {
+        $this->seed();
+        $this->h->db->execute('UPDATE security_wazuh_agent_snapshot SET read_at = ?', [gmdate('Y-m-d H:i:s', time() - 600)]);
+        $key = (string) $this->h->db->fetchOne('SELECT connection_key k FROM security_wazuh_agent_snapshot')['k'];
+        // another process holds the read lock of this connection
+        $other = new \mysqli((string) getenv('RIVETCORE_TEST_DB_HOST'), (string) getenv('RIVETCORE_TEST_DB_USER'), (string) getenv('RIVETCORE_TEST_DB_PASS'), (string) getenv('RIVETCORE_TEST_DB_NAME'), (int) getenv('RIVETCORE_TEST_DB_PORT'));
+        $name = 'rivetcore_wazuh_list:' . sha1((string) getenv('RIVETCORE_TEST_DB_NAME') . ':' . $key);
+        $got = $other->query("SELECT GET_LOCK('" . $name . "', 0) AS g")->fetch_assoc();
+        $this->assertSame('1', (string) $got['g']);
+        $this->wazuh->log = [];
+        $j = $this->overview(self::SUPER, ['refresh' => '1']);
+        $this->assertSame(0, $this->listCalls($this->wazuh), 'the second person does not read');
+        $this->assertSame('stored', $j['connections'][0]['source']);
+        $this->assertSame(['a1', 'a2', 'b1'], array_column($j['items'], 'name'));
+        $other->query("SELECT RELEASE_LOCK('" . $name . "')");
+        $other->close();
+        $j = $this->overview(self::SUPER, ['refresh' => '1']);
+        $this->assertSame('live', $j['connections'][0]['source']);
+    }
+
+    public function testASyncThatFailedIsSaidOnTheStoredList(): void
+    {
+        $this->seed();
+        $this->h->db->execute("UPDATE security_wazuh_sync_state SET last_attempt_at = ?, last_error = 'The Wazuh server could not be reached.' WHERE client_id = 0", [gmdate('Y-m-d H:i:s', time() + 5)]);
+        $j = $this->overview(self::SUPER);
+        $this->assertSame('stored', $j['connections'][0]['source']);
+        $this->assertStringContainsString('last sync failed', (string) $j['connections'][0]['error']);
+    }
+
+    public function testARemovedConnectionTakesItsStoredListWithIt(): void
+    {
+        $this->seed();
+        $this->assertSame(1, $this->rows('SELECT COUNT(*) c FROM security_wazuh_agent_snapshot'));
+        $this->assertSame(200, $this->call(self::SUPER, 'DELETE', ['security_integrations', 'wazuh'], ['scope' => 'global'])[0]);
+        $this->assertSame(0, $this->rows('SELECT COUNT(*) c FROM security_wazuh_agent_snapshot'));
+    }
+
+    public function testLinkingByHandReplacesALinkWhoseAgentIsGoneAndSyncAndLinkAreNotBudgeted(): void
+    {
+        $st = $this->bootTwo(['a' => 0], ['wazuh_request_timeout' => 1]);
+        $this->wazuh->addAgent('001', 'a1', '10.0.0.11');
+        $dev = $this->device($this->a, 'a1', '10.0.0.11');
+        $this->createOwn($this->a);
+        $this->call(self::SUPER, 'POST', ['wazuh', 'sync'], [], ['client_id' => $this->a]);
+        $this->assertSame(1, $this->rows('SELECT COUNT(*) c FROM security_wazuh_link WHERE device_id = ?', [$dev]));
+        // the computer enrolled again: agent 001 is gone from the manager, 002 is the same computer
+        $this->wazuh->removeAgent('001');
+        $this->wazuh->addAgent('002', 'a1-again', '10.0.0.11');
+        // the sync and the link by hand are not cut off by the one second page budget
+        $st->delay = ['a' => 700];
+        [$s, $j] = $this->call(self::SUPER, 'POST', ['wazuh', 'devices', (string) $dev, 'link'], [], ['client_id' => $this->a, 'agent_id' => '002', 'agent_name' => 'a1-again']);
+        $this->assertSame(200, $s, (string) json_encode($j));
+        $this->assertSame(['002'], array_column($this->h->db->fetchAll('SELECT agent_id FROM security_wazuh_link WHERE device_id = ?', [$dev]), 'agent_id'));
+        $this->assertSame(0, $this->rows("SELECT COUNT(*) c FROM security_wazuh_suggestion WHERE state = 'rejected'"), 'no rejection is stored for the old agent');
+        $this->assertSame(200, $this->call(self::SUPER, 'POST', ['wazuh', 'sync'], [], ['client_id' => $this->a])[0]);
+        // an agent that is still there is not replaced
+        $this->wazuh->addAgent('003', 'other', '10.0.0.12');
+        [$s, $j] = $this->call(self::SUPER, 'POST', ['wazuh', 'devices', (string) $dev, 'link'], [], ['client_id' => $this->a, 'agent_id' => '003']);
+        $this->assertGreaterThanOrEqual(400, $s);
+        $this->assertStringContainsString('Unlink it first', (string) json_encode($j));
+    }
 }

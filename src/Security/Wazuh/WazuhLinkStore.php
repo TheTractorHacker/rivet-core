@@ -244,6 +244,12 @@ final class WazuhLinkStore
         return ['links' => $links, 'waiting' => $waiting];
     }
 
+    /** The link of an agent that is gone from the manager is replaced by a person's choice: ended, nothing resolved, no rejection stored. */
+    public function purgeAgent(int $clientId, string $agentId): void
+    {
+        $this->purger->purgeAgents($clientId, [$agentId], 'replaced_by_manual_link', false);
+    }
+
     /** Takes the agent's current name and registration into the link (a link made before they were recorded, a renamed computer, a person accepting a change). */
     public function adopt(int $clientId, WazuhAgent $a): void
     {

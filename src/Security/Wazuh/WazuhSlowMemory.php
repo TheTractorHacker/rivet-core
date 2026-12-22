@@ -7,9 +7,10 @@ namespace RivetCore\Security\Wazuh;
 use RivetCore\Rmm\Support\Sql;
 
 /**
- * Remembers for a short time that a Wazuh manager or Indexer did not answer in time (`security_wazuh_slow_origin`, migration 0080), keyed by the address the
- * request goes to (scheme, host and port: no path, no credential), so the next page does not wait for it again. Shared by every process. Never throws: a
- * failure to read or write the memory means "not slow".
+ * Remembers for a while that a Wazuh manager or Indexer should not be asked again (`security_wazuh_slow_origin`, migration 0080), so the next pages do not
+ * wait for it or hammer it. Two kinds of key: the address a request goes to (scheme, host and port: no path, no credential; the manager did not answer in
+ * time) and `live:<connection identity>` (a live read of the agent list failed; for a refused sign-in the pause is longer, so a wrong password is not tried
+ * again and again). Shared by every process. Never throws: a failure to read or write the memory means "not paused".
  *
  * @internal
  */
@@ -19,21 +20,37 @@ final class WazuhSlowMemory
     {
     }
 
-    public function isSlow(string $origin): bool
+    public function isSlow(string $key): bool
+    {
+        return $this->note($key) !== null;
+    }
+
+    /** @return array{until:\DateTimeImmutable,reason:string}|null */
+    public function note(string $key): ?array
     {
         try {
-            return $this->sql->val('SELECT 1 FROM security_wazuh_slow_origin WHERE origin = ? AND until_at > ?', [$origin, $this->sql->utcNow()]) !== null;
+            $r = $this->sql->one('SELECT until_at, reason FROM security_wazuh_slow_origin WHERE origin = ? AND until_at > ?', [mb_substr($key, 0, 190), $this->sql->utcNow()]);
+
+            return $r === null ? null : ['until' => new \DateTimeImmutable((string) $r['until_at'], new \DateTimeZone('UTC')), 'reason' => (string) $r['reason']];
         } catch (\Throwable) {
-            return false;
+            return null;
         }
     }
 
-    public function mark(string $origin, int $seconds): void
+    public function mark(string $key, int $seconds, string $reason = ''): void
     {
         try {
             $until = gmdate('Y-m-d H:i:s', time() + max(1, $seconds));
-            $this->sql->run('INSERT INTO security_wazuh_slow_origin (origin, until_at) VALUES (?, ?) ON DUPLICATE KEY UPDATE until_at = VALUES(until_at)', [mb_substr($origin, 0, 190), $until]);
+            $this->sql->run('INSERT INTO security_wazuh_slow_origin (origin, until_at, reason) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE until_at = VALUES(until_at), reason = VALUES(reason)', [mb_substr($key, 0, 190), $until, mb_substr($reason, 0, 16)]);
             $this->sql->run('DELETE FROM security_wazuh_slow_origin WHERE until_at < ?', [gmdate('Y-m-d H:i:s', time() - 3600)]);
+        } catch (\Throwable) {
+        }
+    }
+
+    public function clear(string $key): void
+    {
+        try {
+            $this->sql->run('DELETE FROM security_wazuh_slow_origin WHERE origin = ?', [mb_substr($key, 0, 190)]);
         } catch (\Throwable) {
         }
     }
