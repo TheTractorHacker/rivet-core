@@ -224,6 +224,8 @@ final class DeviceService
         self::moveRows($sql, 'UPDATE rmm_alert_meta SET client_id = ? WHERE device_id = ? AND resolved_at IS NULL', [$clientId, $deviceId]);
         // A Wazuh agent link belongs to the Wazuh of the client the device left: it ends here (the new client's Wazuh matches the device by host name on its next sync).
         self::moveRows($sql, 'DELETE FROM security_wazuh_link WHERE device_id = ? AND client_id <> ?', [$deviceId, $clientId]);
+        // a pending name match offered the device to a person under its old client: it ends too
+        self::moveRows($sql, 'DELETE FROM security_wazuh_suggestion WHERE device_id = ? AND client_id <> ?', [$deviceId, $clientId]);
         // CORE-DS-63: a device and its parent must belong to the same client, so a link whose other end is now in another client ends here (it would show ids and host names across clients)
         self::moveRows($sql, 'DELETE p FROM rmm_device_parents p JOIN endpoint_agent_devices o ON ((p.device_id = ? AND o.device_id = p.parent_device_id) OR (p.parent_device_id = ? AND o.device_id = p.device_id))
             WHERE o.client_id <> ?', [$deviceId, $deviceId, $clientId]);
