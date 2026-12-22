@@ -162,4 +162,18 @@ final class ScanResultTest extends TestCase
         $this->assertTrue($r->findingsAmbiguous);
         $this->assertSame('infected', $r->state());
     }
+
+    public function testVerificationIsAFixedCode(): void
+    {
+        foreach (['complete', 'partial', 'failed', 'time_ran_out'] as $v) {
+            $r = ScanResult::fromReport(['ok' => true, 'findings' => [], 'verification' => $v]);
+            $this->assertInstanceOf(ScanResult::class, $r);
+            $this->assertSame($v, $r->verification);
+        }
+        foreach ([null, 'nonsense', 5, ['complete'], 'complete '] as $v) {
+            $r = ScanResult::fromReport(['ok' => true, 'findings' => [], 'verification' => $v]);
+            $this->assertSame('', $r->verification, 'free text is never kept');
+        }
+        $this->assertSame('', ScanResult::fromReport(['ok' => true, 'findings' => []])->verification);
+    }
 }

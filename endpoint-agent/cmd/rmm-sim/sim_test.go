@@ -310,3 +310,36 @@ func TestSeveralTokensCoverMoreThanOneTokensWorthOfDevices(t *testing.T) {
 		t.Error("two tokens cannot enroll 12,001 devices at 5,000 each")
 	}
 }
+
+// A request that the end of the run cuts off is not a request of the measurement: the total of requests is the total of the statuses counted.
+func TestARequestCutOffByTheEndOfTheRunIsNotCounted(t *testing.T) {
+	f := newFake()
+	h := f.handler()
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "agent_checkin") {
+			select {
+			case <-release: // answers only when the test is over
+			case <-r.Context().Done():
+				return
+			}
+		}
+		h.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	defer close(release)
+	c := quickConfig(srv.URL)
+	c.Devices, c.Duration, c.Interval = 4, 700*time.Millisecond, 50*time.Millisecond
+	s := newSim(c, io.Discard)
+	if err := s.run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	r := s.result(4)
+	var sum uint64
+	for _, n := range r.Codes {
+		sum += n
+	}
+	if r.Requests != sum || r.Requests != 0 {
+		t.Errorf("requests=%d codes=%v", r.Requests, r.Codes)
+	}
+}

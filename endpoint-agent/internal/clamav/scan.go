@@ -35,12 +35,10 @@ type ScanOut struct {
 	Ambiguous bool   `json:"findings_ambiguous,omitempty"` // a file name held a line break: only the count is certain
 	// Verification says how the second run went that confirms the findings: "complete" (every finding was confirmed), "partial" (some were not) or
 	// "failed" (no answer; every finding stays unverified). Empty when there was nothing to confirm.
-	Verification string `json:"verification,omitempty"`
-	// VerificationNote is set when the findings could not be confirmed because the time ran out: a person should raise max_minutes.
-	VerificationNote string    `json:"verification_note,omitempty"`
-	StartedAt        string    `json:"started_at"`
-	EndedAt          string    `json:"ended_at"`
-	Findings         []Finding `json:"findings"`
+	Verification string    `json:"verification,omitempty"`
+	StartedAt    string    `json:"started_at"`
+	EndedAt      string    `json:"ended_at"`
+	Findings     []Finding `json:"findings"`
 }
 
 const scanCap = 4 << 20
@@ -151,6 +149,9 @@ func ParseScan(out string, cut bool) ParsedScan {
 	return res
 }
 
+// testVerifyDeadline replaces the end of the time budget for the second run (tests only).
+var testVerifyDeadline func() time.Time
+
 // Scan is clamav_scan: scan the listed paths, report, change nothing.
 func (e Engine) Scan(ctx context.Context, raw json.RawMessage, maxOut int) remote.Result {
 	p, err := ParseScanParams(raw)
@@ -209,10 +210,10 @@ func (e Engine) Scan(ctx context.Context, raw json.RawMessage, maxOut int) remot
 	if len(out.Findings) > p.MaxFindings {
 		out.Findings, out.Truncated = out.Findings[:p.MaxFindings], true
 	}
-	out.Verification = e.verifyFindings(ctx, out.Findings, until)
-	if out.Verification == VerifyTimeRanOut {
-		out.VerificationNote = "not verified, time ran out: raise max_minutes"
+	if testVerifyDeadline != nil {
+		until = testVerifyDeadline()
 	}
+	out.Verification = e.verifyFindings(ctx, out.Findings, until)
 	if out.Findings == nil {
 		out.Findings = []Finding{}
 	}
