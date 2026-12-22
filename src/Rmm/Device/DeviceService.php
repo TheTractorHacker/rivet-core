@@ -222,6 +222,15 @@ final class DeviceService
             self::moveRows($sql, "UPDATE `$table` SET client_id = ? WHERE device_id = ?", [$clientId, $deviceId]);
         }
         self::moveRows($sql, 'UPDATE rmm_alert_meta SET client_id = ? WHERE device_id = ? AND resolved_at IS NULL', [$clientId, $deviceId]);
+        // ClamAV alerts that are waiting to be opened for the client the device left are not carried (they would reach the new client with the old one's rows): they end here and
+        // are made again for the new client for a finding that moved with the device.
+        try {
+            \RivetCore\Security\ClamAv\ClamAvActionAlerts::moveWaiting($sql, $deviceId, $clientId);
+        } catch (\Throwable $e) {
+            if ($e->getCode() !== 1146 && !str_contains($e->getMessage(), "doesn't exist")) {
+                throw $e;
+            }
+        }
         // A Wazuh agent link belongs to the Wazuh of the client the device left: it ends here (the new client's Wazuh matches the device by host name on its next sync).
         self::moveRows($sql, 'DELETE FROM security_wazuh_link WHERE device_id = ? AND client_id <> ?', [$deviceId, $clientId]);
         // CORE-DS-63: a device and its parent must belong to the same client, so a link whose other end is now in another client ends here (it would show ids and host names across clients)
