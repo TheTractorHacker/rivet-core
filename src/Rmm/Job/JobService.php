@@ -854,6 +854,11 @@ final class JobService
 
     // ------------------------------------------------------------------ output handling
 
+    /** Work bounds of {@see sanitizeJsonOutput()}: strings and keys redacted per report, keys that mask to the same text kept, longest string value redacted (a longer one is masked whole). */
+    private const MAX_REDACTIONS = 6000;
+    private const MAX_MASKED_KEYS = 20;
+    private const MAX_REDACTED_VALUE = 65536;
+
     /**
      * {@see sanitizeOutput()} for a report that is one JSON document: the document is decoded first and every string VALUE is redacted on its own, so a rule can
      * never reach across a field border. Keys are kept. A string value under a key of `$exemptKeys` is kept exactly as it came (the caller names the fields whose
@@ -872,34 +877,72 @@ final class JobService
             return self::sanitizeOutput($out, $cap, $maskBareHex);
         }
         // A value under a secret-looking key name is masked whatever its type (string, number, list, object); a key that is itself a secret is masked too. The exempt
-        // fields are the one exception and only for a string value: they are checked first.
+        // fields are the one exception and only for a string value: they are checked first. The work is bounded: at most MAX_REDACTIONS strings and keys are run through
+        // the redactor, entries after that are dropped (never passed on unredacted), keys that all mask to the same text keep their first MAX_MASKED_KEYS, and the depth
+        // is the decoder's 32.
         $mask = Redactor::MASK;
-        $named = static fn (string $k): bool => $k !== '' && Redactor::redact($k . '=x', true, false) !== $k . '=x';
-        $walk = static function (mixed $v, bool $exempt) use (&$walk, $maskBareHex, $exemptKeys, $mask, $named): mixed {
+        $budget = self::MAX_REDACTIONS;
+        $named = [];
+        $dropped = 0;
+        $walk = function (mixed $v, bool $exempt) use (&$walk, $maskBareHex, $exemptKeys, $mask, &$named, &$budget, &$dropped): mixed {
             if (is_string($v)) {
-                return $exempt ? $v : Redactor::redact($v, true, $maskBareHex);
-            }
-            if (is_array($v)) {
-                $o = [];
-                foreach ($v as $k => $x) {
-                    $ks = (string) $k;
-                    $isExempt = is_string($x) && is_string($k) && in_array($k, $exemptKeys, true);
-                    $nk = is_string($k) ? Redactor::redact($k, true, $maskBareHex) : $k;
-                    if (is_string($nk) && $nk !== $k) {
-                        $nk = $mask;
-                    }
-                    while (is_string($nk) && array_key_exists($nk, $o)) {
-                        $nk .= '_';
-                    }
-                    $o[$nk] = !$isExempt && is_string($k) && $named($ks) ? $mask : $walk($x, $isExempt);
+                if ($exempt) {
+                    return $v;
+                }
+                if (--$budget < 0) {
+                    return $mask;
                 }
 
-                return $o;
+                return strlen($v) > self::MAX_REDACTED_VALUE ? $mask : Redactor::redact($v, true, $maskBareHex);
+            }
+            if (!is_array($v)) {
+                return $v;
+            }
+            $o = [];
+            $maskedKeys = [];
+            foreach ($v as $k => $x) {
+                if ($budget <= 0) {
+                    $dropped++;
+
+                    continue;
+                }
+                $isExempt = is_string($x) && is_string($k) && in_array($k, $exemptKeys, true);
+                $nk = $k;
+                $secretNamed = false;
+                if (is_string($k) && !$isExempt) {
+                    $budget -= 2;
+                    if (strlen($k) > 200) {
+                        $nk = $mask;
+                        $secretNamed = true;
+                    } else {
+                        $nk = Redactor::redact($k, true, $maskBareHex);
+                        if ($nk !== $k) {
+                            $nk = $mask;
+                        }
+                        $named[$k] ??= $k !== '' && Redactor::redact($k . '=x', true, false) !== $k . '=x';
+                        $secretNamed = $named[$k];
+                    }
+                    if ($nk === $mask) {
+                        $maskedKeys[$mask] = ($maskedKeys[$mask] ?? 0) + 1;
+                        $n = $maskedKeys[$mask];
+                        if ($n > self::MAX_MASKED_KEYS) {
+                            $dropped++;
+
+                            continue;
+                        }
+                        $nk = $n === 1 ? $mask : $mask . '_' . $n;
+                    }
+                }
+                $o[$nk] = $secretNamed ? $mask : $walk($x, $isExempt);
             }
 
-            return $v;
+            return $o;
         };
-        $enc = json_encode($walk($doc, false), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PARTIAL_OUTPUT_ON_ERROR);
+        $result = $walk($doc, false);
+        if ($dropped > 0 && is_array($result)) {
+            $result['_redaction_dropped'] = $dropped;   // marker: entries left out because the output was too large to redact in bounded time
+        }
+        $enc = json_encode($result, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PARTIAL_OUTPUT_ON_ERROR);
         $out = is_string($enc) ? $enc : '';
         $truncated = false;
         if (strlen($out) > $cap) {

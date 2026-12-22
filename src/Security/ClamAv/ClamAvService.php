@@ -458,13 +458,13 @@ final class ClamAvService
     public function applyPending(int $limit, callable $deviceLookup): int
     {
         $rows = $this->sql->all("SELECT j.* FROM clamav_job c JOIN endpoint_agent_jobs j ON j.job_id = c.job_id
-            WHERE c.applied_at IS NULL AND j.state IN ('succeeded','failed','timed_out','cancelled','expired','refused')
+            WHERE (c.applied_at IS NULL OR (c.type = '" . ClamAvProtocol::JOB_SCAN . "' AND c.result = '" . self::NO_REPORT . "' AND j.output IS NOT NULL AND j.output <> '')) AND j.state IN ('succeeded','failed','timed_out','cancelled','expired','refused')
               AND NOT (COALESCE(j.reason, '') IN ('result_lost','no_result_by_deadline','never_started') AND j.finished_at > ?) ORDER BY c.created_at LIMIT " . max(1, min(500, $limit)), [$this->sql->utcAt(-3600)]);
         $n = 0;
         foreach ($rows as $j) {
             $dev = $deviceLookup((int) $j['device_id']);
             if ($dev === null) {
-                $this->sql->run('UPDATE clamav_job SET applied_at = ? WHERE job_id = ?', [$this->sql->utcNow(), $j['job_id']]);
+                $this->sql->run("UPDATE clamav_job SET applied_at = COALESCE(applied_at, ?), result = CASE WHEN result = '" . self::NO_REPORT . "' THEN 'error' ELSE result END WHERE job_id = ?", [$this->sql->utcNow(), $j['job_id']]);
                 continue;
             }
             $n += $this->applyJob($dev, $j) ? 1 : 0;
@@ -533,7 +533,7 @@ final class ClamAvService
                 $flagged = isset($f['unverified']);
                 $unverified = $flagged || !isset($f['verified']);
                 // The title leaves the application (alerts, tickets, webhooks): it shows the path redacted. The exact path stays in the detail row, for the quarantine.
-                $shown = Redactor::redact($f['path']);
+                $shown = Redactor::redact($f['path'], true, false);   // a 64-digit hex file name is a name, not a secret
                 $id = $this->findings->record(new SecurityFinding(ClamAvProtocol::PROVIDER, $client, $device, Severity::High, 'malware',
                     mb_substr(($unverified ? ClamAvProtocol::UNVERIFIED_PREFIX : '') . $f['threat'] . ' in ' . $shown, 0, 300), '', $seen, $seen, ($flagged ? 'cu:' : 'ca:') . sha1($device . '|' . $f['path'] . '|' . $f['threat'])));
                 $this->details->notePath($client, $id, $shown === $f['path'] ? '' : $f['path']);

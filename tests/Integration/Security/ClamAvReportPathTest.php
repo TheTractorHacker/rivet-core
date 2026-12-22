@@ -358,4 +358,27 @@ final class ClamAvReportPathTest extends TestCase
         $this->assertSame(self::HASH, $doc['findings'][0]['sha256']);
         $this->assertSame(1, $doc['infected_files']);
     }
+
+    public function testALateReportThatCameWhileTheListenerWasOffIsPickedUpByTheHousekeepingPassOnce(): void
+    {
+        $r = $this->h->module->clamAv()->requestScan($this->devRow(), new ScanRequest(['/data']), self::TECH);
+        $job = $r['job_id'];
+        $this->h->db->execute("UPDATE endpoint_agent_jobs SET state = 'failed', reason = 'result_lost', finished_at = ? WHERE job_id = ?", [gmdate('Y-m-d H:i:s', time() - 7200), $job]);
+        $this->assertSame(1, $this->h->module->clamAv()->applyPending(10, fn (int $id): ?array => $this->devRow($id)));
+        $this->h->module->settings()->set(['features_json' => json_encode(['jobs' => true, 'security_config' => true, 'security_providers' => true, 'clamav' => false])]);
+        $this->report($job, 'succeeded', (string) json_encode(['v' => 1, 'ok' => true, 'scanner' => 'clamscan', 'scanned_files' => 5, 'infected_files' => 1, 'findings' => [['path' => '/late/bad', 'threat' => 'T', 'verified' => true]]]));
+        $this->assertSame([], $this->findings(), 'the listener did nothing while clamav was off');
+        $this->assertSame('no_report', (string) $this->h->db->fetchOne('SELECT result FROM clamav_job WHERE job_id = ?', [$job])['result']);
+        $this->h->module->settings()->set(['features_json' => json_encode(['jobs' => true, 'security_config' => true, 'security_providers' => true, 'clamav' => true])]);
+        $this->assertSame(1, $this->h->module->clamAv()->applyPending(10, fn (int $id): ?array => $this->devRow($id)));
+        $this->assertCount(1, $this->byExt('ca:'));
+        $this->assertSame(0, $this->h->module->clamAv()->applyPending(10, fn (int $id): ?array => $this->devRow($id)), 'applied once');
+        $this->assertCount(1, $this->byExt('ca:'));
+    }
+
+    public function testAHexFileNameIsNotMaskedInTheTitleButIsInAThreat(): void
+    {
+        $this->scan(['infected_files' => 1, 'findings' => [['path' => '/tmp/' . self::HASH, 'threat' => 'T', 'verified' => true]]]);
+        $this->assertSame('T in /tmp/' . self::HASH, $this->findings()[0]->title);
+    }
 }

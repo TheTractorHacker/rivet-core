@@ -54,9 +54,12 @@ final class ScanResult
             return 'unreadable';
         }
         $findings = [];
+        $cut = false;
         $skipped = false;   // an entry that could not be read (no path, no threat, empty after cleaning): the scan cannot be called clean
         foreach ($list as $f) {
             if (count($findings) >= ClamAvProtocol::FINDINGS_MAX) {
+                $cut = true;   // entries beyond the limit were not read
+
                 break;
             }
             if (!is_array($f) || !is_string($f['path'] ?? null) || !is_string($f['threat'] ?? null)) {
@@ -97,6 +100,9 @@ final class ScanResult
 
             return 0;
         };
+        if ($cut && ($raw['infected_files'] ?? null) === null) {
+            $bad = true;   // cut at the limit and no count to say how many there are: the scan cannot be called complete
+        }
         $scanner = in_array($raw['scanner'] ?? null, ['clamscan', 'clamdscan'], true) ? (string) $raw['scanner'] : 'clamscan';
         $scanned = $int($raw['scanned_files'] ?? null);
         $infected = $int($raw['infected_files'] ?? null);

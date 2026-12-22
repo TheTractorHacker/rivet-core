@@ -140,4 +140,18 @@ final class ScanResultTest extends TestCase
         $this->assertSame(['/b', '/d'], array_column($r->unprovenFindings(), 'path'));
         $this->assertSame(['/c'], array_column($r->unverifiedFindings(), 'path'));
     }
+
+    public function testEntriesCutAtTheLimitWithoutACountFlagTheScan(): void
+    {
+        $list = [];
+        for ($i = 0; $i < 501; $i++) {
+            $list[] = ['path' => '/a/' . $i, 'threat' => 'T'];
+        }
+        $r = ScanResult::fromReport(json_encode(['ok' => true, 'findings' => $list]));
+        $this->assertInstanceOf(ScanResult::class, $r);
+        $this->assertTrue($r->findingsAmbiguous);
+        $r = ScanResult::fromReport(json_encode(['ok' => true, 'infected_files' => 501, 'findings' => $list]));
+        $this->assertFalse($r->findingsAmbiguous, 'a count is there: the number beyond the list is known');
+        $this->assertSame(1, $r->unlistedCount());
+    }
 }
