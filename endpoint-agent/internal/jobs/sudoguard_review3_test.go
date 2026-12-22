@@ -294,3 +294,17 @@ func TestRealUserManagerGroups(t *testing.T) {
 		t.Errorf("the account was removed from group %s while its manager runs, want session_groups_differ: %v", want, err)
 	}
 }
+
+// A real hash directly in /etc/passwd (no shadow line) is asked about too; an "x", a locked or a starred field is not.
+func TestHashInPasswdIsAskedAbout(t *testing.T) {
+	fakeChkpwd(t)
+	dir := t.TempDir()
+	passwdFile, shadowFile = filepath.Join(dir, "passwd"), filepath.Join(dir, "shadow") // no shadow file
+	t.Cleanup(func() { passwdFile, shadowFile = "/nonexistent/passwd", "/nonexistent/shadow" })
+	os.WriteFile(passwdFile, []byte("empty:$6$salt$hashofnothing:1001:1001::/h:/bin/sh\nalice:$6$salt$x:1000:1000::/h:/bin/sh\nxuser:x:1:1::/h:/bin/sh\nlocked:!$6$s$h:2:2::/h:/bin/sh\nstar:*:3:3::/h:/bin/sh\n"), 0o600)
+	for n, want := range map[string]string{"empty": "empty_password", "alice": "", "xuser": "", "locked": "", "star": ""} {
+		if got, err := emptyPassword(account{name: n}); got != want {
+			t.Errorf("%s: %q (%v), want %q", n, got, err, want)
+		}
+	}
+}

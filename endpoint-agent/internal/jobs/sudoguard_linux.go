@@ -83,10 +83,27 @@ func emptyPassword(a account) (string, error) {
 	// The helper is asked only for an account that has a line in /etc/shadow: it answers "user unknown" for any other (measured: exit 9 and a line
 	// "check pass; user unknown" in the auth log), which would be written on every job for each LDAP or SSSD account. For a local account with a
 	// password the helper writes nothing (measured with the real helper: no log line for exit 7 or 0).
-	if !inShadow(a.name) {
+	// A real hash directly in /etc/passwd (no shadow) is asked about as well: a hash of the empty string looks like any hash there too.
+	if !inShadow(a.name) && !passwdHasHash(a.name) {
 		return "", nil
 	}
 	return emptyPasswordByHelper(a)
+}
+
+// passwdHasHash reports whether the account's passwd field holds a hash itself (not empty, "x", or a locked or starred field).
+func passwdHasHash(name string) bool {
+	pw, err := os.ReadFile(passwdFile)
+	if err != nil {
+		return false
+	}
+	for _, l := range strings.Split(string(pw), "\n") {
+		f := strings.Split(l, ":")
+		if len(f) >= 2 && f[0] == name {
+			p := f[1]
+			return p != "" && p != "x" && !strings.HasPrefix(p, "*") && !strings.HasPrefix(p, "!")
+		}
+	}
+	return false
 }
 
 // emptyPasswordText reads the hash fields of passwd and shadow: an empty field is an empty password.
@@ -136,7 +153,9 @@ var (
 )
 
 // validAccountName: the name is one argument of a program started without a shell, so anything without a control character that does not start with a
-// dash is fine (DOMAIN\user, a name with spaces, a name in another script).
+// dash is fine for the password helper (DOMAIN\user, a name in another script). A name with a space is passed on too, but when a sudo is installed it
+// is refused earlier (sudo_unverifiable): the header of `sudo -l` ("User <name> may run ...") is read with a pattern that takes the name as one word.
+// That fails closed and is documented; the pattern is not widened.
 func validAccountName(n string) bool {
 	if n == "" || len(n) > 256 || n[0] == '-' || !utf8.ValidString(n) {
 		return false
