@@ -10,7 +10,7 @@ source scanner that stays a **separate program** on each device (it is GPL): Riv
 detection and no automatic response. The one response is moving a file into the agent's quarantine when a person asks for it. The configuration
 adapter does not offer `OnAccess*` settings, `VirusEvent` or any hook that runs a program.
 
-- **Owns:** `clamav_job`, `clamav_quarantine`, `clamav_schedule`, created by migration `0068_clamav` (additive, idempotent, writes no row).
+- **Owns:** `clamav_job`, `clamav_quarantine`, `clamav_schedule`, created by migration `0068_clamav`, and `clamav_finding_detail`, created by migration `0076_clamav_finding_detail` (both additive, idempotent, write no row; **editions must run Core's migrations**).
 - **Off by default:** the `clamav` switch needs `security_config` and `security_providers`. With any of them off, `ClamAvService` queues nothing,
   `ClamAvScheduler::runDue()` does nothing and no query is made. The job types exist only when the host calls `ClamAvJobTypes::register()`, so a
   server that never does has exactly the job types it had.
@@ -28,7 +28,8 @@ adapter does not offer `OnAccess*` settings, `VirusEvent` or any hook that runs 
 |---|---|
 | `ClamAvProvider` | implements `SecurityProvider`: discover, version, health (per device, and a summary per client), config schema, render, deploy plan, actions, events (findings), upgrade info |
 | `ClamAvJobTypes`, `ClamAvProtocol` | the job types `clamav_status`, `clamav_scan`, `clamav_quarantine`, strict parameter allow-lists, limits and the capability names |
-| `ClamAvService` | queues the jobs, applies reports (device state, findings, quarantine records), ledger in `clamav_job` |
+| `ClamAvService` | queues the jobs, applies reports (device state, findings, quarantine records), ledger in `clamav_job`; records a quarantine, restore or delete that did not go through |
+| `FindingDetailStore`, `FindingDetail`, `FindingOutcome` | what is kept about one finding beyond its row (scan hash, mark, last outcome) and the fixed sentences for it |
 | `ClamAvScheduler` | recurring scans, one row per device |
 | `QuarantineStore`, `QuarantineRecord`, `QuarantineStatus` | quarantine metadata; status `quarantined`, `restored`, `false_positive`, `deleted` |
 | `ScanRequest`, `ScanResult` | what to scan, and the validated report |
@@ -55,8 +56,58 @@ the payload's hash differs from the sidecar (tampering). A restored file never h
 
 - `clamav_status`: `SecurityDeviceState` (installed version, service health, signature date as `signaturesUpdatedAt`). Not installed is an answer: version null, health unknown.
   `ClamAvProvider::deviceHealth()` says Down when not installed, Degraded when a service is not running or signatures are older than three days.
-- `clamav_scan`: each infected file becomes a `SecurityFinding` (severity high, kind `malware`, the same file and threat on a later scan is the same finding); counters go to `clamav_job`. A scan never resolves findings by itself.
-- `clamav_quarantine`: a record in `clamav_quarantine`; the finding it answers is resolved. A restore marked as false positive ends in `false_positive`, a plain one in `restored`, a delete in `deleted`. A failed job changes nothing.
+- `clamav_scan`: each infected file becomes a `SecurityFinding` (severity high, kind `malware`, the same file and threat on a later scan is the same finding); counters go to `clamav_job`. A scan never resolves findings by itself. See "Results that cannot be trusted" below for the entries a scan flags and for detections it cannot list.
+- `clamav_quarantine`: a record in `clamav_quarantine`; the finding it answers is resolved, unless other hard links remain. A restore marked as false positive ends in `false_positive`, a plain one in `restored`, a delete in `deleted`. A job that did not go through changes nothing about the item but is recorded (see "When a quarantine, restore or delete does not go through").
+
+### Results that cannot be trusted
+
+An agent from before the change below sends none of these fields and everything works exactly as it did (finding, title, external id, status, no detail row).
+
+| Agent says | Core stores | Shown as |
+|---|---|---|
+| `findings_ambiguous` on the scan (the scanner's output could not be read with certainty, for example a file name with a line break) | a finding with external id `cl:<device id>`, kind `malware`, severity high, open, title `Detections on this device could not be listed (...)`, one per device | not a file: "detections that could not be listed"; the scan's ledger result is `infected` even when the count is 0 |
+| infected count above the number of listed findings (cap hit, entries unreadable) | the same `cl:` finding, the title says how many files are beyond the list | the same |
+| `"unverified": true` on one finding (any value but absent, null or `false` counts as true) | a finding with external id `cu:<sha1>`, kind `malware`, severity high, open, title `Unverified detection: <threat> in <path>`; its detail row has `unverified` 1 | "Unverified, not confirmed". Never dropped, never counted as clean, never offered for quarantine (`requestQuarantineOfFinding()` refuses it) |
+| `sha256` on a finding (64 hex; anything else is dropped, the finding is kept) | `clamav_finding_detail.sha256` | not shown; used for the hash check |
+
+- The kind stays `malware` for all three marks on purpose: an overview that counts threats by kind (`SecurityOverviewOptions::$threatKinds`) keeps counting them, so no list, count or overview can read as "no detections". The mark is in the external id prefix: `FindingOutcome::markOf($finding)` returns `confirmed` (`ca:`), `unverified` (`cu:`), `unlisted` (`cl:`) or `''`.
+- The `cl:` finding is never closed by a later scan (a scan never resolves findings): a person resolves it after checking the device. It reopens when a later scan flags the device again.
+- `ScanResult` gains `findingsAmbiguous`, `confirmedFindings()`, `unverifiedFindings()`, `unlistedCount()` and `unlistedDetections()`; `state()` is `infected` for a flagged scan. A finding entry has `path` and `threat`, plus `unverified` (true) and `sha256` only when the agent sent them. For an unverified entry the characters that reorder or hide text (bidirectional controls, zero width characters) are removed as well as control characters.
+
+### Proof, late results, time and scoping (second round)
+
+- **Proof per finding.** A finding entry carries `verified: true` when the agent confirmed it by a separate scan of exactly that file. An entry with neither `verified` nor `unverified` (an rc.90-style agent) is **unproven**: it keeps its `ca:` external id (identity stays stable, no duplicate) but its title starts with `Unverified detection: ` and its detail row has `unverified` 1; `FindingOutcome::markOf()` returns `unverified` for it. `ScanResult::unprovenFindings()` lists them and `confirmedFindings()` returns only entries with `verified` true and not `unverified`. A later scan that proves the finding clears the mark.
+- **Quarantine of an unproven finding** is allowed only when the device announced `clamav:verified` (the agent scans the file again before it moves it). `cu:` and `cl:` findings are never quarantinable. Capabilities: `clamav:sha256` (hash check) and `clamav:verified`.
+- **Counts.** A count that is present but negative, above 2,000,000,000 or not an integer reads as 0 and flags the scan as ambiguous, so it never reads as clean. An unreadable report, or an empty report from a succeeded scan job, creates the `cl:` finding.
+- **Late and timed-out scans count.** A report that arrives after the job timed out or expired is applied and audited as `clamav.scan.late`.
+- **Server time decides.** The time of receipt (the ledger `ended_at`) is used for every decision; the device's own time is information only, so a device clock set to the year 9999 cannot hide a result.
+- **The ignored `cl:` finding reopens** (status `open`, audited) when a later scan reports detections that could not be listed.
+- **Scoping.** A quarantine report must answer the action that was asked (otherwise a failure with reason `action_mismatch`); a restore or delete must name the held item of that client and device; findings are looked up by client and device, so a compromised agent cannot resolve another device's finding by sending its id.
+- **Cleanups.** A successful restore clears `restore_failed`. Path-keyed alerts close when the file is gone (`not_found`) or the finding is resolved. `clamav_finding_detail` is keyed by `finding_id` alone and follows the finding when a device moves to another client; the alert rows of a moved device are closed by the housekeeping pass.
+- **Redaction of job output.** `JobService::report()` redacts ClamAV and configuration job output value by value (`JobService::sanitizeJsonOutput()`): the JSON is decoded first, so text in one field can never swallow another. The fields `path`, `original_path` and `sha256` of ClamAV jobs pass unchanged (a hash is not masked, a file name such as `password=a` is kept); they are still untrusted text for display and logs. Other strings are redacted as before.
+
+- **A report that arrives after the job was given up as lost** (the housekeeping pass applies a lost job without a report after an hour; the ledger `result` is then `no_report`) is applied again, once, when the real report comes; the housekeeping pass applies it too when the report arrived while the listener could not (module off, load shedding, failure).
+- **Reports the agent could not send whole** (`output_too_large`, `output_cap_too_small`) are treated like an unreadable report: the `cl:` finding. An entry that cannot be read (no path, empty threat, not an object) flags the scan as ambiguous, so it never reads as clean.
+- **Secret-named keys.** In ClamAV and configuration job output every value under a key with a secret-looking name (`password`, `token`, `api_key`, `secret`, ...) is masked whatever its type (string, number, list, object); a key that is itself a secret is masked. Only the three exempt string fields are excepted. The work is bounded: keys that mask to the same text keep the first 20 (`[REDACTED]`, `[REDACTED]_2`, ...), at most 6,000 strings and keys are redacted, a string over 64 KB is masked whole, and the rest is dropped and counted in `_redaction_dropped`.
+- **What leaves the application.** The finding title (the text `SecurityAlerter` puts in alerts, tickets and webhooks) shows the path redacted (`Redactor::redact()`). When that differs from the real path the exact path is kept in the finding's detail row (`FindingDetail::$path`, `FindingDetailStore::exactPathOf()`), only for the quarantine and for people who may see findings; quarantine and the hash check use it. Alerts opened by ClamAV carry fixed sentences only, never a path.
+- **Older agent with this server.** Quarantine is refused for every device until that device has the new agent (the finding is unproven and the device does not announce `clamav:verified`). This is intended. Editions show: "Update this computer's agent to use quarantine."
+
+**Rollout order.** Editions run migration 0076 before the new code takes in results. Update servers before agents: an rc.90 server treats unverified entries as confirmed. This change must be released before or together with the new agent.
+
+### The hash check
+
+`requestQuarantineOfFinding()` sends the finding's recorded `sha256` with the quarantine job **only** when the device announced `clamav:sha256` (read from the stored check-in state). The result array then has `sha256_checked` true; for any other device the parameter is left out, `sha256_checked` is false and the quarantine runs as it always did. `requestQuarantine(..., $findingId, $sha256)` takes an explicit hash as its last (optional) parameter and uses the recorded one only when the path is that finding's own path. `ClamAvJobTypes::quarantine()` accepts `sha256` on `quarantine` only (64 lower-case hex; refused with `restore`, `delete` and `list`). When the agent answers `sha256_mismatch` the finding stays open with outcome `file_changed`: the file changed after the scan, so scan again.
+
+### When a quarantine, restore or delete does not go through
+
+A job that failed, timed out, expired, was refused or cancelled, or whose report says `ok` false or cannot be read, is no longer ignored. Nothing about the item changes (the finding keeps its status, a record stays held), and:
+
+- **On the finding** (`clamav_finding_detail`, read with `FindingDetailStore::get()`): `outcome` is `quarantine_failed`, `file_changed` (`sha256_mismatch`), `restore_failed` or `delete_failed` (the last two are recorded on the finding of the held record, when it has one), `reason` is a closed code (the agent's `detail` when it is `[a-z0-9_]` only, else the job state, else `unrecognised`; free text from the device is never kept) and the time and job id. `FindingOutcome::describe($outcome, $reason, $links)` returns the sentence to show (fixed text, no device text).
+- **In the audit log**: `clamav.quarantine.failed`, `clamav.restore.failed` or `clamav.delete.failed`; metadata `client_id`, `device_id`, `job_id`, `job_state`, `reason`, `finding_id` and `record_id` (null when there is none). No path, threat or agent message.
+- **As an alert a person can see** (`ClamAvActionAlerts`, behind the `security_providers` switch): the way `SecurityAlerter` opens one, a row of `security_alert_state` (kind `clamav_action`, provider `clamav`) is written first, then the edition's bridge `openAlert()` is called (so the edition's alert list, notifications and ticket rules apply), then `rmm.security.alert_opened` is published with the **real** `alert_id`, `kind` `finding`, `provider` `clamav`, `severity` `error` (`warning` for hard links), `dedupe_key`, `title` and the extra fields `finding_id` (or null), `action` (`quarantine`, `restore`, `delete`) and `reason`. The bridge alert key is `security:<client>:<dedupe key>:<episode>`; the message is `Security (clamav): ClamAV: <fixed sentence>`.
+- **One alert per subject, not per attempt.** Dedupe key `clamav:finding:<finding id>` for a quarantine of a finding, `clamav:record:<record id>` for a restore or delete of a held item, `clamav:path:<sha1 of device and path>` for a quarantine without a finding. While an alert of that key is open a retry that fails again opens nothing (the finding's outcome and the audit log still record every attempt). The alert is closed (bridge `resolveAlert()`, `resolved_at`, `rmm.security.alert_resolved`) when a later quarantine, restore or delete of the same subject succeeds, and by the housekeeping pass (`ClamAvService::applyPending()`) when its finding was resolved or ignored. `SecurityAlerter` ignores rows of this kind: it neither closes them nor mistakes them for its own alert on the finding, so the finding keeps its detection alert too. The service needs the optional last constructor arguments `$events` (an `RmmEventPublisher`) and `$bridge`; `RmmModule` passes both (`eventPublisher()` and the edition's bridge). Without a bridge no alert is opened and everything else is recorded all the same.
+
+A quarantine that **succeeded while other hard links remain** (the agent reports `hard_linked` on the item, or at the top of the report: the number of other links left, or `true`; absent, `false` and 0 mean none) creates the quarantine record as before, but the finding is **not resolved**: outcome `quarantined_links_remain` with `links_remaining` when counted, an audit entry with `hard_links_remain` and `links_remaining`, and a `warning` event. A later quarantine that leaves no link resolves it and clears the outcome. An agent that refuses such a file (`hard_linked` as the failure code) is a plain failure as above.
 
 **Schedules.** `ClamAvScheduler::create()` stores a device, paths and an interval in hours; `runDue()` queues at most `$limit` scans per pass and skips a
 device that already has one waiting or running.
@@ -82,8 +133,8 @@ that the configuration phase turns into jobs; it queues nothing itself.
 
 ## Audit
 
-Through `SecurityAudit`: `clamav.<scan|status|quarantine|restore|delete|false_positive>.requested` when a job is queued and
-`clamav.quarantine.<quarantined|restored|false_positive|deleted>` when a record changes. Metadata holds ids and job types, never a path, a threat
+Through `SecurityAudit`: `clamav.<scan|status|quarantine|restore|delete|false_positive>.requested` when a job is queued,
+`clamav.quarantine.<quarantined|restored|false_positive|deleted>` when a record changes and `clamav.<quarantine|restore|delete>.failed` when a job did not go through. Metadata holds ids and job types, never a path, a threat
 name or a secret.
 
 ## Configuration
@@ -105,6 +156,15 @@ stderr (cut, single line); cancelled and timed-out scans report `cancelled` and 
 `['ok' => false, 'error', 'code']` (`feature_disabled`, `invalid`, or the job service's own code); a refused ability is `AccessDenied`; bad input to
 `ScanRequest` or `ClamAvConfig::render()` throws `InvalidArgumentException`.
 
+## What an edition should show
+
+- **RivetIT and RivetMSP, finding lists and device pages:** use `FindingOutcome::markOf()` to label a finding. `unverified`: "Unverified detection, not confirmed" and no Quarantine button. `unlisted`: "Detections that could not be listed on this device" with the title as the reason, no file path, no Quarantine button. Anything with a recorded outcome shows `FindingOutcome::describe()` next to the finding (for `quarantined_links_remain` also that the finding is still open).
+- **Counts and overviews:** the three marks are kind `malware` and open, so they stay in threat counts; never turn them into "0 detections" or "clean". A scan whose ledger `result` is `infected` is not clean even when `infected_files` is 0.
+- **Unproven findings** (`markOf` is `unverified` for `ca:` with the `Unverified detection: ` title too): show them as unverified; offer Quarantine only when the device announced `clamav:verified` (`requestQuarantineOfFinding()` refuses otherwise); otherwise show the sentence "Update this computer's agent to use quarantine."
+- **Quarantine button:** the optional `sha256_checked` in the request result says whether the hash check ran; on `file_changed` offer "Scan again".
+- **Output:** every string from the device (titles, paths, threat names) is stored with control characters removed and cut to length, nothing more. Escape it when it is rendered, as before.
+- **Alerts:** `RmmModule` wires the alert (nothing to do for an edition that uses the module). A failed quarantine, restore or delete shows in the edition's alert list as `Security (clamav): ClamAV: <sentence>`, once per finding or held item, and closes itself.
+
 ## Security notes
 
 - Secrets only through the sealed integration store; the only secret field is `freshclam.HTTPProxyPassword`, which is masked in every preview and never read back from a device.
@@ -116,5 +176,5 @@ stderr (cut, single line); cancelled and timed-out scans report `cancelled` and 
 ## Tests
 
 `tests/Unit/Security/ClamAv/*` (parameters, config adapter, result parsing, provider, no database), `tests/Integration/Security/ClamAvServiceTest.php`
-(migration, switches, jobs, reports, quarantine lifecycle, schedules; needs a scratch database) and `endpoint-agent/internal/clamav/*_test.go` (temp
+(migration, switches, jobs, reports, quarantine lifecycle, schedules; needs a scratch database), `tests/Integration/Security/ClamAvResultsTest.php` (migration 0076, an rc.90-style agent, ambiguous and unverified findings, unlisted detections, the hash check, failures, hard links; needs a scratch database) and `endpoint-agent/internal/clamav/*_test.go` (temp
 directories, a fake runner and a fake `clamscan` shell script; no ClamAV needed).
