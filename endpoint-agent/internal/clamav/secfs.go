@@ -20,6 +20,11 @@ var (
 	errChanged      = errors.New("changed_during_move")
 	errCrossDevice  = errors.New("cross_device") // internal: the caller copies instead
 	errNoSecureFS   = errors.New("unsupported")
+	// Windows: the system does not do a rename relative to a directory handle, which the move needs to be safe (it fails closed).
+	errNoRelRename = errors.New("relative_rename_unsupported")
+	// Windows: a renamed file did not land in the held directory and could not simply be put back. Its content is kept (put back by copy, or the file
+	// stays where it landed when even that failed); the job fails with this reason so that somebody looks at it.
+	errMisplacedFile = errors.New("misplaced_file")
 )
 
 // fileMeta identifies an open file: the (device, index) pair names the object, so a name that was swapped for another file is noticed.

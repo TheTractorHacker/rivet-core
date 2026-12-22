@@ -58,6 +58,10 @@ func errMessage(err error) string {
 		return "the file's SHA-256 differs from the one recorded when it was scanned"
 	case errors.Is(err, errChanged):
 		return "the file changed while it was being moved"
+	case errors.Is(err, errNoRelRename):
+		return "this Windows does not rename a file relative to a directory handle; the move is refused rather than done unsafely"
+	case errors.Is(err, errMisplacedFile):
+		return "the moved file did not arrive in the directory that was held; it was put back or copied back, or left where it landed: check this device"
 	}
 	return err.Error()
 }
@@ -118,7 +122,7 @@ func (e Engine) Quarantine(ctx context.Context, raw json.RawMessage, maxOut int)
 
 func errCode(err error) string {
 	switch {
-	case errors.Is(err, errNotRegular), errors.Is(err, errExists), errors.Is(err, errTampered), errors.Is(err, errNoParent), errors.Is(err, errInside), errors.Is(err, errLinkInPath), errors.Is(err, errHardLinked), errors.Is(err, errHashMismatch), errors.Is(err, errChanged), errors.Is(err, errNotInfected), errors.Is(err, errScanUnavail), errors.Is(err, errPathNotClean), errors.Is(err, errVerifyFailure):
+	case errors.Is(err, errNotRegular), errors.Is(err, errExists), errors.Is(err, errTampered), errors.Is(err, errNoParent), errors.Is(err, errInside), errors.Is(err, errLinkInPath), errors.Is(err, errHardLinked), errors.Is(err, errHashMismatch), errors.Is(err, errChanged), errors.Is(err, errNotInfected), errors.Is(err, errScanUnavail), errors.Is(err, errPathNotClean), errors.Is(err, errVerifyFailure), errors.Is(err, errNoRelRename), errors.Is(err, errMisplacedFile):
 		return err.Error()
 	case errors.Is(err, os.ErrNotExist):
 		return "not_found"

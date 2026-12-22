@@ -5,6 +5,7 @@ package clamav
 import (
 	"encoding/binary"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -263,26 +264,31 @@ func (d *secureDir) stillPlain() bool {
 }
 
 // renameHandle renames the open file h to name inside the held directory dst, relative to dst's handle (NtSetInformationFile with RootDirectory), so
-// no path is looked up again: whatever happens to the directory's name, the file lands in the directory that is held. The directory is checked to be
-// a plain directory right before, and the file's own final path right after: it must be exactly dst plus the name, or errChanged is returned (the
-// caller puts the file back). Where the system does not accept a relative rename, the absolute path of the held directory is used instead.
+// no path is looked up again: whatever happens to the directory's name, the file lands in the directory that is held. A placeholder file of our own
+// is created in the directory first and kept open (delete on close) until the rename is done: a directory that is not empty cannot be turned into a
+// junction or mount point, so the directory cannot change under the rename. The directory is checked to be plain after the placeholder exists, and the
+// file's own final path afterwards: it must be exactly dst plus the name, or errMisplaced is returned (the caller puts the file back). A system that
+// does not do the relative rename fails closed (errNoRelRename); there is no fallback to a path.
 func renameHandle(h windows.Handle, dst *secureDir, name string) error {
+	ph, err := dst.child(randName(), windows.GENERIC_WRITE|windows.DELETE, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, windows.CREATE_NEW, windows.FILE_FLAG_DELETE_ON_CLOSE)
+	if err != nil {
+		return err // a placeholder that landed outside is deleted by child (it checks the final path)
+	}
+	defer windows.CloseHandle(ph) // deletes the placeholder
 	if !dst.stillPlain() {
 		return errLinkInPath
 	}
 	b := renameInfo(dst.last(), name)
 	var iosb windows.IO_STATUS_BLOCK
-	err := windows.NtSetInformationFile(h, &iosb, &b[0], uint32(len(b)), windows.FileRenameInformation)
-	if err != nil && (errors.Is(err, windows.STATUS_INVALID_PARAMETER) || errors.Is(err, windows.STATUS_NOT_SUPPORTED) || errors.Is(err, windows.STATUS_INVALID_INFO_CLASS)) {
-		b = renameInfo(0, filepath.Join(dst.final, name))
-		err = windows.SetFileInformationByHandle(h, windows.FileRenameInfo, &b[0], uint32(len(b)))
-	}
+	err = windows.NtSetInformationFile(h, &iosb, &b[0], uint32(len(b)), windows.FileRenameInformation)
 	switch {
 	case err == nil:
 		if fp, ferr := finalPath(h); ferr != nil || !directlyUnder(fp, dst.final, filepath.Join(dst.path, name), name) {
 			return errMisplaced
 		}
 		return nil
+	case errors.Is(err, windows.STATUS_INVALID_PARAMETER), errors.Is(err, windows.STATUS_NOT_SUPPORTED), errors.Is(err, windows.STATUS_INVALID_INFO_CLASS):
+		return errNoRelRename
 	case errors.Is(err, errNotSameDevice), errors.Is(err, windows.STATUS_NOT_SAME_DEVICE):
 		return errCrossDevice
 	case errors.Is(err, windows.ERROR_ALREADY_EXISTS), errors.Is(err, windows.ERROR_FILE_EXISTS), errors.Is(err, windows.STATUS_OBJECT_NAME_COLLISION):
@@ -291,11 +297,43 @@ func renameHandle(h windows.Handle, dst *secureDir, name string) error {
 	return err
 }
 
+// putBack brings a misplaced file back to the directory and name it came from: by renaming it, and when that fails by copying its content there
+// (never replacing anything) and only then deleting the misplaced file through its handle. When even the copy fails the misplaced file is kept
+// (nothing is lost) and the error says so. Either way the caller reports errMisplacedFile.
+func (h *heldFile) putBack() error {
+	if h.dir == nil {
+		return errMisplacedFile
+	}
+	if err := renameHandle(h.h, h.dir, h.name); err == nil {
+		return nil
+	}
+	out, err := h.dir.createExcl(h.name, 0o600)
+	if err != nil {
+		return err
+	}
+	_, serr := h.f.Seek(0, io.SeekStart)
+	if serr == nil {
+		_, serr = io.Copy(out, h.f)
+	}
+	if serr == nil {
+		serr = out.Sync()
+	}
+	out.Close()
+	if serr != nil {
+		_ = h.dir.removeName(h.name) // an incomplete copy is not the file
+		return serr
+	}
+	return deleteHandle(h.h)
+}
+
 // renameHeld renames the file this process created (out) by its handle: a name that was swapped meanwhile is never what moves.
 func (d *secureDir) renameHeld(out *os.File, tmp, name string) error {
 	err := renameHandle(windows.Handle(out.Fd()), d, name)
 	if errors.Is(err, errMisplaced) {
-		_ = deleteHandle(windows.Handle(out.Fd())) // our own temporary copy, which landed somewhere else: gone
+		// our own temporary copy landed somewhere else: its content is also in the source, which stays; take the copy away through its handle
+		if deleteHandle(windows.Handle(out.Fd())) != nil {
+			return errMisplacedFile
+		}
 		return errChanged
 	}
 	return err
@@ -337,11 +375,9 @@ func (h *heldFile) moveTo(dst *secureDir, name string) error {
 	}
 	err := renameHandle(h.h, dst, name)
 	if errors.Is(err, errMisplaced) {
-		// the file did not land in the held directory: put it back where it came from
-		if h.dir != nil {
-			_ = renameHandle(h.h, h.dir, h.name)
-		}
-		return errChanged
+		// the file did not land in the held directory: bring it back to where it came from, and make the job fail with a reason of its own
+		_ = h.putBack()
+		return errMisplacedFile
 	}
 	if err == nil {
 		h.dir, h.name = dst, name
@@ -428,6 +464,10 @@ func (d *secureDir) renameWithin(old, nw string) error {
 	defer windows.CloseHandle(h)
 	if err := renameHandle(h, d, nw); err != nil {
 		if errors.Is(err, errMisplaced) {
+			// the file was renamed inside the held directory but is not there: send it back by its handle, or report it
+			if renameHandle(h, d, old) != nil {
+				return errMisplacedFile
+			}
 			return errChanged
 		}
 		return err

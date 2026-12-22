@@ -325,3 +325,79 @@ func TestWindowsRestoreGivesBackTheOriginalACL(t *testing.T) {
 		}
 	}
 }
+
+// TestJunctionHelperProcess is the attacker of TestWindowsNoFileLandsOutsideWhileADirectoryIsAttacked, run as a second process: until the stop file
+// appears it keeps trying to turn the directory named in the target file into a junction to the victim, in place, as fast as it can.
+func TestJunctionHelperProcess(t *testing.T) {
+	ctl := os.Getenv("RIVET_JUNCTION_HELPER")
+	if ctl == "" {
+		t.Skip("helper process")
+	}
+	victim := os.Getenv("RIVET_JUNCTION_VICTIM")
+	for {
+		if _, err := os.Stat(filepath.Join(ctl, "stop")); err == nil {
+			return
+		}
+		b, err := os.ReadFile(filepath.Join(ctl, "target"))
+		if err != nil || len(b) == 0 {
+			continue
+		}
+		_ = junctionInPlace(string(b), victim)
+	}
+}
+
+// While a restore into an empty directory runs, another process keeps trying to turn that directory into a junction. The restore may succeed or be
+// refused, but no file may ever land in the victim directory, and the file must never be lost (restored or still in the quarantine).
+func TestWindowsNoFileLandsOutsideWhileADirectoryIsAttacked(t *testing.T) {
+	e := qengine(t)
+	root := t.TempDir()
+	victim := filepath.Join(root, "victim")
+	os.Mkdir(victim, 0o755)
+	ctl := filepath.Join(root, "ctl")
+	os.Mkdir(ctl, 0o755)
+	cmd := exec.Command(os.Args[0], "-test.run=^TestJunctionHelperProcess$")
+	cmd.Env = append(os.Environ(), "RIVET_JUNCTION_HELPER="+ctl, "RIVET_JUNCTION_VICTIM="+victim)
+	if err := cmd.Start(); err != nil {
+		t.Skipf("cannot start a helper process: %v", err)
+	}
+	defer func() {
+		os.WriteFile(filepath.Join(ctl, "stop"), nil, 0o600)
+		_ = cmd.Wait()
+	}()
+	restored, refused, junctioned := 0, 0, 0
+	for i := 0; i < 300; i++ {
+		dir := filepath.Join(root, "d"+strconv.Itoa(i))
+		os.Mkdir(dir, 0o755)
+		f := filepath.Join(dir, "bad")
+		os.WriteFile(f, []byte("bad"), 0o644)
+		m, out := qjob(t, e, `{"action":"quarantine","path":`+jq(f)+`}`)
+		if m == nil {
+			t.Fatalf("iteration %d: %s", i, out)
+		}
+		id := m["item"].(map[string]any)["id"].(string)
+		os.WriteFile(filepath.Join(ctl, "target"), []byte(dir), 0o600) // from now on the helper attacks this empty directory
+		_, rout := qjob(t, e, `{"action":"restore","id":"`+id+`"}`)
+		os.WriteFile(filepath.Join(ctl, "target"), nil, 0o600)
+		if ents, _ := os.ReadDir(victim); len(ents) != 0 {
+			t.Fatalf("iteration %d: a file landed in the victim directory: %v (restore said %q)", i, ents, rout)
+		}
+		if rout == "" {
+			restored++
+			if b, _ := os.ReadFile(f); string(b) != "bad" {
+				t.Fatalf("iteration %d: restored with the wrong content", i)
+			}
+		} else {
+			refused++
+			// not restored: the file must still be held
+			if _, err := os.Stat(filepath.Join(e.StateDir, "quarantine", id+".bin")); err != nil {
+				if b, _ := os.ReadFile(f); string(b) != "bad" {
+					t.Fatalf("iteration %d: the file is lost (restore said %q)", i, rout)
+				}
+			}
+		}
+		if fi, err := os.Lstat(dir); err == nil && fi.Mode()&os.ModeDir == 0 {
+			junctioned++
+		}
+	}
+	t.Logf("300 restores while the directory was attacked: %d restored, %d refused, %d directories ended as junctions", restored, refused, junctioned)
+}
