@@ -529,3 +529,9 @@ func (h *heldFile) clearReadOnly() error {
 	info := fileBasicInfo{FileAttributes: attrs}
 	return windows.SetFileInformationByHandle(h.h, windows.FileBasicInfo, (*byte)(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info)))
 }
+
+// stillAt reports whether the held file is, now, the file called name in the held directory (its final path says so).
+func (h *heldFile) stillAt(d *secureDir, name string) bool {
+	p, err := renamedPath(h.h)
+	return err == nil && samePath(p, filepath.Join(d.final, name))
+}

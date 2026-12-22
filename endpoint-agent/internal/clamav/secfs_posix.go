@@ -230,3 +230,12 @@ func (d *secureDir) removeName(name string) error { return unix.Unlinkat(d.fd, n
 
 // clearReadOnly: there is no read-only attribute to clear (unlinking needs the directory, not the file).
 func (h *heldFile) clearReadOnly() error { return nil }
+
+// stillAt reports whether the held file is, now, the file called name in the held directory (same device and inode).
+func (h *heldFile) stillAt(d *secureDir, name string) bool {
+	var st unix.Stat_t
+	if unix.Fstatat(d.fd, name, &st, unix.AT_SYMLINK_NOFOLLOW) != nil {
+		return false
+	}
+	return metaOf(&st).same(h.meta)
+}

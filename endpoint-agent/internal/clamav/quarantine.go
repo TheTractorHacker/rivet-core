@@ -340,14 +340,8 @@ func (h *heldFile) sendBack(srcDir *secureDir, srcName string, pre finalize, dst
 		if testUnconfirmed {
 			return &unconfirmedErr{errRestoreStranded}
 		}
-		if dst != nil {
-			if c, err := dst.openRegular(dstName); err == nil {
-				same := c.meta.same(h.meta)
-				c.Close()
-				if same {
-					return errRestoreStranded
-				}
-			}
+		if dst != nil && h.stillAt(dst, dstName) {
+			return errRestoreStranded
 		}
 		return &unconfirmedErr{errRestoreStranded}
 	}

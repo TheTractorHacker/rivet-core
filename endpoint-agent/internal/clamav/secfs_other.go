@@ -36,3 +36,5 @@ func (d *secureDir) renameHeld(out *os.File, tmp, name string) error {
 }
 
 func (h *heldFile) clearReadOnly() error { return nil }
+
+func (h *heldFile) stillAt(d *secureDir, name string) bool { return false }
