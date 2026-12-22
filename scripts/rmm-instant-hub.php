@@ -65,11 +65,15 @@ if ($lock === false || !flock($lock, LOCK_EX | LOCK_NB)) {
 $files->clean();
 $files->ensureKey();
 $log("starting: at most $max agents, $rate signals per second, directory $dir");
+$parent = getmypid();
 try {
     $code = InstantHub::run($files, $max, $rate, $log);
 } catch (\RuntimeException $e) {
     $log($e->getMessage());
     $code = 1;
+}
+if (getmypid() !== $parent) {
+    exit($code);   // one of the forks: the files belong to the parent
 }
 $files->clean();
 $log('stopped');

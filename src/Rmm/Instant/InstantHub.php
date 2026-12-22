@@ -37,6 +37,8 @@ final class InstantHub
      * Run until SIGTERM or SIGINT. With the `pcntl` extension (part of every Ubuntu and Debian PHP command line) each process is a fork that shares the listening socket;
      * without it (the plain Docker image of PHP) there is one process, for at most {@see InstantProtocol::PER_PROCESS_MAX} agents.
      *
+     * It returns in the parent AND in every fork (when that one ends): the caller compares its process id and lets a fork only exit.
+     *
      * @throws \RuntimeException when a socket cannot be opened
      */
     public static function run(InstantFiles $files, int $maxConnections, int $signalsPerSecond, \Closure $log): int
@@ -80,7 +82,8 @@ final class InstantHub
                     fclose($alive);
                     pcntl_signal(SIGTERM, SIG_DFL);
                     pcntl_signal(SIGINT, SIG_IGN);
-                    exit(self::child($files, $listen, $i, $each, max(1.0, $signalsPerSecond / $shards), $watch, $log));
+
+                    return self::child($files, $listen, $i, $each, max(1.0, $signalsPerSecond / $shards), $watch, $log);
                 }
                 if ($pid < 0) {
                     $again[$i] = time() + 5;
