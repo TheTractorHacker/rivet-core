@@ -348,8 +348,9 @@ func (d *secureDir) renameHeld(out *os.File, tmp, name string) error {
 	err := renameHandle(windows.Handle(out.Fd()), d, name)
 	if errors.Is(err, errMisplaced) {
 		// our own temporary copy landed somewhere else: its content is also in the source, which stays; take the copy away through its handle
+		where, _ := renamedPath(windows.Handle(out.Fd()))
 		if deleteHandle(windows.Handle(out.Fd())) != nil {
-			return errMisplacedFile
+			return misplacedAt(where)
 		}
 		return errChanged
 	}
@@ -392,8 +393,12 @@ func (h *heldFile) moveTo(dst *secureDir, name string) error {
 	}
 	err := renameHandle(h.h, dst, name)
 	if errors.Is(err, errMisplaced) {
-		// the file did not land in the held directory: bring it back to where it came from, and make the job fail with a reason of its own
-		_ = h.putBack()
+		// the file did not land in the held directory: bring it back to where it came from, and make the job fail with a reason of its own. When it
+		// cannot be brought back it stays where it landed, and the error says where.
+		where, _ := renamedPath(h.h)
+		if h.putBack() != nil {
+			return misplacedAt(where)
+		}
 		return errMisplacedFile
 	}
 	if err == nil {
@@ -482,8 +487,9 @@ func (d *secureDir) renameWithin(old, nw string) error {
 	if err := renameHandle(h, d, nw); err != nil {
 		if errors.Is(err, errMisplaced) {
 			// the file was renamed inside the held directory but is not there: send it back by its handle, or report it
+			where, _ := renamedPath(h)
 			if renameHandle(h, d, old) != nil {
-				return errMisplacedFile
+				return misplacedAt(where)
 			}
 			return errChanged
 		}

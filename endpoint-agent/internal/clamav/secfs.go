@@ -27,6 +27,20 @@ var (
 	errMisplacedFile = errors.New("misplaced_file")
 )
 
+// misplacedError is errMisplacedFile that also says where the file is: put back or copied back failed, so it stays where it landed.
+type misplacedError struct{ Where string }
+
+func (e *misplacedError) Error() string        { return errMisplacedFile.Error() }
+func (e *misplacedError) Is(target error) bool { return target == errMisplacedFile }
+
+// misplacedAt is the error for a file that is left at where (when where is unknown, the plain error).
+func misplacedAt(where string) error {
+	if where == "" {
+		return errMisplacedFile
+	}
+	return &misplacedError{Where: where}
+}
+
 // fileMeta identifies an open file: the (device, index) pair names the object, so a name that was swapped for another file is noticed.
 type fileMeta struct {
 	Size     int64

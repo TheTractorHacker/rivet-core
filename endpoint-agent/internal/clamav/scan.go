@@ -16,7 +16,10 @@ type Finding struct {
 	Path       string `json:"path"`
 	Threat     string `json:"threat"`
 	Unverified bool   `json:"unverified,omitempty"` // the line may have been forged by a file name that holds a line break
-	SHA256     string `json:"sha256,omitempty"`     // hash of the file read right after the scan; a quarantine job can state it to bind to this file
+	// Verified is true only when the second run reported this file infected and it was still the same file (device, inode, hash). Never set together
+	// with Unverified; the server counts a finding as confirmed only on this exact boolean.
+	Verified bool   `json:"verified,omitempty"`
+	SHA256   string `json:"sha256,omitempty"` // hash of the file read right after the scan; a quarantine job can state it to bind to this file
 }
 
 // ScanOut is the document of clamav_scan.
@@ -32,10 +35,12 @@ type ScanOut struct {
 	Ambiguous bool   `json:"findings_ambiguous,omitempty"` // a file name held a line break: only the count is certain
 	// Verification says how the second run went that confirms the findings: "complete" (every finding was confirmed), "partial" (some were not) or
 	// "failed" (no answer; every finding stays unverified). Empty when there was nothing to confirm.
-	Verification string    `json:"verification,omitempty"`
-	StartedAt    string    `json:"started_at"`
-	EndedAt      string    `json:"ended_at"`
-	Findings     []Finding `json:"findings"`
+	Verification string `json:"verification,omitempty"`
+	// VerificationNote is set when the findings could not be confirmed because the time ran out: a person should raise max_minutes.
+	VerificationNote string    `json:"verification_note,omitempty"`
+	StartedAt        string    `json:"started_at"`
+	EndedAt          string    `json:"ended_at"`
+	Findings         []Finding `json:"findings"`
 }
 
 const scanCap = 4 << 20
@@ -205,6 +210,9 @@ func (e Engine) Scan(ctx context.Context, raw json.RawMessage, maxOut int) remot
 		out.Findings, out.Truncated = out.Findings[:p.MaxFindings], true
 	}
 	out.Verification = e.verifyFindings(ctx, out.Findings, until)
+	if out.Verification == VerifyTimeRanOut {
+		out.VerificationNote = "not verified, time ran out: raise max_minutes"
+	}
 	if out.Findings == nil {
 		out.Findings = []Finding{}
 	}

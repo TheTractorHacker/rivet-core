@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // listArg returns the path of the --file-list argument ("" when there is none).
@@ -57,7 +58,7 @@ func newReportRunner(first string, infected map[string]bool) *reportRunner {
 		if n > 0 {
 			code = 1
 		}
-		return out.String(), "", code, nil
+		return out.String() + summaryFor(n), "", code, nil
 	}
 	return r
 }
@@ -103,11 +104,11 @@ func TestScanVerifiesInASecondRunSoAForgedLineIsNotConfirmed(t *testing.T) {
 		f := f.(map[string]any)
 		switch f["path"] {
 		case real:
-			if f["unverified"] == true || f["sha256"] != shaHex("EICAR") {
+			if f["unverified"] != nil || f["verified"] != true || f["sha256"] != shaHex("EICAR") {
 				t.Fatalf("the real finding was not verified: %v", f)
 			}
 		case victim:
-			if f["unverified"] != true || f["sha256"] != nil {
+			if f["unverified"] != true || f["verified"] != nil || f["sha256"] != nil {
 				t.Fatalf("the forged finding was confirmed: %v", f)
 			}
 		default:
@@ -126,8 +127,10 @@ func TestScanSecondRunIsPrivateAndOnlyCleanPaths(t *testing.T) {
 	root := t.TempDir()
 	good := filepath.Join(root, "bad.exe")
 	os.WriteFile(good, []byte("x"), 0o644)
-	odd := good + "\n/etc/shadow" // a name with a line break: never written to the list
-	r := newReportRunner(good+": A FOUND\n"+odd+": A FOUND\n"+summaryFor(2), nil)
+	other := filepath.Join(root, "other") // a real, clean file that the first run's text names by way of a line break
+	os.WriteFile(other, []byte("y"), 0o644)
+	odd := good + "\n" + other // a name with a line break: never written to the list
+	r := newReportRunner(good+": A FOUND\n"+odd+": A FOUND\n"+summaryFor(2), map[string]bool{good: true})
 	m := scanWith(t, r)
 	fs := m["findings"].([]any)
 	if len(fs) != 2 {
@@ -135,7 +138,7 @@ func TestScanSecondRunIsPrivateAndOnlyCleanPaths(t *testing.T) {
 	}
 	for _, l := range r.lists {
 		for _, p := range l {
-			if strings.ContainsAny(p, "\r\x00") || p != good {
+			if strings.ContainsAny(p, "\r\x00\n") {
 				t.Fatalf("the list holds %q", p)
 			}
 		}
@@ -232,5 +235,76 @@ func TestQuarantineRefusesAPathWithALineBreak(t *testing.T) {
 	}
 	if res := e.Quarantine(context.Background(), raw(`{"action":"quarantine","path":`+jq(f)+`}`), 1<<16); res.OK {
 		t.Fatal("a path with a line break was accepted")
+	}
+}
+
+// The second run's output is read strictly: one line that is not a detection of a listed path, or the scanner's own note about one, fails the whole run.
+// The cases are the outputs of real clamscan 1.4.7 and clamdscan (daemon) for the same lists.
+func TestParseConfirmIsStrict(t *testing.T) {
+	want := map[string]bool{"/r/bad.com": true, "/r/missing.com": true, "/r/clean.txt": true}
+	sum := func(n int) string {
+		return "\n" + summaryHeader + "\nInfected files: " + itoa(n) + "\nTime: 0.001 sec\n"
+	}
+	cases := []struct {
+		name string
+		out  string
+		ok   bool
+		n    int
+	}{
+		{"one found", "/r/bad.com: Sig FOUND\n" + sum(1), true, 1},
+		{"clamscan, a gone entry", "/r/bad.com: Sig FOUND\nWARNING: /r/missing.com: Can't access file\n" + sum(1), true, 1},
+		{"clamdscan, a gone entry", "/r/bad.com: Sig FOUND\nERROR: Can't access file /r/missing.com\n" + sum(1), true, 1},
+		{"nothing found", sum(0), true, 0},
+		{"a directory was walked", "/r/bad.com: Sig FOUND\n/r/sub/in.com: Sig FOUND\n" + sum(2), false, 0},
+		{"a note about a path that was not listed", "ERROR: Can't access file /etc/shadow\n" + sum(0), false, 0},
+		{"a name with a line break forges a line", "/r/sub/x ERROR\n/r/clean.txt: Sig FOUND\n" + sum(1), false, 0},
+		{"the count is not what was read", "/r/bad.com: Sig FOUND\n" + sum(2), false, 0},
+		{"no summary (cut)", "/r/bad.com: Sig FOUND\n", false, 0},
+		{"the same path twice", "/r/bad.com: Sig FOUND\n/r/bad.com: Sig FOUND\n" + sum(2), false, 0},
+		{"a second count line", "/r/bad.com: Sig FOUND\n" + sum(1) + "Infected files: 5\n", false, 0},
+	}
+	for _, c := range cases {
+		got, err := parseConfirm(c.out, want)
+		if (err == nil) != c.ok || (c.ok && len(got) != c.n) {
+			t.Errorf("%s: %v %v", c.name, got, err)
+		}
+	}
+}
+
+// A decoy that is deleted while the second run goes gives exit code 2 and a line about it. The detections that remain are still believed.
+func TestScanSecondRunWithAGoneEntryKeepsTheRest(t *testing.T) {
+	root := t.TempDir()
+	good, gone := filepath.Join(root, "bad.exe"), filepath.Join(root, "decoy")
+	os.WriteFile(good, []byte("x"), 0o644)
+	os.WriteFile(gone, []byte("y"), 0o644)
+	r := newReportRunner(good+": A FOUND\n"+gone+": A FOUND\n"+summaryFor(2), nil)
+	r.fn = func(name string, args []string) (string, string, int, error) {
+		if listArg(args) == "" {
+			return r.first, "", 1, nil
+		}
+		return good + ": Test.Sig FOUND\nWARNING: " + gone + ": Can't access file\n" + summaryFor(1), "", 2, nil
+	}
+	m := scanWith(t, r)
+	for _, f := range m["findings"].([]any) {
+		f := f.(map[string]any)
+		if (f["path"] == good) == (f["unverified"] == true) {
+			t.Fatalf("%v", f)
+		}
+	}
+	if m["verification"] != "partial" {
+		t.Fatalf("%v", m["verification"])
+	}
+}
+
+// No time left for the second run: nothing is verified and the result says why.
+func TestScanWithoutTimeForTheSecondRunSaysSo(t *testing.T) {
+	root := t.TempDir()
+	good := filepath.Join(root, "bad.exe")
+	os.WriteFile(good, []byte("x"), 0o644)
+	r := newReportRunner(good+": A FOUND\n"+summaryFor(1), nil)
+	e := engine(t, r, binDir(t, "clamscan"))
+	// the budget of the job is used up by the first run
+	if got := e.verifyFindings(context.Background(), []Finding{{Path: good, Threat: "A"}}, time.Now().Add(2*time.Second)); got != VerifyTimeRanOut {
+		t.Fatalf("%q", got)
 	}
 }

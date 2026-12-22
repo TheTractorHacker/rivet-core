@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 
@@ -58,10 +59,16 @@ func errMessage(err error) string {
 		return "the file's SHA-256 differs from the one recorded when it was scanned"
 	case errors.Is(err, errChanged):
 		return "the file changed while it was being moved"
+	case errors.Is(err, errNotInfected):
+		return "the scanner does not report this file as infected now; a path that the scanner is set to exclude (clamd ExcludePath) looks the same, so check its settings"
 	case errors.Is(err, errNoRelRename):
 		return "this Windows does not rename a file relative to a directory handle; the move is refused rather than done unsafely"
 	case errors.Is(err, errMisplacedFile):
-		return "the moved file did not arrive in the directory that was held; it was put back or copied back, or left where it landed: check this device"
+		var m *misplacedError
+		if errors.As(err, &m) {
+			return "the moved file did not arrive in the directory that was held and could not be put back; it is at " + m.Where
+		}
+		return "the moved file did not arrive in the directory that was held; it was put back or copied back: check this device"
 	}
 	return err.Error()
 }
@@ -183,6 +190,14 @@ func hashHeld(h *heldFile) (string, error) {
 // fresh temporary file in dst, which gets pre while still open and private, is checked against sum and only then renamed to its final name; the source
 // is removed afterwards. Whatever fails, nothing is left behind in dst. post (best effort, after a rename) gives the moved file its final permissions.
 func moveHeld(h *heldFile, dst *secureDir, name string, pre, post finalize, sum string, forceCopy bool) error {
+	err := moveHeldTo(h, dst, name, pre, post, sum, forceCopy)
+	if err != nil && !forceCopy {
+		h.reprotect(pre) // pre was put on the held file before the move; a move that failed must not leave the file with it
+	}
+	return err
+}
+
+func moveHeldTo(h *heldFile, dst *secureDir, name string, pre, post finalize, sum string, forceCopy bool) error {
 	if !forceCopy {
 		if err := pre.apply(h.f); err != nil {
 			return err
@@ -243,6 +258,19 @@ func moveHeld(h *heldFile, dst *secureDir, name string, pre, post finalize, sum 
 		return err
 	}
 	return nil
+}
+
+// reprotect covers the case of a restore that failed after the recorded owner, mode and ACL were put on the payload: the file that is still held
+// (wherever it is now) gets the private ACL and mode of the quarantine again. A move that did not touch the file (pre.Skip) changed nothing to undo.
+func (h *heldFile) reprotect(pre finalize) {
+	if pre.Skip {
+		return
+	}
+	f := finalize{Perm: 0o600, SetPerm: true, Protect: true}
+	if runtime.GOOS != "windows" {
+		f.Owner = &Owner{UID: os.Getuid(), GID: os.Getgid()} // the agent's own, as the payload had when it came in
+	}
+	_ = h.protect(f)
 }
 
 // quarantineFile moves one regular file (never a link or directory) into the quarantine and writes its sidecar. The parent directory is opened
@@ -321,7 +349,9 @@ func (e Engine) quarantineFile(ctx context.Context, path, threat, wantSHA string
 	}
 	// A hard-linked file is copied rather than renamed so that its permissions (shared with the other names) are never changed.
 	if err := moveHeld(h, qd, id+".bin", finalize{Skip: true}, finalize{Perm: 0o600, SetPerm: true, Skip: linked, Protect: true}, sum, linked); err != nil {
-		if !qd.has(id + ".bin") { // a payload that did get there (a lost race after the rename) stays recorded and visible
+		// A payload that did get there (a lost race after the rename) stays recorded and visible; so does the record of a file that is not safely
+		// back where it came from.
+		if !qd.has(id+".bin") && !errors.Is(err, errMisplacedFile) {
 			_ = qd.removeName(id + ".json")
 		}
 		return Record{}, err

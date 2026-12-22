@@ -326,6 +326,95 @@ func TestWindowsRestoreGivesBackTheOriginalACL(t *testing.T) {
 	}
 }
 
+// privateDir gives the directory a protected ACL that names only SYSTEM and Administrators, as the agent's state directory has.
+func privateDir(t *testing.T, dir string) {
+	t.Helper()
+	system, _ := windows.CreateWellKnownSid(windows.WinLocalSystemSid)
+	admins, _ := windows.CreateWellKnownSid(windows.WinBuiltinAdministratorsSid)
+	ent := func(sid *windows.SID) windows.EXPLICIT_ACCESS {
+		return windows.EXPLICIT_ACCESS{AccessPermissions: windows.GENERIC_ALL, AccessMode: windows.SET_ACCESS, Inheritance: windows.SUB_CONTAINERS_AND_OBJECTS_INHERIT, Trustee: windows.TRUSTEE{TrusteeForm: windows.TRUSTEE_IS_SID, TrusteeType: windows.TRUSTEE_IS_WELL_KNOWN_GROUP, TrusteeValue: windows.TrusteeValueFromSID(sid)}}
+	}
+	acl, err := windows.ACLFromEntries([]windows.EXPLICIT_ACCESS{ent(system), ent(admins)}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := windows.SetNamedSecurityInfo(dir, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, acl, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The quarantine directory is private (SYSTEM and Administrators only, no inheritance from above). A file with inherited entries and an explicit
+// extra entry, quarantined and restored, has exactly the entries it had, the inherited ones included, and nothing of the private ACL is left on it.
+func TestWindowsRestoreGivesBackTheACLFromAPrivateQuarantine(t *testing.T) {
+	for _, cross := range []bool{false, true} {
+		testForceCrossDevice = cross
+		e := qengine(t)
+		if err := e.ensureDir(); err != nil {
+			t.Fatal(err)
+		}
+		privateDir(t, filepath.Join(e.StateDir, "quarantine"))
+		dir := t.TempDir()
+		f := filepath.Join(dir, "a.exe")
+		os.WriteFile(f, []byte("x"), 0o644)
+		if out, err := exec.Command("icacls", f, "/grant", "*S-1-5-32-545:(R)").CombinedOutput(); err != nil { // Users: read, an explicit entry
+			testForceCrossDevice = false
+			t.Skipf("icacls: %v %s", err, out)
+		}
+		before, ctlBefore := dacl(t, f)
+		m, out := qjob(t, e, `{"action":"quarantine","path":`+jq(f)+`}`)
+		if m == nil {
+			testForceCrossDevice = false
+			t.Fatal(out)
+		}
+		id := m["item"].(map[string]any)["id"].(string)
+		held, ctl := dacl(t, filepath.Join(e.StateDir, "quarantine", id+".bin"))
+		if ctl&windows.SE_DACL_PROTECTED == 0 || strings.Contains(held, "BU") {
+			t.Errorf("cross=%v: the quarantined copy is not private: %s (%#x)", cross, held, ctl)
+		}
+		if _, out := qjob(t, e, `{"action":"restore","id":"`+id+`"}`); out != "" {
+			testForceCrossDevice = false
+			t.Fatal(out)
+		}
+		testForceCrossDevice = false
+		after, ctlAfter := dacl(t, f)
+		if after != before || ctlAfter&windows.SE_DACL_PROTECTED != ctlBefore&windows.SE_DACL_PROTECTED {
+			t.Errorf("cross=%v: the ACL changed:\n before %s (%#x)\n after  %s (%#x)", cross, before, ctlBefore, after, ctlAfter)
+		}
+	}
+}
+
+// A restore that fails (the name is taken) leaves the payload with the private ACL again, not the one it had before, and keeps its record.
+func TestWindowsFailedRestoreLeavesThePayloadPrivate(t *testing.T) {
+	for _, cross := range []bool{false, true} {
+		e := qengine(t)
+		dir := t.TempDir()
+		f := filepath.Join(dir, "a.exe")
+		os.WriteFile(f, []byte("x"), 0o644)
+		if out, err := exec.Command("icacls", f, "/grant", "*S-1-5-32-545:(R)").CombinedOutput(); err != nil {
+			t.Skipf("icacls: %v %s", err, out)
+		}
+		m, out := qjob(t, e, `{"action":"quarantine","path":`+jq(f)+`}`)
+		if m == nil {
+			t.Fatal(out)
+		}
+		id := m["item"].(map[string]any)["id"].(string)
+		os.WriteFile(f, []byte("in the way"), 0o644)
+		testForceCrossDevice = cross
+		_, out = qjob(t, e, `{"action":"restore","id":"`+id+`"}`)
+		testForceCrossDevice = false
+		if out == "" {
+			t.Fatalf("cross=%v: the restore went through", cross)
+		}
+		held, ctl := dacl(t, filepath.Join(e.StateDir, "quarantine", id+".bin"))
+		if ctl&windows.SE_DACL_PROTECTED == 0 || strings.Contains(held, "BU") {
+			t.Errorf("cross=%v: the payload is not private after the failed restore: %s (%#x)", cross, held, ctl)
+		}
+		if _, err := os.Stat(filepath.Join(e.StateDir, "quarantine", id+".json")); err != nil {
+			t.Errorf("cross=%v: the record is gone", cross)
+		}
+	}
+}
+
 // TestJunctionHelperProcess is the attacker of TestWindowsNoFileLandsOutsideWhileADirectoryIsAttacked, run as a second process: until the stop file
 // appears it keeps trying to turn the directory named in the target file into a junction to the victim, in place, as fast as it can.
 func TestJunctionHelperProcess(t *testing.T) {

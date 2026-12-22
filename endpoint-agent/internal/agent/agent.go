@@ -629,7 +629,7 @@ func Capabilities() []string {
 		out = append(out, patch.CapConfigure) // Windows Update control: sets/restores only the policy values it owns, reports externally_managed instead of fighting a GPO/WSUS/MDM
 	}
 	if jobs.SupportsType(jobs.TypeClamavScan) {
-		out = append(out, clamav.CapStatus, clamav.CapScan, clamav.CapQuarantine, clamav.CapSHA256) // Security: detect ClamAV, scan on demand, quarantine on request (not real-time protection)
+		out = append(out, clamav.CapStatus, clamav.CapScan, clamav.CapQuarantine, clamav.CapSHA256, clamav.CapVerified) // Security: detect ClamAV, scan on demand, quarantine on request (not real-time protection)
 	}
 	if jobs.SupportsType(jobs.TypeSecConfigApply) {
 		out = append(out, secconfig.CapApply, secconfig.CapHash) // Security: apply a signed configuration revision to the allowlisted ClamAV files, report the effective hash
@@ -669,7 +669,7 @@ func (a *Agent) capabilities() []string {
 	out := caps[:0:0]
 	for _, c := range caps {
 		switch {
-		case cfg.DisableRemote && (c == api.CapMeshNodeID || c == remote.CapServices || c == remote.CapProcesses || c == remote.CapFiles || c == remote.CapStorage || c == clamav.CapStatus || c == clamav.CapScan || c == clamav.CapQuarantine || c == clamav.CapSHA256 || c == secconfig.CapApply || c == secconfig.CapHash || c == secconfig.CapPreserve || (strings.HasPrefix(c, "job:") && (jobs.IsRemoteType(strings.TrimPrefix(c, "job:")) || jobs.IsClamavType(strings.TrimPrefix(c, "job:")) || jobs.IsSecConfigType(strings.TrimPrefix(c, "job:"))))):
+		case cfg.DisableRemote && (c == api.CapMeshNodeID || c == remote.CapServices || c == remote.CapProcesses || c == remote.CapFiles || c == remote.CapStorage || c == clamav.CapStatus || c == clamav.CapScan || c == clamav.CapQuarantine || c == clamav.CapSHA256 || c == clamav.CapVerified || c == secconfig.CapApply || c == secconfig.CapHash || c == secconfig.CapPreserve || (strings.HasPrefix(c, "job:") && (jobs.IsRemoteType(strings.TrimPrefix(c, "job:")) || jobs.IsClamavType(strings.TrimPrefix(c, "job:")) || jobs.IsSecConfigType(strings.TrimPrefix(c, "job:"))))):
 			continue
 		case cfg.DisablePatching && (c == patch.CapScan || c == patch.CapInstall || c == patch.CapConfigure || (strings.HasPrefix(c, "job:") && jobs.IsPatchType(strings.TrimPrefix(c, "job:")))):
 			continue

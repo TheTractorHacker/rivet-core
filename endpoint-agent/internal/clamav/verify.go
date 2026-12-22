@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -30,6 +31,7 @@ var (
 	errScanUnavail   = errors.New("scan_unavailable")
 	errPathNotClean  = errors.New("path_not_clean")
 	errVerifyFailure = errors.New(errScanFailed)
+	errVerifyTime    = errors.New("time_ran_out")
 )
 
 // candidate is a file as it was when it was listed.
@@ -110,7 +112,10 @@ func (e Engine) confirmInfected(ctx context.Context, paths []string, timeout tim
 		list.WriteByte('\n')
 		want[p] = true
 	}
-	if list.Len() > maxVerifyList || timeout < verifyMinTime {
+	if timeout < verifyMinTime {
+		return nil, errVerifyTime
+	}
+	if list.Len() > maxVerifyList {
 		return nil, errVerifyFailure
 	}
 	dir, err := os.MkdirTemp("", "rivet-scan-")
@@ -127,39 +132,100 @@ func (e Engine) confirmInfected(ctx context.Context, paths []string, timeout tim
 		return nil, errScanUnavail
 	}
 	res, err := e.runner().Run(ctx, bin, args, verifyOutCap, timeout)
-	if err != nil || res.Truncated || (res.ExitCode != 0 && res.ExitCode != 1) {
+	// Exit 2 is what a list entry that is gone gives (clamscan and clamdscan both report it as a line of its own); the lines decide, not the code.
+	if errors.Is(err, context.DeadlineExceeded) {
+		return nil, errVerifyTime
+	}
+	if err != nil || res.Truncated || res.ExitCode < 0 || res.ExitCode > 2 {
 		return nil, errVerifyFailure
 	}
+	return parseConfirm(string(res.Stdout), want)
+}
+
+const infectedCount = "Infected files: "
+
+// parseConfirm reads the output of the second run. It is strict on purpose: every line before the summary must be a FOUND line for a listed path or
+// the tool's own message about a listed path that could not be read. Any other line (the path of a file the scanner found by itself, such as when a
+// listed file was swapped for a directory, or the text of a name with a line break) fails the whole run, so nothing from it is believed. The count in
+// the summary must match the lines that were taken.
+func parseConfirm(out string, want map[string]bool) (map[string]string, error) {
 	found := map[string]string{}
-	for _, line := range strings.Split(string(res.Stdout), "\n") {
-		body, isFound := strings.CutSuffix(strings.TrimRight(line, "\r"), " FOUND")
-		if !isFound {
+	inSummary, count := false, -1
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimRight(line, "\r")
+		if inSummary {
+			if rest, ok := strings.CutPrefix(line, infectedCount); ok {
+				n, err := strconv.Atoi(strings.TrimSpace(rest))
+				if err != nil || count >= 0 {
+					return nil, errVerifyFailure
+				}
+				count = n
+			}
 			continue
 		}
-		// every name in the list is clean, so the longest prefix that is one of them, followed by ": ", is the file
-		for i := len(body) - 2; i > 0; i-- {
-			if body[i] == ':' && body[i+1] == ' ' && want[body[:i]] {
-				found[body[:i]] = clip(body[i+2:], maxThreat)
-				break
+		switch {
+		case line == "":
+		case line == summaryHeader:
+			inSummary = true
+		case strings.HasSuffix(line, " FOUND"):
+			body := strings.TrimSuffix(line, " FOUND")
+			ok := false
+			// every name in the list is clean, so the longest prefix that is one of them, followed by ": ", is the file
+			for i := len(body) - 2; i > 0; i-- {
+				if body[i] == ':' && body[i+1] == ' ' && want[body[:i]] {
+					if _, dup := found[body[:i]]; dup {
+						return nil, errVerifyFailure
+					}
+					found[body[:i]], ok = clip(body[i+2:], maxThreat), true
+					break
+				}
 			}
+			if !ok {
+				return nil, errVerifyFailure
+			}
+		case unreadable(line, want):
+		default:
+			return nil, errVerifyFailure
 		}
+	}
+	if !inSummary || count != len(found) {
+		return nil, errVerifyFailure
 	}
 	return found, nil
 }
 
+// unreadable reports whether the line is the scanner saying it could not read a listed path (clamscan: "WARNING: P: Can't access file", clamdscan:
+// "ERROR: Can't access file P"). The path stays unverified.
+func unreadable(line string, want map[string]bool) bool {
+	if p, ok := strings.CutPrefix(line, "ERROR: Can't access file "); ok {
+		return want[p]
+	}
+	if p, ok := strings.CutPrefix(line, "WARNING: "); ok {
+		if p, ok = strings.CutSuffix(p, ": Can't access file"); ok {
+			return want[p]
+		}
+	}
+	return false
+}
+
+// VerifyTimeRanOut is the `verification` value when the time budget of the job was used up before the second run could finish: nothing is verified.
+const VerifyTimeRanOut = "time_ran_out"
+
 // verifyFindings checks the findings of a scan with a second run limited to what is left of the time budget (until). Findings it cannot confirm stay
 // unverified; every finding stays in the list. It returns how the check went: "complete", "partial" (some candidates could not be listed or the
-// list was cut) or "failed" (the second run did not give an answer).
+// list was cut), "failed" (the second run did not give an answer) or "time_ran_out" (no time was left for it).
 func (e Engine) verifyFindings(ctx context.Context, findings []Finding, until time.Time) string {
 	for i := range findings {
-		findings[i].Unverified = true
-		findings[i].SHA256 = ""
+		findings[i].Unverified, findings[i].Verified, findings[i].SHA256 = true, false, ""
 	}
 	cands := map[string]candidate{}
 	var paths []string
 	partial := false
 	for _, f := range findings {
-		if len(paths) >= maxVerifyPaths || time.Until(until) < verifyMinTime+5*time.Second {
+		if time.Until(until) < verifyMinTime+5*time.Second {
+			return VerifyTimeRanOut
+		}
+		if len(paths) >= maxVerifyPaths {
 			partial = true
 			break
 		}
@@ -181,6 +247,9 @@ func (e Engine) verifyFindings(ctx context.Context, findings []Finding, until ti
 		return "failed"
 	}
 	infected, err := e.confirmInfected(ctx, paths, time.Until(until))
+	if errors.Is(err, errVerifyTime) {
+		return VerifyTimeRanOut
+	}
 	if err != nil {
 		return "failed"
 	}
@@ -191,7 +260,7 @@ func (e Engine) verifyFindings(ctx context.Context, findings []Finding, until ti
 			partial = true
 			continue
 		}
-		findings[i].Unverified, findings[i].SHA256, findings[i].Threat = false, c.sum, sig
+		findings[i].Unverified, findings[i].Verified, findings[i].SHA256, findings[i].Threat = false, true, c.sum, sig
 	}
 	if partial {
 		return "partial"

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -480,3 +481,47 @@ func TestParseScanKeepsEveryFindingAndMarksTheDoubtfulOnes(t *testing.T) {
 
 // jq is a JSON string literal (Windows paths hold backslashes).
 func jq(s string) string { b, _ := json.Marshal(s); return string(b) }
+
+// A restore that fails after the recorded owner and mode were put on the payload leaves the payload private again, and keeps its record.
+func TestFailedRestoreLeavesThePayloadPrivateAndRecorded(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the ACL variant is covered by the Windows tests")
+	}
+	for _, cross := range []bool{false, true} {
+		e := qengine(t)
+		dir := t.TempDir()
+		f := filepath.Join(dir, "a")
+		os.WriteFile(f, []byte("x"), 0o644)
+		os.Chmod(f, 0o644)
+		m, out := qjob(t, e, `{"action":"quarantine","path":`+jq(f)+`}`)
+		if m == nil {
+			t.Fatal(out)
+		}
+		id := m["item"].(map[string]any)["id"].(string)
+		os.WriteFile(f, []byte("in the way"), 0o644) // the restore finds the name taken
+		testForceCrossDevice = cross
+		_, out = qjob(t, e, `{"action":"restore","id":"`+id+`"}`)
+		testForceCrossDevice = false
+		if out == "" {
+			t.Fatalf("cross=%v: the restore went through", cross)
+		}
+		payload := filepath.Join(e.StateDir, "quarantine", id+".bin")
+		st, err := os.Stat(payload)
+		if err != nil || st.Mode().Perm() != 0o600 {
+			t.Errorf("cross=%v: payload %v %v", cross, st, err)
+		}
+		if _, err := os.Stat(filepath.Join(e.StateDir, "quarantine", id+".json")); err != nil {
+			t.Errorf("cross=%v: the record is gone: %v", cross, err)
+		}
+	}
+}
+
+func TestMisplacedFileErrorSaysWhere(t *testing.T) {
+	err := error(misplacedAt(`C:\Users\x\f.bin`))
+	if !errors.Is(err, errMisplacedFile) || errCode(err) != "misplaced_file" || !strings.Contains(errMessage(err), `C:\Users\x\f.bin`) {
+		t.Fatalf("%q %q", errCode(err), errMessage(err))
+	}
+	if errMessage(errMisplacedFile) == errMessage(err) {
+		t.Fatal("the plain error names a place")
+	}
+}
