@@ -1865,6 +1865,12 @@
                 "insertId": "readonly ?int"
             }
         },
+        "RivetCore\\Database\\TransactionAwareInterface": {
+            "kind": "interface",
+            "methods": {
+                "inTransaction": "inTransaction(): ?bool"
+            }
+        },
         "RivetCore\\Documents\\DbDocumentTemplateStore": {
             "kind": "final class",
             "implements": [

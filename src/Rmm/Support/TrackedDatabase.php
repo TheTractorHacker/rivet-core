@@ -6,6 +6,7 @@ namespace RivetCore\Rmm\Support;
 
 use RivetCore\Database\DatabaseInterface;
 use RivetCore\Database\ExecutionResult;
+use RivetCore\Database\TransactionAwareInterface;
 use RivetCore\Rmm\Store\Postgres\Guard\WriteBehind;
 
 /**
@@ -14,7 +15,7 @@ use RivetCore\Rmm\Store\Postgres\Guard\WriteBehind;
  *
  * @internal
  */
-final class TrackedDatabase implements DatabaseInterface
+final class TrackedDatabase implements DatabaseInterface, TransactionAwareInterface
 {
     public function __construct(private readonly DatabaseInterface $inner, private readonly WriteBehind $behind)
     {
@@ -48,5 +49,10 @@ final class TrackedDatabase implements DatabaseInterface
         $this->behind->leave(true);
 
         return $result;
+    }
+
+    public function inTransaction(): ?bool
+    {
+        return $this->inner instanceof TransactionAwareInterface ? $this->inner->inTransaction() : null;
     }
 }

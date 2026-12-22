@@ -90,11 +90,15 @@ final class Sql
     }
 
     /**
-     * Whether a transaction is open on this connection (the caller's own, or one of ours). A savepoint can only be rolled back to inside a transaction: outside
+     * Whether a transaction is open on this connection (the caller's own, or one of ours): what the adapter says when it implements
+     * {@see \RivetCore\Database\TransactionAwareInterface}, otherwise a probe. A savepoint can only be rolled back to inside a transaction: outside
      * one the statement fails with "SAVEPOINT does not exist", and that is the answer. The probe changes nothing (it is released at once).
      */
     public function inTransaction(): bool
     {
+        if ($this->db instanceof \RivetCore\Database\TransactionAwareInterface && ($known = $this->db->inTransaction()) !== null) {
+            return $known;
+        }
         try {
             $this->db->execute('SAVEPOINT rivet_tx_probe');
             $this->db->execute('ROLLBACK TO SAVEPOINT rivet_tx_probe');
