@@ -362,15 +362,7 @@ final class SecurityConfigApi
         if (!isset($route[$m])) {
             return SecurityHttp::methodNotAllowed();
         }
-        $in = [];
-        if ($m !== 'GET' && $m !== 'DELETE') {
-            [$in, $bad] = SecurityHttp::body($req);
-            if ($bad !== null) {
-                return $bad;
-            }
-        }
         $actor = new ConfigActor($who->userId, $this->role($who->userId, 0));
-
         $h = $route[$m];
         $ability = match (true) {
             in_array($h, ['createProfile', 'updateProfile', 'deleteProfile', 'validateProfile', 'publishProfile', 'publishOutcome'], true) => SecurityAbility::CONFIG_EDIT,
@@ -380,8 +372,16 @@ final class SecurityConfigApi
             default => SecurityAbility::VIEW,
         };
 
-        return SecurityHttp::guard(function () use ($h, $ability, $req, $actor, $id, $in): RmmResponse {
-            $this->profiles->requireCompanyRight($actor->userId, $ability);   // the company subject, before anything is read
+        return SecurityHttp::guard(function () use ($h, $ability, $req, $actor, $id, $m): RmmResponse {
+            // the company-wide right comes first: before the body is read and before any id is looked up, so a refusal reads the same for an id that exists and one that does not
+            $this->profiles->requireCompanyRight($actor->userId, $ability);
+            $in = [];
+            if ($m !== 'GET' && $m !== 'DELETE') {
+                [$in, $bad] = SecurityHttp::body($req);
+                if ($bad !== null) {
+                    return $bad;
+                }
+            }
 
             return $this->handleCompany($h, $req, $actor, $id ?? 0, $in);
         });

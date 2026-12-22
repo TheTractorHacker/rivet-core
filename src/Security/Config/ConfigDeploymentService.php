@@ -666,7 +666,7 @@ final class ConfigDeploymentService
      * @param list<int> $deviceIds
      * @param list<int> $testDeviceIds
      * @return array{rollout_id:int,deployments:list<array{client_id:int,deployment_id:int,devices:int}>,skipped:list<array{device_id:int,reason:string}>}
-     * @throws ConfigConflict when nothing is left to deploy
+     * @throws ConfigConflict when nothing is left to deploy (the devices left alone for a more specific profile are still recorded as such)
      */
     public function createRollout(ConfigActor $actor, int $revisionId, array $deviceIds, array $testDeviceIds = [], ?\DateTimeImmutable $scheduledAt = null): array
     {
@@ -709,7 +709,7 @@ final class ConfigDeploymentService
             $at = gmdate('Y-m-d H:i:s', $scheduledAt->getTimestamp());
         }
 
-        return $this->sql->transaction(function () use ($actor, $rev, $devices, $tests, $at, $byDept): array {
+        $made = $this->sql->transaction(function () use ($actor, $rev, $devices, $tests, $at, $byDept): array {
             $this->sql->one('SELECT id FROM security_config_profile WHERE client_id = 0 AND id = ? FOR UPDATE', [$rev->profileId])
                 ?? throw new \LogicException('The profile of this revision was deleted; the revision will not be deployed.');
             $skipped = [];
@@ -727,14 +727,21 @@ final class ConfigDeploymentService
             }
             $asked = count($tests);
             $tests = array_values(array_filter($tests, static fn (int $t): bool => isset($left[$t])));
+            $now = $this->sql->utcNow();
+            foreach ($devices as $d) {
+                if (isset($over[$d])) {
+                    $this->sql->run('INSERT INTO security_config_company_skip (profile_id, device_id, layer, created_at) VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE layer = VALUES(layer), created_at = VALUES(created_at)', [$rev->profileId, $d, $over[$d], $now]);
+                } elseif (isset($left[$d])) {
+                    $this->sql->run('DELETE FROM security_config_company_skip WHERE profile_id = ? AND device_id = ?', [$rev->profileId, $d]);
+                }
+            }
             if ($left === []) {
-                throw new ConfigConflict('Nothing to deploy: every device already has a more specific profile or an unfinished deployment of this profile.');
+                return ['none' => 'Nothing to deploy: every device already has a more specific profile or an unfinished deployment of this profile.'];
             }
             if ($asked > 0 && $tests === []) {
                 // a canary was asked for and none of its devices can be used: do not silently turn it into a full rollout
-                throw new ConfigConflict('None of the test devices can be used (see the skipped devices); choose others.');
+                return ['none' => 'None of the test devices can be used (see the skipped devices); choose others.'];
             }
-            $now = $this->sql->utcNow();
             $rolloutId = $this->sql->insert(
                 'INSERT INTO security_config_rollout (revision_id, profile_id, created_by, created_by_role, created_at) VALUES (?, ?, ?, ?, ?)',
                 [$rev->id, $rev->profileId, $actor->userId, $actor->role, $now]
@@ -752,6 +759,11 @@ final class ConfigDeploymentService
 
             return ['rollout_id' => $rolloutId, 'deployments' => $out, 'skipped' => $skipped];
         });
+        if (isset($made['none'])) {
+            throw new ConfigConflict((string) $made['none']);   // after the commit, so the record of what was skipped stays
+        }
+
+        return $made;
     }
 
     /**
@@ -777,8 +789,10 @@ final class ConfigDeploymentService
     }
 
     /**
-     * Devices that already run a profile of the same provider from a more specific layer than the company (client, site, group, OS or device): the most specific
-     * layer wins, so a company rollout leaves them alone. Judged by what was VERIFIED on the device (the applied record), the same record that drift uses.
+     * Devices that run, or are about to run, a profile of the same provider from a more specific layer than the company (client, site, group, OS or device):
+     * the most specific layer wins, so a company rollout leaves them alone. Three things count: what was VERIFIED on the device (the applied record, the same
+     * one drift uses), unless that deployment was rolled back on the device afterwards or its profile is gone; and a deployment of such a profile that is
+     * started but not finished (queued, offline or being applied), which would otherwise be overwritten minutes later.
      *
      * @param list<int> $devices
      * @return array<int,string> device id => the layer of the profile that applies
@@ -789,14 +803,37 @@ final class ConfigDeploymentService
         foreach (array_chunk($devices, 500) as $chunk) {
             $in = implode(',', array_fill(0, count($chunk), '?'));
             foreach ($this->sql->all(
-                "SELECT a.device_id, r.layer FROM security_config_applied a JOIN security_config_revision r ON r.id = a.revision_id JOIN security_config_profile p ON p.id = a.profile_id WHERE a.device_id IN ($in) AND r.provider = ? AND r.layer <> 'company' ORDER BY a.device_id",
+                "SELECT a.device_id, r.layer FROM security_config_applied a JOIN security_config_revision r ON r.id = a.revision_id JOIN security_config_profile p ON p.id = a.profile_id
+                 WHERE a.device_id IN ($in) AND r.provider = ? AND r.layer <> 'company'
+                 AND NOT EXISTS (SELECT 1 FROM security_config_deployment_device x JOIN security_config_deployment xd ON xd.id = x.deployment_id JOIN security_config_revision xr ON xr.id = xd.revision_id
+                                 WHERE x.device_id = a.device_id AND xr.profile_id = a.profile_id AND x.state = 'rolled_back' AND x.updated_at >= a.verified_at)
+                 ORDER BY a.device_id",
                 [...$chunk, $rev->provider]
             ) as $r) {
                 $out[(int) $r['device_id']] = (string) $r['layer'];
             }
+            foreach ($this->sql->all(
+                "SELECT dd.device_id, r.layer FROM security_config_deployment_device dd JOIN security_config_deployment d ON d.id = dd.deployment_id JOIN security_config_revision r ON r.id = d.revision_id
+                 JOIN security_config_profile p ON p.id = r.profile_id
+                 WHERE dd.device_id IN ($in) AND r.provider = ? AND r.layer <> 'company' AND dd.state IN ('queued', 'offline', 'downloading', 'validating', 'applying', 'verifying')",
+                [...$chunk, $rev->provider]
+            ) as $r) {
+                $out[(int) $r['device_id']] ??= (string) $r['layer'];
+            }
         }
 
         return $out;
+    }
+
+    /**
+     * The layer of the more specific profile that applies to (or is being deployed to) a device, null when none does. The dispatcher asks it right before it
+     * sends a company-wide revision to a device, so a department profile started after the rollout was made is not overwritten.
+     *
+     * @internal
+     */
+    public function overriddenLayer(ConfigRevision $rev, int $deviceId): ?string
+    {
+        return $rev->clientId === 0 ? ($this->overriddenDevices($rev, [$deviceId])[$deviceId] ?? null) : null;
     }
 
     /**
@@ -829,7 +866,7 @@ final class ConfigDeploymentService
                     $counts[(string) $c['state']] = (int) $c['n'];
                 }
             }
-            $out[] = ['client_id' => (int) $r['client_id'], 'deployment_id' => (int) $r['id'], 'state' => self::aggregate(DeploymentState::from((string) $r['state']), $counts)->value, 'counts' => $counts];
+            $out[] = ['client_id' => (int) $r['client_id'], 'deployment_id' => (int) $r['id'], 'state' => $withCounts ? self::aggregate(DeploymentState::from((string) $r['state']), $counts)->value : (string) $r['state'], 'counts' => $counts];
         }
 
         return $out;
@@ -980,10 +1017,11 @@ final class ConfigDeploymentService
 
     /**
      * The devices that the company-wide profile does not cover yet: a device that was never deployed to, runs an older revision, or moved to another department
-     * (its applied record is under the old one), plus the devices a more specific profile overrides (reason `more_specific`, covered on purpose). Deploy the
-     * ones that are `not_deployed` or `older_revision` with {@see createRollout()}. Needs the company-wide view right.
+     * (its applied record is under the old one), plus the devices a more specific profile overrides (reason `more_specific`, covered on purpose) and the devices a
+     * rollout left alone for such a profile that no longer applies (it was removed or rolled back: reason `more_specific_gone`, nothing covers them now). Deploy
+     * the ones that are `not_deployed`, `older_revision` or `more_specific_gone` with {@see createRollout()}. Needs the company-wide view right.
      *
-     * @return list<array{device_id:int,client_id:int,reason:string}>
+     * @return list<array{device_id:int,client_id:int,reason:string}> reason: not_deployed, older_revision, more_specific, more_specific_gone
      */
     public function uncovered(ConfigActor $actor, int $profileId, int $limit = 5000): array
     {
@@ -1008,7 +1046,9 @@ final class ConfigDeploymentService
             if ($applied !== null && $applied !== false && (int) $applied === $rev->id) {
                 continue;
             }
-            $out[] = ['device_id' => $d, 'client_id' => (int) $c, 'reason' => isset($over[$d]) ? 'more_specific' : ($applied === null || $applied === false ? 'not_deployed' : 'older_revision')];
+            $was = $this->sql->one('SELECT layer FROM security_config_company_skip WHERE profile_id = ? AND device_id = ?', [$profileId, $d]);
+            $reason = isset($over[$d]) ? 'more_specific' : ($was !== null ? 'more_specific_gone' : ($applied === null || $applied === false ? 'not_deployed' : 'older_revision'));
+            $out[] = ['device_id' => $d, 'client_id' => (int) $c, 'reason' => $reason];
         }
 
         return $out;

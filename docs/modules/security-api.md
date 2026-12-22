@@ -327,3 +327,23 @@ A service refusal is mapped as in Conventions; anything else (a database error) 
 `tests/Integration/Security/SecurityRoutesRc87Test.php` (scratch database): the three routes of this section onwards (`clamav/findings/{id}/quarantine`, `clamav/scans`, `security_state/devices`): switch off 404 (and `clamav` off with `security_providers` on), tenant isolation (another client's finding, device and rows), ability denial, paging and filters, the path coming from the finding only (a body path refused, a cut or edited title, a relative or `..` path, another provider's finding, a resolved finding).
 
 `tests/Integration/Security/SecurityWiringApiTest.php` (scratch database): every route family with its switch off, the sub-switch rule, secrets write-only, tenant isolation (a user limited to one client, ids of another client), ability denial per route, the ClamAV flow (scan, cancel, status report through the finished-job listener, a missed report applied by housekeeping, quarantine actions), the Wazuh flow against `FakeWazuhServer` (sync, groups, scheduled findings and health, throttling), and the approval rule through the API (super admin exempt, technician needs a manager, author never approves their own, policy change).
+
+## Company-wide routes (off unless the host switches them on)
+
+Only while the host passes a `ConfigCompanyScope` that is enabled; otherwise `404 disabled`. The person needs the Security ability on the company as a whole AND access to all
+departments (a person limited to departments, to nothing, or to a list of only `0` or `-1` gets `403`, the same answer for an id that exists and one that does not). No `client_id`.
+
+| Route | Ability | Body | Result |
+|---|---|---|---|
+| `GET\|POST company/profiles`, `GET\|PUT\|PATCH\|DELETE company/profiles/{id}`, `POST company/profiles/{id}/validate\|publish`, `GET company/profiles/{id}/publish_outcome\|revisions` | as the department routes | as the department routes (layer is always `company`) | as the department routes, `client_id` 0 |
+| `GET company/revisions`, `GET company/revisions/{id}`, `POST company/revisions/{id}/approve\|reject` | `security.view`, `config.approve` | | as the department routes |
+| `POST company/rollouts` | `config.deploy` | `{"revision_id", "device_ids", "test_device_ids", "scheduled_at"}` | `201 {"rollout_id", "deployments": [{"client_id", "deployment_id", "devices"}], "skipped": [{"device_id", "reason"}], "rollout"}`; `409` when nothing is left to deploy |
+| `GET company/rollouts/{id}` | `security.view` | | `{"id", "deployments": [{"client_id", "deployment_id", "state", "counts"}]}` |
+| `POST company/rollouts/{id}/start\|promote\|cancel` | `config.deploy` | | the rollout; `409` for a promote before the test devices succeeded |
+| `POST company/rollouts/{id}/retry\|rollback\|remove_test` | `config.deploy` | `{"device_id"}`; `remove_test` also `{"reason"}` | the rollout (`rollback`: `201 {"rollback_deployment_id", "rollout"}`) |
+| `GET company/coverage?profile_id=` | `security.view` | | `{"items": [{"device_id", "client_id", "reason"}]}` |
+| `GET\|PUT\|PATCH company/approval_policy` | `security.view`, `security.manage` | | the policy of the company (client 0) |
+| `GET company_applies?client_id=` | `security.view` on the department | | `{"items": [{"profile_id", "name", "provider", "revision", "published_at"}]}`: that a company profile applies to the department, no text |
+
+A department's own `start`, `promote`, `cancel`, `retry` and `rollback` of a deployment that belongs to a company-wide revision answer `409`.
+

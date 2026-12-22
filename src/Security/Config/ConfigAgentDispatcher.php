@@ -141,6 +141,12 @@ final class ConfigAgentDispatcher
         if ($unreached !== []) {
             return $this->failDevice($clientId, $deploymentId, $deviceId, 'The device is no longer reached by the ' . $rev->layer . ' layer of this revision. Nothing was sent.');
         }
+        // A company-wide revision is not sent over a more specific profile (department, site, group, OS or device) the device runs or is about to run: that one wins,
+        // and a deployment of it may have been started after the rollout was made.
+        $more = $this->deployments->overriddenLayer($rev, $deviceId);
+        if ($more !== null) {
+            return $this->failDevice($clientId, $deploymentId, $deviceId, 'A more specific ' . $more . ' profile applies to this device. Nothing was sent.');
+        }
         // Only the files that render at least one setting on this OS: a file without any would be sent as a header alone, which the agent refuses after the other
         // file was already replaced.
         $files = ConfigAgentJobs::managedFiles($rev->provider, $config, $os);

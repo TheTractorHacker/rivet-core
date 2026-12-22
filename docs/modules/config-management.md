@@ -262,3 +262,45 @@ UI, an on-demand drift check route (`ConfigAgentDispatcher::checkDrift()` is the
 ### Policy changes and queued jobs
 
 Tightening the approval policy does not take back approvals already given: a revision that was approved stays approved and deployable. Jobs that are already queued for devices are not recalled when the policy, a profile or a revision changes; stop a deployment to cancel what was not sent yet.
+
+## Company-wide profiles
+
+An edition that runs ONE configuration for the whole company (departments under one company, not tenants) can switch on company-wide profiles. They are off by
+default and every edition stays exactly as it was until the host opts in. A multi-tenant MSP edition must never switch them on.
+
+**Switching on.** Pass a `ConfigCompanyScope` as the host option `config_company_scope` of `RmmModule`. It answers `enabled()` (the switch), `holdsAllDepartments($userId)`,
+`departmentsOf($deviceIds)` (the CURRENT department of each device) and `devices($limit)`. Without the option, or with `enabled()` false, a company-wide profile cannot
+be created, read, approved or deployed, `security_config/company/...` answers `404 disabled`, and a company revision is invisible to every department.
+
+**What it is.** A company-wide profile is owned by `client_id` 0 and has the layer `company` (the least specific: rank 0, empty reference). Client, site, group, OS and
+device layers override it in `ConfigInheritance`. The approval rules are the same as for any client (a super admin needs no second approval, a technician's change
+needs a super admin or a manager, an author never approves their own), with the approval policy and the editor record of client 0.
+
+**Who may act.** Creating, editing, publishing, approving, deploying, rolling back and reading the text of a company-wide profile needs ALL of: the switch on; the access
+policy answering yes to the ability on the subject `('company', 0)`; and `holdsAllDepartments()` true. Core wraps the host's answer in its own look at the tenancy
+(`RmmTenancyInterface::visibleClientIds($userId) === null`), so a policy that answers by role only and ignores the subject, as an edition's endpoint policy does, cannot grant it.
+A person limited to departments, to an empty list, or to a list that holds only `0` or `-1` (which mean NO department, never "no limit") is refused. Core never asks the
+policy about `('client', 0)` for a configuration ability: the owner id 0 is not a department. A department person may at most see THAT a company-wide profile applies
+to their devices (`ConfigProfileStore::companyApplies()`, REST `GET security_config/company_applies`): name, provider and revision number, never the text, the hash or anything about another department.
+
+**Rollouts.** A company-wide revision is deployed with `ConfigDeploymentService::createRollout()` (REST `POST security_config/company/rollouts`). It makes ONE deployment per
+department (owned by that department, `rollout_id` set, migration 0079), so every device row, the applied record, drift and the department's own lists keep the device's real
+department and a department sees only its own part. It is one transaction under a lock on the profile: a double click or two people at once find the devices busy and change
+nothing. Test devices are chosen for the whole company; `startRollout()` starts them, a department without one waits, and `promoteRollout()` releases the rest of every department
+once every test device still in the group is successful (and at least one is). A test device that cannot report is taken out with `removeTestDevice()` and a recorded reason; a
+promote with no test device left is refused. Start, promote, cancel, retry and rollback of a department's part by a person who holds the right on that department only are refused
+(`409`, a message without any number or name of other departments). A company-wide rollback is `rollbackRolloutDevice()`.
+
+**The most specific layer wins at deployment too.** A device that already runs, or has a started and not yet verified deployment of, a more specific profile of the same provider
+(client, site, group, OS or device layer) is left out of the rollout and listed in `skipped` with the reason. The dispatcher checks again right before it sends to a device, so a
+department profile started after the rollout was made is not overwritten. A later deployment of a more specific profile still goes through and overrides the company one, as a
+later client deployment overrides a device's own profile today. A device that was left alone and whose more specific profile is later removed or rolled back shows in
+`uncovered()` with the reason `more_specific_gone`.
+
+**A device that moves, a new device.** `uncovered($actor, $profileId)` lists the devices the company profile does not cover yet: `not_deployed` (new or moved, its applied
+record is under the old department), `older_revision`, `more_specific` (covered on purpose), `more_specific_gone`. Deploy the others with `createRollout()`. A deployment of a department
+is never sent to a device that moved to another department: the dispatcher fails the device ("no longer in this department. Nothing was sent."); its applied and drift history stay
+under the old department. Automatic deployment to new devices is not part of this release.
+
+**Role.** `SecurityRoleResolver::roleOf($userId, 0)` is asked for the role in a company-wide action; an edition answers with the person's company-wide role.
+
