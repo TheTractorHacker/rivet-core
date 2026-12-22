@@ -35,7 +35,7 @@ final class ConfigInheritance
             throw new \InvalidArgumentException('Resolve one provider at a time.');
         }
         // least specific first; the same layer: older first, so the newer overlays it
-        usort($applicable, static fn (ConfigRevision $a, ConfigRevision $b): int => [ConfigLayer::RANK[$a->layer], $a->id] <=> [ConfigLayer::RANK[$b->layer], $b->id]);
+        usort($applicable, static fn (ConfigRevision $a, ConfigRevision $b): int => [ConfigLayer::ORDER[$a->layer], $a->id] <=> [ConfigLayer::ORDER[$b->layer], $b->id]);
         $top = $applicable[count($applicable) - 1];
         $use = array_values(array_filter($applicable, static fn (ConfigRevision $r): bool => $r->format === $top->format));
         $ignored = array_map(static fn (ConfigRevision $r): array => self::src($r), array_values(array_filter($applicable, static fn (ConfigRevision $r): bool => $r->format !== $top->format)));

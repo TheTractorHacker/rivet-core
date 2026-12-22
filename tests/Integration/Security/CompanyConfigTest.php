@@ -218,7 +218,7 @@ final class CompanyConfigTest extends TestCase
 
     public function testTheCompanyLayerIsTheLeastSpecificOne(): void
     {
-        $this->assertSame(0, ConfigLayer::RANK[ConfigLayer::COMPANY]);
+        $this->assertSame(0, ConfigLayer::ORDER[ConfigLayer::COMPANY]);
         $mk = static fn (int $id, string $layer, string $ref, string $body): ConfigRevision => new ConfigRevision($id, $layer === 'company' ? 0 : 5, $id, 1, 'clamav', 1, ConfigFormat::Json, $layer, $ref, $body, ConfigRevision::hashOf('clamav', 1, ConfigFormat::Json, $body), 1, 'super_admin', '2026-01-01 00:00:00');
         // the order of the input does not matter: company, then client, then device, the most specific last
         $all = [$mk(3, 'device', '9', '{"a":3}'), $mk(1, 'company', '', '{"a":1,"b":1,"c":1}'), $mk(2, 'client', '', '{"a":2,"b":2}')];

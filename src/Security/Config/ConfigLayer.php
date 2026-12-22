@@ -21,13 +21,17 @@ final class ConfigLayer
     public const OS = 'os';
     public const DEVICE = 'device';
 
-    public const RANK = [self::COMPANY => 0, self::CLIENT => 1, self::SITE => 2, self::GROUP => 3, self::OS => 4, self::DEVICE => 5];
+    /** The department layers, least to most specific (unchanged; the company layer is not in it, so an edition that lists these still lists only what it always did). */
+    public const RANK = [self::CLIENT => 1, self::SITE => 2, self::GROUP => 3, self::OS => 4, self::DEVICE => 5];
+
+    /** Every layer including `company`, least to most specific; this is the order {@see ConfigInheritance} sorts by. */
+    public const ORDER = [self::COMPANY => 0, self::CLIENT => 1, self::SITE => 2, self::GROUP => 3, self::OS => 4, self::DEVICE => 5];
 
     public const OS_TOKENS = ['windows', 'linux', 'macos'];
 
     public static function valid(string $layer): bool
     {
-        return isset(self::RANK[$layer]);
+        return isset(self::ORDER[$layer]);
     }
 
     /** Checks the layer and its reference together. */

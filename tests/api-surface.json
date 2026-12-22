@@ -11117,6 +11117,14 @@
                 "COMPANY": "company",
                 "DEVICE": "device",
                 "GROUP": "group",
+                "ORDER": {
+                    "company": 0,
+                    "client": 1,
+                    "site": 2,
+                    "group": 3,
+                    "os": 4,
+                    "device": 5
+                },
                 "OS": "os",
                 "OS_TOKENS": [
                     "windows",
@@ -11124,7 +11132,6 @@
                     "macos"
                 ],
                 "RANK": {
-                    "company": 0,
                     "client": 1,
                     "site": 2,
                     "group": 3,
