@@ -405,6 +405,22 @@ final class RmmSettings
         $this->cache = null;
     }
 
+    /**
+     * Is there an active script schedule that runs when a computer starts? A copy the scheduler keeps in this row, so a check-in knows it without a query of its own
+     * (false when migration 0083 has not run).
+     */
+    public function startSchedules(): bool
+    {
+        return (int) ($this->get()['start_schedules'] ?? 0) === 1;
+    }
+
+    /** @internal written by {@see \RivetCore\Rmm\Scripts\ScheduleRunner} only */
+    public function setStartSchedules(bool $any): void
+    {
+        $this->sql->run('UPDATE endpoint_agent_settings SET start_schedules = ? WHERE id = 1', [$any ? 1 : 0]);
+        $this->cache = null;
+    }
+
     public function enabled(): bool
     {
         return (int) ($this->get()['enabled'] ?? 0) === 1;

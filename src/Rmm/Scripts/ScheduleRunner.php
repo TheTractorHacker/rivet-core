@@ -30,12 +30,24 @@ use RivetCore\Rmm\Support\Sql;
  * schedule's CREATOR may still run scripts in the schedule's execution context on that device's client: a demoted or switched-off account's schedules stop
  * queueing (each skipped device counts as `skipped_other`, and the run writes one audit line). The context goes to every job unchanged.
  *
+ * STARTS. A schedule with `on_start` also runs on a computer that has started. The check-in notes the start ({@see DeviceStart}); a pass turns it into a job of the
+ * pinned version for that device only, through the same steps as a timed run (approval, target, body hash, gate, overlap, grants, suspension, load shedding).
+ * On top of these: a silence that the SERVER's own absence explains is not a start; a job of the schedule that still waits, or that the device has begun since it
+ * started, covers the start; and two start runs of one schedule on one device are at least {@see START_DISTANCE_S} apart (a later start waits, it is not lost).
+ * `jitter_s` is not used: the start itself decides when. docs/rmm/SCRIPT_SCHEDULES.md.
+ *
  * @api
  */
 final class ScheduleRunner
 {
     /** Schedules turned into runs, and runs advanced, per pass. */
     private const PASS_LIMIT = 50;
+    /** Device starts worked per pass. */
+    private const STARTS_LIMIT = 500;
+    /** The shortest time between two start runs of one schedule on one device, whatever the device reports. */
+    public const START_DISTANCE_S = 900;
+    /** The scheduler runs every few minutes at most: a longer pause between two passes means that the server was away. */
+    private const AWAY_AFTER_S = 600;
 
     public function __construct(
         private readonly Sql $sql,
@@ -68,12 +80,13 @@ final class ScheduleRunner
      */
     public function run(): array
     {
-        $out = ['due' => 0, 'runs_opened' => 0, 'runs_missed' => 0, 'runs_open' => 0, 'jobs_created' => 0, 'skipped' => 0, 'deferred_by_load' => 0, 'runs_closed' => 0];
+        $out = ['due' => 0, 'runs_opened' => 0, 'runs_missed' => 0, 'runs_open' => 0, 'jobs_created' => 0, 'skipped' => 0, 'deferred_by_load' => 0, 'runs_closed' => 0, 'starts' => 0, 'start_jobs' => 0];
         $features = $this->settings->features();
         if (!$features['jobs'] || !$features['scripts']) {
             return $out;
         }
         $now = $this->sql->time();
+        [$startable, $away] = $this->guarded(fn (): array => $this->watch($now), [[], [0, 0]]);
         $due = $this->sql->all('SELECT * FROM rmm_schedules WHERE enabled = 1 AND approved_at IS NOT NULL AND next_run_at IS NOT NULL AND next_run_at <= ? ORDER BY next_run_at, schedule_id LIMIT ' . self::PASS_LIMIT,
             [gmdate('Y-m-d H:i:s', $now)]);
         $out['due'] = count($due);
@@ -97,8 +110,238 @@ final class ScheduleRunner
             $out['skipped'] += $r['skipped'];
             $out['runs_closed'] += $r['closed'] ? 1 : 0;
         }
+        if ($startable !== []) {
+            // After the timed runs, so a start finds the job of a slot that was due in this pass.
+            $r = $this->guarded(fn (): array => $this->starts($startable, $away, $batch, $now), ['starts' => 0, 'created' => 0, 'skipped' => 0]);
+            $out['starts'] = $r['starts'];
+            $out['start_jobs'] = $r['created'];
+            $out['jobs_created'] += $r['created'];
+            $out['skipped'] += $r['skipped'];
+        }
 
         return $out;
+    }
+
+    /**
+     * The start part never stops the timed runs (for example while migration 0083 has not run). Only the class of an error is logged: a database message may quote values.
+     *
+     * @template T
+     * @param \Closure():T $work
+     * @param T $otherwise
+     * @return T
+     */
+    private function guarded(\Closure $work, mixed $otherwise): mixed
+    {
+        try {
+            return $work();
+        } catch (\Throwable $e) {
+            error_log('rmm schedules (computer start): ' . get_class($e));
+
+            return $otherwise;
+        }
+    }
+
+    /**
+     * Note that the scheduler is running (a pause means the server was away) and which schedules run at a start; keeps the check-in's copy of "is there one" right.
+     *
+     * @return array{0:list<array<string,mixed>>,1:array{0:int,1:int}} [active start schedules, the last time the server was away]
+     */
+    private function watch(int $now): array
+    {
+        $w = $this->sql->one('SELECT * FROM rmm_scheduler_watch WHERE id = 1');
+        $last = Sql::ts($w['last_pass_at'] ?? null);
+        $away = [Sql::ts($w['away_from'] ?? null), Sql::ts($w['away_until'] ?? null)];
+        if ($now - $last > self::AWAY_AFTER_S) {
+            // Two absences with only a short time between them (a server that restarts twice) count as one.
+            $away = [$away[1] > 0 && $last - $away[1] <= self::AWAY_AFTER_S ? $away[0] : max(1, $last), $now];
+        }
+        $at = static fn (int $t): ?string => $t > 0 ? gmdate('Y-m-d H:i:s', $t) : null;
+        $this->sql->run('INSERT INTO rmm_scheduler_watch (id, last_pass_at, away_from, away_until) VALUES (1, ?, ?, ?)
+            ON DUPLICATE KEY UPDATE last_pass_at = VALUES(last_pass_at), away_from = VALUES(away_from), away_until = VALUES(away_until)', [$at($now), $at($away[0]), $at($away[1])]);
+
+        $startable = $this->sql->all('SELECT * FROM rmm_schedules WHERE on_start = 1 AND enabled = 1 AND approved_at IS NOT NULL ORDER BY schedule_id');
+        if (($startable !== []) !== $this->settings->startSchedules()) {
+            $this->settings->setStartSchedules($startable !== []);
+            $this->sql->run('DELETE FROM rmm_device_starts');   // nothing from before the first, or after the last, start schedule is run later
+        }
+
+        return [$startable, $away];
+    }
+
+    /**
+     * Turn the noted starts into jobs.
+     *
+     * @param list<array<string,mixed>> $schedules active schedules with on_start
+     * @param array{0:int,1:int} $away the last time the server was away
+     * @return array{starts:int,created:int,skipped:int}
+     */
+    private function starts(array $schedules, array $away, int $batch, int $now): array
+    {
+        $out = ['starts' => 0, 'created' => 0, 'skipped' => 0];
+        $starts = [];
+        foreach ($this->sql->all('SELECT * FROM rmm_device_starts ORDER BY checked_at IS NOT NULL, checked_at, device_id LIMIT ' . self::STARTS_LIMIT) as $row) {
+            $starts[(int) $row['device_id']] = $row;
+        }
+        $real = array_filter($starts, static function (array $row) use ($away): bool {
+            [$from, $until] = [Sql::ts((string) $row['silent_from']), Sql::ts((string) $row['silent_until'])];
+
+            // The time the server was away does not count as silence of the device.
+            return $row['kind'] === DeviceStart::BOOT || $until - $from - max(0, min($until, $away[1]) - max($from, $away[0])) >= (int) $row['gap_min_s'];
+        });
+        $out['starts'] = count($real);
+        $waiting = [];
+        foreach ($real === [] ? [] : $schedules as $s) {
+            // A schedule that fails does not hold up the others; its starts are tried again until its window closes.
+            $r = $this->guarded(fn (): array => $this->startRun($s, $real, $batch, $now), ['created' => 0, 'skipped' => 0, 'waiting' => array_fill_keys(array_keys($real), true)]);
+            $out['created'] += $r['created'];
+            $out['skipped'] += $r['skipped'];
+            $waiting += $r['waiting'];
+        }
+        // A start is done with when no schedule still wants it. The time in the condition keeps a newer start that arrived meanwhile.
+        foreach ($starts as $id => $row) {
+            if (isset($waiting[$id])) {
+                $this->sql->run('UPDATE rmm_device_starts SET checked_at = ? WHERE device_id = ? AND detected_at = ?', [gmdate('Y-m-d H:i:s', $now), $id, $row['detected_at']]);
+            } else {
+                $this->sql->run('DELETE FROM rmm_device_starts WHERE device_id = ? AND detected_at = ?', [$id, $row['detected_at']]);
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * One schedule and the devices that have started: a run record with the trigger `start` and a job for each device of the target.
+     *
+     * @param array<string,mixed> $s
+     * @param array<int,array<string,mixed>> $starts device id => row of rmm_device_starts
+     * @return array{created:int,skipped:int,waiting:array<int,true>} waiting: asked again in the next pass
+     */
+    private function startRun(array $s, array $starts, int $batch, int $now): array
+    {
+        $out = ['created' => 0, 'skipped' => 0, 'waiting' => []];
+        $sid = (int) $s['schedule_id'];
+        $window = max((int) $s['expires_s'], 2 * self::START_DISTANCE_S);
+        // Nothing older than the approval, and nothing past the schedule's window.
+        $keys = [];
+        foreach ($starts as $id => $row) {
+            if ((string) $row['detected_at'] >= (string) $s['approved_at'] && $now - Sql::ts((string) $row['detected_at']) <= $window) {
+                $keys[$id] = JobExtras::idemKey($sid, self::startSlot($row), $id);
+            }
+        }
+        if ($keys === []) {
+            return $out;
+        }
+        $in = static fn (array $v): string => implode(',', array_fill(0, count($v), '?'));
+        foreach ($this->sql->all('SELECT device_id FROM rmm_job_extra WHERE idem_key IN (' . $in($keys) . ')', array_values($keys)) as $r) {
+            unset($keys[(int) $r['device_id']]);   // an earlier pass did it
+        }
+        $loaded = $keys === [] ? null : $this->pinned($s);
+        if ($loaded === null) {
+            return $out;
+        }
+        $platforms = ScriptLanguage::platforms((string) $loaded['script']['language']);
+        $devices = $this->targets->devices((string) $s['target_type'], (int) $s['target_id'], null, $platforms, 0, self::STARTS_LIMIT, ['d.device_id IN (' . $in($keys) . ')', array_keys($keys)]);
+        $work = [];
+        foreach ($devices as $d) {
+            $id = (int) $d['device_id'];
+            $state = $this->startState($s, $id, (string) $starts[$id]['since_at'], $now);
+            if ($state === 'wait' || count($work) >= $batch) {
+                $out['waiting'][$id] = true;
+            } else {
+                $work[] = [$d, $state === 'covered'];
+            }
+        }
+        if ($work === []) {
+            return $out;
+        }
+        $params = json_decode((string) ($s['params_json'] ?? '{}'), true);
+        $schedule = ScheduleService::row($s);
+        [$st, $deferred] = $this->runner->batch(fn (): array => $this->sql->transaction(function () use ($s, $sid, $work, $starts, $loaded, $params, $schedule, $now): array {
+            $deferred = [];
+            $st = ['cursor' => 0, 'remaining' => count($work), 'deferred' => false, 'targeted' => 0, 'created' => 0, 'overlap' => 0, 'gate' => 0, 'other' => 0, 'denied' => 0];
+            $slot = gmdate('Y-m-d H:i:s', $now);
+            $this->sql->run("INSERT IGNORE INTO rmm_schedule_runs (schedule_id, slot_at, run_trigger, state, started_at, finished_at) VALUES (?, ?, 'start', 'done', ?, ?)", [$sid, $slot, $slot, $slot]);
+            $runId = (int) $this->sql->val("SELECT run_id FROM rmm_schedule_runs WHERE schedule_id = ? AND slot_at = ? AND run_trigger = 'start'", [$sid, $slot]);
+            foreach ($work as [$d, $covered]) {
+                $id = (int) $d['device_id'];
+                $st['deferred'] = false;
+                $this->processPage([$d], $s, $loaded, is_array($params) ? $params : [], self::startSlot($starts[$id]), Sql::ts((string) $starts[$id]['detected_at']), $runId, $schedule, $st, $covered);
+                if ($st['deferred']) {
+                    $deferred[$id] = true;   // a maintenance window: asked again until the schedule's window closes
+                }
+            }
+            $this->sql->run('UPDATE rmm_schedule_runs SET targeted = targeted + ?, jobs_created = jobs_created + ?, skipped_overlap = skipped_overlap + ?, skipped_gate = skipped_gate + ?, skipped_other = skipped_other + ? WHERE run_id = ?',
+                [$st['targeted'], $st['created'], $st['overlap'], $st['gate'], $st['other'], $runId]);
+            if ($st['targeted'] === 0) {
+                $this->sql->run('DELETE FROM rmm_schedule_runs WHERE run_id = ? AND targeted = 0', [$runId]);   // only deferred devices: no empty run record every minute
+            } elseif ($st['created'] > 0) {
+                $this->sql->run('UPDATE rmm_schedules SET last_run_at = ? WHERE schedule_id = ?', [$slot, $sid]);
+            }
+
+            return [$st, $deferred];
+        }));
+        $this->auditDenied($s, $st['denied']);
+        $out['created'] = $st['created'];
+        $out['skipped'] = $st['overlap'] + $st['gate'] + $st['other'];
+        $out['waiting'] += $deferred;
+
+        return $out;
+    }
+
+    /** @param array<string,mixed> $row a row of rmm_device_starts */
+    private static function startSlot(array $row): string
+    {
+        return 'start:' . $row['detected_at'];   // never equal to a timed slot
+    }
+
+    /**
+     * What the schedule's earlier jobs on the device say about a start: `covered` (one still waits for the device, or the device has begun one since it started, for
+     * example the run it missed while it was off), `wait` (the last start run is too recent, or a job from before the start has not ended yet) or `run`.
+     *
+     * @param array<string,mixed> $s
+     */
+    private function startState(array $s, int $deviceId, string $since, int $now): string
+    {
+        $wait = false;
+        $rows = $this->sql->all("SELECT j.state, j.started_at, e.created_at, r.run_trigger FROM rmm_job_extra e JOIN endpoint_agent_jobs j ON j.job_id = e.job_id LEFT JOIN rmm_schedule_runs r ON r.run_id = e.run_id
+            WHERE e.schedule_id = ? AND e.device_id = ? AND e.created_at >= ?", [(int) $s['schedule_id'], $deviceId, gmdate('Y-m-d H:i:s', $now - ScheduleService::EXPIRES_MAX_S - 86400)]);
+        foreach ($rows as $j) {
+            if ($j['state'] === 'queued' || ($j['started_at'] !== null && (string) $j['started_at'] >= $since)) {
+                return 'covered';
+            }
+            $wait = $wait || ($j['state'] === 'running' && $s['overlap'] === 'skip')
+                || ($j['run_trigger'] === 'start' && $now - Sql::ts((string) $j['created_at']) < self::START_DISTANCE_S);
+        }
+
+        return $wait ? 'wait' : 'run';
+    }
+
+    /** @param array<string,mixed> $s */
+    private function auditDenied(array $s, int $denied): void
+    {
+        if ($denied > 0) {
+            $this->audit?->record('Schedule Skipped', 'Schedule #' . $s['schedule_id'] . ' did not queue ' . $denied . ' device(s): its creator (user ' . (int) $s['created_by'] . ') may no longer run scripts in the '
+                . \RivetCore\Rmm\Exec\ExecutionContext::label(\RivetCore\Rmm\Exec\ExecutionContext::ofRow($s)) . ' context on their client.', 0, 0);
+        }
+    }
+
+    /**
+     * The pinned version of a schedule, or null: the script changed under an approved schedule, was retired or failed its integrity check. The schedule is then
+     * switched off rather than run something nobody approved.
+     *
+     * @param array<string,mixed> $s
+     * @return array{script:array<string,mixed>,version:array<string,mixed>,schema:list<array<string,mixed>>}|null
+     */
+    private function pinned(array $s): ?array
+    {
+        [$loaded, $err] = $this->scripts->load((int) $s['script_id'], (int) $s['script_version']);
+        if ($loaded !== null && hash_equals((string) $s['body_sha256'], (string) $loaded['version']['body_sha256'])) {
+            return $loaded;
+        }
+        $this->sql->run('UPDATE rmm_schedules SET enabled = 0, updated_at = ? WHERE schedule_id = ?', [$this->sql->utcNow(), $s['schedule_id']]);
+        $this->audit?->record('Schedule Stopped', 'Schedule #' . $s['schedule_id'] . ' was switched off: ' . ($err ?? 'the pinned script text no longer matches what was approved.'), 0, 0);
+
+        return null;
     }
 
     /**
@@ -141,7 +384,8 @@ final class ScheduleRunner
             return gmdate('Y-m-d H:i:s', $n);
         }
         try {
-            $next = CronSchedule::parse((string) $s['cron_expr'])->next(new \DateTimeImmutable('@' . max($now, $slotTs)));
+            $zone = CronSchedule::zone((string) ($s['timezone'] ?? 'UTC')) ?? throw new \InvalidArgumentException('unknown time zone');
+            $next = CronSchedule::parse((string) $s['cron_expr'])->nextIn(new \DateTimeImmutable('@' . max($now, $slotTs)), $zone);
         } catch (\InvalidArgumentException) {
             return null;
         }
@@ -162,12 +406,9 @@ final class ScheduleRunner
 
             return ['created' => 0, 'skipped' => 0, 'closed' => true];
         }
-        [$loaded, $err] = $this->scripts->load((int) $s['script_id'], (int) $s['script_version']);
-        if ($loaded === null || !hash_equals((string) $s['body_sha256'], (string) $loaded['version']['body_sha256'])) {
-            // The script changed under an approved schedule, was retired or failed its integrity check: stop it rather than run something nobody approved.
-            $this->sql->run('UPDATE rmm_schedules SET enabled = 0, updated_at = ? WHERE schedule_id = ?', [$this->sql->utcNow(), $s['schedule_id']]);
+        $loaded = $this->pinned($s);
+        if ($loaded === null) {
             $this->close($runId, 'failed');
-            $this->audit?->record('Schedule Stopped', 'Schedule #' . $s['schedule_id'] . ' was switched off: ' . ($err ?? 'the pinned script text no longer matches what was approved.'), 0, 0);
 
             return ['created' => 0, 'skipped' => 0, 'closed' => true];
         }
@@ -208,10 +449,7 @@ final class ScheduleRunner
                 break;
             }
         }
-        if ($st['denied'] > 0) {
-            $this->audit?->record('Schedule Skipped', 'Schedule #' . $s['schedule_id'] . ' did not queue ' . $st['denied'] . ' device(s): its creator (user ' . (int) $s['created_by'] . ') may no longer run scripts in the '
-                . \RivetCore\Rmm\Exec\ExecutionContext::label(\RivetCore\Rmm\Exec\ExecutionContext::ofRow($s)) . ' context on their client.', 0, 0);
-        }
+        $this->auditDenied($s, $st['denied']);
         $pageCursor = $st['cursor'];
         $created = $st['created'];
         $targeted = $st['targeted'];
@@ -238,8 +476,9 @@ final class ScheduleRunner
      * @param array<array-key,mixed> $params
      * @param array<string,mixed> $schedule the schedule as the API shows it
      * @param array{cursor:int,remaining:int,deferred:bool,targeted:int,created:int,overlap:int,gate:int,other:int,denied:int} $st
+     * @param bool $covered a start run only: another job of this schedule already serves the start
      */
-    private function processPage(array $devices, array $s, array $loaded, array $params, string $slot, int $slotTs, int $runId, array $schedule, array &$st): void
+    private function processPage(array $devices, array $s, array $loaded, array $params, string $slot, int $slotTs, int $runId, array $schedule, array &$st, bool $covered = false): void
     {
         $context = \RivetCore\Rmm\Exec\ExecutionContext::ofRow($s);
         $session = isset($s['user_session']) && is_string($s['user_session']) && $s['user_session'] !== '' ? $s['user_session'] : null;
@@ -259,7 +498,7 @@ final class ScheduleRunner
             if ($decision === ScheduleGateInterface::SKIP) {
                 $this->extras->markHandled($key, $id, (int) $s['schedule_id'], $runId);
                 ++$st['gate'];
-            } elseif ($s['overlap'] === 'skip' && $this->unfinished((int) $s['schedule_id'], $id)) {
+            } elseif ($covered || ($s['overlap'] === 'skip' && $this->unfinished((int) $s['schedule_id'], $id))) {
                 $this->extras->markHandled($key, $id, (int) $s['schedule_id'], $runId);
                 ++$st['overlap'];
             } elseif ($this->grantCheck !== null && !($grant[(int) $d['client_id']] ??= (bool) ($this->grantCheck)((int) $s['created_by'], (int) $d['client_id'], $context))) {

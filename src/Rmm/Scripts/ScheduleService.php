@@ -13,7 +13,7 @@ use RivetCore\Rmm\Support\Sql;
  * {@see ScheduleRunner} from the housekeeping cron.
  *
  * A schedule pins one VERSION of a library script and the SHA-256 of its text at the moment it is saved, so a later edit of the script never
- * changes what an approved schedule runs. It recurs on an interval or a UTC cron expression, targets a device, tag, group, client, site, policy or the
+ * changes what an approved schedule runs. It recurs on an interval or a cron expression (in UTC, or in the IANA `timezone` it names), targets a device, tag, group, client, site, policy or the
  * whole fleet, spreads its devices over `jitter_s`, and either skips a device whose previous run is still unfinished (`skip`) or queues behind it
  * (`queue`). A script flagged `requires_approval`, or a target larger than the `approval_bulk_threshold` limit, leaves the schedule inactive until a
  * second person approves it.
@@ -23,6 +23,8 @@ use RivetCore\Rmm\Support\Sql;
  * ({@see \RivetCore\Rmm\Technician\ScriptActions} applies the context's approval chain). A schedule that is waiting for its approval is NEVER approved by an
  * edit that is not material (before 1.0.0 it was, when the script's `requires_approval` flag had been cleared in the meantime): the request it waits for must
  * be decided, or a material change must ask again.
+ *
+ * `on_start` runs it on a computer that has started as well, in addition to its times ({@see ScheduleRunner}). It and the time zone are part of what is approved.
  *
  * Throws \InvalidArgumentException with a message that is safe to show.
  *
@@ -50,7 +52,7 @@ final class ScheduleService
      * Create (`$id` null) or change a schedule.
      *
      * @param array<string,mixed> $in {name, library_script_id, script_version?, params?, target:{type,id}, kind, interval_s | cron, start_in_s?, jitter_s?, overlap?, expires_s?, timeout_s?, enabled?, confirm?,
-     *        execution_context?, user_session?}
+     *        execution_context?, user_session?, on_start?: bool, timezone?: string (cron only, default UTC)}
      * @param (\Closure(array{script:array<string,mixed>,version:array<string,mixed>,schema:list<array<string,mixed>>},array{type:string,id:int},string,int):bool)|null $needsApproval
      *        1.0.0: given the loaded script, the target, the context and the device count, does the schedule need an approval? Null: the rule of before (the
      *        script's `requires_approval` flag or the bulk threshold)
@@ -137,7 +139,7 @@ final class ScheduleService
         } elseif ($kind === 'cron') {
             $cronIn = $in['cron'] ?? ($cur['cron_expr'] ?? null);
             if (!is_string($cronIn)) {
-                throw new \InvalidArgumentException('cron is a five-field expression in UTC.');
+                throw new \InvalidArgumentException('cron is a five-field expression.');
             }
             $parsed = CronSchedule::parse($cronIn);
             $cron = $parsed->expression;
@@ -145,6 +147,17 @@ final class ScheduleService
         } else {
             throw new \InvalidArgumentException('kind must be "interval" or "cron".');
         }
+        $zoneIn = $in['timezone'] ?? ($cur['timezone'] ?? 'UTC');
+        $zone = is_string($zoneIn) ? CronSchedule::zone($zoneIn) : null;
+        if ($zone === null) {
+            throw new \InvalidArgumentException('timezone is an IANA name, for example America/New_York.');
+        }
+        $timezone = $kind === 'cron' ? $zone->getName() : 'UTC';   // an interval has no time of day
+        $onStart = array_key_exists('on_start', $in) ? $in['on_start'] : (int) ($cur['on_start'] ?? 0) === 1;
+        if (!is_bool($onStart) && !in_array($onStart, [0, 1, '0', '1', null], true)) {
+            throw new \InvalidArgumentException('on_start is true or false.');
+        }
+        $onStart = (bool) $onStart;
         $jitter = $in['jitter_s'] ?? ($cur['jitter_s'] ?? 0);
         $overlap = $in['overlap'] ?? ($cur['overlap'] ?? 'skip');
         $expiresDefault = $kind === 'interval' ? max(3600, min((int) $interval, 86400)) : 21600;
@@ -183,9 +196,11 @@ final class ScheduleService
             // CORE-DS-42 (CORE-30): how often and how long it runs is part of what was approved
             || (string) $cur['kind'] !== (string) $kind || (int) $cur['interval_s'] !== (int) $interval || (string) ($cur['cron_expr'] ?? '') !== (string) $cron
             || (int) $cur['jitter_s'] !== (int) $jitter || (string) $cur['overlap'] !== (string) $overlap || (int) $cur['expires_s'] !== (int) $expires || (int) $cur['timeout_s'] !== (int) $timeout
+            || ((int) ($cur['on_start'] ?? 0) === 1) !== $onStart || (string) ($cur['timezone'] ?? 'UTC') !== $timezone
             // 1.0.0: who the script runs as is part of what was approved
             || ExecutionContext::ofRow($cur) !== $context || ($cur['user_session'] ?? null) !== $session;
-        $retime = $cur === null || array_key_exists('kind', $in) || array_key_exists('interval_s', $in) || array_key_exists('cron', $in) || array_key_exists('start_in_s', $in) || (!(int) $cur['enabled'] && $enabled);
+        $retime = $cur === null || array_key_exists('kind', $in) || array_key_exists('interval_s', $in) || array_key_exists('cron', $in) || array_key_exists('start_in_s', $in)
+            || ($cur['timezone'] ?? 'UTC') !== $timezone || (!(int) $cur['enabled'] && $enabled);
         $next = $cur === null ? null : $cur['next_run_at'];
         if ($retime || $next === null) {
             if ($kind === 'interval') {
@@ -193,7 +208,7 @@ final class ScheduleService
                 $startIn = is_int($startIn) ? max(0, min(self::INTERVAL_MAX_S, $startIn)) : (int) $interval;
                 $next = gmdate('Y-m-d H:i:s', $now + $startIn);
             } else {
-                $n = $nextCron->next(new \DateTimeImmutable('@' . $now));
+                $n = $nextCron->nextIn(new \DateTimeImmutable('@' . $now), $zone);
                 $next = $n === null ? null : $n->format('Y-m-d H:i:s');
             }
         }
@@ -214,13 +229,13 @@ final class ScheduleService
 
         $t = gmdate('Y-m-d H:i:s', $now);
         if ($cur === null) {
-            $id = $this->sql->insert('INSERT INTO rmm_schedules (name, script_id, script_version, body_sha256, params_json, target_type, target_id, kind, interval_s, cron_expr, jitter_s, overlap, expires_s, timeout_s, enabled, approval_id, approved_at, next_run_at, created_by, created_at, updated_at, execution_context, user_session)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [$name, $scriptId, $loaded['version']['version'], $bodyHash, $params, $target['type'], $target['id'], $kind, $interval, $cron,
-                $jitter, $overlap, $expires, $timeout, $enabled ? 1 : 0, $approvalId, $approvedAt, $next, $userId, $t, $t, $context, $session]);
+            $id = $this->sql->insert('INSERT INTO rmm_schedules (name, script_id, script_version, body_sha256, params_json, target_type, target_id, kind, interval_s, cron_expr, jitter_s, overlap, expires_s, timeout_s, enabled, approval_id, approved_at, next_run_at, created_by, created_at, updated_at, execution_context, user_session, on_start, timezone)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [$name, $scriptId, $loaded['version']['version'], $bodyHash, $params, $target['type'], $target['id'], $kind, $interval, $cron,
+                $jitter, $overlap, $expires, $timeout, $enabled ? 1 : 0, $approvalId, $approvedAt, $next, $userId, $t, $t, $context, $session, $onStart ? 1 : 0, $timezone]);
         } else {
             $this->sql->run('UPDATE rmm_schedules SET name = ?, script_id = ?, script_version = ?, body_sha256 = ?, params_json = ?, target_type = ?, target_id = ?, kind = ?, interval_s = ?, cron_expr = ?, jitter_s = ?,
-                overlap = ?, expires_s = ?, timeout_s = ?, enabled = ?, approval_id = ?, approved_at = ?, next_run_at = ?, updated_at = ?, execution_context = ?, user_session = ? WHERE schedule_id = ?', [$name, $scriptId, $loaded['version']['version'], $bodyHash, $params,
-                $target['type'], $target['id'], $kind, $interval, $cron, $jitter, $overlap, $expires, $timeout, $enabled ? 1 : 0, $approvalId, $approvedAt, $next, $t, $context, $session, $id]);
+                overlap = ?, expires_s = ?, timeout_s = ?, enabled = ?, approval_id = ?, approved_at = ?, next_run_at = ?, updated_at = ?, execution_context = ?, user_session = ?, on_start = ?, timezone = ? WHERE schedule_id = ?', [$name, $scriptId, $loaded['version']['version'], $bodyHash, $params,
+                $target['type'], $target['id'], $kind, $interval, $cron, $jitter, $overlap, $expires, $timeout, $enabled ? 1 : 0, $approvalId, $approvedAt, $next, $t, $context, $session, $onStart ? 1 : 0, $timezone, $id]);
         }
 
         return ['schedule' => $this->get((int) $id) ?? [], 'device_count' => $count, 'needs_approval' => $needs && $approvedAt === null, 'material_change' => $material];
@@ -276,7 +291,7 @@ final class ScheduleService
         $out = [];
         $limit = max(1, min(200, $limit));
         foreach ($this->sql->all("SELECT * FROM rmm_schedule_runs WHERE schedule_id = ? ORDER BY run_id DESC LIMIT $limit", [$scheduleId]) as $r) {
-            $out[] = ['run_id' => (int) $r['run_id'], 'slot_at' => Sql::iso((string) $r['slot_at']), 'state' => (string) $r['state'], 'jobs_created' => (int) $r['jobs_created'],
+            $out[] = ['run_id' => (int) $r['run_id'], 'slot_at' => Sql::iso((string) $r['slot_at']), 'trigger' => (string) ($r['run_trigger'] ?? 'time'), 'state' => (string) $r['state'], 'jobs_created' => (int) $r['jobs_created'],
                 'skipped_overlap' => (int) $r['skipped_overlap'], 'skipped_gate' => (int) $r['skipped_gate'], 'skipped_other' => (int) $r['skipped_other'],
                 'started_at' => Sql::iso((string) $r['started_at']), 'finished_at' => Sql::iso($r['finished_at'] === null ? null : (string) $r['finished_at'])];
         }
@@ -296,12 +311,12 @@ final class ScheduleService
         $limit = max(1, min(500, $limit));
         $offset = max(0, $offset);
         $out = [];
-        $rows = $this->sql->all("SELECT e.device_id, e.run_id, e.created_at, j.job_id, j.state, j.reason, j.exit_code, j.started_at, j.finished_at, d.hostname
-            FROM rmm_job_extra e JOIN endpoint_agent_jobs j ON j.job_id = e.job_id LEFT JOIN endpoint_agent_devices d ON d.device_id = e.device_id
+        $rows = $this->sql->all("SELECT e.device_id, e.run_id, e.created_at, j.job_id, j.state, j.reason, j.exit_code, j.started_at, j.finished_at, d.hostname, r.run_trigger
+            FROM rmm_job_extra e JOIN endpoint_agent_jobs j ON j.job_id = e.job_id LEFT JOIN rmm_schedule_runs r ON r.run_id = e.run_id LEFT JOIN endpoint_agent_devices d ON d.device_id = e.device_id
             WHERE e.schedule_id = ?" . ($deviceId === null ? '' : ' AND e.device_id = ?') . "$scope ORDER BY e.created_at DESC, e.job_id LIMIT $limit OFFSET $offset", [$scheduleId, ...($deviceId === null ? [] : [$deviceId]), ...$sp]);
         foreach ($rows as $r) {
             $out[] = ['device_id' => (int) $r['device_id'], 'hostname' => (string) ($r['hostname'] ?? ''), 'run_id' => $r['run_id'] === null ? null : (int) $r['run_id'], 'job_id' => (string) $r['job_id'],
-                'state' => (string) $r['state'], 'reason' => $r['reason'], 'exit_code' => $r['exit_code'] === null ? null : (int) $r['exit_code'],
+                'trigger' => (string) ($r['run_trigger'] ?? 'time'), 'state' => (string) $r['state'], 'reason' => $r['reason'], 'exit_code' => $r['exit_code'] === null ? null : (int) $r['exit_code'],
                 'queued_at' => Sql::iso((string) $r['created_at']), 'started_at' => Sql::iso($r['started_at'] === null ? null : (string) $r['started_at']), 'finished_at' => Sql::iso($r['finished_at'] === null ? null : (string) $r['finished_at'])];
         }
 
@@ -324,6 +339,7 @@ final class ScheduleService
             'cron' => (string) $r['cron_expr'], 'jitter_s' => (int) $r['jitter_s'], 'overlap' => (string) $r['overlap'], 'expires_s' => (int) $r['expires_s'], 'timeout_s' => (int) $r['timeout_s'],
             'enabled' => (int) $r['enabled'] === 1, 'approval_id' => $r['approval_id'] === null ? null : (int) $r['approval_id'], 'approved' => $r['approved_at'] !== null,
             'next_run_at' => Sql::iso($r['next_run_at'] === null ? null : (string) $r['next_run_at']), 'last_run_at' => Sql::iso($r['last_run_at'] === null ? null : (string) $r['last_run_at']),
-            'execution_context' => ExecutionContext::ofRow($r), 'user_session' => $r['user_session'] ?? null];
+            'execution_context' => ExecutionContext::ofRow($r), 'user_session' => $r['user_session'] ?? null,
+            'on_start' => (int) ($r['on_start'] ?? 0) === 1, 'timezone' => (string) ($r['timezone'] ?? 'UTC')];
     }
 }

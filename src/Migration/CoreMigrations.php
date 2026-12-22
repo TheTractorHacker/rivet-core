@@ -58,6 +58,7 @@ use RivetCore\Rmm\Migration\Migration0053MeshTokenExact;
 use RivetCore\Rmm\Migration\Migration0054SignedContracts;
 use RivetCore\Rmm\Migration\Migration0055HardeningRepair;
 use RivetCore\Rmm\Migration\Migration0056ExecutionContext;
+use RivetCore\Rmm\Migration\Migration0083ScheduleAtStart;
 use RivetCore\Rmm\Migration\Migration0057ExecSuspensions;
 use RivetCore\Rmm\Migration\Migration0058RemoteProvider;
 use RivetCore\Rmm\Migration\Migration0060StorageScan;
@@ -167,6 +168,7 @@ final class CoreMigrations
             new Migration0076ClamAvFindingDetail(),
             new Migration0077ClamAvApplyAttempts(),
             new Migration0078ClamAvApplyClaims(),
+            new Migration0083ScheduleAtStart(),
         ];
     }
 }

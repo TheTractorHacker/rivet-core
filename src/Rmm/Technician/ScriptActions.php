@@ -1023,8 +1023,9 @@ final class ScriptActions
                 $plan['stages'] = [ApprovalChain::STAGE_SECOND];   // the service asked for an approval: at least one other person
             }
             $req = ['type' => 'schedule', 'schedule_id' => (int) $s['schedule_id'], 'script_id' => (int) $s['script_id'], 'script_version' => (int) $s['script_version'], 'body_sha256' => (string) $s['body_sha256'],
-                'params' => $s['params'], 'target' => $s['target'], 'kind' => $s['kind'], 'interval_s' => $s['interval_s'], 'cron' => $s['cron']] + self::frozenExec($sctx, $ssession, $plan, $clients);
-            $summary = "Schedule \"{$s['name']}\" runs script #{$s['script_id']} v{$s['script_version']} as " . ExecutionContext::label($sctx) . " on {$s['target']['type']} {$s['target']['id']} ({$r['device_count']} devices)";
+                'params' => $s['params'], 'target' => $s['target'], 'kind' => $s['kind'], 'interval_s' => $s['interval_s'], 'cron' => $s['cron'],
+                'timezone' => $s['timezone'], 'on_start' => $s['on_start']] + self::frozenExec($sctx, $ssession, $plan, $clients);
+            $summary = "Schedule \"{$s['name']}\" runs script #{$s['script_id']} v{$s['script_version']} as " . ExecutionContext::label($sctx) . " on {$s['target']['type']} {$s['target']['id']} ({$r['device_count']} devices)" . ($s['on_start'] ? ', also when a computer starts' : '');
             $a = $this->approvals->request('schedule', $req, $summary, $r['device_count'], (int) $s['script_id'], (int) $s['script_version'], $who->userId, ['execution_context' => $sctx, 'chain' => ApprovalChain::name($plan['stages'])]);
             $this->schedules->attachApproval((int) $s['schedule_id'], (int) $a['approval_id']);
             $this->requested($who, $a, $summary, $sctx, $plan, 0, (int) $s['script_id'], ['schedule_id' => (int) $s['schedule_id'], 'script_id' => (int) $s['script_id'], 'script_version' => (int) $s['script_version'],

@@ -8316,7 +8316,9 @@
             "kind": "final class",
             "methods": {
                 "next": "next(DateTimeImmutable $after): ?DateTimeImmutable",
-                "parse": "static parse(string $expr): RivetCore\\Rmm\\Scripts\\CronSchedule"
+                "nextIn": "nextIn(DateTimeImmutable $after, DateTimeZone $zone): ?DateTimeImmutable",
+                "parse": "static parse(string $expr): RivetCore\\Rmm\\Scripts\\CronSchedule",
+                "zone": "static zone(string $name): ?DateTimeZone"
             },
             "properties": {
                 "expression": "readonly string"
@@ -8354,6 +8356,9 @@
         },
         "RivetCore\\Rmm\\Scripts\\ScheduleRunner": {
             "kind": "final class",
+            "constants": {
+                "START_DISTANCE_S": 900
+            },
             "methods": {
                 "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Rmm\\Settings\\RmmSettings $settings, RivetCore\\Rmm\\Scripts\\ScriptService $scripts, RivetCore\\Rmm\\Scripts\\ScriptRunner $runner, RivetCore\\Rmm\\Scripts\\TargetResolver $targets, RivetCore\\Rmm\\Job\\JobExtras $extras, ?RivetCore\\Rmm\\Contracts\\ScheduleGateInterface $gate = NULL, ?RivetCore\\Rmm\\Contracts\\RmmAuditInterface $audit = NULL)",
                 "prune": "prune(int $days): int",
@@ -9122,11 +9127,13 @@
                 "serviceUrlOk": "static serviceUrlOk(string $url, bool $allowInsecureHttp): bool",
                 "set": "set(array $values): void",
                 "setRetentionFloors": "setRetentionFloors(?RivetCore\\Rmm\\Settings\\RetentionFloorsInterface $floors): void",
+                "setStartSchedules": "setStartSchedules(bool $any): void",
                 "signCheckList": "signCheckList(array $checks, ?array $caps = NULL, ?string $os = NULL, ?int $deviceId = NULL): array",
                 "signedChecks": "signedChecks(?array $caps = NULL, ?string $os = NULL, ?int $deviceId = NULL): array",
                 "signedConfig": "signedConfig(): bool",
                 "signedConfigLevel": "signedConfigLevel(): int",
                 "signingKey": "signingKey(): array",
+                "startSchedules": "startSchedules(): bool",
                 "update": "update(array $in): array",
                 "validateFeatures": "static validateFeatures(mixed $in): array",
                 "validateLimits": "static validateLimits(mixed $in): array",
@@ -13641,6 +13648,7 @@
         "RivetCore\\Rmm\\Migration\\Migration0058RemoteProvider",
         "RivetCore\\Rmm\\Migration\\Migration0060StorageScan",
         "RivetCore\\Rmm\\Migration\\Migration0064VulnerabilityScanning",
+        "RivetCore\\Rmm\\Migration\\Migration0083ScheduleAtStart",
         "RivetCore\\Rmm\\Migration\\MsiTemplateSchema",
         "RivetCore\\Rmm\\Migration\\PatchSchema",
         "RivetCore\\Rmm\\Migration\\RemotePolicySchema",
@@ -13651,6 +13659,7 @@
         "RivetCore\\Rmm\\Migration\\StorageScanSchema",
         "RivetCore\\Rmm\\Migration\\SuspensionSchema",
         "RivetCore\\Rmm\\Migration\\VulnerabilitySchema",
+        "RivetCore\\Rmm\\Scripts\\DeviceStart",
         "RivetCore\\Rmm\\Store\\ClientMoves",
         "RivetCore\\Rmm\\Store\\DeviceNames",
         "RivetCore\\Rmm\\Store\\LazyChangeEventStore",
@@ -13857,7 +13866,8 @@
         "0075_wazuh_connection_hardening",
         "0076_clamav_finding_detail",
         "0077_clamav_apply_attempts",
-        "0078_clamav_apply_claims"
+        "0078_clamav_apply_claims",
+        "0083_rmm_schedule_at_start"
     ],
     "tables": {
         "audit_chain_checkpoint": {

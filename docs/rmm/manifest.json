@@ -246,6 +246,15 @@
       "status": "draft",
       "github": "https://github.com/TheTractorHacker/rivet-core/blob/main/docs/rmm/AGENT_UPDATES.md",
       "raw": "https://raw.githubusercontent.com/TheTractorHacker/rivet-core/main/docs/rmm/AGENT_UPDATES.md"
+    },
+    {
+      "id": "script-schedules",
+      "title": "Script schedules: times, time zones and computer start",
+      "summary": "Cron in a named time zone, runs when a computer starts, how a start is recognised, its limits and its cost",
+      "path": "docs/rmm/SCRIPT_SCHEDULES.md",
+      "status": "draft",
+      "github": "https://github.com/TheTractorHacker/rivet-core/blob/main/docs/rmm/SCRIPT_SCHEDULES.md",
+      "raw": "https://raw.githubusercontent.com/TheTractorHacker/rivet-core/main/docs/rmm/SCRIPT_SCHEDULES.md"
     }
   ]
 }

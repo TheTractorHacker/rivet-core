@@ -5117,7 +5117,9 @@ components:
         target: {type: object, properties: {type: {type: string, enum: [device, tag, group, client, site, policy, all]}, id: {type: integer}}}
         kind: {type: string, enum: [interval, cron]}
         interval_s: {type: integer, minimum: 60, maximum: 2592000}
-        cron: {type: string, description: 'Five fields in UTC: minute hour day-of-month month day-of-week'}
+        cron: {type: string, description: 'Five fields, read in `timezone`: minute hour day-of-month month day-of-week'}
+        timezone: {type: string, default: UTC, description: 'IANA name, for example America/New_York; used with kind cron. A daily time runs once per local day when the clocks change'}
+        on_start: {type: boolean, default: false, description: 'Also run on a computer that has started (docs/rmm/SCRIPT_SCHEDULES.md)'}
         start_in_s: {type: integer, description: 'Interval schedules: seconds until the first run (default one interval)'}
         jitter_s: {type: integer, minimum: 0, maximum: 3600}
         overlap: {type: string, enum: [skip, queue]}
@@ -5148,6 +5150,8 @@ components:
         approved: {type: boolean}
         next_run_at: {type: [string, 'null'], format: date-time}
         last_run_at: {type: [string, 'null'], format: date-time}
+        timezone: {type: string, description: 'The zone of cron; UTC for an interval'}
+        on_start: {type: boolean}
     CustomFieldInput:
       type: object
       properties:

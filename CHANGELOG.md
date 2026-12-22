@@ -5,6 +5,13 @@ All notable changes to RivetCore. Semantic versioning.
 
 ## [Unreleased]
 
+- **Script schedules: also run when a computer starts; time zone for daily times (additive; migration 0083).** A schedule takes `on_start` (default off) next to its interval or cron expression, and `timezone` (an IANA name, default `UTC`) for the cron expression. Both are part of what is approved. Existing schedules run as before; installed agents need no update.
+  - *A start* is a restart (boot time from the uptime, 120 seconds tolerance) or a return after at least 15 minutes without a sample, which covers Windows Fast Startup (sleep of that length counts too). A lost connection, time the server was away and the first check-in after the enrollment are not starts.
+  - *The run* goes through the same checks as a timed run, for that computer only. A job of the schedule that still waits, or that the computer has begun since its start, is enough; at most one start run in 15 minutes per schedule and computer.
+  - *Daily times* run once per local day when the clocks change. New `CronSchedule::nextIn()` and `zone()`.
+  - Runs and history show `trigger` (`time` or `start`). The unique key of `rmm_schedule_runs` now includes it (`uniq_slot_trigger` replaces `uniq_slot`). New tables `rmm_device_starts` and `rmm_scheduler_watch`, new column `endpoint_agent_settings.start_schedules`.
+  - **Edition task:** offer both fields in the schedule form, run migration 0083, and run housekeeping at least every 10 minutes. See docs/rmm/SCRIPT_SCHEDULES.md. Not tried on a real Windows computer yet.
+
 ## 1.0.0-rc.91
 
 **Before you update.** This release is mostly corrections to the Security module, configuration management and the endpoint agent.

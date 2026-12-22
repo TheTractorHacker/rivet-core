@@ -1,0 +1,549 @@
+<?php
+
+declare(strict_types=1);
+
+namespace RivetCore\Tests\Integration\Rmm;
+
+use RivetCore\Rmm\Contracts\ScheduleGateInterface;
+use RivetCore\Rmm\Migration\Migration0083ScheduleAtStart;
+use RivetCore\Tests\Support\AutomationTestCase;
+
+/** Script schedules that also run when a computer starts, from the check-in to the job. The computers are simulated: check-ins with the sample times and uptimes an agent would send. */
+final class ScheduleAtStartTest extends AutomationTestCase
+{
+    private const SECRET_LINE = 'net use k: secret-key-93af';
+
+    private int $d1 = 0;
+    private string $t1 = '';
+    private int $d2 = 0;
+    private string $t2 = '';
+    /** @var array<string,mixed> */
+    private array $script = [];
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        [$this->d1, $this->t1] = $this->device('K-1');
+        [$this->d2, $this->t2] = $this->device('K-2');
+        $r = $this->h->module->scriptActions()->createScript($this->tech, ['name' => 'Kiosk', 'language' => 'powershell', 'body' => self::SECRET_LINE . "\n", 'params' => []]);
+        $this->assertTrue($r->ok, $r->message);
+        $this->script = $r->data['script'];
+    }
+
+    /** @param array<string,mixed> $over @return array<string,mixed> a daily schedule, far from now, that also runs at a start */
+    private function schedule(array $over = []): array
+    {
+        $r = $this->h->module->scriptActions()->saveSchedule($this->admin, null, $over + ['name' => 'Kiosk daily', 'library_script_id' => $this->script['script_id'], 'target' => ['type' => 'client', 'id' => $this->h->clientA],
+            'kind' => 'interval', 'interval_s' => 2592000, 'on_start' => true]);
+        $this->assertTrue($r->ok, $r->message);
+        $this->hk();   // the scheduler tells the check-ins that there is a start schedule
+
+        return $r->data['schedule'];
+    }
+
+    /** @return array<string,int> */
+    private function hk(): array
+    {
+        return $this->h->module->housekeeping()->run();
+    }
+
+    /** Let time pass with the server running: the scheduler runs every five minutes. */
+    private function pass(int $seconds): void
+    {
+        for ($left = $seconds; $left > 0; $left -= 300) {
+            $this->setClock(min(300, $left));
+            $this->hk();
+        }
+    }
+
+    /** @param list<int> $buffered ages in seconds of the older samples @param array<string,mixed> $over */
+    private function ci(string $token, int $uptime, array $buffered = [], int $age = 0, array $over = []): void
+    {
+        $this->h->rateCalls = [];   // the test clock moves, the harness's rate windows do not
+        $at = fn (int $age): string => gmdate('Y-m-d\TH:i:s\Z', $this->h->clock->now()->getTimestamp() - $age);
+        $this->checkin($token, null, $over + ['collected_at' => $at($age), 'metrics' => ['cpu_pct' => 5.0, 'uptime_s' => $uptime],
+            'buffered' => array_map(static fn (int $a): array => ['collected_at' => $at($a), 'metrics' => ['cpu_pct' => 5.0]], $buffered)]);
+    }
+
+    /** @return list<string> the state of every job of the device */
+    private function states(int $device): array
+    {
+        return array_column($this->jobs($device), 'state');
+    }
+
+    private function finish(int $device, string $state = 'succeeded'): void
+    {
+        $now = gmdate('Y-m-d H:i:s', $this->h->clock->now()->getTimestamp());
+        $this->h->q("UPDATE endpoint_agent_jobs SET state = '$state', started_at = COALESCE(started_at, '$now'), finished_at = '$now' WHERE device_id = $device AND state IN ('queued','running')");
+    }
+
+    private function starts(): int
+    {
+        return (int) $this->h->one('SELECT COUNT(*) FROM rmm_device_starts');
+    }
+
+    public function testARebootRunsTheScriptOnThatComputerOnly(): void
+    {
+        $s = $this->schedule();
+        $this->assertSame([true, 'UTC'], [$s['on_start'], $s['timezone']]);
+        $this->ci($this->t1, 40000);
+        $this->ci($this->t2, 40000);
+        $this->pass(300);
+        $this->assertSame([[], []], [$this->states($this->d1), $this->states($this->d2)], 'running computers do not start');
+        $this->ci($this->t1, 45);
+        $this->ci($this->t2, 40300);
+        $this->assertSame(1, $this->starts());
+        $out = $this->hk();
+        $this->assertSame([1, 1, 1], [$out['schedule_starts'], $out['schedule_start_jobs'], $out['schedule_jobs_created']]);
+        $this->assertSame([['queued'], []], [$this->states($this->d1), $this->states($this->d2)]);
+        $this->assertSame(0, $this->starts());
+        // the job carries the pinned version and the run says why it exists
+        $job = $this->jobs($this->d1)[0];
+        $this->assertSame(['powershell', self::SECRET_LINE . "\n"], [$job['type'], $job['script']]);
+        $svc = $this->h->module->schedules();
+        $run = $svc->runs((int) $s['schedule_id'])[0];
+        $this->assertSame(['start', 'done', 1], [$run['trigger'], $run['state'], $run['jobs_created']]);
+        $this->assertSame('start', $svc->history((int) $s['schedule_id'])[0]['trigger']);
+        // nothing more from the same start
+        $this->finish($this->d1);
+        $this->setClock(60);
+        $this->ci($this->t1, 105);
+        $this->hk();
+        $this->assertCount(1, $this->jobs($this->d1));
+        // the daily time is untouched
+        $this->assertSame($s['next_run_at'], $svc->get((int) $s['schedule_id'])['next_run_at']);
+    }
+
+    public function testFastStartupIsAStartAndAShortNetworkDropIsNot(): void
+    {
+        $this->schedule();
+        $this->ci($this->t1, 1000);
+        $this->ci($this->t2, 1000);
+        $this->pass(600);
+        $this->ci($this->t2, 1600);
+        $this->hk();
+        $this->assertSame([], $this->jobs($this->d2), 'ten minutes without a contact');
+        $this->pass(36000);
+        $this->ci($this->t1, 1000 + 36600);   // switched off for the night, the uptime ran on
+        $this->hk();
+        $this->assertCount(1, $this->jobs($this->d1));
+    }
+
+    public function testALongConnectionLossOfARunningComputerIsNotAStart(): void
+    {
+        $this->schedule();
+        $this->ci($this->t1, 1000);
+        $this->pass(7200);
+        $this->ci($this->t1, 1000 + 7200, range(6900, 300, 300));
+        $this->assertSame(0, $this->starts());
+        $this->hk();
+        $this->assertSame([], $this->jobs($this->d1));
+    }
+
+    public function testWhenTheServerWasAwayTheFleetHasNotStarted(): void
+    {
+        $this->schedule();
+        $this->ci($this->t1, 1000);
+        $this->ci($this->t2, 1000);
+        $this->setClock(7200);   // no scheduler pass for two hours: the server was away
+        $this->ci($this->t1, 8200);
+        $this->ci($this->t2, 90);   // this one really was restarted meanwhile
+        $out = $this->hk();
+        $this->assertSame([1, 1], [$out['schedule_starts'], $out['schedule_start_jobs']]);
+        $this->assertSame([], $this->jobs($this->d1));
+        $this->assertCount(1, $this->jobs($this->d2));
+        // a night off with a short server update in it is still a start
+        $this->finish($this->d2);
+        $this->pass(18000);
+        $this->setClock(1200);
+        $this->pass(18000);
+        $this->ci($this->t1, 8200 + 37200);
+        $this->hk();
+        $this->assertCount(1, $this->jobs($this->d1));
+    }
+
+    public function testRepeatedRebootsAndAJumpingUptimeAreLimited(): void
+    {
+        $this->schedule();
+        $this->ci($this->t1, 90000);
+        for ($i = 0; $i < 60; ++$i) {   // an hour of nonsense, one check-in a minute
+            $this->setClock(60);
+            $this->ci($this->t1, $i % 2 === 0 ? 5 : 90000);
+            $this->hk();
+            $this->finish($this->d1);
+        }
+        $n = count($this->jobs($this->d1));
+        $this->assertGreaterThanOrEqual(3, $n);
+        $this->assertLessThanOrEqual(4, $n, 'at most one start run in 15 minutes');
+    }
+
+    public function testAStartSoonAfterAnotherIsNotLost(): void
+    {
+        $this->schedule();
+        $this->ci($this->t1, 90000);
+        $this->setClock(60);
+        $this->ci($this->t1, 10);
+        $this->hk();
+        $this->finish($this->d1, 'failed');   // the computer restarted while the script ran (updates)
+        $this->setClock(240);
+        $this->ci($this->t1, 20);
+        $this->hk();
+        $this->assertCount(1, $this->jobs($this->d1), 'too soon');
+        $this->assertSame(1, $this->starts(), 'but remembered');
+        $this->pass(900);
+        $this->assertCount(2, $this->jobs($this->d1));
+        $this->assertSame(0, $this->starts());
+    }
+
+    public function testAMissedDailyRunThatWaitsServesTheStart(): void
+    {
+        foreach (['skip', 'queue'] as $overlap) {
+            $s = $this->schedule(['name' => "Daily $overlap", 'overlap' => $overlap, 'interval_s' => 86400, 'start_in_s' => 3600, 'expires_s' => 86400, 'target' => ['type' => 'device', 'id' => $this->d1]]);
+            $this->ci($this->t1, 90000);
+            $this->pass(36000);   // off; the daily run comes after an hour and waits
+            $this->assertSame(['queued'], $this->states($this->d1));
+            $this->ci($this->t1, 20);
+            $out = $this->hk();
+            $this->assertSame([1, 0], [$out['schedule_starts'], $out['schedule_start_jobs']], $overlap);
+            $this->assertSame(['queued'], $this->states($this->d1), 'no second one');
+            $this->assertSame(1, $this->h->module->schedules()->runs((int) $s['schedule_id'])[0]['skipped_overlap']);
+            $this->h->module->schedules()->delete((int) $s['schedule_id']);
+            $this->h->q('DELETE FROM endpoint_agent_jobs');
+        }
+    }
+
+    public function testAMissedRunTheComputerAlreadyDidAfterItsStartCountsToo(): void
+    {
+        $this->schedule(['interval_s' => 86400, 'start_in_s' => 3600, 'expires_s' => 86400]);
+        $this->ci($this->t1, 90000);
+        $this->pass(36000);
+        $this->ci($this->t1, 20);
+        $this->setClock(10);
+        $this->finish($this->d1);   // fetched, run and reported before the scheduler ran again
+        $this->hk();
+        $this->assertSame(['succeeded'], $this->states($this->d1));
+    }
+
+    public function testAJobTheRestartInterruptedDoesNotSwallowTheStart(): void
+    {
+        $this->schedule(['interval_s' => 86400, 'start_in_s' => 0]);
+        $this->ci($this->t1, 90000);
+        $now = gmdate('Y-m-d H:i:s', $this->h->clock->now()->getTimestamp());
+        $this->h->q("UPDATE endpoint_agent_jobs SET state = 'running', started_at = '$now' WHERE device_id = {$this->d1}");
+        $this->setClock(200);
+        $this->ci($this->t1, 20);
+        $this->hk();
+        $this->assertSame(['running'], $this->states($this->d1), 'the agent has not reported the interrupted job yet');
+        $this->finish($this->d1, 'failed');
+        $this->hk();
+        $this->assertCount(2, $this->jobs($this->d1));
+    }
+
+    public function testOutsideTheTargetNothingRuns(): void
+    {
+        [$b, $tb] = $this->device('B-1', $this->h->clientB);
+        [$l, $tl] = $this->device('L-1', null, 'linux');
+        $this->schedule();
+        $this->h->q("UPDATE endpoint_agent_devices SET device_automation_disabled = 1 WHERE device_id = {$this->d2}");
+        foreach ([$tb, $tl, $this->t2, $this->t1] as $t) {
+            $this->ci($t, 90000);
+        }
+        $this->setClock(120);
+        foreach ([$tb, $tl, $this->t2, $this->t1] as $t) {
+            $this->ci($t, 20);
+        }
+        $this->assertSame(1, $this->hk()['schedule_start_jobs']);
+        $this->assertSame([[], [], [], ['queued']], [$this->states($b), $this->states($l), $this->states($this->d2), $this->states($this->d1)], 'another client, another platform, automation off, and the one it is for');
+        $this->assertSame(0, $this->starts());
+    }
+
+    public function testAnUnapprovedScheduleRunsAtNoStartAndTheNewFieldsAreApproved(): void
+    {
+        $a = $this->h->module->scriptActions();
+        $sc = $a->createScript($this->tech, ['name' => 'Gated', 'language' => 'powershell', 'body' => self::SECRET_LINE, 'params' => [], 'requires_approval' => true])->data['script'];
+        $r = $a->saveSchedule($this->admin, null, ['name' => 'Gated', 'library_script_id' => $sc['script_id'], 'target' => ['type' => 'all'], 'kind' => 'cron', 'cron' => '0 5 * * *', 'on_start' => true, 'timezone' => 'America/Chicago']);
+        $this->assertSame('pending_approval', $r->code);
+        $sid = (int) $r->data['schedule']['schedule_id'];
+        $this->schedule(['name' => 'Another', 'target' => ['type' => 'device', 'id' => $this->d2]]);   // so the check-ins do look for starts
+        $this->ci($this->t1, 90000);
+        $this->setClock(120);
+        $this->ci($this->t1, 20);
+        $this->assertSame(1, $this->starts());
+        $this->hk();
+        $this->assertSame([], $this->jobs($this->d1));
+        $this->assertStringContainsString('also when a computer starts', (string) $this->h->module->approvals()->get((int) $r->data['approval_id'])['summary']);
+        $req = json_decode((string) $this->h->one("SELECT request_json FROM rmm_approvals WHERE approval_id = {$r->data['approval_id']}"), true);
+        $this->assertSame([true, 'America/Chicago'], [$req['on_start'], $req['timezone']]);
+        // approving does not run the start of before
+        $this->setClock(5);
+        $this->assertTrue($a->decide($this->approver, (int) $r->data['approval_id'], true)->ok);
+        $this->hk();
+        $this->assertSame([], $this->jobs($this->d1));
+        // each of the two fields is a change that needs a new approval; the same values are not
+        $this->assertSame('ok', $a->saveSchedule($this->admin, $sid, ['on_start' => true, 'timezone' => 'America/Chicago', 'name' => 'Renamed'])->code);
+        foreach ([['on_start' => false], ['on_start' => true], ['timezone' => 'America/Denver']] as $change) {
+            $r = $a->saveSchedule($this->admin, $sid, $change);
+            $this->assertSame('pending_approval', $r->code, (string) json_encode($change));
+            $this->assertTrue($a->decide($this->approver, (int) $r->data['approval_id'], true)->ok);
+        }
+        $this->setClock(1000);
+        $this->hk();
+        $this->ci($this->t1, 10);
+        $this->hk();
+        $this->assertCount(1, $this->jobs($this->d1), 'approved: the next start runs it');
+    }
+
+    public function testACreatorWithoutRightsAndASuspendedComputerGetNoJob(): void
+    {
+        $s = $this->schedule();
+        $sid = (int) $s['schedule_id'];
+        $this->h->q("UPDATE rmm_schedules SET created_by = 12 WHERE schedule_id = $sid");   // may only look
+        $this->ci($this->t1, 90000);
+        $this->setClock(120);
+        $this->ci($this->t1, 20);
+        $this->hk();
+        $this->assertSame([], $this->jobs($this->d1));
+        $this->assertSame(1, $this->h->module->schedules()->runs($sid)[0]['skipped_other']);
+        $this->assertCount(1, array_filter($this->h->audit->records(), static fn (array $r): bool => $r['action'] === 'Schedule Skipped'));
+
+        $this->h->q("UPDATE rmm_schedules SET created_by = 1 WHERE schedule_id = $sid");
+        $r = $this->h->module->suspensionActions()->suspend($this->admin, ['scope_type' => 'device', 'scope_id' => $this->d1, 'reason' => 'incident']);
+        $this->assertTrue($r->ok, $r->message);
+        $this->setClock(240);
+        $this->ci($this->t1, 20);
+        $this->hk();
+        $this->assertNotContains('queued', $this->states($this->d1));
+        $this->assertSame(1, $this->h->module->schedules()->runs($sid)[0]['skipped_gate']);
+        $this->assertSame(0, $this->starts(), 'and it is not made up for later');
+    }
+
+    public function testAMaintenanceWindowDelaysTheStartRunWithoutEmptyRunRecords(): void
+    {
+        $gate = new class implements ScheduleGateInterface {
+            public string $mode = self::DEFER;
+
+            public function decide(array $device, array $schedule, int $slotTimestamp): string
+            {
+                return $this->mode;
+            }
+        };
+        $this->h->module->setScheduleGate($gate);
+        $s = $this->schedule();
+        $this->ci($this->t1, 90000);
+        $this->setClock(120);
+        $this->ci($this->t1, 20);
+        $this->hk();
+        $this->pass(600);
+        $this->assertSame([[], 1, []], [$this->jobs($this->d1), $this->starts(), $this->h->module->schedules()->runs((int) $s['schedule_id'])]);
+        $gate->mode = $gate::RUN;
+        $this->hk();
+        $this->assertCount(1, $this->jobs($this->d1));
+        // a window that outlasts expires_s ends the wait
+        $this->finish($this->d1);
+        $gate->mode = $gate::DEFER;
+        $this->pass(1200);
+        $this->ci($this->t1, 20);
+        $this->h->q('UPDATE rmm_schedules SET expires_s = 600');
+        $this->pass(2400);
+        $this->assertSame(0, $this->starts());
+        $gate->mode = $gate::RUN;
+        $this->hk();
+        $this->assertCount(1, $this->jobs($this->d1));
+    }
+
+    public function testLoadSheddingAndTheSwitches(): void
+    {
+        $this->schedule();
+        $this->ci($this->t1, 90000);
+        $this->setClock(120);
+        $this->ci($this->t1, 20);
+        $run = fn (): array => $this->h->module->scheduleRunner()->run();
+        $this->h->module->settings()->set(['shed_level' => 3]);
+        $this->assertSame(0, $run()['start_jobs']);
+        $this->assertSame(1, $this->starts(), 'level 3: later');
+        $this->h->module->settings()->set(['shed_level' => 0]);
+        $this->assertSame(1, $run()['start_jobs']);
+        $this->finish($this->d1);
+        $this->features(['scripts' => false]);
+        $this->setClock(1000);
+        $this->ci($this->t1, 10);
+        $this->assertSame(0, $this->starts(), 'switched off: a start is not even noted');
+    }
+
+    public function testAPassThatIsRepeatedDoesNotQueueTwice(): void
+    {
+        $this->schedule();
+        $this->ci($this->t1, 90000);
+        $this->setClock(120);
+        $this->ci($this->t1, 20);
+        $row = $this->h->rows('SELECT * FROM rmm_device_starts')[0];
+        $this->hk();
+        $this->finish($this->d1);
+        // the process died after the job was committed and before the start was removed
+        $this->h->q("INSERT INTO rmm_device_starts (device_id, kind, detected_at, since_at, silent_from, silent_until, gap_min_s) VALUES ({$row['device_id']}, 'boot', '{$row['detected_at']}', '{$row['detected_at']}', '{$row['silent_from']}', '{$row['silent_until']}', 900)");
+        $this->setClock(1000);
+        $this->hk();
+        $this->assertCount(1, $this->jobs($this->d1));
+        $this->assertSame(0, $this->starts());
+    }
+
+    public function testAChangedScriptStopsTheScheduleAtAStartToo(): void
+    {
+        $s = $this->schedule();
+        $this->ci($this->t1, 90000);
+        $this->h->q("UPDATE rmm_script_versions SET body = 'x', body_sha256 = '" . hash('sha256', 'x') . "' WHERE script_id = {$this->script['script_id']}");
+        $this->setClock(120);
+        $this->ci($this->t1, 20);
+        $this->hk();
+        $this->assertSame([], $this->jobs($this->d1));
+        $this->assertFalse($this->h->module->schedules()->get((int) $s['schedule_id'])['enabled']);
+    }
+
+    public function testTheScriptTextIsInNoAuditLineRunRecordOrEvent(): void
+    {
+        $s = $this->schedule();
+        $this->ci($this->t1, 90000);
+        $this->setClock(120);
+        $this->ci($this->t1, 20);
+        $this->hk();
+        $this->assertCount(1, $this->jobs($this->d1));
+        $svc = $this->h->module->schedules();
+        $seen = json_encode([$this->h->audit->records(), $this->bus, $svc->get((int) $s['schedule_id']), $svc->runs((int) $s['schedule_id']), $svc->history((int) $s['schedule_id']),
+            $this->h->rows('SELECT * FROM rmm_device_starts'), $this->h->rows('SELECT * FROM rmm_schedule_runs'), $this->h->rows('SELECT * FROM rmm_job_extra'), $this->h->rows('SELECT * FROM audit_events')]) . print_r($this->bus, true);
+        $this->assertStringNotContainsString('secret-key-93af', $seen);
+    }
+
+    public function testTheFirstCheckinOfANewComputerIsNotAStart(): void
+    {
+        $this->schedule();
+        [$n, $tn] = $this->device('NEW-1');
+        $this->ci($tn, 30);
+        $this->hk();
+        $this->assertSame([], $this->jobs($n));
+        $this->setClock(300);
+        $this->ci($tn, 15);
+        $this->hk();
+        $this->assertCount(1, $this->jobs($n), 'its first restart is');
+    }
+
+    public function testACheckinCostsNothingMore(): void
+    {
+        $cost = function (int $uptime): int {
+            $this->setClock(60);
+            $before = $this->h->counting->statements;
+            $this->ci($this->t1, $uptime);
+
+            return $this->h->counting->statements - $before;
+        };
+        $this->ci($this->t1, 1000);
+        $without = $cost(1060);
+        $this->assertArrayNotHasKey('uptime_s', json_decode((string) $this->h->one("SELECT last_metrics_json FROM endpoint_agent_devices WHERE device_id = {$this->d1}"), true), 'and the stored row is as before');
+        $this->schedule();
+        $cost(1120);
+        $this->assertSame($without, $cost(1180), 'no statement for a computer that keeps running');
+        $this->assertSame($without + 1, $cost(10), 'one for a start');
+        // the last start schedule is gone: the check-ins stop looking
+        $this->h->q('UPDATE rmm_schedules SET enabled = 0');
+        $this->hk();
+        $this->setClock(300);
+        $this->assertSame($without, $cost(10));
+        $this->assertSame(0, $this->starts());
+    }
+
+    public function testAScheduleThatFailsDoesNotHoldUpTheOthers(): void
+    {
+        $gate = new class implements ScheduleGateInterface {
+            public int $failing = 0;
+
+            public function decide(array $device, array $schedule, int $slotTimestamp): string
+            {
+                return $schedule['schedule_id'] === $this->failing ? throw new \RuntimeException('broken') : self::RUN;
+            }
+        };
+        $this->h->module->setScheduleGate($gate);
+        $gate->failing = (int) $this->schedule(['name' => 'Broken'])['schedule_id'];
+        $good = (int) $this->schedule(['name' => 'Good'])['schedule_id'];
+        $this->ci($this->t1, 90000);
+        $this->setClock(120);
+        $this->ci($this->t1, 20);
+        $log = ini_set('error_log', '/dev/null');
+        try {
+            $this->hk();
+            $this->hk();
+        } finally {
+            ini_set('error_log', (string) $log);
+        }
+        $this->assertSame([$good], array_map('intval', array_column($this->h->rows('SELECT schedule_id FROM rmm_job_extra'), 'schedule_id')), 'the good one once');
+        $this->assertSame(1, $this->starts());
+        $gate->failing = 0;
+        $this->hk();
+        $this->assertCount(2, $this->jobs($this->d1), 'and the other one when it works again');
+    }
+
+    public function testWhatAPassCosts(): void
+    {
+        $run = function (): int {
+            $before = $this->h->counting->statements;
+            $this->h->module->scheduleRunner()->run();
+
+            return $this->h->counting->statements - $before;
+        };
+        $this->schedule();
+        $this->ci($this->t1, 90000);
+        $idle = $run();
+        $this->setClock(120);
+        $this->ci($this->t1, 20);
+        $one = $run();
+        $this->assertSame(6, $idle, 'the two of a pass before, three to look, one for the noted starts');
+        $this->assertLessThanOrEqual(25, $one);
+    }
+
+    public function testTheTimeZoneOfACronSchedule(): void
+    {
+        $a = $this->h->module->scriptActions();
+        $base = ['name' => 'Zone', 'library_script_id' => $this->script['script_id'], 'target' => ['type' => 'all'], 'kind' => 'cron', 'cron' => '0 5 * * *'];
+        [$c, $j] = $this->h->tech('POST', ['schedules'], $this->admin, $base + ['timezone' => 'America/New_York', 'on_start' => true]);
+        $this->assertSame([201, 'America/New_York', true], [$c, $j['schedule']['timezone'], $j['schedule']['on_start']]);
+        $local = static fn (string $t, string $z): string => (new \DateTimeImmutable($t))->setTimezone(new \DateTimeZone($z))->format('H:i');
+        $this->assertSame('05:00', $local($j['schedule']['next_run_at'], 'America/New_York'));
+        $id = (int) $j['schedule']['schedule_id'];
+        $s = $a->saveSchedule($this->admin, $id, ['timezone' => 'Asia/Tokyo'])->data['schedule'];
+        $this->assertSame('05:00', $local($s['next_run_at'], 'Asia/Tokyo'), 'a new zone moves the next run');
+        $this->assertSame($s['next_run_at'], $a->saveSchedule($this->admin, $id, ['on_start' => false])->data['schedule']['next_run_at'], 'the other field does not');
+        // due: the runner moves on in the same zone
+        $this->h->q("UPDATE rmm_schedules SET next_run_at = UTC_TIMESTAMP() WHERE schedule_id = $id");
+        $this->hk();
+        $this->assertSame('05:00', $local((string) $this->h->module->schedules()->get($id)['next_run_at'], 'Asia/Tokyo'));
+        foreach ([['timezone' => 'Mars/Olympus'], ['timezone' => '+02:00'], ['timezone' => 5], ['on_start' => 'yes'], ['on_start' => []]] as $bad) {
+            $this->assertSame(422, $a->saveSchedule($this->admin, null, $bad + ['name' => 'Bad'] + $base)->http, (string) json_encode($bad));
+        }
+        $s = $a->saveSchedule($this->admin, null, ['name' => 'Old form'] + $base)->data['schedule'];
+        $this->assertSame([false, 'UTC'], [$s['on_start'], $s['timezone']]);
+        $this->assertSame('05:00', $local($s['next_run_at'], 'UTC'));
+    }
+
+    public function testTheMigrationKeepsExistingRowsAndCanRunAgain(): void
+    {
+        $s = $this->schedule(['on_start' => false, 'start_in_s' => 0]);
+        $sid = (int) $s['schedule_id'];
+        // back to the tables of before
+        foreach (['ALTER TABLE rmm_schedules DROP COLUMN on_start, DROP COLUMN timezone', 'ALTER TABLE endpoint_agent_settings DROP COLUMN start_schedules', 'DROP TABLE rmm_device_starts', 'DROP TABLE rmm_scheduler_watch',
+            'ALTER TABLE rmm_schedule_runs ADD UNIQUE KEY uniq_slot (schedule_id, slot_at)', 'ALTER TABLE rmm_schedule_runs DROP INDEX uniq_slot_trigger', 'ALTER TABLE rmm_schedule_runs DROP COLUMN run_trigger'] as $sql) {
+            $this->h->q($sql);
+        }
+        $before = $this->h->rows("SELECT * FROM rmm_schedules WHERE schedule_id = $sid")[0];
+        $runs = $this->h->rows('SELECT * FROM rmm_schedule_runs');
+        $m = new Migration0083ScheduleAtStart();
+        $m->up($this->h->db);
+        $m->up($this->h->db);
+        $after = $this->h->rows("SELECT * FROM rmm_schedules WHERE schedule_id = $sid")[0];
+        $this->assertSame([0, 'UTC'], [(int) $after['on_start'], $after['timezone']]);
+        $this->assertSame($before, array_diff_key($after, ['on_start' => 1, 'timezone' => 1]));
+        $this->assertSame($runs[0] + ['run_trigger' => 'time'], $this->h->rows('SELECT * FROM rmm_schedule_runs')[0]);
+        $keys = array_values(array_unique(array_column($this->h->rows('SHOW INDEX FROM rmm_schedule_runs'), 'Key_name')));
+        $this->assertContains('uniq_slot_trigger', $keys);
+        $this->assertNotContains('uniq_slot', $keys);
+        $this->assertSame(1, (int) $this->h->one('SELECT COUNT(*) FROM rmm_scheduler_watch'));
+        $this->assertSame(0, (int) $this->h->one('SELECT start_schedules FROM endpoint_agent_settings'));
+    }
+}
