@@ -24,6 +24,9 @@ final class WazuhFindingsSummary
     public const KIND_SCA = 'sca';
     public const KIND_FIM = 'fim';
 
+    /** @var list<string> the kinds whose index was missing in the last {@see summarise()}: their findings were not read, so nothing may be resolved from the result */
+    public array $missingKinds = [];
+
     /**
      * @param array<string,int> $links Wazuh agent id => device id (only linked agents are summarised)
      * @return list<SecurityFinding>
@@ -35,7 +38,20 @@ final class WazuhFindingsSummary
             return [];
         }
         $out = [];
-        foreach ($indexer->vulnerabilitiesBySeverity($ids) as $agent => $bySev) {
+        $this->missingKinds = [];
+        $read = function (string $kind, \Closure $do): array {
+            try {
+                return $do();
+            } catch (WazuhException $e) {
+                if ($e->getCode() !== WazuhException::NOT_FOUND) {
+                    throw $e;
+                }
+                $this->missingKinds[] = $kind;
+
+                return [];
+            }
+        };
+        foreach ($read(self::KIND_VULNERABILITY, static fn (): array => $indexer->vulnerabilitiesBySeverity($ids)) as $agent => $bySev) {
             $total = array_sum($bySev);
             if ($total <= 0) {
                 continue;
@@ -53,13 +69,13 @@ final class WazuhFindingsSummary
             }
             $out[] = $this->finding($clientId, $conn, (string) $agent, $links, self::KIND_VULNERABILITY, $worst, $total . ' ' . ($total === 1 ? 'vulnerability' : 'vulnerabilities') . ($parts === [] ? '' : ' (' . implode(', ', $parts) . ')'), $now);
         }
-        foreach ($indexer->scaFailedByAgent($ids) as $agent => $n) {
+        foreach ($read(self::KIND_SCA, static fn (): array => $indexer->scaFailedByAgent($ids)) as $agent => $n) {
             if ($n > 0) {
                 $out[] = $this->finding($clientId, $conn, (string) $agent, $links, self::KIND_SCA, Severity::Medium, $n . ' failed SCA ' . ($n === 1 ? 'check' : 'checks'), $now);
             }
         }
         if ($includeFim) {
-            foreach ($indexer->fimFilesByAgent($ids) as $agent => $n) {
+            foreach ($read(self::KIND_FIM, static fn (): array => $indexer->fimFilesByAgent($ids)) as $agent => $n) {
                 if ($n > 0) {
                     $out[] = $this->finding($clientId, $conn, (string) $agent, $links, self::KIND_FIM, Severity::Info, $n . ' ' . ($n === 1 ? 'file' : 'files') . ' under file integrity monitoring', $now);
                 }

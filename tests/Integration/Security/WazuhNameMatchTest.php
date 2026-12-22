@@ -41,7 +41,9 @@ final class WazuhNameMatchTest extends WazuhHardeningTestCase
         $this->assertSame([], $this->call(self::SUPER, 'GET', ['wazuh', 'suggestions'])[1]['items']);
         $this->assertSame([], $this->links());
         $this->assertSame(404, $this->call(self::SUPER, 'POST', ['wazuh', 'suggestions', (string) $id, 'reject'])[0]);
-        $this->assertSame(409, $this->call(self::SUPER, 'POST', ['wazuh', 'suggestions', (string) $id, 'confirm'])[0], 'a rejected suggestion cannot be confirmed');
+        $this->assertSame([$id], array_column($this->call(self::SUPER, 'GET', ['wazuh', 'suggestions'], ['state' => 'rejected'])[1]['items'], 'id'), 'the decision is listed');
+        $this->assertSame(200, $this->call(self::SUPER, 'POST', ['wazuh', 'suggestions', (string) $id, 'confirm'])[0], 'only a person changing their mind lifts a decision');
+        $this->assertSame(['001'], array_column($this->h->db->fetchAll('SELECT agent_id FROM security_wazuh_link'), 'agent_id'));
     }
 
     public function testAnAdministratorCanConfirmASuggestion(): void

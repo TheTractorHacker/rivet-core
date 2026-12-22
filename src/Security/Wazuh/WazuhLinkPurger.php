@@ -83,7 +83,7 @@ final class WazuhLinkPurger
                         }
                     }
                     $this->sql->run(
-                        "UPDATE security_finding SET status = 'resolved', status_by = NULL, status_at = ? WHERE client_id = ? AND provider = 'wazuh' AND status IN ('open','acknowledged') AND external_id IN (" . implode(',', array_fill(0, count($ext), '?')) . ')',
+                        "UPDATE security_finding SET status = 'resolved', status_by = NULL, status_at = ?, suspended_at = NULL WHERE client_id = ? AND provider = 'wazuh' AND status IN ('open','acknowledged','ignored') AND external_id IN (" . implode(',', array_fill(0, count($ext), '?')) . ')',
                         [$now, $client, ...$ext]
                     );
                 }

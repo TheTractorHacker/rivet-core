@@ -9,15 +9,21 @@ use RivetCore\Migration\MigrationInterface;
 use RivetCore\Security\Wazuh\WazuhConnectionIdentity;
 
 /**
- * Wazuh connection hardening. Adds `security_wazuh_link.connection_key` (which connection made the link), `security_provider_health.failure_streak` (consecutive
- * failed health checks) and the tables of {@see SecurityWazuhHardeningSchema}; then deals with the links that exist already, which carry no identity:
+ * Wazuh connection hardening. Adds to `security_wazuh_link` the columns `connection_key` (which connection made the link), `agent_name` and `agent_registered`
+ * (the agent the link was made with: a manager that reuses an id for another machine is a new agent), `suspended_at`, `missing_count` and `missing_since`
+ * (an agent absent from complete reads); `security_finding.suspended_at` (hidden until its link is confirmed again); `security_provider_health.failure_streak`,
+ * `window_started_at` and `window_failures` (consecutive and recent failed checks); and the tables of {@see SecurityWazuhHardeningSchema}. Then it deals with
+ * the links that exist already, which carry no identity:
  *
  *  - a link of a client with a Wazuh connection of its own is kept (and given that connection's identity) only when it was made after the connection row was last
  *    saved: the row existed, unchanged, when the link was made, and a client's own row always wins, so that connection made the link;
- *  - every other link is removed: it was made under the company-wide connection or before the row was last changed, so which manager it came from cannot be told.
- *    The Wazuh findings of those agents are resolved with it; the next sync links the agents again by the rules in force and reopens whatever is still true.
+ *  - every other link was made under the company-wide connection or before the row was last changed, so which manager it came from cannot be told. It is
+ *    **suspended**, not deleted: the link row stays, its Wazuh findings are hidden from the client (their status, alert and ticket are kept) and nothing is
+ *    resolved. The next sync that links the same agent to the same computer restores it all without a new alert; a company-wide link that the sync does not
+ *    restore by itself is offered as a suggestion that is already filled in.
  *
- * Idempotent: a repeat run finds every link with an identity and changes nothing. Touches only Core-owned tables.
+ * Safe to interrupt and to run again: the findings are hidden before the link is marked, a repeat run finds the unmarked links again and does the same.
+ * Touches only Core-owned tables.
  *
  * @internal
  */
@@ -31,7 +37,15 @@ final class Migration0075WazuhConnectionHardening implements MigrationInterface
     public function up(DatabaseInterface $database): void
     {
         $this->addColumn($database, 'security_wazuh_link', 'connection_key', "varchar(80) NOT NULL DEFAULT ''");
+        $this->addColumn($database, 'security_wazuh_link', 'agent_name', "varchar(190) NOT NULL DEFAULT ''");
+        $this->addColumn($database, 'security_wazuh_link', 'agent_registered', "varchar(40) NOT NULL DEFAULT ''");
+        $this->addColumn($database, 'security_wazuh_link', 'suspended_at', 'datetime DEFAULT NULL');
+        $this->addColumn($database, 'security_wazuh_link', 'missing_count', 'int(11) NOT NULL DEFAULT 0');
+        $this->addColumn($database, 'security_wazuh_link', 'missing_since', 'datetime DEFAULT NULL');
+        $this->addColumn($database, 'security_finding', 'suspended_at', 'datetime DEFAULT NULL');
         $this->addColumn($database, 'security_provider_health', 'failure_streak', 'int(11) NOT NULL DEFAULT 0');
+        $this->addColumn($database, 'security_provider_health', 'window_started_at', 'datetime DEFAULT NULL');
+        $this->addColumn($database, 'security_provider_health', 'window_failures', 'int(11) NOT NULL DEFAULT 0');
         foreach (SecurityWazuhHardeningSchema::tables() as $ddl) {
             $database->execute($ddl);
         }
@@ -48,7 +62,7 @@ final class Migration0075WazuhConnectionHardening implements MigrationInterface
 
     private function settleExistingLinks(DatabaseInterface $database): void
     {
-        $legacy = $database->fetchAll("SELECT client_id, agent_id, linked_at FROM security_wazuh_link WHERE connection_key = ''");
+        $legacy = $database->fetchAll("SELECT client_id, agent_id, linked_at FROM security_wazuh_link WHERE connection_key = '' AND suspended_at IS NULL");
         if ($legacy === []) {
             return;
         }
@@ -66,11 +80,12 @@ final class Migration0075WazuhConnectionHardening implements MigrationInterface
                 $database->execute('UPDATE security_wazuh_link SET connection_key = ? WHERE client_id = ? AND agent_id = ?', [$own[$client]['key'], $client, $agent]);
                 continue;
             }
-            $database->execute('DELETE FROM security_wazuh_link WHERE client_id = ? AND agent_id = ? AND connection_key = ?', [$client, $agent, '']);
+            // hide the findings first, then mark the link: stopped in between, a repeat run finds the link unmarked and does both again
             $database->execute(
-                "UPDATE security_finding SET status = 'resolved', status_by = NULL, status_at = ? WHERE client_id = ? AND provider = 'wazuh' AND status IN ('open','acknowledged') AND external_id IN (?, ?, ?)",
+                "UPDATE security_finding SET suspended_at = ? WHERE client_id = ? AND provider = 'wazuh' AND suspended_at IS NULL AND external_id IN (?, ?, ?)",
                 [$now, $client, 'agent:' . $agent . ':vulnerability', 'agent:' . $agent . ':sca', 'agent:' . $agent . ':fim']
             );
+            $database->execute("UPDATE security_wazuh_link SET suspended_at = ? WHERE client_id = ? AND agent_id = ? AND connection_key = '' AND suspended_at IS NULL", [$now, $client, $agent]);
         }
     }
 }

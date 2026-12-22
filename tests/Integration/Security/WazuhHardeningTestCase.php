@@ -68,7 +68,11 @@ abstract class WazuhHardeningTestCase extends TestCase
             }
         };
         $this->env = new Envelope(KeyRing::single(random_bytes(32), 'k1'));
-        $this->h = new RmmHarness(options: ['security_envelope' => $this->env, 'security_roles' => $roles, 'wazuh_transport' => $this->wazuh] + $moduleOptions, policy: $policy);
+        // 'wazuh_transport' may be a closure that wraps the fake (to tamper with what the manager answers)
+        $wrap = $moduleOptions['wazuh_transport'] ?? null;
+        unset($moduleOptions['wazuh_transport']);
+        $transport = $wrap instanceof \Closure ? $wrap($this->wazuh) : $this->wazuh;
+        $this->h = new RmmHarness(options: ['security_envelope' => $this->env, 'security_roles' => $roles, 'wazuh_transport' => $transport] + $moduleOptions + ['wazuh_sync_cooldown' => 0], policy: $policy);
         (new MigrationRunner($this->h->db, CoreMigrations::all(), $this->h->clock))->run();
         foreach (['security_integration', 'security_finding', 'security_device_state', 'security_provider_health', 'security_alert_state', 'security_wazuh_link', 'security_job_run', 'security_wazuh_sync_state', 'security_wazuh_suggestion', 'security_wazuh_group_map'] as $t) {
             $this->h->mysqli->query("DELETE FROM `$t`");

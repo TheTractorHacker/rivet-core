@@ -27,6 +27,8 @@ use RivetCore\Rmm\Support\Sql;
 final class SecurityAlerter
 {
     public const MAX_PER_RUN = 200;
+    /** A provider alert also opens when this many checks failed within {@see SecurityProviderHealthStore::FLAP_WINDOW_SECONDS}, even if none of the last few in a row did. */
+    public const FLAP_FAILURES = 5;
 
     /** A provider connection alerts after this many failed health checks in a row (`security_provider_health.failure_streak`). */
     public const FAILURES_BEFORE_ALERT = 3;
@@ -49,6 +51,7 @@ final class SecurityAlerter
         private readonly int $failuresBeforeAlert = self::FAILURES_BEFORE_ALERT,
         private readonly int $reopenCooldownSeconds = self::REOPEN_COOLDOWN_SECONDS,
         private readonly int $groupWindowSeconds = self::GROUP_WINDOW_SECONDS,
+        private readonly int $flapFailures = self::FLAP_FAILURES,
     ) {
     }
 
@@ -95,9 +98,11 @@ final class SecurityAlerter
              LEFT JOIN security_finding f ON s.kind = 'finding' AND f.client_id = s.client_id AND f.id = s.finding_id
              LEFT JOIN security_provider_health h ON s.kind = 'provider' AND h.client_id = s.client_id AND h.provider = s.provider
              WHERE s.resolved_at IS NULL AND s.alert_id > 0 AND (
-                (s.kind = 'finding' AND (f.id IS NULL OR f.status IN ('resolved','ignored') OR f.severity NOT IN ('high','critical')))
-                OR (s.kind = 'provider' AND (h.status IS NULL OR h.status NOT IN ('down','degraded'))))
-             ORDER BY s.id LIMIT " . self::MAX_PER_RUN
+                (s.kind = 'finding' AND (f.id IS NULL OR (f.suspended_at IS NULL AND (f.status IN ('resolved','ignored') OR f.severity NOT IN ('high','critical')))))
+                OR (s.kind = 'provider' AND (h.status IS NULL OR (h.status NOT IN ('down','degraded')
+                    AND (h.window_started_at IS NULL OR h.window_started_at < ? OR h.window_failures < ?)))))
+             ORDER BY s.id LIMIT " . self::MAX_PER_RUN,
+            [$this->sql->utcAt(-SecurityProviderHealthStore::FLAP_WINDOW_SECONDS), max(1, $this->flapFailures)]
         );
         // Findings of one device that were alerted together share one alert: it is resolved with the last of them, the others only close their own row.
         $byAlert = [];
@@ -137,7 +142,7 @@ final class SecurityAlerter
              FROM security_finding f
              LEFT JOIN security_alert_state a ON a.client_id = f.client_id AND a.kind = 'finding' AND a.finding_id = f.id AND a.resolved_at IS NULL
              LEFT JOIN endpoint_agent_devices d ON d.device_id = f.device_id AND d.client_id = f.client_id
-             WHERE f.status = 'open' AND f.severity IN ('high','critical') AND f.last_seen >= ? AND a.id IS NULL
+             WHERE f.status = 'open' AND f.suspended_at IS NULL AND f.severity IN ('high','critical') AND f.last_seen >= ? AND a.id IS NULL
                AND NOT EXISTS (SELECT 1 FROM security_integration i WHERE i.provider = f.provider AND i.enabled = 0 AND (i.client_id = f.client_id OR (i.client_id = 0 AND NOT EXISTS (SELECT 1 FROM security_integration o WHERE o.client_id = f.client_id AND o.provider = f.provider))))
              ORDER BY f.id LIMIT " . self::MAX_PER_RUN,
             [$this->sql->utcAt(-$this->maxAgeSeconds)]
@@ -199,7 +204,7 @@ final class SecurityAlerter
                 [$client, $key, $episode, 'finding', $m['provider'], (int) $m['id'], 'error', $now]
             );
             if ($inserted >= 1) {
-                $mine[] = ['key' => $key, 'episode' => $episode];
+                $mine[] = ['key' => $key, 'episode' => $episode, 'id' => (int) $m['id']];
                 $worst = $m['severity'] === 'critical' ? 'critical' : $worst;
             }
         }
@@ -211,7 +216,9 @@ final class SecurityAlerter
         $host = mb_substr((string) ($first['hostname'] ?? ''), 0, 100);
         $title = $n . ' ' . $first['provider'] . ' detections' . ($host === '' ? '' : ' on ' . $host);
         $message = mb_substr('Security ' . $worst . ' findings (' . $first['provider'] . '): ' . $title . ' (' . $n . ' ' . ($n === 1 ? 'file' : 'files') . ')', 0, 500);
-        $anchor = 'findings:' . $first['provider'] . ':' . (int) ($first['device_id'] ?? 0) . ':' . (int) $first['id'];
+        // the alert key carries the first finding of this group and its episode: a detection that comes back after its alert was resolved is a new episode, so a bridge that
+        // answers a known key with the old (resolved) alert cannot swallow it
+        $anchor = 'findings:' . $first['provider'] . ':' . (int) ($first['device_id'] ?? 0) . ':' . $mine[0]['id'] . ':' . $mine[0]['episode'];
         try {
             $alertId = $this->bridge->openAlert($integration, 'security:' . $client . ':' . $anchor, $first['asset_id'] === null ? null : (int) $first['asset_id'], $client, 'error', $message, [
                 'source' => 'security', 'kind' => 'finding', 'provider' => (string) $first['provider'], 'finding_ids' => array_map(static fn (array $m): int => (int) $m['id'], array_slice($members, 0, 50)),
@@ -247,22 +254,24 @@ final class SecurityAlerter
         $rows = $this->sql->all(
             "SELECT h.client_id, h.provider, h.status, h.message FROM security_provider_health h
              LEFT JOIN security_alert_state a ON a.client_id = h.client_id AND a.kind = 'provider' AND a.provider = h.provider AND a.resolved_at IS NULL
-             WHERE h.status IN ('down','degraded') AND a.id IS NULL AND h.failure_streak >= ?
+             WHERE (h.status IN ('down','degraded') OR h.window_failures >= ?) AND a.id IS NULL AND (h.failure_streak >= ? OR (h.window_failures >= ? AND h.window_started_at >= ?))
                AND NOT EXISTS (SELECT 1 FROM security_alert_state r WHERE r.client_id = h.client_id AND r.kind = 'provider' AND r.provider = h.provider AND r.resolved_at > ?)
                AND (h.client_id = 0 OR NOT EXISTS (SELECT 1 FROM security_integration g WHERE g.client_id = 0 AND g.provider = h.provider
                        AND NOT EXISTS (SELECT 1 FROM security_integration o WHERE o.client_id = h.client_id AND o.provider = h.provider)))
                AND NOT EXISTS (SELECT 1 FROM security_integration i WHERE i.provider = h.provider AND i.enabled = 0 AND (i.client_id = h.client_id OR (i.client_id = 0 AND NOT EXISTS (SELECT 1 FROM security_integration o WHERE o.client_id = h.client_id AND o.provider = h.provider)))) ORDER BY h.client_id, h.provider LIMIT " . self::MAX_PER_RUN,
-            [max(1, $this->failuresBeforeAlert), $this->sql->utcAt(-$this->reopenCooldownSeconds)]
+            [max(1, $this->flapFailures), max(1, $this->failuresBeforeAlert), max(1, $this->flapFailures), $this->sql->utcAt(-SecurityProviderHealthStore::FLAP_WINDOW_SECONDS), $this->sql->utcAt(-$this->reopenCooldownSeconds)]
         );
         foreach ($rows as $r) {
             $client = (int) $r['client_id'];
             $shared = $client === SecurityIntegrationStore::GLOBAL_CLIENT_ID;
             // the shared connection's full answer holds fleet totals and the server version: it stays in the health row, never in an alert or a ticket
+            $flapping = !in_array($r['status'], ['down', 'degraded'], true);   // answering now, but failing again and again
             $msg = $shared ? '' : mb_substr(trim((string) $r['message']), 0, 300);
+            $state = $flapping ? 'failing on and off' : (string) $r['status'];
             $this->open($integration, $out, [
                 'client_id' => $client, 'key' => 'provider:' . $r['provider'], 'kind' => 'provider', 'provider' => (string) $r['provider'], 'finding_id' => null, 'device_id' => null,
-                'severity' => $r['status'] === 'down' ? 'error' : 'warning', 'title' => $shared ? 'Company-wide ' . $r['provider'] . ' connection ' . $r['status'] : $msg,
-                'message' => mb_substr('Security provider ' . $r['provider'] . ($shared ? ' (company-wide connection)' : '') . ' is ' . $r['status'] . ($msg === '' ? '' : ': ' . $msg), 0, 500),
+                'severity' => $r['status'] === 'down' ? 'error' : 'warning', 'title' => $shared ? 'Company-wide ' . $r['provider'] . ' connection ' . $state : ($flapping ? 'Security provider ' . $r['provider'] . ' ' . $state : $msg),
+                'message' => mb_substr('Security provider ' . $r['provider'] . ($shared ? ' (company-wide connection)' : '') . ' is ' . $state . ($msg === '' ? '' : ': ' . $msg), 0, 500),
                 'asset_id' => null,
                 'raw' => ['source' => 'security', 'kind' => 'provider', 'provider' => (string) $r['provider'], 'status' => (string) $r['status'], 'shared' => $shared],
                 'dev' => ['device_id' => 0, 'asset_id' => null, 'client_id' => $client, 'hostname' => ''],

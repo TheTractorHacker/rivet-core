@@ -303,7 +303,7 @@ final class RmmModule
     private readonly RmmEventsInterface $events;
 
     /**
-     * @param array{vuln_fetcher?:\RivetCore\Rmm\Vuln\Feed\VulnFeedFetcherInterface,binary_dir?:?string,transfer_dir?:?string,allow_insecure_http?:bool,allow_linux?:bool,host_fallback?:?string,integration_name?:string,installer_prefix?:string,max_upload_bytes?:?int,hosted_max_bytes?:?int,client_label?:string,denial_reasons?:array<string,string>,remote_session_policy?:\RivetCore\Rmm\Contracts\RemoteSessionPolicyStoreInterface,escalation?:RmmEscalationInterface,audit_service?:\RivetCore\Audit\AuditService,threshold_resolver?:ThresholdResolverInterface,cache?:\Psr\SimpleCache\CacheInterface,redis?:\RivetCore\Redis\RedisClientProviderInterface,metric_reader?:RmmMetricReaderInterface,starter_packs?:list<string>,retention_floors?:\RivetCore\Rmm\Settings\RetentionFloorsInterface,postgres?:PostgresConnectionInterface|PostgresConfig|\Closure():(PostgresConnectionInterface|PostgresConfig|null)|null,security_envelope?:\RivetCore\Crypto\EnvelopeInterface,security_roles?:\RivetCore\Security\SecurityRoleResolver,wazuh_transport?:\RivetCore\Security\Wazuh\WazuhTransport,wazuh_auto_match_by_name?:bool} $options
+     * @param array{vuln_fetcher?:\RivetCore\Rmm\Vuln\Feed\VulnFeedFetcherInterface,binary_dir?:?string,transfer_dir?:?string,allow_insecure_http?:bool,allow_linux?:bool,host_fallback?:?string,integration_name?:string,installer_prefix?:string,max_upload_bytes?:?int,hosted_max_bytes?:?int,client_label?:string,denial_reasons?:array<string,string>,remote_session_policy?:\RivetCore\Rmm\Contracts\RemoteSessionPolicyStoreInterface,escalation?:RmmEscalationInterface,audit_service?:\RivetCore\Audit\AuditService,threshold_resolver?:ThresholdResolverInterface,cache?:\Psr\SimpleCache\CacheInterface,redis?:\RivetCore\Redis\RedisClientProviderInterface,metric_reader?:RmmMetricReaderInterface,starter_packs?:list<string>,retention_floors?:\RivetCore\Rmm\Settings\RetentionFloorsInterface,postgres?:PostgresConnectionInterface|PostgresConfig|\Closure():(PostgresConnectionInterface|PostgresConfig|null)|null,security_envelope?:\RivetCore\Crypto\EnvelopeInterface,security_roles?:\RivetCore\Security\SecurityRoleResolver,wazuh_transport?:\RivetCore\Security\Wazuh\WazuhTransport,wazuh_auto_match_by_name?:bool,wazuh_sync_cooldown?:int} $options
      */
     public function __construct(
         private readonly DatabaseInterface $database,
@@ -724,7 +724,7 @@ final class RmmModule
         $m = $this->wazuhManagement($asSystem);
         $p = $this->wazuhProvider();
 
-        return $m === null || $p === null ? null : new \RivetCore\Security\Wazuh\WazuhScheduledSync($this->sql(), $m, $p, $this->securityFindings(), new \RivetCore\Security\Wazuh\WazuhSyncStateStore($this->sql()));
+        return $m === null || $p === null ? null : new \RivetCore\Security\Wazuh\WazuhScheduledSync($this->sql(), $m, $p, $this->securityFindings(), new \RivetCore\Security\Wazuh\WazuhSyncStateStore($this->sql()), max(0, (int) ($this->options['wazuh_sync_cooldown'] ?? \RivetCore\Security\Wazuh\WazuhScheduledSync::MANUAL_COOLDOWN_SECONDS)));
     }
 
     /**

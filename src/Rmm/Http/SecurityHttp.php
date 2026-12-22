@@ -119,6 +119,10 @@ final class SecurityHttp
         } catch (ConfigDisabled) {
             return self::json(404, ['error' => 'This Security feature is not enabled.', 'code' => 'disabled']);
         } catch (WazuhException $e) {
+            if ($e->getCode() === WazuhException::BUSY) {
+                return self::json(429, ['error' => $e->getMessage(), 'code' => 'busy']);
+            }
+
             return self::json(502, ['error' => $e->getMessage(), 'code' => 'upstream']);
         } catch (\InvalidArgumentException | \LogicException $e) {
             if (str_starts_with($e->getMessage(), 'No such ')) {

@@ -17,7 +17,7 @@ final class WazuhLinkIdentityTest extends WazuhHardeningTestCase
 
     private function links(int $client): array
     {
-        return array_map('strval', array_column($this->h->db->fetchAll('SELECT agent_id FROM security_wazuh_link WHERE client_id = ? ORDER BY agent_id', [$client]), 'agent_id'));
+        return array_map('strval', array_column($this->h->db->fetchAll('SELECT agent_id FROM security_wazuh_link WHERE client_id = ? AND suspended_at IS NULL ORDER BY agent_id', [$client]), 'agent_id'));
     }
 
     private function finding(int $client, string $agent, string $status = 'open'): int
@@ -113,7 +113,11 @@ final class WazuhLinkIdentityTest extends WazuhHardeningTestCase
         $r->setValue($this->wazuh, array_values(array_filter($r->getValue($this->wazuh), static fn (array $a): bool => $a['id'] !== '001')));
         $this->wazuh->addAgent('002', 'web01', '10.0.0.5');
         $this->syncAll();
-        $this->assertSame(['002'], $this->links($this->a), 'the link of the vanished agent was pruned and the new agent linked');
+        $this->assertSame(['001'], $this->links($this->a), 'one complete read without the agent ends nothing: it must be missing several times over a day');
+        $this->assertSame('open', $this->statusOf((int) $f['id']));
+        $this->h->db->execute("UPDATE security_wazuh_link SET missing_count = 2, missing_since = ? WHERE agent_id = '001'", [gmdate('Y-m-d H:i:s', time() - 2 * 86400)]);
+        $this->syncAll();
+        $this->assertSame(['002'], $this->links($this->a), 'missing from three complete reads over more than a day: pruned, and the new agent linked');
         $this->assertSame('resolved', $this->statusOf((int) $f['id']), 'the finding of the vanished agent is resolved');
     }
 
@@ -158,11 +162,14 @@ final class WazuhLinkIdentityTest extends WazuhHardeningTestCase
         $this->assertSame(['001'], $this->links($this->a));
         $this->assertSame(WazuhConnectionIdentity::of($rowId, self::SETTINGS['manager_url']), (string) $this->h->db->fetchOne('SELECT connection_key FROM security_wazuh_link WHERE client_id = ?', [$this->a])['connection_key']);
         $this->assertSame([], $this->links($this->b));
-        $this->assertSame(['resolved', 'resolved', 'open'], [$this->statusOf($f1), $this->statusOf($f2), $this->statusOf($f3)], 'findings of dropped links are resolved, those of the kept link stay');
+        $this->assertSame(['open', 'open', 'open'], [$this->statusOf($f1), $this->statusOf($f2), $this->statusOf($f3)], 'nothing is resolved: the findings keep their status, alert and ticket');
+        $hidden = fn (int $id): bool => $this->h->db->fetchOne('SELECT suspended_at FROM security_finding WHERE id = ?', [$id])['suspended_at'] !== null;
+        $this->assertSame([true, true, false], [$hidden($f1), $hidden($f2), $hidden($f3)], 'the findings of links that cannot be vouched for are hidden until the link is confirmed again');
+        $this->assertSame(2, $this->rows('SELECT COUNT(*) c FROM security_wazuh_link WHERE suspended_at IS NOT NULL'), 'the links are suspended, not deleted');
 
         $before = $this->h->db->fetchAll('SELECT * FROM security_wazuh_link ORDER BY client_id, agent_id');
         $m->up($this->h->db);
         $this->assertSame($before, $this->h->db->fetchAll('SELECT * FROM security_wazuh_link ORDER BY client_id, agent_id'));
-        $this->assertSame(['resolved', 'resolved', 'open'], [$this->statusOf($f1), $this->statusOf($f2), $this->statusOf($f3)]);
+        $this->assertSame(['open', 'open', 'open'], [$this->statusOf($f1), $this->statusOf($f2), $this->statusOf($f3)]);
     }
 }

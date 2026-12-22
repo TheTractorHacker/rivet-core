@@ -80,7 +80,7 @@ final class WazuhGlobalSyncTest extends TestCase
         $r = $this->management($server, $dir, [1, 2])->syncAgents(1, 1);
         $this->assertSame(['001' => 11], $r->linked);
         $this->assertSame([], $dir->links(2), 'client 2 is untouched by client 1\'s sync');
-        $this->assertSame(['004' => ''], $r->unmatched, 'names of agents that fit nothing are withheld');
+        $this->assertSame([], $r->unmatched, 'agents that fit nothing are the fleet\'s: a client is not told their names, ids or number');
         $this->assertStringNotContainsString('web02', json_encode($r));
         $this->assertSame(['001'], array_map(static fn (array $row): string => $row['agent']->id, $this->management($server, $dir, [1, 2])->agents(1, 1)));
     }

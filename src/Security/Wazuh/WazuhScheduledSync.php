@@ -30,12 +30,16 @@ use RivetCore\Security\SecuritySystemActor;
  */
 final class WazuhScheduledSync
 {
+    /** A manual sync of one connection is refused when the connection was synced less than this many seconds ago. */
+    public const MANUAL_COOLDOWN_SECONDS = 60;
+
     public function __construct(
         private readonly Sql $sql,
         private readonly WazuhManagement $management,
         private readonly WazuhProvider $provider,
         private readonly SecurityFindingStore $findings,
         private readonly ?WazuhSyncStateStore $state = null,
+        private readonly int $manualCooldownSeconds = self::MANUAL_COOLDOWN_SECONDS,
     ) {
     }
 
@@ -71,6 +75,11 @@ final class WazuhScheduledSync
             $out['findings'] += $r['findings'];
             $out['resolved'] += $r['resolved'];
             $out['failed'] += $r['failed'];
+        } catch (WazuhException $e) {
+            if ($e->getCode() !== WazuhException::BUSY) {   // another run of this connection is going on: that one does the work
+                ++$out['failed'];
+                error_log('security wazuh sync: ' . get_class($e));
+            }
         } catch (\Throwable $e) {
             ++$out['failed'];
             error_log('security wazuh sync: ' . get_class($e));   // the class only: nothing the manager sent
@@ -86,8 +95,12 @@ final class WazuhScheduledSync
      * connection, or, when it has none, the company-wide one restricted to this client (its agents are matched and its findings imported, nobody else's).
      * The actor needs `security.manage` on the client; the system actor is accepted.
      *
-     * Findings are imported while the manager's health is `ok` or `degraded` (a manager newer than the tested version is only degraded). They are skipped, and
-     * nothing is resolved, when it is `down` or `unknown`, when the Indexer is missing or could not be read completely; `reason` then says why:
+     * One sync of a connection runs at a time (a named database lock per connection, shared with the scheduled run), and a person's request is refused with
+     * {@see WazuhException::BUSY} when the same connection was synced less than {@see MANUAL_COOLDOWN_SECONDS} ago, by anyone. The scheduled pass is not refused for that,
+     * only skipped while a run of the same connection is going on.
+     *
+     * Findings are imported while the manager's health is `ok` or `degraded` (a manager newer than the tested version is only degraded), but a finding that the
+     * manager no longer reports is resolved only when the health is `ok` and the read was complete. They are skipped, and nothing is resolved, when it is `down` or `unknown`, when the Indexer is missing or could not be read completely; `reason` then says why:
      * `health_down`, `health_unknown` or `indexer_unavailable`. A read that failed never resolves an existing finding.
      *
      * Result: `agents` the manager's agents (for a client that uses the company-wide connection: the agents linked to that client, never the fleet),
@@ -99,6 +112,7 @@ final class WazuhScheduledSync
      */
     public function syncConnection(int|SecuritySystemActor|null $actor, int $clientId): array
     {
+        $this->management->assertMaySync($actor, $clientId);   // before anything is claimed or written
         $r = $this->execute($actor, $clientId);
         unset($r['linked'], $r['failed']);
 
@@ -108,11 +122,50 @@ final class WazuhScheduledSync
     /** @return array{agents:int,matched:int,findings:int,resolved:int,linked:int,failed:int,reason?:string} */
     private function execute(int|SecuritySystemActor|null $actor, int $clientId): array
     {
+        $global = $clientId === SecurityIntegrationStore::GLOBAL_CLIENT_ID || ($this->management->globalScope()?->usesGlobal($clientId) ?? false);
+        $scope = $global ? SecurityIntegrationStore::GLOBAL_CLIENT_ID : $clientId;
+        $lock = 'rivetcore_wazuh_sync:' . (string) $this->sql->val('SELECT DATABASE()') . ':' . $scope;
+        if ((int) $this->sql->val('SELECT GET_LOCK(?, 0)', [$lock]) !== 1) {
+            throw new WazuhException('A sync of this connection is already running.', WazuhException::BUSY);
+        }
+        try {
+            if (!$this->claimSlot($scope, !$actor instanceof SecuritySystemActor)) {
+                throw new WazuhException('This connection was synced less than a minute ago. Try again in a moment.', WazuhException::BUSY);
+            }
+
+            return $this->executeLocked($actor, $clientId);
+        } finally {
+            $this->sql->run('DO RELEASE_LOCK(?)', [$lock]);
+        }
+    }
+
+    /** Notes that the connection is being synced now; false when a person asks within the cooldown of the last run. */
+    private function claimSlot(int $scope, bool $manual): bool
+    {
+        $name = 'wazuh_sync_' . $scope;
+        $now = $this->sql->utcNow();
+        if (!$manual || $this->manualCooldownSeconds <= 0) {
+            $this->sql->run('INSERT INTO security_job_run (name, last_run_at) VALUES (?, ?) ON DUPLICATE KEY UPDATE last_run_at = VALUES(last_run_at)', [$name, $now]);
+
+            return true;
+        }
+        if ($this->sql->run('UPDATE security_job_run SET last_run_at = ? WHERE name = ? AND last_run_at <= ?', [$now, $name, $this->sql->utcAt(-$this->manualCooldownSeconds)]) === 1) {
+            return true;
+        }
+
+        return $this->sql->run('INSERT IGNORE INTO security_job_run (name, last_run_at) VALUES (?, ?)', [$name, $now]) === 1;
+    }
+
+    /** @return array{agents:int,matched:int,findings:int,resolved:int,linked:int,failed:int,reason?:string} */
+    private function executeLocked(int|SecuritySystemActor|null $actor, int $clientId): array
+    {
         $record = $this->state === null;   // without a state store of its own the management stores the agent counts
         $system = SecuritySystemActor::instance();
         $res = ['agents' => 0, 'matched' => 0, 'findings' => 0, 'resolved' => 0, 'linked' => 0, 'failed' => 0];
         $global = $clientId === SecurityIntegrationStore::GLOBAL_CLIENT_ID || ($this->management->globalScope()?->usesGlobal($clientId) ?? false);
         $scope = $global ? SecurityIntegrationStore::GLOBAL_CLIENT_ID : $clientId;
+        // a run for one client of the company-wide connection never writes the company-wide row: that row is the administrator's run
+        $store = !$global || $clientId === SecurityIntegrationStore::GLOBAL_CLIENT_ID;
         $results = [];
         $import = [];
         try {
@@ -135,7 +188,7 @@ final class WazuhScheduledSync
                 $complete = true;
                 foreach ($import as $client) {
                     try {
-                        $complete = $this->importFindings($client, $res) && $complete;
+                        $complete = $this->importFindings($client, $res, $health->status === HealthStatus::Ok) && $complete;
                     } catch (\Throwable $e) {
                         ++$res['failed'];
                         $complete = false;
@@ -150,9 +203,13 @@ final class WazuhScheduledSync
             } else {
                 $res['reason'] = $health->status === HealthStatus::Down ? 'health_down' : 'health_unknown';
             }
-            $this->storeSuccess($scope, $results, $read, $health->status === HealthStatus::Ok ? null : $health->message);
+            if ($store) {
+                $this->storeSuccess($scope, $results, $read, $health->status === HealthStatus::Ok ? null : $health->message);
+            }
         } catch (\Throwable $e) {
-            $this->storeFailure($scope, $e, $results !== []);
+            if ($store) {
+                $this->storeFailure($scope, $e, $results !== []);
+            }
             throw $e;
         }
         $total = 0;
@@ -207,19 +264,23 @@ final class WazuhScheduledSync
      * @param array{findings:int,resolved:int,...} $out
      * @return bool false when the findings could not be read (nothing was changed for this client)
      */
-    private function importFindings(int $client, array &$out): bool
+    private function importFindings(int $client, array &$out, bool $mayResolve): bool
     {
         $events = $this->provider->queryEvents($client, new \DateTimeImmutable('-1 hour', new \DateTimeZone('UTC')));
         if ($events === null) {
             return false;   // the Indexer could not be read (outage, bad credentials, removed): resolve nothing
         }
+        $mayResolve = $mayResolve && $this->provider->lastReadWasComplete();
         $seen = [];
         foreach ($events as $finding) {
             $this->findings->record($finding);
             $seen[$finding->externalId] = true;
             ++$out['findings'];
         }
-        foreach ($this->sql->all("SELECT id, external_id FROM security_finding WHERE client_id = ? AND provider = 'wazuh' AND status IN ('open','acknowledged') LIMIT 5000", [$client]) as $f) {
+        if (!$mayResolve) {
+            return true;   // a manager that is not plainly healthy (newer than tested, say) may answer differently: what it does not report now is not resolved
+        }
+        foreach ($this->sql->all("SELECT id, external_id FROM security_finding WHERE client_id = ? AND provider = 'wazuh' AND status IN ('open','acknowledged') AND suspended_at IS NULL LIMIT 5000", [$client]) as $f) {
             if (!isset($seen[(string) $f['external_id']]) && $this->findings->setStatus(SecuritySystemActor::instance(), $client, (int) $f['id'], FindingStatus::Resolved)) {
                 ++$out['resolved'];
             }

@@ -41,9 +41,14 @@ final class WazuhSyncNowTest extends WazuhHardeningTestCase
         $r = $this->syncAll();
         $this->assertSame(1, $r['findings'], json_encode($r));
         $this->assertSame(1, $this->openFindings($this->a));
-        // and it is resolved when the manager stops reporting it
+        // a manager that is only degraded may answer differently: what it does not report is kept, not resolved
         $f = new \ReflectionProperty($this->wazuh, 'vulns');
         $f->setValue($this->wazuh, []);
+        $this->syncAll();
+        $this->assertSame(1, $this->openFindings($this->a), 'nothing is resolved while the health is not ok');
+        // healthy again and complete: it is resolved
+        $this->wazuh->apiVersion = 'v5.0.0';
+        $this->h->clock->advance(300);   // the provider remembers the manager's version for a minute
         $this->syncAll();
         $this->assertSame(0, $this->openFindings($this->a));
     }
@@ -77,6 +82,7 @@ final class WazuhSyncNowTest extends WazuhHardeningTestCase
             new \RivetCore\Security\Wazuh\WazuhManagement(new \RivetCore\Security\Wazuh\StoreWazuhConnectionResolver($this->rawStore()), $partial, new \RivetCore\Security\Wazuh\SqlWazuhDeviceDirectory($this->h->module->sql()), new \RivetCore\Security\SecurityAudit(), null, static fn (string $f): bool => true, null, new \RivetCore\Security\Wazuh\WazuhLinkStore($this->h->module->sql())),
             new \RivetCore\Security\Wazuh\WazuhProvider(new \RivetCore\Security\Wazuh\StoreWazuhConnectionResolver($this->rawStore()), $partial, new \RivetCore\Security\Wazuh\SqlWazuhDeviceDirectory($this->h->module->sql()), null, null, new \RivetCore\Security\Wazuh\WazuhLinkStore($this->h->module->sql())),
             $this->h->module->securityFindings(),
+            manualCooldownSeconds: 0,
         );
         $r = $sync->syncConnection(\RivetCore\Security\SecuritySystemActor::instance(), $this->a);
         $this->assertSame('indexer_unavailable', $r['reason']);

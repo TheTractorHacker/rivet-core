@@ -50,7 +50,7 @@ use RivetCore\Security\Wazuh\WazuhManagement;
  *   POST         wazuh/sync|groups                          link agents to devices, create a group
  *   POST         wazuh/sync_now                             sync one connection now: health, agents, findings (client_id, or scope=global)
  *   POST         wazuh/devices/{id}/unlink                  end a device's agent link (client_id)
- *   GET          wazuh/suggestions                          name matches of the company-wide connection that wait for a person (administrator)
+ *   GET          wazuh/suggestions                          name matches of the company-wide connection that wait for a person (administrator); ?state=rejected lists the pairs a person decided against (rejected or unlinked), which `confirm` links again
  *   POST         wazuh/suggestions/{id}/confirm|reject      link or decline a suggestion
  *   GET|PUT      wazuh/group_mappings[/{group}]             Wazuh group to client mapping of the company-wide connection
  *   POST         wazuh/groups/{name}/assign                 put a linked device's agent into a group
@@ -201,7 +201,7 @@ final class SecurityIntegrationApi
             $body = ['items' => array_map(self::integration(...), $store->list($who->userId, $client))];
             if ($client > 0) {
                 // the company-wide connections this client uses because it has no row of its own for that provider
-                $body['inherited'] = array_map(self::integration(...), array_values(array_filter($store->listEffective($who->userId, $client), static fn (SecurityIntegration $i): bool => $i->isGlobal())));
+                $body['inherited'] = array_map(fn (SecurityIntegration $i): array => $this->shown($i, $who, $client), array_values(array_filter($store->listEffective($who->userId, $client), static fn (SecurityIntegration $i): bool => $i->isGlobal())));
             }
 
             return SecurityHttp::json(200, $body);
@@ -227,7 +227,7 @@ final class SecurityIntegrationApi
             if ($i === null) {
                 return SecurityHttp::notFound();
             }
-            $body = self::integration($i);
+            $body = $this->shown($i, $who, $client);
             if ($provider === 'wazuh') {
                 // the result of the last sync, under the same view check as above; a client using the company-wide connection sees only its own numbers
                 $body['sync_state'] = ($this->wazuh)()?->syncState($who->userId, $client);
@@ -846,10 +846,15 @@ final class SecurityIntegrationApi
             return self::notConfigured();
         }
 
-        return SecurityHttp::guard(function () use ($m, $who, $rest, $in, $what, $sub): RmmResponse {
+        return SecurityHttp::guard(function () use ($m, $who, $rest, $in, $what, $sub, $req): RmmResponse {
             try {
                 if ($what === 'suggestions' && $rest === ['suggestions']) {
-                    return SecurityHttp::json(200, ['items' => $m->suggestions($who->userId)]);
+                    $state = (string) ($req->query['state'] ?? 'pending');
+                    if (!in_array($state, ['pending', 'rejected'], true)) {
+                        return SecurityHttp::json(422, ['error' => 'state is pending or rejected.', 'code' => 'invalid']);
+                    }
+
+                    return SecurityHttp::json(200, ['items' => $m->suggestions($who->userId, $state)]);
                 }
                 if ($what === 'suggestions') {
                     $id = (int) $rest[1];
@@ -993,6 +998,22 @@ final class SecurityIntegrationApi
     private static function safeName(string $n): string
     {
         return substr((string) preg_replace('/[^A-Za-z0-9_.]/', '', $n), 0, 40);
+    }
+
+    /** @return array<string,mixed> */
+    /**
+     * What `$who` may see of a connection. A company-wide connection that a client uses belongs to the whole company: its addresses, user names, CA and
+     * allowed networks are for super admins; anyone else who may view the client gets `scope`, `enabled` and `provider` only.
+     *
+     * @return array<string,mixed>
+     */
+    private function shown(SecurityIntegration $i, RmmPrincipal $who, int $client): array
+    {
+        if ($i->isGlobal() && $client > 0 && ($this->roles === null || $this->roles->roleOf($who->userId, $client) !== 'super_admin')) {
+            return ['scope' => 'global', 'provider' => $i->provider, 'enabled' => $i->enabled];
+        }
+
+        return self::integration($i);
     }
 
     /** @return array<string,mixed> */

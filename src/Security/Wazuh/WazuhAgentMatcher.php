@@ -17,9 +17,13 @@ final class WazuhAgentMatcher
      * @param list<WazuhAgent> $agents
      * @param list<WazuhDeviceCandidate> $devices
      * @param array<string,int> $links existing agent id => device id
+     * @param array<string,true> $rejected pairs a person decided against (`"<agent id>|<device id>"`): never linked, never offered
+     * @param array<string,true>|null $duplicateNames normalised agent names that several agents of the manager share (null: found in `$agents`; pass it when
+     *                                                 matching one agent at a time). An agent with such a name is ambiguous, never linked.
      */
-    public static function match(array $agents, array $devices, array $links): WazuhSyncResult
+    public static function match(array $agents, array $devices, array $links, array $rejected = [], ?array $duplicateNames = null): WazuhSyncResult
     {
+        $duplicateNames ??= self::duplicateNames($agents);
         $linked = [];
         $already = [];
         $ambiguous = [];
@@ -39,18 +43,27 @@ final class WazuhAgentMatcher
                 continue;
             }
             $name = self::norm($a->name);
-            $h = $name === '' ? [] : array_values(array_unique($byName[$name] ?? []));
+            $h = $name === '' ? [] : array_values(array_filter(array_unique($byName[$name] ?? []), static fn (int $dev): bool => !isset($rejected[$a->id . '|' . $dev])));
             $i = [];
             foreach ([$a->ip, $a->registerIp] as $ip) {
                 if ($ip !== null && self::usableIp($ip)) {
                     foreach ($byIp[strtolower($ip)] ?? [] as $dev) {
-                        $i[$dev] = $dev;
+                        if (!isset($rejected[$a->id . '|' . $dev])) {
+                            $i[$dev] = $dev;
+                        }
                     }
                 }
             }
             $i = array_values($i);
             if ($h === [] && $i === []) {
                 $unmatched[$a->id] = $a->name;
+                continue;
+            }
+            if ($name !== '' && isset($duplicateNames[$name])) {
+                // two agents of the manager with one name: which one is the computer cannot be told
+                $cands = array_values(array_unique(array_merge($h, $i)));
+                sort($cands);
+                $ambiguous[$a->id] = $cands;
                 continue;
             }
             if (count($h) === 1 && ($i === [] || in_array($h[0], $i, true)) && !isset($takenDevices[$h[0]])) {
@@ -64,6 +77,23 @@ final class WazuhAgentMatcher
         }
 
         return new WazuhSyncResult($linked, $already, $ambiguous, $unmatched);
+    }
+
+    /**
+     * @param list<WazuhAgent> $agents
+     * @return array<string,true> the normalised names that more than one agent has
+     */
+    public static function duplicateNames(array $agents): array
+    {
+        $count = [];
+        foreach ($agents as $a) {
+            $n = self::norm($a->name);
+            if ($n !== '') {
+                $count[$n] = ($count[$n] ?? 0) + 1;
+            }
+        }
+
+        return array_map(static fn (int $_): bool => true, array_filter($count, static fn (int $c): bool => $c > 1));
     }
 
     private static function norm(string $host): string

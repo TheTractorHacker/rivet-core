@@ -371,10 +371,8 @@ final class WazuhSyncStateTest extends TestCase
         $this->agentsOfTwoClients();
         $this->globalConnection();
         $this->assertSame(200, $this->call(self::TECH, 'POST', ['wazuh', 'sync'], [], ['client_id' => $this->a])[0]);
-        $this->assertSame(1, $this->rowCount());
-        $row = $this->row(0);
-        $this->assertNotNull($row);
-        $this->assertSame([4, 1], [(int) $row['agents_total'], (int) $row['agents_matched']], 'only this client\'s link exists so far; no per-client row');
+        $this->assertSame(0, $this->rowCount(), 'a run for one client of the company-wide connection never writes the company-wide row');
+        $this->assertNull($this->row(0));
     }
 
     public function testSyncGlobalAgentsWritesTheCompanyRowOnce(): void

@@ -126,6 +126,60 @@ final class SecurityAlertStormTest extends WazuhHardeningTestCase
         $this->assertCount(1, $this->h->bridge->autoClosedAlerts());
     }
 
+    public function testAReinfectionAfterAResolvedGroupedAlertOpensANewAlert(): void
+    {
+        $dev = $this->device($this->a, 'laptop');
+        $ids = [];
+        foreach (['f1', 'f2', 'f3'] as $e) {
+            $ids[] = $this->finding($this->a, 'clamav', $e, $dev, 'critical');
+        }
+        $a = $this->alerter();
+        $this->assertSame(1, $a->run()['opened'], 'three detections, one grouped alert');
+        // all resolved: the grouped alert is resolved; the bridge (like an edition's) answers a key it knows with the old alert, even a resolved one
+        foreach ($ids as $id) {
+            $this->h->db->execute("UPDATE security_finding SET status = 'resolved' WHERE id = ?", [$id]);
+        }
+        $this->assertSame(1, $a->run()['resolved']);
+        // the same files are found again (the sync reopens a resolved finding)
+        foreach ($ids as $id) {
+            $this->h->db->execute("UPDATE security_finding SET status = 'open' WHERE id = ?", [$id]);
+        }
+        $r = $a->run();
+        $this->assertSame(1, $r['opened'], 'a new detection after a resolved one opens a new alert');
+        $open = array_values(array_filter($this->alerts(), static fn (array $x): bool => $x['status'] !== 'resolved'));
+        $this->assertCount(1, $open, 'the new alert is not the resolved one');
+        $this->assertSame(2, count($this->alerts()));
+        // and once more
+        foreach ($ids as $id) {
+            $this->h->db->execute("UPDATE security_finding SET status = 'resolved' WHERE id = ?", [$id]);
+        }
+        $a->run();
+        foreach ($ids as $id) {
+            $this->h->db->execute("UPDATE security_finding SET status = 'open' WHERE id = ?", [$id]);
+        }
+        $this->assertSame(1, $a->run()['opened']);
+        $this->assertSame(3, count($this->alerts()));
+    }
+
+    public function testAProviderThatFlapsStillAlertsAndTheAlertHoldsUntilItIsQuiet(): void
+    {
+        $this->createOwn($this->a);
+        $a = $this->alerter(3, 0);
+        // down, down, ok, over and over: the streak never reaches 3, the failures of the window do
+        foreach ([1, 2, 3, 4] as $_) {
+            $this->health($this->a, HealthStatus::Down);
+            $this->health($this->a, HealthStatus::Down);
+            $this->health($this->a, HealthStatus::Ok);
+        }
+        $this->assertSame(1, (int) $this->h->db->fetchOne('SELECT COUNT(*) c FROM security_provider_health WHERE failure_streak < 3 AND window_failures >= 5')['c'], 'the streak never got to 3 but eight checks failed');
+        $this->assertSame(1, $a->run()['opened'], 'a connection that fails again and again alerts although it keeps answering in between');
+        $this->assertSame(0, $a->run()['resolved'], 'the alert is not closed by one good answer while the failures of the window stand');
+        // quiet again: the window ends
+        $this->h->db->execute('UPDATE security_provider_health SET window_started_at = ?', [gmdate('Y-m-d H:i:s', time() - 86400)]);
+        $this->health($this->a, HealthStatus::Ok);
+        $this->assertSame(1, $a->run()['resolved']);
+    }
+
     public function testTwoAlerterRunsAtOnceDoNotBothWork(): void
     {
         $this->createOwn($this->a);

@@ -133,12 +133,14 @@ final class WazuhProviderTest extends TestCase
             new \RivetCore\Security\Wazuh\WazuhDeviceCandidate(6, 'db01.corp.example', []),
         ];
         $r = WazuhAgentMatcher::match($agents, $devices, ['002' => 6]);
-        $this->assertSame(['001' => 1, '007' => 5], $r->linked + [], 'a hostname match with no contradicting address links');
+        $this->assertSame(['007' => 5], $r->linked + [], 'a hostname match with no contradicting address links');
         $this->assertSame(['002'], $r->alreadyLinked);
         $this->assertSame([2, 3], $r->ambiguous['005'], 'two devices share the name');
         $this->assertSame([4], $r->ambiguous['006'], 'an address-only match is never automatic');
         $this->assertArrayHasKey('003', $r->unmatched);
-        $this->assertArrayHasKey('004', $r->ambiguous, 'web01 is already taken by agent 001 in this run');
+        $this->assertSame([1], $r->ambiguous['001'], 'two agents of the manager have the name web01: which one is the computer cannot be told');
+        $this->assertSame([1], $r->ambiguous['004']);
+        $this->assertSame([], WazuhAgentMatcher::match($agents, $devices, [], ['001|1' => true, '004|1' => true, '005|2' => true])->ambiguous['001'] ?? [], 'a pair a person decided against is never offered');
     }
 
     public function testSyncIsIdempotentCreatesNoDeviceAndNeedsTheAbility(): void

@@ -72,6 +72,9 @@ final class WazuhProvider implements SecurityProvider, DetailedSharedHealthProvi
         if ($deviceId !== null) {
             return $this->agentFor($clientId, $deviceId)?->version;
         }
+        if ($this->connections instanceof WazuhGlobalScope && $this->connections->usesGlobal($clientId)) {
+            return null;   // the manager's version belongs to the company-wide connection, not to a client that shares it (an agent's own version is answered above)
+        }
         try {
             return $this->managerVersion($clientId);
         } catch (\Throwable) {
@@ -250,18 +253,30 @@ final class WazuhProvider implements SecurityProvider, DetailedSharedHealthProvi
     public function queryEvents(int $clientId, \DateTimeImmutable $since): ?array
     {
         $conn = $this->safeResolve($clientId);
+        $this->complete = false;
         if ($conn === null || !$conn->hasIndexer() || $this->directory === null) {
             return null;
         }
         try {
             $links = $this->linksOf($clientId, $conn);
             $now = $this->now();
-            $found = (new WazuhFindingsSummary())->summarise($clientId, $conn, new WazuhIndexerClient($conn, $this->transport), $links, $now);
+            $summary = new WazuhFindingsSummary();
+            $found = $summary->summarise($clientId, $conn, new WazuhIndexerClient($conn, $this->transport), $links, $now);
+            $this->complete = $summary->missingKinds === [];
         } catch (\Throwable) {
             return null;
         }
 
         return array_values(array_filter($found, static fn ($f): bool => $f->lastSeen >= $since));
+    }
+
+    /** @var bool whether the last {@see queryEvents()} read every kind of finding (an index that was missing leaves its kind unread: nothing may be resolved then) */
+    private bool $complete = true;
+
+    /** True when the last {@see queryEvents()} that returned a list read every kind; false when an index was missing. A caller resolves findings only after a complete read. */
+    public function lastReadWasComplete(): bool
+    {
+        return $this->complete;
     }
 
     public function upgradeInfo(): UpgradeInfo

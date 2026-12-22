@@ -99,7 +99,8 @@ final class WazuhIndexerClient
             throw new WazuhException('The Wazuh Indexer refused the credentials.', WazuhException::AUTH);
         }
         if ($r->status === 404) {
-            return []; // the index does not exist yet: no data
+            // a missing index is not "nothing is reported": a newer Wazuh names its indexes differently, and a caller must not resolve anything from that
+            throw new WazuhException('The Wazuh Indexer has no such index (HTTP 404).', WazuhException::NOT_FOUND);
         }
         $d = $r->status === 200 ? $r->json() : null;
         $buckets = $d['aggregations']['by_agent']['buckets'] ?? null;

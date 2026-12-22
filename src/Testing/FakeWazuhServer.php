@@ -50,9 +50,9 @@ final class FakeWazuhServer implements WazuhTransport
     }
 
     /** @param list<string> $groups */
-    public function addAgent(string $id, string $name, string $ip, string $status = 'active', string $version = 'Wazuh v5.0.0', array $groups = ['default']): self
+    public function addAgent(string $id, string $name, string $ip, string $status = 'active', string $version = 'Wazuh v5.0.0', array $groups = ['default'], string $registeredAt = '2026-01-01T00:00:00Z'): self
     {
-        $this->agents[] = ['id' => $id, 'name' => $name, 'ip' => $ip, 'registerIP' => $ip, 'status' => $status, 'version' => $version, 'group' => $groups, 'os' => ['name' => 'Ubuntu', 'platform' => 'ubuntu'], 'lastKeepAlive' => '2026-12-16T10:00:00Z'];
+        $this->agents[] = ['id' => $id, 'name' => $name, 'ip' => $ip, 'registerIP' => $ip, 'status' => $status, 'version' => $version, 'group' => $groups, 'os' => ['name' => 'Ubuntu', 'platform' => 'ubuntu'], 'lastKeepAlive' => '2026-12-16T10:00:00Z', 'dateAdd' => $registeredAt];
 
         return $this;
     }

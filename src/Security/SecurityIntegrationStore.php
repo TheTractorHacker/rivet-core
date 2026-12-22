@@ -263,6 +263,30 @@ final class SecurityIntegrationStore
         return $use($row === null ? [] : $this->open(is_string($row['secrets_enc'] ?? null) ? $row['secrets_enc'] : null, (int) $row['client_id'], $provider));
     }
 
+    /**
+     * The connection that applies to the client, settings and secrets taken from **one row read once**: a save between two reads can never pair one
+     * connection's address with another's secrets. `$use` gets the integration and its opened secrets, or `(null, [])` when there is none. Needs `security.view`
+     * and `security.manage` on the client.
+     *
+     * @template T
+     * @param \Closure(?SecurityIntegration, array<string,string>): T $use
+     * @return T
+     */
+    public function withConnectionFor(?int $actorUserId, int $clientId, string $provider, \Closure $use): mixed
+    {
+        if ($clientId <= 0) {
+            return $use(null, []);
+        }
+        $this->access->require($actorUserId, SecurityAbility::VIEW, $clientId);
+        $this->access->require($actorUserId, SecurityAbility::MANAGE, $clientId);
+        $row = $this->sql->one('SELECT * FROM security_integration WHERE client_id IN (?, ?) AND provider = ? ORDER BY client_id DESC LIMIT 1', [$clientId, self::GLOBAL_CLIENT_ID, $provider]);
+        if ($row === null) {
+            return $use(null, []);
+        }
+
+        return $use($this->hydrate($row), $this->open(is_string($row['secrets_enc'] ?? null) ? $row['secrets_enc'] : null, (int) $row['client_id'], $provider));
+    }
+
     public static function context(int $clientId, string $provider): string
     {
         return "security_integration:$clientId:$provider:secrets";
