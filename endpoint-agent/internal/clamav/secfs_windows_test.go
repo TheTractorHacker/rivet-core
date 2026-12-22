@@ -671,3 +671,43 @@ func TestWindowsStrandedReadOnlyFileCanBeDeleted(t *testing.T) {
 		t.Error("the file is still there")
 	}
 }
+
+// A read-only file in the normal quarantine can be deleted (also when it came in across volumes, where the read-only source has to be removed), and a
+// restore gives the read-only attribute back.
+func TestWindowsReadOnlyFileInTheQuarantine(t *testing.T) {
+	for _, cross := range []bool{false, true} {
+		for _, action := range []string{"delete", "restore"} {
+			e := qengine(t)
+			f := filepath.Join(t.TempDir(), "ro.exe")
+			os.WriteFile(f, []byte("x"), 0o644)
+			os.Chmod(f, 0o444)
+			testForceCrossDevice = cross
+			m, out := qjob(t, e, `{"action":"quarantine","path":`+jq(f)+`}`)
+			if m == nil {
+				testForceCrossDevice = false
+				t.Errorf("cross=%v: quarantine of a read-only file: %s", cross, out)
+				continue
+			}
+			id := m["item"].(map[string]any)["id"].(string)
+			if _, err := os.Stat(f); err == nil {
+				t.Errorf("cross=%v: the source is still there", cross)
+			}
+			_, out = qjob(t, e, `{"action":"`+action+`","id":"`+id+`"}`)
+			testForceCrossDevice = false
+			if out != "" {
+				t.Errorf("cross=%v %s: %s", cross, action, out)
+				continue
+			}
+			if action == "delete" {
+				if _, err := os.Stat(qfile(e, id, ".bin")); err == nil {
+					t.Errorf("cross=%v: the payload is still there", cross)
+				}
+				continue
+			}
+			if fi, err := os.Stat(f); err != nil || fi.Mode().Perm()&0o200 != 0 {
+				t.Errorf("cross=%v: the restored file is not read-only again: %v %v", cross, fi, err)
+			}
+			_ = os.Chmod(f, 0o644)
+		}
+	}
+}
