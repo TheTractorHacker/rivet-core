@@ -503,4 +503,122 @@ final class WazuhDoubtTest extends WazuhHardeningTestCase
         $this->consistent('day 22');
         $this->assertSame(0, $this->rows('SELECT COUNT(*) c FROM security_wazuh_link WHERE suspended_at IS NOT NULL'), 'nothing was ever hidden in a month of ordinary life');
     }
+
+    // ------------------------------------------------------------------ accepting a rebuild takes over a computer only by name
+
+    private function globalKey(): string
+    {
+        return \RivetCore\Security\Wazuh\WazuhConnectionIdentity::of((int) $this->h->db->fetchOne('SELECT id FROM security_integration WHERE client_id = 0')['id'], self::SETTINGS['manager_url']);
+    }
+
+    private function manualLink(int $client, string $agent, int $device, string $name, string $registered = '2026-01-01T00:00:00Z'): void
+    {
+        $this->h->db->execute('INSERT INTO security_wazuh_link (client_id, agent_id, device_id, linked_at, connection_key, agent_name, agent_registered) VALUES (?, ?, ?, ?, ?, ?, ?)', [$client, $agent, $device, gmdate('Y-m-d H:i:s'), $this->globalKey(), $name, $registered]);
+    }
+
+    private function accept(): array
+    {
+        [$s, $j] = $this->call(self::SUPER, 'POST', ['wazuh', 'accept_rebuild'], [], ['client_id' => 0]);
+        $this->assertSame(200, $s);
+
+        return $j;
+    }
+
+    /** @return list<string> */
+    private function linkedNames(int $client): array
+    {
+        return array_map('strval', array_column($this->h->db->fetchAll('SELECT l.agent_name FROM security_wazuh_link l WHERE l.client_id = ? AND l.suspended_at IS NULL ORDER BY l.agent_name', [$client]), 'agent_name'));
+    }
+
+    public function testIdsHandedOutAgainAcrossTwoClientsAreNotTakenOverByAccepting(): void
+    {
+        $this->boots(['wazuh_auto_match_by_name' => true]);
+        $this->createGlobal();
+        $names = ['a1', 'a2', 'a3', 'b1', 'b2', 'b3'];
+        foreach ($names as $i => $n) {
+            $this->wazuh->addAgent(sprintf('%03d', $i + 1), $n, '10.0.0.' . (10 + $i))->addVulnerability(sprintf('%03d', $i + 1), 'Critical');
+            $this->device($i < 3 ? $this->a : $this->b, $n, '10.0.0.' . (10 + $i));
+        }
+        $this->sync();
+        $this->assertSame(['a1', 'a2', 'a3'], $this->linkedNames($this->a));
+        // rebuilt: the computers of client b enrol first and get ids 001 to 003, client a's follow
+        foreach ($names as $i => $n) {
+            $this->wazuh->removeAgent(sprintf('%03d', $i + 1));
+        }
+        foreach (['b1', 'b2', 'b3', 'a1', 'a2', 'a3'] as $i => $n) {
+            $this->wazuh->addAgent(sprintf('%03d', $i + 1), $n, '10.0.0.' . (10 + $i), registeredAt: '2026-12-20T00:00:00Z');
+        }
+        $this->sync();
+        $this->assertNotNull($this->h->module->wazuhManagement()->hold(0));
+        $r = $this->accept();
+        $this->assertSame([0, 6], [$r['adopted'], $r['waiting']], 'no id is taken over: the names differ');
+        $this->assertSame([], $this->linkedNames($this->a));
+        $this->assertSame([], $this->linkedNames($this->b));
+        $this->assertSame(0, $this->rows("SELECT COUNT(*) c FROM security_wazuh_link WHERE client_id = ? AND suspended_at IS NULL", [$this->a]), 'client a sees nothing of client b');
+        $this->assertSame(6, $this->rows('SELECT COUNT(*) c FROM security_wazuh_link WHERE suspended_at IS NOT NULL'), 'all six wait for a person');
+        $this->assertNull($this->h->module->wazuhManagement()->hold(0));
+        $this->sync();
+        $this->assertSame(6, $this->rows('SELECT COUNT(*) c FROM security_wazuh_link WHERE suspended_at IS NOT NULL'), 'a later sync does not guess either');
+        $this->assertSame(0, $this->rows("SELECT COUNT(*) c FROM security_wazuh_link WHERE suspended_at IS NULL"));
+    }
+
+    public function testANewDateForTheWholeFleetWithTheSameNamesIsAcceptedInOneClick(): void
+    {
+        $this->boots(['wazuh_auto_match_by_name' => true]);
+        $this->createGlobal();
+        foreach (['a1', 'a2', 'b1', 'b2'] as $i => $n) {
+            $this->wazuh->addAgent(sprintf('%03d', $i + 1), $n, '10.0.0.' . (10 + $i))->addVulnerability(sprintf('%03d', $i + 1), 'High');
+            $this->device($i < 2 ? $this->a : $this->b, $n, '10.0.0.' . (10 + $i));
+        }
+        $this->sync();
+        foreach (['a1', 'a2', 'b1', 'b2'] as $i => $n) {
+            $this->wazuh->removeAgent(sprintf('%03d', $i + 1))->addAgent(sprintf('%03d', $i + 1), strtoupper($n) . '.', '10.0.0.' . (10 + $i), registeredAt: '2026-12-20T00:00:00Z');
+        }
+        $this->sync();
+        $this->assertNotNull($this->h->module->wazuhManagement()->hold(0));
+        // a run for one client of the company-wide connection neither clears nor measures the hold
+        $this->assertSame(200, $this->call(self::SUPER, 'POST', ['wazuh', 'sync_now'], [], ['client_id' => $this->a])[0]);
+        $this->assertNotNull($this->h->module->wazuhManagement()->hold(0), 'still held after one client synced');
+        $r = $this->accept();
+        $this->assertSame(['adopted' => 4, 'waiting' => 0], ['adopted' => $r['adopted'], 'waiting' => $r['waiting']]);
+        $this->assertSame(2, $this->rows('SELECT COUNT(*) c FROM security_wazuh_link WHERE client_id = ? AND suspended_at IS NULL', [$this->a]));
+        $this->assertSame(2, $this->rows('SELECT COUNT(*) c FROM security_wazuh_link WHERE client_id = ? AND suspended_at IS NULL', [$this->b]));
+        $this->assertSame(0, $this->rows('SELECT COUNT(*) c FROM security_wazuh_link WHERE suspended_at IS NOT NULL'));
+        $this->consistent('accepted in one click');
+    }
+
+    public function testTwoComputersWithTheSameNameInDifferentClientsAreNeverTakenOverByName(): void
+    {
+        $this->boots();
+        $this->createGlobal();
+        $devs = [
+            ['001', 'srv1', $this->a], ['002', 'srv2', $this->a], ['003', 'dup', $this->a], ['004', 'dup', $this->b],
+        ];
+        foreach ($devs as [$id, $n, $c]) {
+            $this->wazuh->addAgent($id, $n, '10.0.1.' . (int) $id, registeredAt: '2026-12-20T00:00:00Z');
+            $this->manualLink($c, $id, $this->device($c, $n, '10.0.1.' . (int) $id), $n);
+        }
+        $this->sync();
+        $this->assertNotNull($this->h->module->wazuhManagement()->hold(0));
+        $r = $this->accept();
+        $this->assertSame([2, 2], [$r['adopted'], $r['waiting']], 'srv1 and srv2 are taken over, both dup links wait');
+        $this->assertSame(['srv1', 'srv2'], array_merge($this->linkedNames($this->a), []));
+        $this->assertSame(0, $this->rows('SELECT COUNT(*) c FROM security_wazuh_link WHERE client_id = ? AND suspended_at IS NULL', [$this->b]));
+    }
+
+    public function testALinkWithoutAStoredNameIsHiddenNotGuessed(): void
+    {
+        $this->boots();
+        $this->createGlobal();
+        foreach (['001', '002', '003'] as $i => $id) {
+            $this->wazuh->addAgent($id, 'old' . $i, '10.0.2.' . $i, registeredAt: '2026-12-20T00:00:00Z');
+            $this->manualLink($this->a, $id, $this->device($this->a, 'old' . $i, '10.0.2.' . $i), '');
+        }
+        $this->sync();
+        $this->assertNotNull($this->h->module->wazuhManagement()->hold(0));
+        $r = $this->accept();
+        $this->assertSame([0, 3], [$r['adopted'], $r['waiting']]);
+        $this->assertSame([], $this->active($this->a));
+        $this->assertSame(3, $this->rows('SELECT COUNT(*) c FROM security_wazuh_link WHERE client_id = ? AND suspended_at IS NOT NULL', [$this->a]));
+    }
 }

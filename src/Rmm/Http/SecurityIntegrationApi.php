@@ -879,9 +879,9 @@ final class SecurityIntegrationApi
                     if (!is_int($c) || $c < 0) {
                         return SecurityHttp::json(422, ['error' => 'client_id is a client id, or 0 for the company-wide connection.', 'code' => 'invalid']);
                     }
-                    $m->acceptRebuild($who->userId, $c);
+                    $r = $m->acceptRebuild($who->userId, $c);
 
-                    return SecurityHttp::json(200, ['client_id' => $c, 'accepted' => true]);
+                    return SecurityHttp::json(200, ['client_id' => $c, 'accepted' => true, 'adopted' => $r['adopted'], 'waiting' => $r['waiting']]);
                 }
                 if ($what === 'suggestions' && $rest === ['suggestions']) {
                     $state = (string) ($req->query['state'] ?? 'pending');

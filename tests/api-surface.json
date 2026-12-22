@@ -11923,6 +11923,7 @@
                 "link": "link(int $clientId, int $deviceId, string $agentId, string $connectionKey, ?string $agentName = NULL, ?string $registeredAt = NULL): void",
                 "linksFor": "linksFor(int $clientId, string $connectionKey, bool $withHeld = false): array",
                 "missingLinks": "missingLinks(int $clientId, string $connectionKey): array",
+                "norm": "static norm(string $name): string",
                 "purgeForeign": "purgeForeign(int $clientId, string $connectionKey): int",
                 "recordSuggestions": "recordSuggestions(string $connectionKey, array $found): void",
                 "reject": "reject(int $id, ?int $actorUserId): bool",
@@ -11954,7 +11955,7 @@
             },
             "methods": {
                 "__construct": "__construct(RivetCore\\Security\\Wazuh\\WazuhConnectionResolver $connections, RivetCore\\Security\\Wazuh\\WazuhTransport $transport, RivetCore\\Security\\Wazuh\\WazuhDeviceDirectory $directory, RivetCore\\Security\\SecurityAudit $audit = RivetCore\\Security\\SecurityAudit, ?RivetCore\\Contracts\\AccessPolicyInterface $policy = NULL, ?Closure $featureOn = NULL, ?RivetCore\\Security\\Wazuh\\WazuhSyncStateStore $state = NULL, ?RivetCore\\Security\\Wazuh\\WazuhLinkStore $links = NULL, bool $autoMatchByName = false, ?RivetCore\\Security\\SecurityRoleResolver $roles = NULL)",
-                "acceptRebuild": "acceptRebuild(?int $actorUserId, int $clientId): void",
+                "acceptRebuild": "acceptRebuild(?int $actorUserId, int $clientId): array",
                 "agents": "agents(?int $actorUserId, int $clientId): array",
                 "assertMaySync": "assertMaySync(RivetCore\\Security\\SecuritySystemActor|int|null $actor, int $clientId): void",
                 "assignDeviceToGroup": "assignDeviceToGroup(?int $actorUserId, int $clientId, int $deviceId, string $group): void",

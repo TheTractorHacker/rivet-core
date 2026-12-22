@@ -88,7 +88,7 @@ final class WazuhManagement
             throw $e;
         }
         $base = $global ? ($this->globalScope()?->servedClients() ?? [$clientId]) : [$clientId];
-        $held = $this->maintain($scope, [$clientId], $base, $conn, $agents, $actorUserId);
+        $held = $this->maintain($scope, [$clientId], $base, $conn, $agents, $actorUserId, !$global);
         if ($held) {
             // many links changed at once: nothing is changed, linked or offered until an administrator accepts it
             $result = new WazuhSyncResult([], array_keys($this->linksOf($clientId, $conn)), [], [], $global ? null : count($agents));
@@ -440,12 +440,18 @@ final class WazuhManagement
      * @param list<int> $clients the clients maintained now
      * @param list<int> $base every client of the connection (what "many" is measured against)
      * @param list<WazuhAgent> $agents
+     * @param bool $full false for a run of one client under the company-wide connection (see above)
      * @return bool true when the connection is held
      */
-    private function maintain(int $scope, array $clients, array $base, WazuhConnection $conn, array $agents, ?int $actorUserId): bool
+    private function maintain(int $scope, array $clients, array $base, WazuhConnection $conn, array $agents, ?int $actorUserId, bool $full = true): bool
     {
         if ($this->links === null || $conn->identity === '') {
             return false;
+        }
+        if (!$full) {
+            // a run for one client of the company-wide connection sees only its own links: it cannot measure "many", so it never sets, measures or clears the hold and changes no
+            // identity; it only respects a hold that the full run set
+            return $this->state?->hold($scope) !== null;
         }
         $key = $conn->identity;
         foreach ($clients as $c) {
@@ -778,12 +784,18 @@ final class WazuhManagement
     }
 
     /**
-     * Accepts what the manager looks like now after a hold ("the manager looks restored or rebuilt", see {@see maintain()}): the links take the agents' current
-     * name and registration and the hold ends. `$clientId` 0 is the company-wide connection, a client id a client's own. An administrator only. Audited.
+     * Accepts what the manager looks like now after a hold ("the manager looks restored or rebuilt", see {@see maintain()}) and ends the hold. `$clientId` 0 is the
+     * company-wide connection, a client id a client's own. An administrator only. Audited.
      *
+     * A changed link is taken over only when the agent is still the same computer by name: the agent's normalised name equals the name stored in the link (a link
+     * from before names were stored is never guessed). For the company-wide connection the name must also point at no other computer of any client (the matcher
+     * would place it nowhere else). Every other changed link is hidden ({@see WazuhLinkStore::suspendIdentity()}) and waits for a person. A new date for the whole
+     * fleet with the same names is therefore taken in one click, and ids that the manager handed out again to other computers are not.
+     *
+     * @return array{adopted:int,waiting:int} links taken over, links now hidden until a person confirms them
      * @throws WazuhException when the connection is not held
      */
-    public function acceptRebuild(?int $actorUserId, int $clientId): void
+    public function acceptRebuild(?int $actorUserId, int $clientId): array
     {
         $this->requireCompanyAdmin($actorUserId);
         $links = $this->requireLinks();
@@ -794,16 +806,61 @@ final class WazuhManagement
         $conn = $this->connection($clients[0]);
         $agents = (new WazuhManagerClient($conn, $this->transport))->agents();
         $byId = self::byId($agents);
-        $n = 0;
+        $owners = $clientId === SecurityIntegrationStore::GLOBAL_CLIENT_ID ? $this->hostOwners($clients) : [];
+        $adopted = 0;
+        $hide = [];
         foreach ($links->bindingChanges($clients, $conn->identity, $agents) as $change) {
-            $links->adopt($change['client_id'], $byId[$change['agent_id']]);
-            ++$n;
+            $agent = $byId[$change['agent_id']];
+            $name = WazuhLinkStore::norm($agent->name);
+            $same = $change['stored_name'] !== '' && WazuhLinkStore::norm($change['stored_name']) === $name;
+            if ($same && $clientId === SecurityIntegrationStore::GLOBAL_CLIENT_ID) {
+                foreach ($owners[$name] ?? [] as $o) {
+                    if ($o !== $change['client_id'] . ':' . $change['device_id']) {
+                        $same = false;   // another computer, of this client or another, carries that name too
+                        break;
+                    }
+                }
+            }
+            if ($same) {
+                $links->adopt($change['client_id'], $agent);
+                ++$adopted;
+            } else {
+                $hide[$change['client_id']][] = $change['agent_id'];
+            }
+        }
+        $waiting = 0;
+        foreach ($hide as $c => $ids) {
+            $waiting += $links->suspendIdentity($c, $ids);
         }
         foreach ($clients as $c) {
             $links->endMissing($c, $links->dueMissing($c, $conn->identity));
         }
         $this->state->clearHold($clientId);
-        $this->audit->record(self::AUDIT_REBUILD_ACCEPTED, $actorUserId, 'client', $clientId, 'Wazuh manager state accepted after a restore or rebuild', ['scope' => $clientId, 'links_adopted' => $n]);
+        $this->audit->record(self::AUDIT_REBUILD_ACCEPTED, $actorUserId, 'client', $clientId, 'Wazuh manager state accepted after a restore or rebuild', ['scope' => $clientId, 'links_adopted' => $adopted, 'links_waiting' => $waiting]);
+
+        return ['adopted' => $adopted, 'waiting' => $waiting];
+    }
+
+    /**
+     * @param list<int> $clients
+     * @return array<string,list<string>> normalised host name => "client:device" of every computer of the company that carries it (the served clients and the others)
+     */
+    private function hostOwners(array $clients): array
+    {
+        $all = $clients;
+        foreach ($this->links?->deviceClients() ?? [] as $c) {
+            if (!in_array($c, $all, true)) {
+                $all[] = $c;
+            }
+        }
+        $out = [];
+        foreach ($all as $c) {
+            foreach ($this->directory->candidates($c) as $d) {
+                $out[WazuhLinkStore::norm($d->hostname)][] = $c . ':' . $d->deviceId;
+            }
+        }
+
+        return $out;
     }
 
     /** @return array{reason:string,since:string,count:int}|null why the connection of this scope (0: company-wide, else a client's own) is held, or null. No authorization: for the sync. */

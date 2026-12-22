@@ -168,7 +168,7 @@ final class WazuhLinkStore
      *
      * @param list<int> $clients
      * @param list<WazuhAgent> $agents
-     * @return list<array{client_id:int,agent_id:string}>
+     * @return list<array{client_id:int,agent_id:string,device_id:int,stored_name:string}>
      */
     public function bindingChanges(array $clients, string $connectionKey, array $agents): array
     {
@@ -181,7 +181,7 @@ final class WazuhLinkStore
         }
         $in = implode(',', array_fill(0, count($clients), '?'));
         $changed = [];
-        foreach ($this->sql->all("SELECT client_id, agent_id, agent_name, agent_registered FROM security_wazuh_link WHERE client_id IN ($in) AND connection_key = ? AND suspended_at IS NULL", [...$clients, $connectionKey]) as $r) {
+        foreach ($this->sql->all("SELECT client_id, agent_id, device_id, agent_name, agent_registered FROM security_wazuh_link WHERE client_id IN ($in) AND connection_key = ? AND suspended_at IS NULL", [...$clients, $connectionKey]) as $r) {
             $a = $byId[(string) $r['agent_id']] ?? null;
             if ($a === null) {
                 continue;
@@ -191,7 +191,7 @@ final class WazuhLinkStore
             $now = self::instant($a->registeredAt);
             $differs = $was !== null && $now !== null ? $was !== $now : ($name !== '' && $name !== self::norm($a->name));
             if ($differs) {
-                $changed[] = ['client_id' => (int) $r['client_id'], 'agent_id' => (string) $r['agent_id']];
+                $changed[] = ['client_id' => (int) $r['client_id'], 'agent_id' => (string) $r['agent_id'], 'device_id' => (int) $r['device_id'], 'stored_name' => (string) $r['agent_name']];
                 continue;
             }
             if ($name === '' || (string) $r['agent_registered'] === '' || $name !== self::norm($a->name)) {
@@ -222,7 +222,7 @@ final class WazuhLinkStore
         }
     }
 
-    private static function norm(string $name): string
+    public static function norm(string $name): string
     {
         return strtolower(rtrim(trim($name), '.'));
     }
