@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -151,21 +152,23 @@ func TestApplySucceedsAndReportsEveryState(t *testing.T) {
 		t.Fatal("file not written")
 	}
 	if fi, _ := os.Stat(v.conf); fi.Mode().Perm() != 0o640 {
-		t.Fatalf("mode %v not preserved", fi.Mode().Perm())
+		if runtime.GOOS != "windows" { // Windows has no permission bits
+			t.Fatalf("mode %v not preserved", fi.Mode().Perm())
+		}
 	}
 	if !v.run.has("restart -- clamav-daemon.service") {
 		t.Fatalf("no restart: %v", v.run.calls)
 	}
 	// the backup: root-only dir and file, holding the old bytes
 	bd := filepath.Join(v.e.dir(), "backups")
-	if fi, _ := os.Stat(bd); fi.Mode().Perm() != 0o700 {
+	if fi, _ := os.Stat(bd); runtime.GOOS != "windows" && fi.Mode().Perm() != 0o700 {
 		t.Fatalf("backup dir mode %v", fi.Mode().Perm())
 	}
 	ents, _ := os.ReadDir(bd)
 	if len(ents) != 1 {
 		t.Fatalf("backups: %v", ents)
 	}
-	if fi, _ := ents[0].Info(); fi.Mode().Perm() != 0o600 {
+	if fi, _ := ents[0].Info(); runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
 		t.Fatalf("backup mode %v", fi.Mode().Perm())
 	}
 	if read(t, filepath.Join(bd, ents[0].Name())) != oldClamd {
@@ -338,6 +341,9 @@ func TestSymlinkedTargetAndParentAreRefused(t *testing.T) {
 }
 
 func TestWorldWritableFileIsRefused(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("permission bits do not exist on Windows (the ACL decides)")
+	}
 	v := newEnv(t, healthyRunner())
 	if err := os.Chmod(v.conf, 0o666); err != nil {
 		t.Fatal(err)
@@ -479,5 +485,244 @@ func TestBackupsArePruned(t *testing.T) {
 	ents, _ := os.ReadDir(filepath.Join(v.e.dir(), "backups"))
 	if len(ents) != backupsPerFile {
 		t.Fatalf("%d backups kept", len(ents))
+	}
+}
+
+func TestAReplacedClamdConfKeepsItsPrivilegeDrop(t *testing.T) {
+	run := healthyRunner()
+	v := newEnv(t, run)
+	os.WriteFile(v.conf, []byte("# old\nUser clamav\nLogTime yes\n"), 0o640)
+	r := v.e.Apply(context.Background(), applyParams(FileClamd, "linux", rev1, newClamd), 1<<16)
+	rep := report(t, r)
+	if !r.OK || !rep.OK || len(rep.Preserved) != 1 || rep.Preserved[0] != "User" {
+		t.Fatalf("%+v %q", rep, r.Output)
+	}
+	got, _ := os.ReadFile(v.conf)
+	if !strings.Contains(string(got), "\nUser clamav\n") || !strings.HasPrefix(string(got), newClamd) {
+		t.Fatalf("%q", got)
+	}
+	// the drift check names the revision while the file is what was applied
+	h := report(t, v.e.Hash(context.Background(), hashParams(FileClamd), 1<<16))
+	if h.EffectiveHash != rev1 {
+		t.Fatalf("effective hash %s", h.EffectiveHash)
+	}
+	// applying the same body again does not stack a second copy
+	r = v.e.Apply(context.Background(), applyParams(FileClamd, "linux", rev2, newClamd), 1<<16)
+	got2, _ := os.ReadFile(v.conf)
+	if !r.OK || strings.Count(string(got2), "User clamav") != 1 {
+		t.Fatalf("%q", got2)
+	}
+}
+
+func TestACommentedOutOrAbsentUserIsNotInvented(t *testing.T) {
+	v := newEnv(t, healthyRunner())
+	os.WriteFile(v.conf, []byte("# User clamav\nLogTime yes\n"), 0o640)
+	r := v.e.Apply(context.Background(), applyParams(FileClamd, "linux", rev1, newClamd), 1<<16)
+	got, _ := os.ReadFile(v.conf)
+	if !r.OK || string(got) != newClamd {
+		t.Fatalf("%q", got)
+	}
+}
+
+func TestAPrivilegeDropThatCannotBeKeptRefusesBeforeWriting(t *testing.T) {
+	run := healthyRunner()
+	v := newEnv(t, run)
+	orig := "User clam\xc3\xa9\nLogTime yes\n"
+	os.WriteFile(v.conf, []byte(orig), 0o640)
+	r := v.e.Apply(context.Background(), applyParams(FileClamd, "linux", rev1, newClamd), 1<<16)
+	rep := report(t, r)
+	if r.OK || rep.Detail != DetailPrivilegeDrop {
+		t.Fatalf("%+v", rep)
+	}
+	if got, _ := os.ReadFile(v.conf); string(got) != orig {
+		t.Fatal("the file changed")
+	}
+	if run.has("restart") {
+		t.Fatal("a service was restarted")
+	}
+	if _, err := os.Stat(filepath.Join(v.e.StateDir, "secconfig", "backups")); err == nil {
+		t.Fatal("a backup was made for a refused change")
+	}
+}
+
+// A header-only body (a profile with no setting for this file) is refused before anything is written, backed up or restarted.
+func TestAHeaderOnlyBodyChangesNothing(t *testing.T) {
+	run := healthyRunner()
+	v := newEnv(t, run)
+	fresh := filepath.Join(filepath.Dir(v.conf), "freshclam.conf")
+	os.WriteFile(fresh, []byte("DatabaseOwner clamav\nChecks 24\n"), 0o640)
+	body := "# freshclam.conf, managed by Rivet.\n"
+	r := v.e.Apply(context.Background(), applyParams(FileFreshclam, "linux", rev1, body), 1<<16)
+	if r.OK || report(t, r).Detail != DetailInvalidConfig {
+		t.Fatalf("%q", r.Output)
+	}
+	if got, _ := os.ReadFile(fresh); string(got) != "DatabaseOwner clamav\nChecks 24\n" {
+		t.Fatal("the file changed")
+	}
+	if run.has("restart") {
+		t.Fatal("restarted")
+	}
+	if _, err := os.Stat(filepath.Join(v.e.StateDir, "secconfig", "backups")); err == nil {
+		t.Fatal("a backup was made")
+	}
+}
+
+func TestFreshclamKeepsDatabaseOwner(t *testing.T) {
+	v := newEnv(t, healthyRunner())
+	fresh := filepath.Join(filepath.Dir(v.conf), "freshclam.conf")
+	os.WriteFile(fresh, []byte("DatabaseOwner clamav\nChecks 24\n"), 0o640)
+	r := v.e.Apply(context.Background(), applyParams(FileFreshclam, "linux", rev1, "# m\nChecks 12\n"), 1<<16)
+	got, _ := os.ReadFile(fresh)
+	if !r.OK || !strings.Contains(string(got), "DatabaseOwner clamav") || !strings.Contains(string(got), "Checks 12") {
+		t.Fatalf("%q %s", got, r.Output)
+	}
+}
+
+// ---- Core's `preserve` parameter (Core ConfigAgentJobs; fixture generated from its applyParams)
+
+type coreCase struct {
+	Name   string                     `json:"name"`
+	Params map[string]json.RawMessage `json:"params"`
+	Body   string                     `json:"body"`
+}
+
+func coreFixture(t *testing.T) (cases []coreCase, hash json.RawMessage) {
+	t.Helper()
+	b, err := os.ReadFile("../../testdata/vectors/sec_config_apply_params.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var f struct {
+		Cases []coreCase      `json:"cases"`
+		Hash  json.RawMessage `json:"hash"`
+	}
+	if err := json.Unmarshal(b, &f); err != nil {
+		t.Fatal(err)
+	}
+	return f.Cases, f.Hash
+}
+
+// Every job Core builds is accepted by the parser, with the parameters exactly as Core sends them.
+func TestEveryJobCoreBuildsIsAccepted(t *testing.T) {
+	cases, hash := coreFixture(t)
+	if len(cases) < 5 {
+		t.Fatal("fixture is incomplete")
+	}
+	for _, c := range cases {
+		raw, _ := json.Marshal(c.Params)
+		p, err := ParseApplyParams(raw)
+		if err != nil {
+			t.Errorf("%s: %v", c.Name, err)
+			continue
+		}
+		if p.Body != c.Body || SumHex([]byte(p.Body)) != p.SHA256 {
+			t.Errorf("%s: body or hash differ", c.Name)
+		}
+		if _, has := c.Params["preserve"]; has != (p.Preserve != "") {
+			t.Errorf("%s: preserve %q", c.Name, p.Preserve)
+		}
+	}
+	if _, err := ParseHashParams(hash); err != nil {
+		t.Errorf("hash params: %v", err)
+	}
+}
+
+// ...and applied end to end: the kept line is appended, the effective hash is the revision's, now and for a later hash job.
+func TestCorePreserveJobKeepsTheLineAndTheHashRule(t *testing.T) {
+	cases, _ := coreFixture(t)
+	var job coreCase
+	for _, c := range cases {
+		if c.Name == "clamd with preserve" {
+			job = c
+		}
+	}
+	raw, _ := json.Marshal(job.Params)
+	var rev string
+	json.Unmarshal(job.Params["revision"], &rev)
+	v := newEnv(t, healthyRunner())
+	os.WriteFile(v.conf, []byte("# old\nUser clamav\nLogTime yes\n"), 0o640)
+	r := v.e.Apply(context.Background(), raw, 1<<16)
+	rep := report(t, r)
+	if !r.OK || rep.EffectiveHash != rev || len(rep.Preserved) != 1 {
+		t.Fatalf("%+v %q", rep, r.Output)
+	}
+	got, _ := os.ReadFile(v.conf)
+	if string(got) != job.Body+"User clamav\n" {
+		t.Fatalf("%q", got)
+	}
+	if h := report(t, v.e.Hash(context.Background(), hashParams(FileClamd), 1<<16)); h.EffectiveHash != rev {
+		t.Fatalf("hash job: %s", h.EffectiveHash)
+	}
+	// a local edit: no longer the revision's hash
+	os.WriteFile(v.conf, append(got, []byte("MaxThreads 99\n")...), 0o640)
+	if h := report(t, v.e.Hash(context.Background(), hashParams(FileClamd), 1<<16)); h.EffectiveHash == rev || h.EffectiveHash == "" {
+		t.Fatalf("after a local edit: %s", h.EffectiveHash)
+	}
+}
+
+func TestPreserveParameterIsStrict(t *testing.T) {
+	cases, _ := coreFixture(t)
+	base := map[string]json.RawMessage{}
+	for _, c := range cases {
+		if c.Name == "clamd with preserve" {
+			base = c.Params
+		}
+	}
+	with := func(k, v string) json.RawMessage {
+		m := map[string]json.RawMessage{}
+		for a, b := range base {
+			m[a] = b
+		}
+		m[k] = json.RawMessage(v)
+		b, _ := json.Marshal(m)
+		return b
+	}
+	for name, raw := range map[string]json.RawMessage{
+		"other directive":  with("preserve", `"Include"`),
+		"freshclam's":      with("preserve", `"DatabaseOwner"`),
+		"list":             with("preserve", `"User,Include"`),
+		"number":           with("preserve", `1`),
+		"windows":          with("os", `"windows"`),
+		"set is not known": with("set", `"0123456789abcdef0123456789abcdef"`),
+		"set_size":         with("set_size", `2`),
+	} {
+		if _, err := ParseApplyParams(raw); err == nil {
+			t.Errorf("accepted: %s", name)
+		}
+	}
+}
+
+func TestPreserveUnreadableFailsAndChangesNothing(t *testing.T) {
+	for name, old := range map[string]string{
+		"two User lines": "User clamav\nUser root\n",
+		"odd value":      "User clam av x\n",
+		"upper case":     "User Clamav\n",
+	} {
+		run := healthyRunner()
+		v := newEnv(t, run)
+		os.WriteFile(v.conf, []byte(old), 0o640)
+		p := map[string]any{}
+		json.Unmarshal(applyParams(FileClamd, "linux", rev1, newClamd), &p)
+		p["preserve"] = "User"
+		raw, _ := json.Marshal(p)
+		r := v.e.Apply(context.Background(), raw, 1<<16)
+		if r.OK || report(t, r).Detail != DetailPreserveBad {
+			t.Errorf("%s: %q", name, r.Output)
+		}
+		if got, _ := os.ReadFile(v.conf); string(got) != old || run.has("restart") {
+			t.Errorf("%s: changed", name)
+		}
+	}
+	// no such line: nothing is appended
+	v := newEnv(t, healthyRunner())
+	p := map[string]any{}
+	json.Unmarshal(applyParams(FileClamd, "linux", rev1, newClamd), &p)
+	p["preserve"] = "User"
+	raw, _ := json.Marshal(p)
+	if r := v.e.Apply(context.Background(), raw, 1<<16); !r.OK {
+		t.Fatal(r.Output)
+	}
+	if got, _ := os.ReadFile(v.conf); string(got) != newClamd {
+		t.Fatalf("%q", got)
 	}
 }

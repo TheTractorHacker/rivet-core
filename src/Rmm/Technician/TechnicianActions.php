@@ -151,6 +151,10 @@ final class TechnicianActions
         if (\RivetCore\Rmm\Deploy\DeployProtocol::isDeployJob($type)) {
             return ActionResult::fail(422, 'invalid', 'That job type is queued through the software endpoints (deployments/detect, deployments/run).');
         }
+        if (\RivetCore\Security\ClamAv\ClamAvProtocol::isClamAvJob($type)) {
+            // ClamAV jobs are queued by the Security module with its own ability (security.manage) and checks; never through the generic job route
+            return ActionResult::fail(422, 'invalid', 'That job type is queued through the Security endpoints (clamav).');
+        }
         // A script from the saved library needs the lower grant than free-form script text.
         $ability = $def->requiresScript && $savedId > 0 ? RmmAbility::JOB_RUN_SAVED : $def->ability;
         $denied = $this->authz->check($who->userId, $ability, $client);

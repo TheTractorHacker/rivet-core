@@ -81,6 +81,7 @@ final class RemoteSessionStorageTest extends TestCase
         $ids = array_map(static fn ($m): string => $m->id(), CoreMigrations::all());
         $this->assertSame(
             [
+                '0053_rmm_mesh_token_exact',
                 '0054_rmm_signed_contracts',
                 '0055_rmm_hardening_repair',
                 '0056_rmm_execution_context',
@@ -99,8 +100,12 @@ final class RemoteSessionStorageTest extends TestCase
                 '0071_security_wiring',
                 '0072_security_config_jobs',
                 '0073_wazuh_sync_state',
+                '0074_config_editors',
+                '0076_clamav_finding_detail',
+                '0077_clamav_apply_attempts',
+                '0078_clamav_apply_claims',
             ],
-            array_slice($ids, -19),
+            array_slice($ids, -24),
             'update this when a later migration is added',
         );
         $this->assertSame($ids, array_values(array_unique($ids)));

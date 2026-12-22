@@ -1,0 +1,269 @@
+package clamav
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Why a second run. The output of a scan over a directory tree cannot be told apart from a file name: the scanner prints a name as it is, and a name
+// that holds a line break can look like the line of another file. Reading the output harder does not fix that. So every path of the first run is only a
+// candidate. Before a finding counts as verified, exactly the candidates are scanned again, from a private list of regular files with clean absolute
+// paths that were opened without following links. Every name in that output is one the agent chose, so no line can come from a file name. A finding is
+// verified when the second run reports it infected and it is still the same file (device, inode and hash) as when it was listed. A finding that could
+// not be verified is kept and marked unverified, never dropped.
+
+const (
+	maxVerifyPaths = 1000 // candidates per scan
+	maxVerifyList  = 512 << 10
+	verifyOutCap   = 1 << 20
+	verifyMinTime  = 10 * time.Second
+	errScanFailed  = "scan_failed"
+	confirmTime    = 5 * time.Minute // the longest the scan of the one file of a quarantine job may take
+)
+
+var (
+	errNotInfected   = errors.New("not_infected")
+	errScanUnavail   = errors.New("scan_unavailable")
+	errPathNotClean  = errors.New("path_not_clean")
+	errVerifyFailure = errors.New(errScanFailed)
+	errVerifyTime    = errors.New("time_ran_out")
+)
+
+// candidate is a file as it was when it was listed.
+type candidate struct {
+	path string
+	meta fileMeta
+	sum  string
+}
+
+// statCandidate opens the file (max > 0 limits the size that is read) without following a link in any component and reads its identity and hash, then lets go of it.
+func statCandidate(path string, max int64) (c candidate, err error) {
+	if !absClean(path) {
+		return c, errPathNotClean
+	}
+	pd, err := openSecureDirRO(filepath.Dir(path))
+	if err != nil {
+		return c, err
+	}
+	defer pd.Close()
+	h, err := pd.openRegular(filepath.Base(path))
+	if err != nil {
+		return c, err
+	}
+	defer h.Close()
+	if max > 0 && h.meta.Size > max {
+		return c, errNotRegular
+	}
+	sum, err := hashHeld(h)
+	if err != nil {
+		return c, err
+	}
+	return candidate{path: path, meta: h.meta, sum: sum}, nil
+}
+
+// listCandidate is statCandidate for a caller that only needs to know whether it worked.
+func listCandidate(path string) (candidate, bool) {
+	c, err := statCandidate(path, maxFindingHashBytes)
+	return c, err == nil
+}
+
+// sameFile reports whether the path still names the file that was listed (same device, inode and content).
+func (c candidate) sameFile() bool {
+	n, ok := listCandidate(c.path)
+	return ok && n.meta.same(c.meta) && n.sum == c.sum
+}
+
+// scanTool is the program and arguments for a scan of a list of files: the daemon client when the daemon is up (the signatures are not loaded twice),
+// otherwise clamscan.
+func (e Engine) scanTool(ctx context.Context, list string) (bin string, args []string, ok bool) {
+	t := e.FindTools()
+	switch {
+	case t.Clamdscan != "" && e.unitState(ctx, "clamav-daemon", "clamd@scan", "clamd") == "active":
+		return t.Clamdscan, []string{"--infected", "--stdout", "--fdpass", "--file-list=" + list}, true
+	case t.Clamscan != "":
+		return t.Clamscan, []string{"--infected", "--stdout", "--follow-dir-symlinks=0", "--follow-file-symlinks=0", "--file-list=" + list}, true
+	case t.Clamdscan != "":
+		return t.Clamdscan, []string{"--infected", "--stdout", "--fdpass", "--file-list=" + list}, true
+	}
+	return "", nil, false
+}
+
+// confirmInfected scans the given paths (clean absolute paths, one per line of a private list file) in one run and returns, for each that was reported
+// infected, the signature name. An error means the answer is not known: the tool is missing, the run failed or timed out, or the output was cut.
+func (e Engine) confirmInfected(ctx context.Context, paths []string, timeout time.Duration) (map[string]string, error) {
+	if len(paths) == 0 {
+		return map[string]string{}, nil
+	}
+	if len(paths) > maxVerifyPaths {
+		return nil, errVerifyFailure
+	}
+	var list strings.Builder
+	want := make(map[string]bool, len(paths))
+	for _, p := range paths {
+		if !absClean(p) {
+			return nil, errPathNotClean
+		}
+		list.WriteString(p)
+		list.WriteByte('\n')
+		want[p] = true
+	}
+	if timeout < verifyMinTime {
+		return nil, errVerifyTime
+	}
+	if list.Len() > maxVerifyList {
+		return nil, errVerifyFailure
+	}
+	dir, err := os.MkdirTemp("", "rivet-scan-")
+	if err != nil {
+		return nil, errVerifyFailure
+	}
+	defer os.RemoveAll(dir)
+	file := filepath.Join(dir, "files")
+	if err := os.WriteFile(file, []byte(list.String()), 0o600); err != nil {
+		return nil, errVerifyFailure
+	}
+	bin, args, ok := e.scanTool(ctx, file)
+	if !ok {
+		return nil, errScanUnavail
+	}
+	res, err := e.runner().Run(ctx, bin, args, verifyOutCap, timeout)
+	// Exit 2 is what a list entry that is gone gives (clamscan and clamdscan both report it as a line of its own); the lines decide, not the code.
+	if errors.Is(err, context.DeadlineExceeded) {
+		return nil, errVerifyTime
+	}
+	if err != nil || res.Truncated || res.ExitCode < 0 || res.ExitCode > 2 {
+		return nil, errVerifyFailure
+	}
+	return parseConfirm(string(res.Stdout), want)
+}
+
+const infectedCount = "Infected files: "
+
+// parseConfirm reads the output of the second run. It is strict on purpose: every line before the summary must be a FOUND line for a listed path or
+// the tool's own message about a listed path that could not be read. Any other line (the path of a file the scanner found by itself, such as when a
+// listed file was swapped for a directory, or the text of a name with a line break) fails the whole run, so nothing from it is believed. The count in
+// the summary must match the lines that were taken.
+func parseConfirm(out string, want map[string]bool) (map[string]string, error) {
+	found := map[string]string{}
+	inSummary, count := false, -1
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimRight(line, "\r")
+		if inSummary {
+			if rest, ok := strings.CutPrefix(line, infectedCount); ok {
+				n, err := strconv.Atoi(strings.TrimSpace(rest))
+				if err != nil || count >= 0 {
+					return nil, errVerifyFailure
+				}
+				count = n
+			}
+			continue
+		}
+		switch {
+		case line == "":
+		case line == summaryHeader:
+			inSummary = true
+		case strings.HasSuffix(line, " FOUND"):
+			body := strings.TrimSuffix(line, " FOUND")
+			ok := false
+			// every name in the list is clean, so the longest prefix that is one of them, followed by ": ", is the file
+			for i := len(body) - 2; i > 0; i-- {
+				if body[i] == ':' && body[i+1] == ' ' && want[body[:i]] {
+					if _, dup := found[body[:i]]; dup {
+						return nil, errVerifyFailure
+					}
+					found[body[:i]], ok = clip(body[i+2:], maxThreat), true
+					break
+				}
+			}
+			if !ok {
+				return nil, errVerifyFailure
+			}
+		case unreadable(line, want):
+		default:
+			return nil, errVerifyFailure
+		}
+	}
+	if !inSummary || count != len(found) {
+		return nil, errVerifyFailure
+	}
+	return found, nil
+}
+
+// unreadable reports whether the line is the scanner saying it could not read a listed path (clamscan: "WARNING: P: Can't access file", clamdscan:
+// "ERROR: Can't access file P"). The path stays unverified.
+func unreadable(line string, want map[string]bool) bool {
+	if p, ok := strings.CutPrefix(line, "ERROR: Can't access file "); ok {
+		return want[p]
+	}
+	if p, ok := strings.CutPrefix(line, "WARNING: "); ok {
+		if p, ok = strings.CutSuffix(p, ": Can't access file"); ok {
+			return want[p]
+		}
+	}
+	return false
+}
+
+// VerifyTimeRanOut is the `verification` value when the time budget of the job was used up before the second run could finish: nothing is verified.
+const VerifyTimeRanOut = "time_ran_out"
+
+// verifyFindings checks the findings of a scan with a second run limited to what is left of the time budget (until). Findings it cannot confirm stay
+// unverified; every finding stays in the list. It returns how the check went: "complete", "partial" (some candidates could not be listed or the
+// list was cut), "failed" (the second run did not give an answer) or "time_ran_out" (no time was left for it).
+func (e Engine) verifyFindings(ctx context.Context, findings []Finding, until time.Time) string {
+	for i := range findings {
+		findings[i].Unverified, findings[i].Verified, findings[i].SHA256 = true, false, ""
+	}
+	cands := map[string]candidate{}
+	var paths []string
+	partial := false
+	for _, f := range findings {
+		if time.Until(until) < verifyMinTime+5*time.Second {
+			return VerifyTimeRanOut
+		}
+		if len(paths) >= maxVerifyPaths {
+			partial = true
+			break
+		}
+		if _, dup := cands[f.Path]; dup {
+			continue
+		}
+		c, ok := listCandidate(f.Path)
+		if !ok {
+			partial = true
+			continue
+		}
+		cands[f.Path] = c
+		paths = append(paths, f.Path)
+	}
+	if len(paths) == 0 {
+		if len(findings) == 0 {
+			return ""
+		}
+		return "failed"
+	}
+	infected, err := e.confirmInfected(ctx, paths, time.Until(until))
+	if errors.Is(err, errVerifyTime) {
+		return VerifyTimeRanOut
+	}
+	if err != nil {
+		return "failed"
+	}
+	for i, f := range findings {
+		sig, hit := infected[f.Path]
+		c, listed := cands[f.Path]
+		if !hit || !listed || !c.sameFile() {
+			partial = true
+			continue
+		}
+		findings[i].Unverified, findings[i].Verified, findings[i].SHA256, findings[i].Threat = false, true, c.sum, sig
+	}
+	if partial {
+		return "partial"
+	}
+	return "complete"
+}

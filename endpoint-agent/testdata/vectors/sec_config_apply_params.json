@@ -1,0 +1,79 @@
+{
+    "note": "Parameters exactly as Core ConfigAgentJobs::applyParams builds them (Core fix/config-approval-deploy, #269); the agent must accept every one of them.",
+    "cases": [
+        {
+            "name": "clamd with preserve",
+            "params": {
+                "provider": "clamav",
+                "file": "clamd.conf",
+                "os": "linux",
+                "revision": "abababababababababababababababababababababababababababababababab",
+                "sha256": "81d661e57f10ecef42d6c2901fd7e4e06820c5632f3504d5967a418f8d42b0bf",
+                "size": 121,
+                "preserve": "User",
+                "body_01": "# clamd.conf, managed by Rivet. Changes made here by hand are replaced at the next deployment.\nLogTime yes\nMaxThreads 24\n"
+            },
+            "body": "# clamd.conf, managed by Rivet. Changes made here by hand are replaced at the next deployment.\nLogTime yes\nMaxThreads 24\n"
+        },
+        {
+            "name": "freshclam with preserve",
+            "params": {
+                "provider": "clamav",
+                "file": "freshclam.conf",
+                "os": "linux",
+                "revision": "abababababababababababababababababababababababababababababababab",
+                "sha256": "0dbcf359c7f43da156614724c8ee70a871d076ace9f568c18c9a9d794e629c91",
+                "size": 109,
+                "preserve": "DatabaseOwner",
+                "body_01": "# freshclam.conf, managed by Rivet. Changes made here by hand are replaced at the next deployment.\nChecks 12\n"
+            },
+            "body": "# freshclam.conf, managed by Rivet. Changes made here by hand are replaced at the next deployment.\nChecks 12\n"
+        },
+        {
+            "name": "clamd without preserve (older server)",
+            "params": {
+                "provider": "clamav",
+                "file": "clamd.conf",
+                "os": "linux",
+                "revision": "abababababababababababababababababababababababababababababababab",
+                "sha256": "81d661e57f10ecef42d6c2901fd7e4e06820c5632f3504d5967a418f8d42b0bf",
+                "size": 121,
+                "body_01": "# clamd.conf, managed by Rivet. Changes made here by hand are replaced at the next deployment.\nLogTime yes\nMaxThreads 24\n"
+            },
+            "body": "# clamd.conf, managed by Rivet. Changes made here by hand are replaced at the next deployment.\nLogTime yes\nMaxThreads 24\n"
+        },
+        {
+            "name": "clamd, several chunks",
+            "params": {
+                "provider": "clamav",
+                "file": "clamd.conf",
+                "os": "linux",
+                "revision": "abababababababababababababababababababababababababababababababab",
+                "sha256": "f209ff091d0e69b68961786aa97927ca4b1013e5fb1c57c0472eba9f399dc116",
+                "size": 1712,
+                "preserve": "User",
+                "body_01": "# clamd.conf, managed by Rivet.\nExcludePath ^/srv/data/000/\nExcludePath ^/srv/data/001/\nExcludePath ^/srv/data/002/\nExcludePath ^/srv/data/003/\nExcludePath ^/srv/data/004/\nExcludePath ^/srv/data/005/\nExcludePath ^/srv/data/006/\nExcludePath ^/srv/data/007/\nExcludePath ^/srv/data/008/\nExcludePath ^/srv/data/009/\nExcludePath ^/srv/data/010/\nExcludePath ^/srv/data/011/\nExcludePath ^/srv/data/012/\nExcludePath ^/srv/data/013/\nExcludePath ^/srv/data/014/\nExcludePath ^/srv/data/015/\nExcludePath ^/srv/data/016/\nExcludePath ^/srv/data/017/\nExcludePath ^/srv/data/018/\nExcludePath ^/srv/data/019/\nExcludePath ^/srv/data/020/\nExcludePath ^/srv/data/021/\nExcludePath ^/srv/data/022/\nExcludePath ^/srv/data/023/\nExcludePath ^/srv/data/024/\nExcludePath ^/srv/data/025/\nExcludePath ^/srv/data/026/\nExcludePath ^/srv/data/027/\nExcludePath ^/srv/data/028/\nExcludePath ^/srv/data/029/\nExcludePath ^/srv/data/030/\nExcludePath ^/srv/data/031/\nExcludePath ^/srv/data/032/\nExcludePath ^/srv/data/033/\nExcludePath ^/srv/data/034/\nExcludePath ",
+                "body_02": "^/srv/data/035/\nExcludePath ^/srv/data/036/\nExcludePath ^/srv/data/037/\nExcludePath ^/srv/data/038/\nExcludePath ^/srv/data/039/\nExcludePath ^/srv/data/040/\nExcludePath ^/srv/data/041/\nExcludePath ^/srv/data/042/\nExcludePath ^/srv/data/043/\nExcludePath ^/srv/data/044/\nExcludePath ^/srv/data/045/\nExcludePath ^/srv/data/046/\nExcludePath ^/srv/data/047/\nExcludePath ^/srv/data/048/\nExcludePath ^/srv/data/049/\nExcludePath ^/srv/data/050/\nExcludePath ^/srv/data/051/\nExcludePath ^/srv/data/052/\nExcludePath ^/srv/data/053/\nExcludePath ^/srv/data/054/\nExcludePath ^/srv/data/055/\nExcludePath ^/srv/data/056/\nExcludePath ^/srv/data/057/\nExcludePath ^/srv/data/058/\nExcludePath ^/srv/data/059/\n"
+            },
+            "body": "# clamd.conf, managed by Rivet.\nExcludePath ^/srv/data/000/\nExcludePath ^/srv/data/001/\nExcludePath ^/srv/data/002/\nExcludePath ^/srv/data/003/\nExcludePath ^/srv/data/004/\nExcludePath ^/srv/data/005/\nExcludePath ^/srv/data/006/\nExcludePath ^/srv/data/007/\nExcludePath ^/srv/data/008/\nExcludePath ^/srv/data/009/\nExcludePath ^/srv/data/010/\nExcludePath ^/srv/data/011/\nExcludePath ^/srv/data/012/\nExcludePath ^/srv/data/013/\nExcludePath ^/srv/data/014/\nExcludePath ^/srv/data/015/\nExcludePath ^/srv/data/016/\nExcludePath ^/srv/data/017/\nExcludePath ^/srv/data/018/\nExcludePath ^/srv/data/019/\nExcludePath ^/srv/data/020/\nExcludePath ^/srv/data/021/\nExcludePath ^/srv/data/022/\nExcludePath ^/srv/data/023/\nExcludePath ^/srv/data/024/\nExcludePath ^/srv/data/025/\nExcludePath ^/srv/data/026/\nExcludePath ^/srv/data/027/\nExcludePath ^/srv/data/028/\nExcludePath ^/srv/data/029/\nExcludePath ^/srv/data/030/\nExcludePath ^/srv/data/031/\nExcludePath ^/srv/data/032/\nExcludePath ^/srv/data/033/\nExcludePath ^/srv/data/034/\nExcludePath ^/srv/data/035/\nExcludePath ^/srv/data/036/\nExcludePath ^/srv/data/037/\nExcludePath ^/srv/data/038/\nExcludePath ^/srv/data/039/\nExcludePath ^/srv/data/040/\nExcludePath ^/srv/data/041/\nExcludePath ^/srv/data/042/\nExcludePath ^/srv/data/043/\nExcludePath ^/srv/data/044/\nExcludePath ^/srv/data/045/\nExcludePath ^/srv/data/046/\nExcludePath ^/srv/data/047/\nExcludePath ^/srv/data/048/\nExcludePath ^/srv/data/049/\nExcludePath ^/srv/data/050/\nExcludePath ^/srv/data/051/\nExcludePath ^/srv/data/052/\nExcludePath ^/srv/data/053/\nExcludePath ^/srv/data/054/\nExcludePath ^/srv/data/055/\nExcludePath ^/srv/data/056/\nExcludePath ^/srv/data/057/\nExcludePath ^/srv/data/058/\nExcludePath ^/srv/data/059/\n"
+        },
+        {
+            "name": "windows has no preserve",
+            "params": {
+                "provider": "clamav",
+                "file": "clamd.conf",
+                "os": "windows",
+                "revision": "abababababababababababababababababababababababababababababababab",
+                "sha256": "01effbd694b12f1d75ac200dbc1296ca343bc9cff1eb1106be33b79b57f64c78",
+                "size": 124,
+                "body_01": "# clamd.conf, managed by Rivet. Changes made here by hand are replaced at the next deployment.\r\nLogTime yes\r\nMaxThreads 24\r\n"
+            },
+            "body": "# clamd.conf, managed by Rivet. Changes made here by hand are replaced at the next deployment.\r\nLogTime yes\r\nMaxThreads 24\r\n"
+        }
+    ],
+    "hash": {
+        "provider": "clamav",
+        "file": "clamd.conf",
+        "os": "linux"
+    }
+}

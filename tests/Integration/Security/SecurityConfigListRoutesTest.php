@@ -110,7 +110,7 @@ final class SecurityConfigListRoutesTest extends TestCase
         ++$n;
         $this->h->db->execute("INSERT INTO endpoint_agent_devices (install_id, hostname, os, client_id, link_state, last_ip, first_seen_at) VALUES (?, ?, 'linux', ?, 'linked', '10.0.0.5', ?)", [sprintf('00000000-0000-4000-8000-%012d', $n + 9300), $host, $client, gmdate('Y-m-d H:i:s')]);
         $id = (int) $this->h->db->fetchOne('SELECT LAST_INSERT_ID() AS id')['id'];
-        $this->h->db->execute('INSERT INTO rmm_device_state (device_id, platform, capabilities_json) VALUES (?, ?, ?)', [$id, 'linux', json_encode(['securitycfg:apply', 'securitycfg:hash'])]);
+        $this->h->db->execute('INSERT INTO rmm_device_state (device_id, platform, capabilities_json) VALUES (?, ?, ?)', [$id, 'linux', json_encode(['securitycfg:apply', 'securitycfg:hash', 'securitycfg:preserve'])]);
 
         return $id;
     }
@@ -290,10 +290,13 @@ final class SecurityConfigListRoutesTest extends TestCase
         $this->assertSame([4, 2, 2], [$x['total'], $x['limit'], $x['offset']]);
         $this->assertSame([$r2['id'], $r1['id']], array_column($x['items'], 'id'));
 
-        // a deleted profile leaves its revisions, the name is null
+        // a deleted profile leaves its revisions (the name is null), but nobody is asked to approve them any more
         $this->call(self::SUPER, 'DELETE', ['profiles', (string) $r1['profile_id']], $this->q());
+        [, $x] = $this->call(self::VIEWER, 'GET', ['revisions'], $this->q(['approval' => 'all']));
+        $this->assertSame(4, $x['total']);
+        $this->assertNull(array_column($x['items'], null, 'id')[$r1['id']]['profile_name']);
         [, $x] = $this->call(self::VIEWER, 'GET', ['revisions'], $this->q(['approval' => 'pending']));
-        $this->assertNull($x['items'][0]['profile_name']);
+        $this->assertSame([], $x['items']);
     }
 
     public function testRevisionsInvalidValuesAre422(): void

@@ -1,0 +1,45 @@
+{
+  "about": "Parameters of clamav_scan and clamav_quarantine as the server accepts and refuses them (ClamAvJobTypes::scan() and ::quarantine()). ClamAvAgentContractTest.php checks the server against this file; TestServerParamsAreAcceptedAndRefusedAsTheServerDoes checks the agent against it.",
+  "scan": {
+    "accepted": [
+      {"paths": "/home"},
+      {"paths": "/home\n/var/www", "recursive": false, "max_findings": 500, "max_minutes": 480},
+      {"paths": "C:\\Users\\a", "recursive": true, "max_findings": 1, "max_minutes": 1}
+    ],
+    "refused": [
+      {},
+      {"paths": ""},
+      {"paths": "relative/x"},
+      {"paths": "/a/../b"},
+      {"paths": "/a//b"},
+      {"paths": "/a/"},
+      {"paths": "/a\n/a"},
+      {"paths": "/a", "x": 1},
+      {"paths": "/a", "max_findings": 0},
+      {"paths": "/a", "max_findings": 501},
+      {"paths": "/a", "max_minutes": 481},
+      {"paths": "/a", "recursive": "yes"}
+    ]
+  },
+  "quarantine": {
+    "accepted": [
+      {"action": "quarantine", "path": "/home/a/bad.exe"},
+      {"action": "quarantine", "path": "/home/a/bad.exe", "threat": "Win.Test.EICAR", "sha256": "275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f"},
+      {"action": "restore", "id": "0123456789abcdef0123456789abcdef"},
+      {"action": "delete", "id": "0123456789abcdef0123456789abcdef"},
+      {"action": "list"}
+    ],
+    "refused": [
+      {},
+      {"action": "x"},
+      {"action": "quarantine"},
+      {"action": "quarantine", "path": "rel"},
+      {"action": "quarantine", "path": "/a", "id": "0123456789abcdef0123456789abcdef"},
+      {"action": "quarantine", "path": "/a", "sha256": "ABC"},
+      {"action": "restore", "id": "short"},
+      {"action": "restore", "id": "0123456789abcdef0123456789abcdef", "path": "/a"},
+      {"action": "delete"},
+      {"action": "list", "id": "0123456789abcdef0123456789abcdef"}
+    ]
+  }
+}
