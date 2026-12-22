@@ -39,6 +39,7 @@ final class DeviceTransferCompletenessTest extends RmmTestCase
         'security_config_job' => 'ledger of the configuration agent jobs of a deployment or drift check of the client that owns the profile: it keeps that client (its reports are applied to that client\'s deployment), like security_config_deployment_device',
         'clamav_job' => 'ledger of ClamAV jobs: it keeps the client the job was queued for, like the security findings it produced',
         'clamav_quarantine' => 'ClamAV quarantine records (an audit trail of a file held on the device): they keep the client they were recorded for',
+        'clamav_alert_pending' => 'a ClamAV alert waiting to be opened: deleted for the old client by ClamAvActionAlerts::moveWaiting() when the device leaves, and made again for the new client for a finding that moved with it',
         'clamav_schedule' => 'a ClamAV scan schedule: it is tied to the client it was created for and stops when the device no longer belongs to it',
     ];
 
@@ -235,5 +236,36 @@ final class DeviceTransferCompletenessTest extends RmmTestCase
         $this->assertSame(0, $soft($oldIds ?? [0], $this->h, $this->dev));
         $this->assertSame(1, $soft($newIds ?? [0], $this->h, $this->dev));
         $this->assertTrue($t->cancelJob($newTech, $this->dev, $jobId)->ok, 'the new client can act on the queued job that followed');
+    }
+
+    public function testWaitingClamAvAlertsLeaveTheOldClientAndAreMadeAgainOnlyForFindingsThatMovedAndStayOpen(): void
+    {
+        $A = $this->h->clientA;
+        $B = $this->h->clientB;
+        $now = gmdate('Y-m-d H:i:s');
+        $m = $this->h->mysqli;
+        foreach (['open' => 'ca:o' . $this->dev . bin2hex(random_bytes(3)), 'resolved' => 'ca:d' . $this->dev . bin2hex(random_bytes(3))] as $status => $ext) {
+            $m->query("INSERT INTO security_finding (client_id, provider, external_id, device_id, severity, kind, title, first_seen, last_seen, status) VALUES ($A, 'clamav', '$ext', {$this->dev}, 'high', 'malware', 'T in /x', '$now', '$now', '$status')");
+            $fid = (int) $m->insert_id;
+            $m->query("INSERT INTO clamav_finding_detail (finding_id, outcome, outcome_reason) VALUES ($fid, 'quarantine_failed', 'io_error')");
+            $key = 'clamav:finding:' . $fid;
+            $m->query("INSERT INTO clamav_alert_pending (client_id, dedupe_key, device_id, finding_id, severity, title, fields_json, created_at, attempts, next_try) VALUES ($A, '$key', {$this->dev}, $fid, 'error', 'ClamAV: text written for the old client', '{\"finding_id\":$fid,\"action\":\"quarantine\",\"reason\":\"io_error\"}', '$now', 3, '$now')");
+            $ids[$status] = $fid;
+        }
+        $m->query("INSERT INTO clamav_alert_pending (client_id, dedupe_key, device_id, finding_id, severity, title, fields_json, created_at, attempts, next_try) VALUES ($A, 'clamav:path:{$this->dev}:abc', {$this->dev}, NULL, 'error', 'ClamAV: file', '{}', '$now', 0, '$now')");
+
+        $this->assertTrue($this->svc()->transfer($this->dev, $B, 0, 1));
+
+        $this->assertSame([], $this->h->rows("SELECT * FROM clamav_alert_pending WHERE client_id = $A"), 'the old client keeps no waiting alert of the device');
+        $rows = $this->h->rows("SELECT * FROM clamav_alert_pending WHERE device_id = {$this->dev} ORDER BY dedupe_key");
+        $this->assertCount(1, $rows, 'only the open finding that moved with the device has one for the new client');
+        $this->assertSame($B, (int) $rows[0]['client_id']);
+        $this->assertSame('clamav:finding:' . $ids['open'], $rows[0]['dedupe_key']);
+        $this->assertSame(0, (int) $rows[0]['attempts']);
+        $this->assertStringStartsWith('ClamAV: ', $rows[0]['title']);
+        $this->assertStringNotContainsString('old client', $rows[0]['title'], 'rebuilt from the finding\'s own record');
+        $this->assertSame(1, (int) $this->h->rows("SELECT COUNT(*) c FROM security_finding WHERE client_id = $B AND id = {$ids['open']}")[0]['c'], 'the finding moved');
+        $m->query("DELETE FROM security_finding WHERE device_id = {$this->dev}");
+        $m->query("DELETE FROM clamav_alert_pending WHERE device_id = {$this->dev}");
     }
 }

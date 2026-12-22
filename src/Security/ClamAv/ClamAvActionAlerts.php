@@ -76,6 +76,31 @@ final class ClamAvActionAlerts
     }
 
     /**
+     * A device moved to another client ({@see \RivetCore\Rmm\Device\DeviceService::moveCarriedRows()}, same transaction, after its findings moved): its waiting alerts of
+     * the old client are deleted, never carried over. For a finding that moved with the device and is still open a waiting alert is made again for the new client by the
+     * normal rule: the same subject key, severity and fixed sentence rebuilt from the finding's own outcome record (no text of the old client). A waiting alert of a file
+     * without a finding has nothing to follow and ends.
+     */
+    public static function moveWaiting(Sql $sql, int $deviceId, int $newClient): void
+    {
+        $rows = $sql->all('SELECT * FROM clamav_alert_pending WHERE device_id = ? AND client_id <> ?', [$deviceId, $newClient]);
+        foreach ($rows as $r) {
+            $sql->run('DELETE FROM clamav_alert_pending WHERE client_id = ? AND dedupe_key = ?', [(int) $r['client_id'], (string) $r['dedupe_key']]);
+            if ($r['finding_id'] === null) {
+                continue;
+            }
+            $d = $sql->one("SELECT d.outcome, d.outcome_reason, d.links_remaining FROM clamav_finding_detail d JOIN security_finding f ON f.id = d.finding_id
+                WHERE f.client_id = ? AND f.id = ? AND f.device_id = ? AND f.status IN ('open','acknowledged') AND d.outcome <> ''", [$newClient, (int) $r['finding_id'], $deviceId]);
+            if ($d === null) {
+                continue;   // the finding did not move or is done: nothing to alert about
+            }
+            $sql->run('INSERT IGNORE INTO clamav_alert_pending (client_id, dedupe_key, device_id, finding_id, severity, title, fields_json, created_at, attempts, next_try) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)',
+                [$newClient, (string) $r['dedupe_key'], $deviceId, (int) $r['finding_id'], (string) $r['severity'], mb_substr('ClamAV: ' . FindingOutcome::describe((string) $d['outcome'], (string) $d['outcome_reason'], $d['links_remaining'] === null ? null : (int) $d['links_remaining']), 0, 300),
+                    (string) $r['fields_json'], $sql->utcNow(), $sql->utcNow()]);
+        }
+    }
+
+    /**
      * The alerts that could not be opened (see {@see open()}): tried again by the housekeeping pass, spaced out (1, 5, 15, 60 minutes, then every 6 hours), at most 20 times.
      * A subject whose finding was resolved or ignored meanwhile, or whose device is gone, is dropped. Returns how many alerts were opened.
      *
