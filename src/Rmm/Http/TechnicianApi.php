@@ -145,6 +145,7 @@ final class TechnicianApi
         private readonly ?SecurityApi $securityApi = null,
         private readonly ?SecurityIntegrationApi $securityIntegrationApi = null,
         private readonly ?SecurityConfigApi $securityConfigApi = null,
+        private readonly ?AppDevicesApi $appDevicesApi = null,
     ) {
     }
 
@@ -202,6 +203,9 @@ final class TechnicianApi
             }
             if ($seg !== [] && $this->vulnApi !== null && in_array($seg[0], VulnApi::FLEET, true)) {
                 return $this->vulnApi->fleet($req, $who, $seg);
+            }
+            if ($seg !== [] && $this->appDevicesApi !== null && in_array($seg[0], AppDevicesApi::FLEET, true)) {
+                return $this->appDevicesApi->fleet($req, $who, $seg);
             }
             if ($seg !== [] && $this->securityApi !== null && in_array($seg[0], SecurityApi::FLEET, true)) {
                 return $this->securityApi->fleet($req, $who, $seg);

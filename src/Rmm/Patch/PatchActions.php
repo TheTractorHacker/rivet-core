@@ -483,6 +483,29 @@ final class PatchActions
         return ActionResult::ok('ok', 200, 'ok', ['enabled' => $this->settings->featureOn(PatchProtocol::FEATURE)] + $this->reader->fleetUpdates($visible, $clientId, $status, $limit, $offset));
     }
 
+    /**
+     * The computers behind one row of {@see fleetUpdates()} (the update id): see {@see \RivetCore\Rmm\Read\UpdateDeviceList} for the shape. The same access as that list: the
+     * caller's clients only, in the items and in the total; an update id nobody the caller may see has is the same 404 as one that does not exist.
+     *
+     * @param array{q:string,sort:string,dir:string,limit:int,offset:int,state:?string} $options {@see \RivetCore\Rmm\Read\UpdateDeviceList::options()}
+     */
+    public function updateDevices(RmmPrincipal $who, string $updateId, ?int $clientId, array $options): ActionResult
+    {
+        [$visible, $err] = $this->scope($who, RmmAbility::PATCH_VIEW);
+        if ($err !== null) {
+            return $err;
+        }
+        if ($clientId !== null && $clientId > 0 && $visible !== null && !in_array($clientId, $visible, true)) {
+            return ActionResult::fail(404, 'not_found', 'No such update.');
+        }
+        $r = $updateId === '' || strlen($updateId) > 120 ? null : $this->reader->updateDevices($visible, $updateId, $clientId, $options);
+        if ($r === null) {
+            return ActionResult::fail(404, 'not_found', 'No such update.');
+        }
+
+        return ActionResult::ok('ok', 200, 'ok', \RivetCore\Rmm\Read\UpdateDeviceList::answer($r, $options, 'update', $updateId, ['enabled' => $this->settings->featureOn(PatchProtocol::FEATURE)]));
+    }
+
     // ------------------------------------------------------------------ rings, rules, policies
 
     public function listPolicies(RmmPrincipal $who): ActionResult

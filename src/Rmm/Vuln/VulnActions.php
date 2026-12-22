@@ -107,6 +107,30 @@ final class VulnActions
     }
 
     /**
+     * The computers behind one entry of the fleet's `top_software` (the software name): see {@see \RivetCore\Rmm\Read\UpdateDeviceList} for the shape. The same access as that
+     * list; a name that nobody the caller may see has is the same 404 as one that does not exist.
+     *
+     * @param array{q:string,sort:string,dir:string,limit:int,offset:int,state:?string} $options {@see \RivetCore\Rmm\Read\UpdateDeviceList::options()}
+     */
+    public function softwareDevices(RmmPrincipal $who, string $software, array $options, ?int $clientId = null): ActionResult
+    {
+        $err = $this->roleGate($who, RmmAbility::SOFTWARE_VIEW);
+        if ($err !== null) {
+            return $err;
+        }
+        $scope = $this->visible($who);
+        if ($clientId !== null && $clientId > 0) {
+            $scope = $scope !== null && !in_array($clientId, $scope, true) ? [] : [$clientId];   // a client the caller may not see answers like an unknown name
+        }
+        $r = $software === '' || strlen($software) > 200 ? null : $this->read->softwareDevices($scope, $software, $options);
+        if ($r === null) {
+            return ActionResult::fail(404, 'not_found', 'No such software.');
+        }
+
+        return ActionResult::ok('ok', 200, 'ok', \RivetCore\Rmm\Read\UpdateDeviceList::answer($r, $options, 'vulnerability', $software));
+    }
+
+    /**
      * One device: counters, coverage and findings.
      *
      * @param array{status?:string,min_severity?:string,exploited?:bool} $filters

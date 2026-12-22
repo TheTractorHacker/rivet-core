@@ -32,6 +32,8 @@ final class TenantMatrixEnv
     public const SHA = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
     public const HOST = 'downloads.example.test';
     public const WIN_UPDATE = '11111111-2222-3333-4444-555555555555';
+    /** A vulnerable application with an open finding on both clients' devices. */
+    public const VULN_APP = 'Matrix Reader';
 
     public RmmHarness $h;
     public InMemoryRmmEvents $bus;
@@ -216,6 +218,9 @@ final class TenantMatrixEnv
         }
         $this->seedPatches($this->devA, $this->tokenA);
         $this->seedPatches($this->devB, $this->tokenB);
+        foreach ([$this->devA, $this->devB] as $dev) {
+            $this->h->q("INSERT INTO rmm_vuln_finding (device_id, software_key, advisory_id, software_name, installed_version, fixed_version, severity, status, first_seen_at, last_seen_at) VALUES ($dev, 'matrix-app', 'MATRIX-1', '" . self::VULN_APP . "', '1.0', '1.1', 'high', 'open', NOW(), NOW())");
+        }
 
         // ---- the objects of client B (every one is the target of a foreign request)
         $b = &$this->b;

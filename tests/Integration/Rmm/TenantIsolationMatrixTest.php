@@ -151,6 +151,12 @@ final class TenantIsolationMatrixTest extends TestCase
         return ['m' => $m, 'ab' => $ab, 'where' => $where, 'w' => $w, 'call' => $call] + $o;
     }
 
+    /** @return array{q:string,sort:string,dir:string,limit:int,offset:int,state:?string} */
+    private static function appOptions(): array
+    {
+        return \RivetCore\Rmm\Read\UpdateDeviceList::options([], \RivetCore\Rmm\Read\UpdateDeviceList::PATCH_STATES);
+    }
+
     /** @return array<string,array<string,mixed>> */
     public static function rows(): array
     {
@@ -695,6 +701,17 @@ final class TenantIsolationMatrixTest extends TestCase
                 }),
             $mk('compliance', [A::PATCH_VIEW], 'a client filter outside visibleClientIds() is 404', false, fn (E $e, string $t, RmmPrincipal $p) => fn () => $pa($e)->compliance($p, ['client_id' => $e->client($t)])),
             $mk('fleetUpdates', [A::PATCH_VIEW], 'a client filter outside visibleClientIds() is 404', false, fn (E $e, string $t, RmmPrincipal $p) => fn () => $pa($e)->fleetUpdates($p, 'available', $e->client($t), 10, 0)),
+            $mk('updateDevices#client', [A::PATCH_VIEW], 'a client filter outside visibleClientIds() is 404, the same answer as an update id nobody has', false,
+                fn (E $e, string $t, RmmPrincipal $p) => fn () => $pa($e)->updateDevices($p, E::WIN_UPDATE, $e->client($t), self::appOptions())),
+            $mk('updateDevices#key', [A::PATCH_VIEW], 'the update id is looked up among the rows of the caller\'s clients only: an id that only another client has is the same 404 as one that does not exist', false,
+                function (E $e, string $t, RmmPrincipal $p) use ($pa) {
+                    $key = 'matrix-key-' . $t;
+                    if ($t !== E::MISSING) {
+                        $e->h->q("INSERT IGNORE INTO rmm_patch_available (device_id, client_id, update_id, title, kind, status, first_seen_at, last_seen_at) VALUES ({$e->dev($t)}, {$e->client($t)}, '$key', 'Matrix', 'other', 'available', NOW(), NOW())");
+                    }
+
+                    return fn () => $pa($e)->updateDevices($p, $key, null, self::appOptions());
+                }),
             $mk('savePolicy', [A::PATCH_MANAGE], 'writeGate(): a patch policy is fleet-wide, needs a caller not limited to some clients', true,
                 function (E $e, string $t, RmmPrincipal $p) use ($pa) {
                     $k = $t === E::MISSING ? E::NO_ID : $e->patchPolicyId;
@@ -1296,6 +1313,8 @@ final class TenantIsolationMatrixTest extends TestCase
             ['PatchApi', 'POST', 'patches/decline', ['update_ids' => [E::WIN_UPDATE], 'device_id' => '{dn}'], [A::PATCH_MANAGE], null, '', ['reset' => true]],
             ['PatchApi', 'GET', 'patches/compliance?client_id={client}', null, [A::PATCH_VIEW]],
             ['PatchApi', 'GET', 'patches?client_id={client}', null, [A::PATCH_VIEW]],
+            ['AppDevicesApi', 'GET', 'app_devices?kind=update&key=' . E::WIN_UPDATE . '&client_id={client}', null, [A::PATCH_VIEW]],
+            ['AppDevicesApi', 'GET', 'app_devices?kind=vulnerability&key=' . rawurlencode(E::VULN_APP) . '&client_id={client}', null, [A::DEVICE_VIEW, A::SOFTWARE_VIEW]],
             ['PatchApi', 'PUT', 'patches/rules/{prule}', ['name' => 'rr', 'after_days' => 2, 'client_id' => '{ownclient}'], [A::PATCH_MANAGE]],
             ['PatchApi', 'DELETE', 'patches/rules/{prule}', null, [A::PATCH_MANAGE]],
             ['PatchApi', 'PUT', 'patch_policies/{ppolicy}', ['name' => 'pp'], [A::PATCH_MANAGE], null, 'fleet-wide', ['ctl' => 'admin']],

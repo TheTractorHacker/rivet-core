@@ -4,7 +4,10 @@ declare(strict_types=1);
 
 namespace RivetCore\Rmm\Patch;
 
+use RivetCore\Rmm\Contracts\RmmAssetNamesInterface;
 use RivetCore\Rmm\Contracts\RmmTenancyInterface;
+use RivetCore\Rmm\Read\ActiveSelection;
+use RivetCore\Rmm\Read\UpdateDeviceList;
 use RivetCore\Rmm\Settings\RmmSettings;
 use RivetCore\Rmm\Support\Sql;
 
@@ -28,6 +31,8 @@ final class PatchReader
         private readonly ?RmmTenancyInterface $tenancy = null,
         ?\RivetCore\Rmm\Store\PatchHistoryStore $history = null,
         private readonly ?PatchConfigureService $configure = null,
+        private readonly ?RmmAssetNamesInterface $assetNames = null,
+        private readonly ?ActiveSelection $active = null,
     ) {
         $this->patchHistory = $history ?? new \RivetCore\Rmm\Store\MariaDb\MariaDbPatchHistoryStore($sql);
     }
@@ -309,6 +314,9 @@ final class PatchReader
         }
         $w = ['status = ?'];
         $p = [in_array($status, PatchProtocol::STATUSES, true) ? $status : 'available'];
+        [$act, $ap] = ($this->active ?? new ActiveSelection())->rows();   // only active computers: the number on a row is what a click on it reaches
+        $w[] = $act;
+        array_push($p, ...$ap);
         if ($visible !== null) {
             $w[] = 'client_id IN (' . implode(',', array_fill(0, count($visible), '?')) . ')';
             array_push($p, ...$visible);
@@ -347,5 +355,55 @@ final class PatchReader
             return ['update_id' => $id, 'title' => (string) $v['title'], 'kb' => (string) $v['kb'], 'kind' => (string) $v['kind'], 'severity' => (string) $v['severity'],
                 'devices' => (int) $r['devices'], 'first_seen_at' => Sql::iso((string) $r['first_seen_at']), 'reboot_required' => (int) $r['reboot_required'] === 1, 'reports_disagree' => isset($disagree[$id])];
         }, $rows), 'total' => $total];
+    }
+
+    /**
+     * The computers behind one fleet row: every device that has this update id, with the update's state on it (see {@see UpdateDeviceList}). One indexed lookup on
+     * `idx_update` (the update id), then a join of those rows only to the devices; the client scope is applied to the update rows exactly as {@see fleetUpdates()} does,
+     * so the total counts only the caller's computers. Null when no visible device has the update (an unknown id and one that only other clients' devices have are the same).
+     *
+     * @param list<int>|null $visible
+     * @param array{q:string,sort:string,dir:string,limit:int,offset:int,state:?string} $o {@see UpdateDeviceList::options()}
+     * @return array{items:list<array<string,mixed>>,total:int}|null
+     */
+    public function updateDevices(?array $visible, string $updateId, ?int $clientId, array $o): ?array
+    {
+        if ($visible !== null && $visible === []) {
+            return null;
+        }
+        [$act, $ap] = ($this->active ?? new ActiveSelection())->joined('d', 'p.client_id');
+        $w = ['p.update_id = ?', $act];
+        $p = [$updateId, ...$ap];
+        if ($visible !== null) {
+            $w[] = 'p.client_id IN (' . implode(',', array_fill(0, count($visible), '?')) . ')';
+            array_push($p, ...array_map('intval', $visible));
+        }
+        if ($clientId !== null && $clientId > 0) {
+            $w[] = 'p.client_id = ?';
+            $p[] = $clientId;
+        }
+        $key = implode(' AND ', $w);
+        if ((int) $this->sql->val("SELECT EXISTS (SELECT 1 FROM rmm_patch_available p JOIN endpoint_agent_devices d ON d.device_id = p.device_id WHERE $key)", $p) === 0) {
+            return null;
+        }
+        $state = "CASE p.status WHEN 'approved' THEN 'scheduled' WHEN 'installed' THEN IF(p.reboot_required = 1 AND d.pending_reboot = 1, 'installed_pending_restart', 'installed') ELSE p.status END";
+        $filter = $w;
+        $fp = $p;
+        if ($o['state'] !== null) {
+            $filter[] = "($state) = ?";
+            $fp[] = $o['state'];
+        }
+        if ($o['q'] !== '') {
+            $filter[] = "d.hostname LIKE ? ESCAPE '!'";
+            $fp[] = UpdateDeviceList::like($o['q']);
+        }
+        $where = implode(' AND ', $filter);
+        $from = 'FROM rmm_patch_available p JOIN endpoint_agent_devices d ON d.device_id = p.device_id';
+        $total = (int) $this->sql->val("SELECT COUNT(*) $from WHERE $where", $fp);
+        $order = UpdateDeviceList::orderBy($o['sort'], $o['dir'], ['hostname' => 'd.hostname', 'state' => $state, 'version' => 'p.current_version', 'last_seen_at' => 'p.last_seen_at']);
+        $rows = $this->sql->all("SELECT p.device_id, p.client_id, d.hostname, d.asset_id, d.pending_reboot, p.current_version AS version, p.version AS target_version, ($state) AS state, p.last_seen_at, d.last_checkin_at
+            $from WHERE $where ORDER BY $order LIMIT " . (int) $o['limit'] . ' OFFSET ' . (int) $o['offset'], $fp);
+
+        return ['items' => UpdateDeviceList::items($rows, $this->assetNames, $this->sql->utcAt(-(int) $this->settings->get()['offline_after_s'])), 'total' => $total];
     }
 }

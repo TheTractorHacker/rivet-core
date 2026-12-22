@@ -1,0 +1,84 @@
+<?php
+
+declare(strict_types=1);
+
+namespace RivetCore\Rmm\Technician;
+
+use RivetCore\Rmm\Authz\RmmAbility;
+use RivetCore\Rmm\Authz\RmmAuthorizer;
+use RivetCore\Rmm\Authz\RmmPrincipal;
+use RivetCore\Rmm\Patch\PatchActions;
+use RivetCore\Rmm\Read\AppDeviceSource;
+use RivetCore\Rmm\Read\UpdateDeviceList;
+use RivetCore\Rmm\Vuln\VulnActions;
+
+/**
+ * "Which computers are behind this row": one question for the three lists of the "apps to update" page, answered in one shape ({@see UpdateDeviceList}). `kind` says which list
+ * the row belongs to and `key` is the row's key in it: `update` (the update id of a row of the fleet patch list), `vulnerability` (the software name of an entry of the vulnerable
+ * software list) or `wazuh` (answered by the {@see AppDeviceSource} the security module hands to the module; without one, 422). Each kind has the access of its own list, in the
+ * items and in the total, and an unknown key and one that only other clients' computers have are the same 404. Computers that cannot take the update now are listed and marked
+ * (`blocked_by`), so the total is the number of the row.
+ *
+ * @api
+ */
+final class AppDevicesActions
+{
+    /** @param array<string,AppDeviceSource> $sources kind => source (only `wazuh` is taken from outside) */
+    public function __construct(
+        private readonly PatchActions $patches,
+        private readonly VulnActions $vulns,
+        private readonly RmmAuthorizer $authz,
+        private readonly array $sources = [],
+    ) {
+    }
+
+    /**
+     * @param array<string,mixed> $query kind, key, client_id and the options of {@see UpdateDeviceList::options()}
+     */
+    public function devices(RmmPrincipal $who, array $query): ActionResult
+    {
+        $kind = $query['kind'] ?? null;
+        if (!is_string($kind) || !in_array($kind, UpdateDeviceList::KINDS, true)) {
+            return ActionResult::fail(422, 'invalid', 'kind must be one of ' . implode(', ', UpdateDeviceList::KINDS) . '.');
+        }
+        $source = $kind === 'wazuh' ? ($this->sources['wazuh'] ?? null) : null;
+        if ($kind === 'wazuh' && $source === null) {
+            return ActionResult::fail(422, 'invalid', 'kind wazuh is not available here.');
+        }
+        $key = $query['key'] ?? null;
+        if (!is_string($key) || $key === '') {
+            return ActionResult::fail(422, 'invalid', 'key is required.');
+        }
+        if (isset($query['client_id']) && $query['client_id'] !== '' && (!is_string($query['client_id']) || !ctype_digit($query['client_id']) || strlen($query['client_id']) > 9)) {
+            return ActionResult::fail(422, 'invalid', 'client_id must be a whole number.');
+        }
+        $client = isset($query['client_id']) && $query['client_id'] !== '' ? (int) $query['client_id'] : null;
+        $states = match ($kind) {
+            'update' => UpdateDeviceList::PATCH_STATES,
+            'vulnerability' => UpdateDeviceList::APP_STATES,
+            default => $source->states(),
+        };
+        $o = UpdateDeviceList::options($query, $states);
+        if (is_string($o)) {
+            return ActionResult::fail(422, 'invalid', $o);
+        }
+        if ($kind === 'update') {
+            return $this->patches->updateDevices($who, $key, $client, $o);
+        }
+        if ($kind === 'vulnerability') {
+            return $this->vulns->softwareDevices($who, $key, $o, $client);
+        }
+        if (($denied = $this->authz->check($who->userId, RmmAbility::DEVICE_VIEW, 0)) !== null) {
+            return ActionResult::fail(403, 'forbidden', $denied);
+        }
+        $visible = $this->authz->visibleClientIds($who->userId);
+        if ($client !== null && $client > 0 && $visible !== null && !in_array($client, $visible, true)) {
+            return ActionResult::fail(404, 'not_found', 'No such app.');
+        }
+        $r = $source->devices($who->userId, $visible, $key, $client !== null && $client > 0 ? $client : null, $o);
+        if ($r === null) {
+            return ActionResult::fail(404, 'not_found', 'No such app.');
+        }
+        return ActionResult::ok('ok', 200, 'ok', UpdateDeviceList::answer($r, $o, 'wazuh', $key, $r['data'] ?? []));
+    }
+}

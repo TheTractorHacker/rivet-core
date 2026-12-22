@@ -32,6 +32,7 @@ final class PatchApprovalService
         private readonly PatchPolicyStore $policies,
         private readonly ?ApprovalService $approvals = null,
         private readonly ?RmmEventPublisher $events = null,
+        private readonly ?\RivetCore\Rmm\Read\ActiveSelection $active = null,
     ) {
     }
 
@@ -46,8 +47,10 @@ final class PatchApprovalService
      */
     public function select(array $f, ?array $visible, int $limit = self::MAX_PAIRS + 1): array
     {
-        $where = [];
-        $p = [];
+        // only active computers (not retired, not revoked, not of an archived client): what the page counts is what is approved or declined
+        [$act, $ap] = ($this->active ?? new \RivetCore\Rmm\Read\ActiveSelection())->rows();
+        $where = [$act];
+        $p = $ap;
         if ($visible !== null) {
             if ($visible === []) {
                 return [];
@@ -190,7 +193,8 @@ final class PatchApprovalService
             if (!is_array($pair) || count($pair) !== 2 || !is_int($pair[0]) || !is_string($pair[1])) {
                 continue;
             }
-            $r = $this->sql->one('SELECT id, device_id, client_id, update_id, kind, status, title, kb, severity FROM rmm_patch_available WHERE device_id = ? AND update_id = ?', [$pair[0], $pair[1]]);
+            [$act, $ap] = ($this->active ?? new \RivetCore\Rmm\Read\ActiveSelection())->rows();
+            $r = $this->sql->one("SELECT id, device_id, client_id, update_id, kind, status, title, kb, severity FROM rmm_patch_available WHERE device_id = ? AND update_id = ? AND $act", [$pair[0], $pair[1], ...$ap]);
             if ($r !== null) {
                 $rows[] = ['id' => (int) $r['id'], 'device_id' => (int) $r['device_id'], 'client_id' => (int) $r['client_id'], 'update_id' => (string) $r['update_id'], 'kind' => (string) $r['kind'],
                     'status' => (string) $r['status'], 'title' => (string) $r['title'], 'kb' => (string) $r['kb'], 'severity' => (string) $r['severity']];

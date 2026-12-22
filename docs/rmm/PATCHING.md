@@ -4,6 +4,8 @@ Detect first, install gated. A device reports which updates it is missing; a per
 
 Status: **built in Core (migration 0028), not adopted by an edition yet**, behind the `patching` sub-switch (off by default). Linux (apt, dnf, yum, zypper best effort) is proven end to end on a real systemd container with a real apt ([section 11](#11-what-is-proven-and-what-is-not)). Windows: the **scan** was run read-only on a real Windows 11 machine (results in [WINDOWS_VERIFICATION.md](WINDOWS_VERIFICATION.md)); the Windows **install** path is cross-compiled and vetted only and has **never been run** on a real machine.
 
+The computers behind one row of the fleet list: `GET /endpoint_devices/app_devices?kind=update&key=` (paged, searchable, sorted; states available, declined, scheduled, failed, installed, installed_pending_restart; same scope as the list). The fleet list, approve, decline and this list count only active computers (not retired, not revoked, not of an archived client); a computer that comes back from retirement has its updates `available` again and they are not approved until someone decides. Note: automatic installs of already approved updates (`PatchScheduler`) still run for the computers of an archived client; that is left as it was and is a decision for the maintainer.
+
 Related: [FEATURES.md](FEATURES.md) rows 9.3 to 9.6, [openapi-device.yaml](openapi-device.yaml) (`/endpoint_devices/{id}/patches*`, `/endpoint_devices/patches*`, `/endpoint_devices/patch_policies*`), [CAPACITY.md](CAPACITY.md), [PROTOCOL.md](PROTOCOL.md), [docs/modules/rmm.md](../modules/rmm.md), issue [#72](https://github.com/TheTractorHacker/rivet-core/issues/72).
 
 ## 1. The model in one page

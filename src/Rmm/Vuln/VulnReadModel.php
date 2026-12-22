@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace RivetCore\Rmm\Vuln;
 
+use RivetCore\Rmm\Contracts\RmmAssetNamesInterface;
+use RivetCore\Rmm\Read\ActiveSelection;
+use RivetCore\Rmm\Read\UpdateDeviceList;
 use RivetCore\Rmm\Settings\RmmSettings;
 use RivetCore\Rmm\Support\Sql;
 
@@ -19,7 +22,7 @@ final class VulnReadModel
 {
     private const RANK = "CASE f.severity WHEN 'critical' THEN 4 WHEN 'high' THEN 3 WHEN 'medium' THEN 2 WHEN 'low' THEN 1 ELSE 0 END";
 
-    public function __construct(private readonly Sql $sql, private readonly ?RmmSettings $settings = null)
+    public function __construct(private readonly Sql $sql, private readonly ?RmmSettings $settings = null, private readonly ?RmmAssetNamesInterface $assetNames = null, private readonly ?ActiveSelection $active = null)
     {
     }
 
@@ -155,10 +158,54 @@ final class VulnReadModel
     public function topSoftware(?array $clientIds = null, int $limit = 20): array
     {
         [$sc, $sp] = self::scope($clientIds);
+        [$act, $ap] = ($this->active ?? new ActiveSelection())->joined();
 
         return $this->sql->all("SELECT f.software_name, COUNT(DISTINCT f.device_id) AS devices, COUNT(*) AS findings, MAX(f.exploited) AS exploited, MAX(" . self::RANK . ") AS severity_rank
-            FROM rmm_vuln_finding f JOIN endpoint_agent_devices d ON d.device_id = f.device_id WHERE f.status = 'open' AND d.retired_at IS NULL$sc
-            GROUP BY f.software_name ORDER BY exploited DESC, devices DESC, severity_rank DESC, f.software_name LIMIT ?", array_merge($sp, [max(1, min(500, $limit))]));
+            FROM rmm_vuln_finding f JOIN endpoint_agent_devices d ON d.device_id = f.device_id WHERE f.status = 'open' AND $act$sc
+            GROUP BY f.software_name ORDER BY exploited DESC, devices DESC, severity_rank DESC, f.software_name LIMIT ?", array_merge($ap, $sp, [max(1, min(500, $limit))]));
+    }
+
+    /**
+     * The computers behind one vulnerable application, as {@see topSoftware()} groups it (by the software name): one row per device with an open finding for it
+     * (see {@see UpdateDeviceList}). One indexed lookup on `idx_vuln_finding_sw` (name, status), joined to the devices of those rows; the client scope is the one of
+     * the list it belongs to, retired devices are left out, and the total counts only the caller's computers. Null when no visible device has it (an unknown name
+     * and one that only other clients' devices have are the same).
+     *
+     * @param ?list<int> $clientIds
+     * @param array{q:string,sort:string,dir:string,limit:int,offset:int,state:?string} $o {@see UpdateDeviceList::options()}
+     * @return array{items:list<array<string,mixed>>,total:int}|null
+     */
+    public function softwareDevices(?array $clientIds, string $software, array $o): ?array
+    {
+        [$sc, $sp] = self::scope($clientIds);
+        $from = 'FROM rmm_vuln_finding f JOIN endpoint_agent_devices d ON d.device_id = f.device_id';
+        [$act, $ap] = ($this->active ?? new ActiveSelection())->joined();
+        $base = "f.software_name = ? AND f.status = 'open' AND $act$sc";
+        $bp = array_merge([$software], $ap, $sp);
+        if ((int) $this->sql->val("SELECT EXISTS (SELECT 1 $from WHERE $base)", $bp) === 0) {
+            return null;
+        }
+        $having = [];
+        $hp = [];
+        $where = $base;
+        $wp = $bp;
+        if ($o['q'] !== '') {
+            $where .= " AND d.hostname LIKE ? ESCAPE '!'";
+            $wp[] = UpdateDeviceList::like($o['q']);
+        }
+        $state = "IF(MAX(f.fixed_version) IS NULL OR MAX(f.fixed_version) = '', 'no_fix', 'available')";
+        if ($o['state'] !== null) {
+            $having[] = "$state = ?";
+            $hp[] = $o['state'];
+        }
+        $h = $having === [] ? '' : ' HAVING ' . implode(' AND ', $having);
+        $group = 'GROUP BY f.device_id, d.client_id, d.hostname, d.asset_id, d.pending_reboot, d.last_checkin_at';
+        $total = (int) $this->sql->val("SELECT COUNT(*) FROM (SELECT f.device_id $from WHERE $where $group$h) t", array_merge($wp, $hp));
+        $order = UpdateDeviceList::orderBy($o['sort'], $o['dir'], ['hostname' => 'd.hostname', 'state' => $state, 'version' => 'MAX(f.installed_version)', 'last_seen_at' => 'MAX(f.last_seen_at)']);
+        $rows = $this->sql->all("SELECT f.device_id, d.client_id, d.hostname, d.asset_id, d.pending_reboot, MAX(f.installed_version) AS version, MAX(f.fixed_version) AS target_version, $state AS state,
+            MAX(f.last_seen_at) AS last_seen_at, d.last_checkin_at $from WHERE $where $group$h ORDER BY $order LIMIT " . (int) $o['limit'] . ' OFFSET ' . (int) $o['offset'], array_merge($wp, $hp));
+
+        return ['items' => UpdateDeviceList::items($rows, $this->assetNames, $this->settings === null ? null : $this->sql->utcAt(-(int) $this->settings->get()['offline_after_s'])), 'total' => $total];
     }
 
     /**
