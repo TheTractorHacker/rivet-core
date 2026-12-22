@@ -2096,7 +2096,7 @@ final class RmmModule
         $wazuh = ($this->options['app_device_sources'] ?? [])['wazuh'] ?? null;
         $wazuh = $wazuh instanceof \Closure ? $wazuh() : $wazuh;
 
-        return $this->appDevicesActions ??= new \RivetCore\Rmm\Technician\AppDevicesActions($this->patchActions(), $this->vulnerabilityActions(), $this->authorizer(), $wazuh === null ? [] : ['wazuh' => $wazuh], new \RivetCore\Security\SecurityOverviewService($this->sql(), $this->policy), $this->settings());
+        return $this->appDevicesActions ??= new \RivetCore\Rmm\Technician\AppDevicesActions($this->patchActions(), $this->vulnerabilityActions(), $this->authorizer(), $wazuh === null ? [] : ['wazuh' => $wazuh], $this->sql(), $this->policy, $this->settings());
     }
 
     public function appDevicesApi(): \RivetCore\Rmm\Http\AppDevicesApi

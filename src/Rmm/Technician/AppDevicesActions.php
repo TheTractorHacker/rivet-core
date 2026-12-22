@@ -29,7 +29,8 @@ final class AppDevicesActions
         private readonly VulnActions $vulns,
         private readonly RmmAuthorizer $authz,
         private readonly array $sources = [],
-        private readonly ?\RivetCore\Security\SecurityOverviewService $security = null,
+        private readonly ?\RivetCore\Rmm\Support\Sql $sql = null,
+        private readonly ?\RivetCore\Contracts\AccessPolicyInterface $policy = null,
         private readonly ?\RivetCore\Rmm\Settings\RmmSettings $settings = null,
     ) {
     }
@@ -75,7 +76,7 @@ final class AppDevicesActions
             return ActionResult::fail(403, 'forbidden', $denied);
         }
         // and the Security right: the source is given only the clients the caller may see AND holds `security.view` on (never "all"), and a client outside them is the same 404
-        $visible = $this->security?->scope($who->userId, $this->authz->visibleClientIds($who->userId), $client !== null && $client > 0 ? $client : null) ?? [];
+        $visible = $this->securityClients($who->userId, $client !== null && $client > 0 ? $client : null);
         if ($visible === []) {
             return ActionResult::fail(404, 'not_found', 'No such app.');
         }
@@ -84,5 +85,31 @@ final class AppDevicesActions
             return ActionResult::fail(404, 'not_found', 'No such app.');
         }
         return ActionResult::ok('ok', 200, 'ok', UpdateDeviceList::answer($r, $o, 'wazuh', $key, $r['data'] ?? []));
+    }
+
+    /**
+     * The clients the source may be asked about: those the caller sees in the RMM and holds `security.view` on. A caller who sees every client is given every client that has
+     * computers (not only the ones with rows in the Security tables: what only the source knows would be left out), so the answer never depends on what was synced locally.
+     *
+     * @return list<int>
+     */
+    private function securityClients(int $userId, ?int $clientId): array
+    {
+        $visible = $this->authz->visibleClientIds($userId);
+        if ($clientId !== null) {
+            $candidates = $visible === null || in_array($clientId, $visible, true) ? [$clientId] : [];
+        } elseif ($visible !== null) {
+            $candidates = array_values(array_unique(array_filter(array_map('intval', $visible), static fn (int $c): bool => $c > 0)));
+        } else {
+            $candidates = [];
+            foreach ($this->sql?->all('SELECT DISTINCT client_id FROM endpoint_agent_devices WHERE client_id > 0 ORDER BY client_id') ?? [] as $r) {
+                $candidates[] = (int) $r['client_id'];
+            }
+        }
+        if ($this->policy === null) {
+            return $candidates;
+        }
+
+        return array_values(array_filter($candidates, fn (int $c): bool => $this->policy->can($userId, \RivetCore\Security\SecurityAbility::VIEW, 'client', $c)));
     }
 }

@@ -10322,7 +10322,7 @@
         "RivetCore\\Rmm\\Technician\\AppDevicesActions": {
             "kind": "final class",
             "methods": {
-                "__construct": "__construct(RivetCore\\Rmm\\Patch\\PatchActions $patches, RivetCore\\Rmm\\Vuln\\VulnActions $vulns, RivetCore\\Rmm\\Authz\\RmmAuthorizer $authz, array $sources = [], ?RivetCore\\Security\\SecurityOverviewService $security = NULL, ?RivetCore\\Rmm\\Settings\\RmmSettings $settings = NULL)",
+                "__construct": "__construct(RivetCore\\Rmm\\Patch\\PatchActions $patches, RivetCore\\Rmm\\Vuln\\VulnActions $vulns, RivetCore\\Rmm\\Authz\\RmmAuthorizer $authz, array $sources = [], ?RivetCore\\Rmm\\Support\\Sql $sql = NULL, ?RivetCore\\Contracts\\AccessPolicyInterface $policy = NULL, ?RivetCore\\Rmm\\Settings\\RmmSettings $settings = NULL)",
                 "devices": "devices(RivetCore\\Rmm\\Authz\\RmmPrincipal $who, array $query): RivetCore\\Rmm\\Technician\\ActionResult"
             }
         },

@@ -16,7 +16,8 @@ namespace RivetCore\Rmm\Read;
  *
  * Access: Core checks the right BEFORE it calls the source: the `wazuh` switch must be on (otherwise the kind answers 422 like a missing source), and the caller needs the Security
  * right `security.view` on the clients concerned. `$visibleClientIds` is therefore the list of clients the caller may see in the RMM AND holds `security.view` on, never null and never
- * empty (an empty one is answered 404 by Core without calling the source). The source does NOT have to check the switch or the right again, but it must never return computers of other
+ * empty (an empty one is answered 404 by Core without calling the source). For a caller who sees every client it is every client that has computers, not only the ones with
+ * rows in the Security tables. The source does NOT have to check the switch or the right again, but it must never return computers of other
  * clients; the total and the items cover only the computers of those clients that are active (see {@see ActiveSelection}). A key nobody the caller may see has answers like
  * one that does not exist: null.
  *
