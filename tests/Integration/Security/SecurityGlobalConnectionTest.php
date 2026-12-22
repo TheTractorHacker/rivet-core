@@ -295,7 +295,7 @@ final class SecurityGlobalConnectionTest extends TestCase
         $r = $this->sync();
         $this->assertSame(0, $r['failed']);
         $this->assertSame(2, $r['linked'], 'web01 -> client A, web02 -> client B');
-        $this->assertSame(1, $this->agentListCalls(), 'the agent list is read once for both clients, not once per client');
+        $this->assertLessThanOrEqual(2, $this->agentListCalls(), 'the agent list is read once for the sync and once, shared, for the identity check of both clients, not once per client');
         $this->assertSame(1, $this->healthCalls(), 'one health answer for one manager');
 
         $this->assertSame([$da], array_map('intval', array_column($this->h->db->fetchAll('SELECT device_id FROM security_wazuh_link WHERE client_id = ?', [$this->a]), 'device_id')));

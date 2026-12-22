@@ -11919,12 +11919,14 @@
                 "groupMap": "groupMap(): array",
                 "hiddenLink": "hiddenLink(int $clientId, int $deviceId): ?array",
                 "hiddenLinks": "hiddenLinks(array $clients = []): array",
+                "identityDiffers": "static identityDiffers(string $storedName, string $storedRegistered, RivetCore\\Security\\Wazuh\\WazuhAgent $a): bool",
                 "instant": "static instant(?string $text): ?int",
                 "link": "link(int $clientId, int $deviceId, string $agentId, string $connectionKey, ?string $agentName = NULL, ?string $registeredAt = NULL): void",
                 "linksFor": "linksFor(int $clientId, string $connectionKey, bool $withHeld = false): array",
                 "missingLinks": "missingLinks(int $clientId, string $connectionKey): array",
                 "norm": "static norm(string $name): string",
                 "purgeForeign": "purgeForeign(int $clientId, string $connectionKey): int",
+                "readable": "readable(int $clientId, string $connectionKey, array $agents): array",
                 "recordSuggestions": "recordSuggestions(string $connectionKey, array $found): void",
                 "reject": "reject(int $id, ?int $actorUserId): bool",
                 "rejectedPairs": "rejectedPairs(string $connectionKey): array",
@@ -12031,6 +12033,7 @@
                 "label": "label(): string",
                 "lastKindStatus": "lastKindStatus(): array",
                 "lastReadWasComplete": "lastReadWasComplete(): bool",
+                "lastWaiting": "lastWaiting(): array",
                 "queryEvents": "queryEvents(int $clientId, DateTimeImmutable $since): ?array",
                 "render": "render(array $config, string $os): string",
                 "sharedHealth": "sharedHealth(int $clientId): RivetCore\\Security\\ProviderHealth",
@@ -12079,14 +12082,15 @@
         "RivetCore\\Security\\Wazuh\\WazuhSyncResult": {
             "kind": "final class",
             "methods": {
-                "__construct": "__construct(array $linked = [], array $alreadyLinked = [], array $ambiguous = [], array $unmatched = [], ?int $agentsTotal = NULL)"
+                "__construct": "__construct(array $linked = [], array $alreadyLinked = [], array $ambiguous = [], array $unmatched = [], ?int $agentsTotal = NULL, int $waiting = 0)"
             },
             "properties": {
                 "agentsTotal": "readonly ?int",
                 "alreadyLinked": "readonly array",
                 "ambiguous": "readonly array",
                 "linked": "readonly array",
-                "unmatched": "readonly array"
+                "unmatched": "readonly array",
+                "waiting": "readonly int"
             }
         },
         "RivetCore\\Security\\Wazuh\\WazuhSyncStateStore": {
@@ -12106,7 +12110,9 @@
                 "recordKinds": "recordKinds(int $scope, array $kinds): void",
                 "recordSuccess": "recordSuccess(int $scope, int $total, int $matched, int $ambiguous, int $unmatched, ?int $findingsRead = NULL, ?string $error = NULL): void",
                 "safeMessage": "static safeMessage(string $message): string",
-                "setHold": "setHold(int $scope, string $reason, int $count): bool"
+                "setHold": "setHold(int $scope, string $reason, int $count): bool",
+                "setWaiting": "setWaiting(int $row, int $count): void",
+                "waiting": "waiting(int $row): int"
             }
         },
         "RivetCore\\Security\\Wazuh\\WazuhTransport": {

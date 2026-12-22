@@ -12,7 +12,7 @@ use RivetCore\Security\Wazuh\WazuhConnectionIdentity;
  * Wazuh connection hardening. Adds to `security_wazuh_link` the columns `connection_key` (which connection made the link), `agent_name` and `agent_registered`
  * (the agent the link was made with: a manager that reuses an id for another machine is a new agent), `suspended_at`, `missing_count` and `missing_since`
  * (an agent absent from complete reads), `suspended_reason`; `security_wazuh_sync_state.hold_reason`, `hold_since`, `hold_count` (a connection held because many links changed at once)
- * and `kinds_json` (why a kind of finding was not read); `security_integration.row_version` (a conditional write for two administrators saving at once); `security_finding.suspended_at` (hidden until its link is confirmed again); `security_provider_health.failure_streak`,
+ * `kinds_json` (why a kind of finding was not read) and `waiting_count` (linked agents a run did not read because the manager lists another computer under their id); `security_integration.row_version` (a conditional write for two administrators saving at once); `security_finding.suspended_at` (hidden until its link is confirmed again); `security_provider_health.failure_streak`,
  * `window_started_at` and `window_failures` (consecutive and recent failed checks); and the tables of {@see SecurityWazuhHardeningSchema}. Then it deals with
  * the links that exist already, which carry no identity:
  *
@@ -48,6 +48,7 @@ final class Migration0075WazuhConnectionHardening implements MigrationInterface
         $this->addColumn($database, 'security_wazuh_sync_state', 'hold_since', 'datetime DEFAULT NULL');
         $this->addColumn($database, 'security_wazuh_sync_state', 'hold_count', 'int(11) NOT NULL DEFAULT 0');
         $this->addColumn($database, 'security_wazuh_sync_state', 'kinds_json', 'text DEFAULT NULL');
+        $this->addColumn($database, 'security_wazuh_sync_state', 'waiting_count', 'int(11) NOT NULL DEFAULT 0');
         $this->addColumn($database, 'security_integration', 'row_version', 'int(11) NOT NULL DEFAULT 0');
         $this->addColumn($database, 'security_finding', 'suspended_at', 'datetime DEFAULT NULL');
         $this->addColumn($database, 'security_provider_health', 'failure_streak', 'int(11) NOT NULL DEFAULT 0');

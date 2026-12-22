@@ -621,4 +621,56 @@ final class WazuhDoubtTest extends WazuhHardeningTestCase
         $this->assertSame([], $this->active($this->a));
         $this->assertSame(3, $this->rows('SELECT COUNT(*) c FROM security_wazuh_link WHERE client_id = ? AND suspended_at IS NOT NULL', [$this->a]));
     }
+
+    public function testAnAgentNameThatTheManagerListsTwiceIsNeverTakenOver(): void
+    {
+        $this->boots();
+        $this->createGlobal();
+        foreach ([['001', 'dc01', $this->a], ['002', 'srv2', $this->a], ['003', 'srv3', $this->a]] as [$id, $n, $c]) {
+            $this->wazuh->addAgent($id, $n, '10.0.3.' . (int) $id, registeredAt: '2026-12-20T00:00:00Z');
+            $this->manualLink($c, $id, $this->device($c, $n, '10.0.3.' . (int) $id), $n);
+        }
+        $this->wazuh->addAgent('009', 'dc01', '10.7.7.9', registeredAt: '2026-12-20T00:00:00Z');   // client b's computer: it exists only in Wazuh
+        $this->sync();
+        $this->assertNotNull($this->h->module->wazuhManagement()->hold(0));
+        $r = $this->accept();
+        $this->assertSame([2, 1], [$r['adopted'], $r['waiting']], 'dc01 waits: the manager lists two of that name');
+        $this->assertSame(['srv2', 'srv3'], $this->linkedNames($this->a));
+    }
+
+    /** @return array{0:int,1:int} adopted, waiting */
+    private function lateEnrolment(bool $autoMatch, string $deviceIp): array
+    {
+        $this->boots($autoMatch ? ['wazuh_auto_match_by_name' => true] : []);
+        $this->createGlobal();
+        foreach ([['001', 'dc01', $deviceIp], ['002', 'srv2', '10.0.4.2'], ['003', 'srv3', '10.0.4.3']] as [$id, $n, $ip]) {
+            $this->manualLink($this->a, $id, $this->device($this->a, $n, $ip), $n);
+        }
+        // rebuilt: a's dc01 has not enrolled again; client b's computer of the same name took id 001, from another address
+        $this->wazuh->addAgent('001', 'dc01', '10.7.7.7', registeredAt: '2026-12-20T00:00:00Z');
+        $this->wazuh->addAgent('002', 'srv2', '10.0.4.2', registeredAt: '2026-12-20T00:00:00Z');
+        $this->wazuh->addAgent('003', 'srv3', '10.0.4.3', registeredAt: '2026-12-20T00:00:00Z');
+        $this->sync();
+        $this->assertNotNull($this->h->module->wazuhManagement()->hold(0));
+        $r = $this->accept();
+
+        return [$r['adopted'], $r['waiting']];
+    }
+
+    public function testALateEnrolmentIsNotTakenOverWhenNamesAreNotTheRuleAndTheAddressDiffers(): void
+    {
+        $this->assertSame([2, 1], $this->lateEnrolment(false, '10.0.4.1'));
+        $this->assertSame(['srv2', 'srv3'], $this->linkedNames($this->a));
+        $this->assertSame(1, $this->rows('SELECT COUNT(*) c FROM security_wazuh_link WHERE client_id = ? AND suspended_at IS NOT NULL', [$this->a]), 'hidden, and restorable by a person');
+    }
+
+    public function testALateEnrolmentOfAComputerWithoutAKnownAddressIsTakenOverByName(): void
+    {
+        $this->assertSame([3, 0], $this->lateEnrolment(false, ''), 'known limit: with no address to compare the name decides');
+    }
+
+    public function testWhereNamesAreTheRuleNoAddressIsChecked(): void
+    {
+        $this->assertSame([3, 0], $this->lateEnrolment(true, '10.0.4.1'), 'known limit: with auto-match by name on, the name decides');
+    }
 }

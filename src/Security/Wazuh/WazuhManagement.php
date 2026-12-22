@@ -88,20 +88,25 @@ final class WazuhManagement
             throw $e;
         }
         $base = $global ? ($this->globalScope()?->servedClients() ?? [$clientId]) : [$clientId];
-        $held = $this->maintain($scope, [$clientId], $base, $conn, $agents, $actorUserId, !$global);
+        // every run judges the whole connection (what "many" is measured against, and which identities changed), never one client's slice of it
+        $held = $this->maintain($scope, $base, $base, $conn, $agents, $actorUserId);
         if ($held) {
             // many links changed at once: nothing is changed, linked or offered until an administrator accepts it
-            $result = new WazuhSyncResult([], array_keys($this->linksOf($clientId, $conn)), [], [], $global ? null : count($agents));
+            $ready = $this->readableOf($clientId, $conn, $agents);
+            $result = new WazuhSyncResult([], array_keys($ready['links']), [], [], $global ? null : count($agents), count($ready['waiting']));
         } elseif ($global) {
             $all = $this->matchGlobal($agents, $clientId, $conn);
             $r = $all[$clientId] ?? new WazuhSyncResult();
+            // a link whose agent is another computer now (ids handed out again) is neither shown nor counted: the whole connection's run deals with it
+            $ready = $this->readableOf($clientId, $conn, $agents);
             // agents that fit no device may be another client's, and so may their number: this client's answer holds its own agents only (the fleet's size and ids stay with the administrator's company-wide run)
-            $result = new WazuhSyncResult($r->linked, $r->alreadyLinked, $r->ambiguous, [], null);
+            $result = new WazuhSyncResult($r->linked, array_values(array_filter($r->alreadyLinked, static fn (string $id): bool => isset($ready['links'][$id]))), $r->ambiguous, [], null, count($ready['waiting']));
         } else {
             $active = $this->linksOf($clientId, $conn);
             $m = WazuhAgentMatcher::match($agents, $this->directory->candidates($clientId), $this->linksOf($clientId, $conn, true), $this->links?->rejectedPairs($conn->identity) ?? [], null, $this->replaceable($clientId, $conn));
             // an agent whose link is hidden for a changed identity is neither matched nor unmatched: it waits for a person
-            $result = new WazuhSyncResult($m->linked, array_values(array_filter($m->alreadyLinked, static fn (string $id): bool => isset($active[$id]))), $m->ambiguous, $m->unmatched, count($agents));
+            $ready = $this->readableOf($clientId, $conn, $agents);
+            $result = new WazuhSyncResult($m->linked, array_values(array_filter($m->alreadyLinked, static fn (string $id): bool => isset($active[$id]) && isset($ready['links'][$id]))), $m->ambiguous, $m->unmatched, count($agents), count($ready['waiting']));
         }
         $byId = self::byId($agents);
         foreach ($result->linked as $agentId => $deviceId) {
@@ -181,7 +186,7 @@ final class WazuhManagement
             throw $e;
         }
         $held = $this->maintain(SecurityIntegrationStore::GLOBAL_CLIENT_ID, $served, $served, $conn, $agents, $actorUserId);
-        $results = $held ? array_map(fn (int $c): WazuhSyncResult => new WazuhSyncResult([], array_keys($this->linksOf($c, $conn)), [], [], count($agents)), array_combine($served, $served)) : $this->matchGlobal($agents, null, $conn);
+        $results = $held ? array_map(fn (int $c): WazuhSyncResult => new WazuhSyncResult([], array_keys($this->readableOf($c, $conn, $agents)['links']), [], [], count($agents), count($this->readableOf($c, $conn, $agents)['waiting'])), array_combine($served, $served)) : $this->matchGlobal($agents, null, $conn);
         $byId = self::byId($agents);
         foreach ($results as $clientId => $result) {
             foreach ($result->linked as $agentId => $deviceId) {
@@ -239,7 +244,7 @@ final class WazuhManagement
      * every client the connection serves), `kinds` (per kind of finding: `ok`, or why it is not read or not resolved) and `hold` (null, or `{reason, since, count}`
      * when many links changed at once and an administrator must accept it; for a client of the company-wide connection `count` is 0).
      *
-     * @return array{scope:string,client_id:int,last_attempt_at:string,last_success_at:?string,agents_total:?int,agents_matched:?int,agents_ambiguous:?int,agents_unmatched:?int,findings_read:?int,last_error:?string,kinds:?array<string,string>,hold:?array{reason:string,since:string,count:int},hidden_links:int,findings_hidden:int,missing_agents:int}|null
+     * @return array{scope:string,client_id:int,last_attempt_at:string,last_success_at:?string,agents_total:?int,agents_matched:?int,agents_ambiguous:?int,agents_unmatched:?int,findings_read:?int,last_error:?string,kinds:?array<string,string>,hold:?array{reason:string,since:string,count:int},hidden_links:int,findings_hidden:int,missing_agents:int,waiting_for_full_sync:int}|null
      */
     public function syncState(?int $actorUserId, int $clientId): ?array
     {
@@ -263,6 +268,7 @@ final class WazuhManagement
                 $row['hold']['count'] = 0;   // how many links changed says how big the fleet is
             }
         }
+        $row['waiting_for_full_sync'] = $this->state->waiting($shared ? $clientId : ($clientId === SecurityIntegrationStore::GLOBAL_CLIENT_ID ? 0 : $clientId));
         $row += $this->state->hiddenCounts($clientId === SecurityIntegrationStore::GLOBAL_CLIENT_ID ? ($this->globalScope()?->servedClients() ?? []) : [$clientId]);
 
         return ['scope' => $shared || $clientId === SecurityIntegrationStore::GLOBAL_CLIENT_ID ? 'global' : 'client', 'client_id' => $clientId] + $row;
@@ -440,18 +446,12 @@ final class WazuhManagement
      * @param list<int> $clients the clients maintained now
      * @param list<int> $base every client of the connection (what "many" is measured against)
      * @param list<WazuhAgent> $agents
-     * @param bool $full false for a run of one client under the company-wide connection (see above)
      * @return bool true when the connection is held
      */
-    private function maintain(int $scope, array $clients, array $base, WazuhConnection $conn, array $agents, ?int $actorUserId, bool $full = true): bool
+    private function maintain(int $scope, array $clients, array $base, WazuhConnection $conn, array $agents, ?int $actorUserId): bool
     {
         if ($this->links === null || $conn->identity === '') {
             return false;
-        }
-        if (!$full) {
-            // a run for one client of the company-wide connection sees only its own links: it cannot measure "many", so it never sets, measures or clears the hold and changes no
-            // identity; it only respects a hold that the full run set
-            return $this->state?->hold($scope) !== null;
         }
         $key = $conn->identity;
         foreach ($clients as $c) {
@@ -486,6 +486,22 @@ final class WazuhManagement
         }
 
         return false;
+    }
+
+    /**
+     * The shared answer to "which agents of this client may be read now": its active links minus those whose agent on the manager is not the one the link was made
+     * with ({@see WazuhLinkStore::readable()}). Read-only. Every reader that goes by a linked agent id uses it.
+     *
+     * @param list<WazuhAgent> $agents
+     * @return array{links:array<string,int>,waiting:list<array{agent_id:string,device_id:int}>}
+     */
+    private function readableOf(int $clientId, ?WazuhConnection $conn, array $agents): array
+    {
+        if ($this->links !== null && $conn !== null && $conn->identity !== '') {
+            return $this->links->readable($clientId, $conn->identity, $agents);
+        }
+
+        return ['links' => $this->linksOf($clientId, $conn), 'waiting' => []];
     }
 
     /** @return list<int> the devices whose link is to an agent that is missing from the manager: a present agent may take them over */
@@ -526,8 +542,8 @@ final class WazuhManagement
         $this->requireSwitches();
         $this->access->require($actorUserId, SecurityAbility::VIEW, $clientId);
         $conn = $this->connection($clientId);
-        $links = $this->linksOf($clientId, $conn);
         $agents = (new WazuhManagerClient($conn, $this->transport))->agents();
+        $links = $this->readableOf($clientId, $conn, $agents)['links'];   // an agent that is another computer now is not this client's to see
         if ($this->usesGlobal($clientId)) {
             // one manager serves several clients: a client sees only the agents linked to its own devices, never another client's host names
             $agents = array_values(array_filter($agents, static fn (WazuhAgent $a): bool => isset($links[$a->id])));
@@ -552,9 +568,10 @@ final class WazuhManagement
         if (!$this->usesGlobal($clientId)) {
             return $client->groups();
         }
-        $links = $this->linksOf($clientId, $conn);
+        $all = $client->agents();
+        $links = $this->readableOf($clientId, $conn, $all)['links'];
         $count = [];
-        foreach ($client->agents() as $a) {
+        foreach ($all as $a) {
             if (isset($links[$a->id])) {
                 foreach ($a->groups as $g) {
                     $count[$g] = ($count[$g] ?? 0) + 1;
@@ -587,11 +604,18 @@ final class WazuhManagement
             $this->requireCompanyAdmin($actorUserId);
         }
         $conn = $this->connection($clientId);
-        $agentId = array_search($deviceId, $this->linksOf($clientId, $conn), true);
+        $api = new WazuhManagerClient($conn, $this->transport);
+        $ready = $this->readableOf($clientId, $conn, $api->agents());
+        $agentId = array_search($deviceId, $ready['links'], true);
         if ($agentId === false) {
+            foreach ($ready['waiting'] as $w) {
+                if ($w['device_id'] === $deviceId) {
+                    throw new WazuhException('The agent of this device changed on the manager. It waits for a full sync.', WazuhException::REFUSED);
+                }
+            }
             throw new \InvalidArgumentException('That device is not linked to a Wazuh agent of this client.');
         }
-        (new WazuhManagerClient($conn, $this->transport))->assignAgentToGroup((string) $agentId, $group);
+        $api->assignAgentToGroup((string) $agentId, $group);
         $this->audit->record(self::AUDIT_GROUP_ASSIGNED, $actorUserId, 'client', $clientId, 'Wazuh agent assigned to a group', ['client_id' => $clientId, 'device_id' => $deviceId, 'agent_id' => (string) $agentId, 'group' => $group]);
     }
 
@@ -813,6 +837,12 @@ final class WazuhManagement
             $agent = $byId[$change['agent_id']];
             $name = WazuhLinkStore::norm($agent->name);
             $same = $change['stored_name'] !== '' && WazuhLinkStore::norm($change['stored_name']) === $name;
+            if ($same && count(array_filter($agents, static fn (WazuhAgent $x): bool => WazuhLinkStore::norm($x->name) === $name)) !== 1) {
+                $same = false;   // the manager itself lists that name twice (another client's computer may be one of them)
+            }
+            if ($same && !$this->autoMatchByName && !$this->addressFits($change['client_id'], $change['device_id'], $agent)) {
+                $same = false;   // names are not the rule here: the address the agent reports must be one the computer is known by
+            }
             if ($same && $clientId === SecurityIntegrationStore::GLOBAL_CLIENT_ID) {
                 foreach ($owners[$name] ?? [] as $o) {
                     if ($o !== $change['client_id'] . ':' . $change['device_id']) {
@@ -839,6 +869,27 @@ final class WazuhManagement
         $this->audit->record(self::AUDIT_REBUILD_ACCEPTED, $actorUserId, 'client', $clientId, 'Wazuh manager state accepted after a restore or rebuild', ['scope' => $clientId, 'links_adopted' => $adopted, 'links_waiting' => $waiting]);
 
         return ['adopted' => $adopted, 'waiting' => $waiting];
+    }
+
+    /** True when the device has no known address, or the agent reports one of them. */
+    private function addressFits(int $clientId, int $deviceId, WazuhAgent $agent): bool
+    {
+        foreach ($this->directory->candidates($clientId) as $d) {
+            if ($d->deviceId === $deviceId) {
+                if ($d->ips === []) {
+                    return true;
+                }
+                foreach ([$agent->ip, $agent->registerIp] as $ip) {
+                    if ($ip !== null && trim($ip) !== '' && in_array(strtolower(trim($ip)), array_map(static fn (string $x): string => strtolower(trim($x)), $d->ips), true)) {
+                        return true;
+                    }
+                }
+
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /**

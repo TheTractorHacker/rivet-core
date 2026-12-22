@@ -167,6 +167,30 @@ final class WazuhSyncStateStore
         }
     }
 
+    /** How many linked agents the last run for this row did not read, because the manager lists another computer under their id (they wait for a run of the whole connection). */
+    public function waiting(int $row): int
+    {
+        try {
+            return (int) $this->sql->val('SELECT waiting_count FROM security_wazuh_sync_state WHERE client_id = ?', [$row]);
+        } catch (\Throwable) {
+            return 0;
+        }
+    }
+
+    public function setWaiting(int $row, int $count): void
+    {
+        try {
+            if ($count <= 0) {
+                $this->sql->run('UPDATE security_wazuh_sync_state SET waiting_count = 0 WHERE client_id = ?', [$row]);
+
+                return;
+            }
+            $this->sql->run('INSERT INTO security_wazuh_sync_state (client_id, last_attempt_at, waiting_count) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE waiting_count = VALUES(waiting_count)', [$row, $this->sql->utcNow(), $count]);
+        } catch (\Throwable $e) {
+            error_log('security wazuh sync state: ' . get_class($e));
+        }
+    }
+
     /** @param array<string,string> $kinds kind => `ok`, or why it was not read or not resolved (`index_missing`, `read_failed`, `manager_degraded`) */
     public function recordKinds(int $scope, array $kinds): void
     {

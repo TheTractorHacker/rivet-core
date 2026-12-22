@@ -187,10 +187,7 @@ final class WazuhLinkStore
                 continue;
             }
             $name = self::norm((string) $r['agent_name']);
-            $was = self::instant((string) $r['agent_registered']);
-            $now = self::instant($a->registeredAt);
-            $differs = $was !== null && $now !== null ? $was !== $now : ($name !== '' && $name !== self::norm($a->name));
-            if ($differs) {
+            if (self::identityDiffers((string) $r['agent_name'], (string) $r['agent_registered'], $a)) {
                 $changed[] = ['client_id' => (int) $r['client_id'], 'agent_id' => (string) $r['agent_id'], 'device_id' => (int) $r['device_id'], 'stored_name' => (string) $r['agent_name']];
                 continue;
             }
@@ -200,6 +197,51 @@ final class WazuhLinkStore
         }
 
         return $changed;
+    }
+
+    /**
+     * Whether the agent on the manager is no longer the one a link was made with: its registration is another instant, or (when one of the two is unknown) its
+     * name is another. Read-only; shared by {@see bindingChanges()} and {@see readable()}.
+     */
+    public static function identityDiffers(string $storedName, string $storedRegistered, WazuhAgent $a): bool
+    {
+        $name = self::norm($storedName);
+        $was = self::instant($storedRegistered);
+        $now = self::instant($a->registeredAt);
+
+        return $was !== null && $now !== null ? $was !== $now : ($name !== '' && $name !== self::norm($a->name));
+    }
+
+    /**
+     * The agents of this client that may be read now: its active links of this connection, minus the ones whose agent on the manager is not the one the link was
+     * made with (a rebuilt manager hands ids out again, so id 001 may be another client's computer). Read-only: it changes no link, no name, no date and no hold;
+     * only a run of the whole connection does ({@see bindingChanges()}). Every reader that goes by a linked agent id uses this: the client's agent list, groups,
+     * group assignment, device pages, the Indexer queries for findings, the findings import.
+     *
+     * @param list<WazuhAgent> $agents what the manager lists now
+     * @return array{links:array<string,int>,waiting:list<array{agent_id:string,device_id:int}>} `links` agent id => device id that may be read, `waiting` the ones that wait for a full sync
+     */
+    public function readable(int $clientId, string $connectionKey, array $agents): array
+    {
+        if ($connectionKey === '') {
+            return ['links' => [], 'waiting' => []];
+        }
+        $byId = [];
+        foreach ($agents as $a) {
+            $byId[$a->id] = $a;
+        }
+        $links = [];
+        $waiting = [];
+        foreach ($this->sql->all('SELECT agent_id, device_id, agent_name, agent_registered FROM security_wazuh_link WHERE client_id = ? AND connection_key = ? AND suspended_at IS NULL', [$clientId, $connectionKey]) as $r) {
+            $id = (string) $r['agent_id'];
+            if (isset($byId[$id]) && self::identityDiffers((string) $r['agent_name'], (string) $r['agent_registered'], $byId[$id])) {
+                $waiting[] = ['agent_id' => $id, 'device_id' => (int) $r['device_id']];
+                continue;
+            }
+            $links[$id] = (int) $r['device_id'];
+        }
+
+        return ['links' => $links, 'waiting' => $waiting];
     }
 
     /** Takes the agent's current name and registration into the link (a link made before they were recorded, a renamed computer, a person accepting a change). */
