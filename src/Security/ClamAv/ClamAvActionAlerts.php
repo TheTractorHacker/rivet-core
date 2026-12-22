@@ -27,6 +27,8 @@ use RivetCore\Rmm\Support\Sql;
 final class ClamAvActionAlerts
 {
     public const KIND_ACTION = 'clamav_action';
+    private const PENDING_DELAYS = [60, 300, 900, 3600, 21600];
+    private const PENDING_MAX_ATTEMPTS = 20;
 
     public function __construct(
         private readonly Sql $sql,
@@ -58,10 +60,84 @@ final class ClamAvActionAlerts
      */
     public function open(array $dev, string $key, ?int $findingId, string $severity, string $title, array $fields): bool
     {
+        try {
+            return $this->openNow($dev, $key, $findingId, $severity, $title, $fields, false);
+        } catch (\Throwable $e) {
+            // Saving the result must not depend on the alert: the host's bridge or the alert table failed, so the alert is kept as a pending row that the housekeeping pass opens later.
+            error_log('clamav alerts: open failed, kept pending: ' . get_class($e));
+            $this->queue($dev, $key, $findingId, $severity, $title, $fields);
+
+            return false;
+        }
+    }
+
+    /**
+     * The alerts that could not be opened (see {@see open()}): tried again by the housekeeping pass, spaced out (1, 5, 15, 60 minutes, then every 6 hours), at most 20 times.
+     * A subject whose finding was resolved or ignored meanwhile, or whose device is gone, is dropped. Returns how many alerts were opened.
+     *
+     * @param callable(int):?array<string,mixed> $deviceLookup
+     */
+    public function openPending(callable $deviceLookup, int $limit = 50): int
+    {
+        if (!$this->settings->featureOn('security_providers')) {
+            return 0;
+        }
+        $rows = $this->sql->all('SELECT * FROM clamav_alert_pending WHERE next_try <= ? ORDER BY created_at LIMIT ' . max(1, min(200, $limit)), [$this->sql->utcNow()]);
+        $n = 0;
+        foreach ($rows as $r) {
+            $client = (int) $r['client_id'];
+            $key = (string) $r['dedupe_key'];
+            $dev = $deviceLookup((int) $r['device_id']);
+            $finding = $r['finding_id'] === null ? null : (int) $r['finding_id'];
+            $gone = $dev === null || (int) $dev['client_id'] !== $client
+                || ($finding !== null && $this->sql->val("SELECT COUNT(*) FROM security_finding WHERE client_id = ? AND id = ? AND status NOT IN ('resolved','ignored')", [$client, $finding]) === 0);
+            if ($gone || (int) $r['attempts'] >= self::PENDING_MAX_ATTEMPTS) {
+                $this->sql->run('DELETE FROM clamav_alert_pending WHERE client_id = ? AND dedupe_key = ?', [$client, $key]);
+
+                continue;
+            }
+            $fields = json_decode((string) $r['fields_json'], true);
+            try {
+                $opened = $this->openNow($dev, $key, $finding, (string) $r['severity'], (string) $r['title'], is_array($fields) ? $fields : [], true);
+                $this->sql->run('DELETE FROM clamav_alert_pending WHERE client_id = ? AND dedupe_key = ?', [$client, $key]);
+                $n += $opened ? 1 : 0;
+            } catch (\Throwable $e) {
+                error_log('clamav alerts: pending open failed: ' . get_class($e));
+                $a = (int) $r['attempts'] + 1;
+                $this->sql->run('UPDATE clamav_alert_pending SET attempts = ?, next_try = ? WHERE client_id = ? AND dedupe_key = ?', [$a, $this->sql->utcAt(self::PENDING_DELAYS[min($a, count(self::PENDING_DELAYS)) - 1]), $client, $key]);
+            }
+        }
+
+        return $n;
+    }
+
+    /**
+     * @param array<string,mixed> $dev
+     * @param array<string,mixed> $fields
+     */
+    private function queue(array $dev, string $key, ?int $findingId, string $severity, string $title, array $fields): void
+    {
+        try {
+            $this->sql->run('INSERT IGNORE INTO clamav_alert_pending (client_id, dedupe_key, device_id, finding_id, severity, title, fields_json, created_at, attempts, next_try) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)',
+                [(int) $dev['client_id'], $key, (int) $dev['device_id'], $findingId, $severity, mb_substr($title, 0, 300), (string) json_encode($fields), $this->sql->utcNow(), $this->sql->utcAt(self::PENDING_DELAYS[0])]);
+        } catch (\Throwable $e) {
+            error_log('clamav alerts: could not keep the alert pending: ' . get_class($e));
+        }
+    }
+
+    /**
+     * @param array<string,mixed> $dev
+     * @param array<string,mixed> $fields
+     */
+    private function openNow(array $dev, string $key, ?int $findingId, string $severity, string $title, array $fields, bool $fromPending): bool
+    {
         if (!$this->settings->featureOn('security_providers')) {
             return false;
         }
         $client = (int) $dev['client_id'];
+        if (!$fromPending && $this->sql->val('SELECT COUNT(*) FROM clamav_alert_pending WHERE client_id = ? AND dedupe_key = ?', [$client, $key]) > 0) {
+            return false;   // the alert of this subject is already waiting to be opened
+        }
         // One alert per subject: an alert of this key is open already. A row whose alert id is still 0 after a minute is the trace of an attempt that ended between writing
         // the row and recording the id: it is completed with the same bridge key (the bridge returns the alert it has for a key, see RmmBridgeInterface::openAlert()).
         $open = $this->sql->one('SELECT episode, alert_id, opened_at FROM security_alert_state WHERE client_id = ? AND dedupe_key = ? AND resolved_at IS NULL ORDER BY episode DESC LIMIT 1', [$client, $key]);
@@ -85,12 +161,11 @@ final class ClamAvActionAlerts
             $alertId = $this->bridge->openAlert($integration, 'security:' . $client . ':' . $key . ':' . $episode, $assetId, $client, $severity, mb_substr('Security (clamav): ' . $title, 0, 500),
                 ['source' => 'security', 'kind' => 'finding', 'provider' => ClamAvProtocol::PROVIDER, 'finding_id' => $findingId, 'device_id' => (int) $dev['device_id'], 'severity' => $severity === 'error' ? 'high' : 'medium'] + $fields);
         } catch (\Throwable $e) {
-            error_log('clamav alerts: open failed: ' . get_class($e));
             if ($open === null) {
                 $this->sql->run('DELETE FROM security_alert_state WHERE client_id = ? AND dedupe_key = ? AND episode = ? AND alert_id = 0', [$client, $key, $episode]);
             }
 
-            return false;
+            throw $e;   // open() keeps the alert pending
         }
         $this->sql->run('UPDATE security_alert_state SET alert_id = ? WHERE client_id = ? AND dedupe_key = ? AND episode = ?', [$alertId, $client, $key, $episode]);
         $this->emit(RmmEvent::SECURITY_ALERT_OPENED, $dev, ['kind' => 'finding', 'provider' => ClamAvProtocol::PROVIDER, 'severity' => $severity, 'alert_id' => $alertId, 'dedupe_key' => $key, 'title' => $title] + $fields);
@@ -123,6 +198,11 @@ final class ClamAvActionAlerts
     /** Closes the open alert of a subject (nothing when there is none). Returns true when an alert was closed. */
     public function close(int $clientId, string $key): bool
     {
+        try {
+            $this->sql->run('DELETE FROM clamav_alert_pending WHERE client_id = ? AND dedupe_key = ?', [$clientId, $key]);   // a waiting alert of a subject that is done is not opened
+        } catch (\Throwable $e) {
+            error_log('clamav alerts: pending delete failed: ' . get_class($e));
+        }
         $r = $this->sql->one('SELECT id, alert_id, kind FROM security_alert_state WHERE client_id = ? AND dedupe_key = ? AND resolved_at IS NULL AND alert_id > 0 ORDER BY episode DESC LIMIT 1', [$clientId, $key]);
         if ($r === null) {
             return false;

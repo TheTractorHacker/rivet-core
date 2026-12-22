@@ -46,7 +46,11 @@ final class ClamAvService
     /** `clamav_job.result` of a scan applied without a report: the real report is applied when it arrives. */
     private const NO_REPORT = 'no_report';
     /** An apply that threw, or was taken back as stale, is tried again until this many attempts failed. */
-    public const MAX_APPLY_ATTEMPTS = 5;
+    public const MAX_APPLY_ATTEMPTS = 6;
+    /** Seconds to wait after the 1st, 2nd, ... failed attempt: 1, 5, 15, 60 minutes, then 6 hours. */
+    public const APPLY_DELAYS = [60, 300, 900, 3600, 21600];
+    /** Kind of the finding that says a scan result could not be saved. */
+    public const KIND_RESULT_LOST = 'scan_result_lost';
     /** A claim older than this with no end is taken back by the housekeeping pass. */
     public const STALE_APPLY_SECONDS = 900;
 
@@ -446,13 +450,14 @@ final class ClamAvService
         if ($led === null) {
             return false;
         }
+        $token = bin2hex(random_bytes(8));   // this call's claim: only the claim holder gives it back or finishes it
         if ($led['applied_at'] !== null) {
             // A scan applied without a report (a job given up as lost, then the real report came) is applied again, once, when the report is here.
             if ((string) $led['type'] !== ClamAvProtocol::JOB_SCAN || (string) $led['result'] !== self::NO_REPORT || (string) ($job['output'] ?? '') === ''
-                || $this->sql->run('UPDATE clamav_job SET result = NULL, applied_at = ?, apply_done_at = NULL WHERE job_id = ? AND result = ?', [$this->sql->utcNow(), (string) $job['job_id'], self::NO_REPORT]) !== 1) {
+                || $this->sql->run('UPDATE clamav_job SET result = NULL, applied_at = ?, apply_done_at = NULL, apply_token = ? WHERE job_id = ? AND result = ?', [$this->sql->utcNow(), $token, (string) $job['job_id'], self::NO_REPORT]) !== 1) {
                 return false;
             }
-        } elseif ($this->sql->run('UPDATE clamav_job SET applied_at = ? WHERE job_id = ? AND applied_at IS NULL', [$this->sql->utcNow(), (string) $job['job_id']]) !== 1) {
+        } elseif ($this->sql->run('UPDATE clamav_job SET applied_at = ?, apply_token = ? WHERE job_id = ? AND applied_at IS NULL', [$this->sql->utcNow(), $token, (string) $job['job_id']]) !== 1) {
             return false;
         }
         $failed = (string) $job['state'] !== 'succeeded';
@@ -474,55 +479,74 @@ final class ClamAvService
         } catch (\Throwable $e) {
             // The claim is given back so the housekeeping pass tries again (at most MAX_APPLY_ATTEMPTS times); applying is repeatable, see giveBack().
             error_log('clamav apply failed: ' . get_class($e));
-            $this->giveBack($led);
+            $this->giveBack($led, $token);
 
             return false;
         }
-        $this->sql->run('UPDATE clamav_job SET apply_done_at = ? WHERE job_id = ?', [$this->sql->utcNow(), (string) $job['job_id']]);
+        $this->sql->run('UPDATE clamav_job SET apply_done_at = ?, apply_token = NULL WHERE job_id = ? AND apply_token = ?', [$this->sql->utcNow(), (string) $job['job_id'], $token]);
 
         return true;
     }
 
     /**
-     * An apply that threw: the claim is given back (`applied_at` NULL, one more attempt counted) while fewer than {@see MAX_APPLY_ATTEMPTS} attempts failed; the
-     * attempt that reaches the limit ends the job as `apply_failed` (one audit entry, never retried). Repeating an apply is safe: findings, details and ledger rows are
-     * upserts keyed on the finding or the job, and an alert is keyed on its subject (see {@see ClamAvActionAlerts::open()}).
+     * An apply that threw: the claim is given back (`applied_at` and the claim token NULL, one more attempt counted, the next try spaced out by
+     * {@see APPLY_DELAYS}) while fewer than {@see MAX_APPLY_ATTEMPTS} attempts failed; the attempt that reaches the limit ends the job as `apply_failed`. Only the holder of
+     * the claim token can give it back, so a slow worker cannot undo the claim of a second one. Repeating an apply is safe: findings, details and ledger rows are
+     * upserts keyed on the finding or the job, and an alert is keyed on its subject (see {@see ClamAvActionAlerts::open()}). Only errors of the data count here: a failed
+     * alert never reaches this point, it is kept pending by the alert service.
      *
      * @param array<string,mixed> $led
      */
-    private function giveBack(array $led): void
+    private function giveBack(array $led, string $token): void
     {
         $id = (string) $led['job_id'];
-        if ($this->sql->run('UPDATE clamav_job SET applied_at = NULL, apply_attempts = apply_attempts + 1 WHERE job_id = ? AND apply_done_at IS NULL AND apply_attempts + 1 < ?', [$id, self::MAX_APPLY_ATTEMPTS]) === 1) {
+        $n = (int) $this->sql->val('SELECT apply_attempts FROM clamav_job WHERE job_id = ?', [$id]);
+        $after = $this->sql->utcAt(self::APPLY_DELAYS[min($n, count(self::APPLY_DELAYS) - 1)]);
+        if ($this->sql->run('UPDATE clamav_job SET applied_at = NULL, apply_token = NULL, apply_attempts = apply_attempts + 1, apply_not_before = ? WHERE job_id = ? AND apply_token = ? AND apply_done_at IS NULL AND apply_attempts + 1 < ?', [$after, $id, $token, self::MAX_APPLY_ATTEMPTS]) === 1) {
             return;
         }
-        $this->giveUp($led);
+        $this->giveUp($led, $token);
     }
 
-    /** @param array<string,mixed> $led */
-    private function giveUp(array $led, string $extra = ''): void
+    /**
+     * The job ends as `apply_failed` (one audit entry, never retried). For a scan the device gets a finding that says its scan result could not be saved and the
+     * computer should be scanned again (`cs:<device>`, kind `scan_result_lost`); it is resolved by the next scan of the device that is applied.
+     *
+     * @param array<string,mixed> $led
+     */
+    private function giveUp(array $led, string $token): void
     {
         $id = (string) $led['job_id'];
-        if ($this->sql->run("UPDATE clamav_job SET apply_done_at = ?, result = 'apply_failed', apply_attempts = apply_attempts + 1 WHERE job_id = ? AND apply_done_at IS NULL" . $extra, [$this->sql->utcNow(), $id]) === 1) {
-            $this->audit->record('clamav.job.apply_failed', null, 'endpoint_agent_device', (int) $led['device_id'], 'A ClamAV job result could not be applied; it is not tried again',
-                ['client_id' => (int) $led['client_id'], 'device_id' => (int) $led['device_id'], 'job_id' => $id, 'type' => (string) $led['type'], 'attempts' => self::MAX_APPLY_ATTEMPTS]);
+        if ($this->sql->run("UPDATE clamav_job SET apply_done_at = ?, result = 'apply_failed', apply_attempts = apply_attempts + 1, apply_token = NULL WHERE job_id = ? AND apply_done_at IS NULL AND apply_token = ?", [$this->sql->utcNow(), $id, $token]) !== 1) {
+            return;
+        }
+        $this->audit->record('clamav.job.apply_failed', null, 'endpoint_agent_device', (int) $led['device_id'], 'A ClamAV job result could not be applied; it is not tried again',
+            ['client_id' => (int) $led['client_id'], 'device_id' => (int) $led['device_id'], 'job_id' => $id, 'type' => (string) $led['type'], 'attempts' => self::MAX_APPLY_ATTEMPTS]);
+        if ((string) $led['type'] === ClamAvProtocol::JOB_SCAN) {
+            try {
+                $now = new \DateTimeImmutable('@' . $this->sql->time());
+                $this->findings->record(new SecurityFinding(ClamAvProtocol::PROVIDER, (int) $led['client_id'], (int) $led['device_id'], Severity::Medium, self::KIND_RESULT_LOST,
+                    'A ClamAV scan result could not be saved. Scan this computer again.', '', $now, $now, 'cs:' . (int) $led['device_id']));
+            } catch (\Throwable $e) {
+                error_log('clamav: the lost-result finding could not be written: ' . get_class($e));
+            }
         }
     }
 
     /**
-     * Takes back the jobs whose apply was claimed more than {@see STALE_APPLY_SECONDS} ago and never finished (the PHP process was killed or ran out of memory between
-     * the claim and its end): one conditional UPDATE, so two housekeeping runs cannot both take the same row; each take-back counts as an attempt. A row that has used
-     * its attempts ends as `apply_failed`.
+     * Takes back the jobs whose apply was claimed (by this code: they carry a claim token) more than {@see STALE_APPLY_SECONDS} ago and never finished (the PHP process
+     * was killed or ran out of memory between the claim and its end): one conditional UPDATE, so two housekeeping runs cannot both take the same row; each take-back
+     * counts as an attempt. A row that has used its attempts ends as `apply_failed`. A row claimed by an older version has no token and is left alone.
      */
     private function recoverStale(): void
     {
         $cut = $this->sql->utcAt(-self::STALE_APPLY_SECONDS);
         $last = self::MAX_APPLY_ATTEMPTS - 1;
-        $exhausted = $this->sql->all('SELECT job_id, client_id, device_id, type FROM clamav_job WHERE applied_at IS NOT NULL AND applied_at < ? AND apply_done_at IS NULL AND apply_attempts >= ? LIMIT 100', [$cut, $last]);
+        $exhausted = $this->sql->all('SELECT job_id, client_id, device_id, type, apply_token FROM clamav_job WHERE apply_token IS NOT NULL AND applied_at IS NOT NULL AND applied_at < ? AND apply_done_at IS NULL AND apply_attempts >= ? LIMIT 100', [$cut, $last]);
         foreach ($exhausted as $led) {
-            $this->giveUp($led, ' AND applied_at IS NOT NULL AND applied_at < ' . "'" . $cut . "'" . ' AND apply_attempts >= ' . $last);
+            $this->giveUp($led, (string) $led['apply_token']);
         }
-        $this->sql->run('UPDATE clamav_job SET applied_at = NULL, apply_attempts = apply_attempts + 1 WHERE applied_at IS NOT NULL AND applied_at < ? AND apply_done_at IS NULL AND apply_attempts < ?', [$cut, $last]);
+        $this->sql->run('UPDATE clamav_job SET applied_at = NULL, apply_token = NULL, apply_not_before = NULL, apply_attempts = apply_attempts + 1 WHERE apply_token IS NOT NULL AND applied_at IS NOT NULL AND applied_at < ? AND apply_done_at IS NULL AND apply_attempts < ?', [$cut, $last]);
     }
 
     /**
@@ -535,16 +559,18 @@ final class ClamAvService
         $this->recoverStale();
         $rows = $this->sql->all("SELECT j.* FROM clamav_job c JOIN endpoint_agent_jobs j ON j.job_id = c.job_id
             WHERE (c.applied_at IS NULL OR (c.type = '" . ClamAvProtocol::JOB_SCAN . "' AND c.result = '" . self::NO_REPORT . "' AND j.output IS NOT NULL AND j.output <> '')) AND j.state IN ('succeeded','failed','timed_out','cancelled','expired','refused')
-              AND NOT (COALESCE(j.reason, '') IN ('result_lost','no_result_by_deadline','never_started') AND j.finished_at > ?) ORDER BY c.created_at LIMIT " . max(1, min(500, $limit)), [$this->sql->utcAt(-3600)]);
+              AND NOT (COALESCE(j.reason, '') IN ('result_lost','no_result_by_deadline','never_started') AND j.finished_at > ?)
+              AND (c.apply_not_before IS NULL OR c.apply_not_before <= ?) ORDER BY c.created_at LIMIT " . max(1, min(500, $limit)), [$this->sql->utcAt(-3600), $this->sql->utcNow()]);
         $n = 0;
         foreach ($rows as $j) {
             $dev = $deviceLookup((int) $j['device_id']);
             if ($dev === null) {
-                $this->sql->run("UPDATE clamav_job SET applied_at = COALESCE(applied_at, ?), result = CASE WHEN result = '" . self::NO_REPORT . "' THEN 'error' ELSE result END WHERE job_id = ?", [$this->sql->utcNow(), $j['job_id']]);
+                $this->sql->run("UPDATE clamav_job SET applied_at = COALESCE(applied_at, ?), apply_done_at = COALESCE(apply_done_at, ?), apply_token = NULL, result = CASE WHEN result = '" . self::NO_REPORT . "' THEN 'error' ELSE result END WHERE job_id = ?", [$this->sql->utcNow(), $this->sql->utcNow(), $j['job_id']]);
                 continue;
             }
             $n += $this->applyJob($dev, $j) ? 1 : 0;
         }
+        $this->alerts?->openPending($deviceLookup);   // alerts the host could not take earlier
         $this->alerts?->closeResolved();   // an alert of a failed quarantine whose finding was resolved or ignored meanwhile
 
         return $n;
@@ -634,12 +660,22 @@ final class ClamAvService
                 }
                 $this->recordUnlisted($client, $device, $seen, $why);
             }
+            $this->resolveResultLost($client, $device);
             if ($state !== 'succeeded') {
                 $this->audit->record('clamav.scan.late', $led['requested_by'] === null ? null : (int) $led['requested_by'], 'endpoint_agent_device', $device, 'ClamAV scan result received after the job was closed',
                     ['client_id' => $client, 'device_id' => $device, 'job_id' => (string) $led['job_id'], 'job_state' => $state, 'infected_files' => $r->infectedFiles]);
             }
         }
         $this->sql->run('UPDATE clamav_job SET result = ?, scanned_files = ?, infected_files = ?, ended_at = ? WHERE job_id = ?', [$result, $scanned, $infected, $ended, (string) $led['job_id']]);
+    }
+
+    /** A scan of the device was applied: the notice that an earlier scan result was lost is done (resolved, audited). */
+    private function resolveResultLost(int $client, int $device): void
+    {
+        $id = $this->sql->val("SELECT id FROM security_finding WHERE client_id = ? AND provider = ? AND device_id = ? AND external_id = ? AND status = 'open'", [$client, ClamAvProtocol::PROVIDER, $device, 'cs:' . $device]);
+        if ($id !== null && $this->sql->run("UPDATE security_finding SET status = 'resolved', status_by = NULL, status_at = ? WHERE client_id = ? AND id = ? AND status = 'open'", [$this->sql->utcNow(), $client, (int) $id]) === 1) {
+            $this->audit->record(SecurityAudit::FINDING_STATUS_CHANGED, null, 'security_finding', (int) $id, 'Security finding status changed to resolved', ['client_id' => $client, 'from' => 'open', 'to' => 'resolved']);
+        }
     }
 
     /**
@@ -841,9 +877,7 @@ final class ClamAvService
             $key ??= 'clamav:job:' . (string) $led['job_id'];
             $this->alerts->open($dev, $key, $alertFinding, $severity, 'ClamAV: ' . FindingOutcome::describe($outcome, $reason, $links), ['finding_id' => $findingId, 'action' => $action, 'reason' => $reason]);
         } catch (\Throwable $e) {
-            error_log('clamav: alert failed: ' . get_class($e));
-
-            throw $e;   // the apply is given back and tried again (see giveBack()); the alert is idempotent per subject
+            error_log('clamav: alert failed: ' . get_class($e));   // the apply is not repeated for an alert: open() keeps it pending when it can
         }
     }
 }
