@@ -21,14 +21,14 @@ final class DeviceState
     /** The agent applies the effective policy delivered in `config.policy` (Phase 2). */
     public const CAP_POLICIES = 'policies';
     private const CAP_RE = '/^[A-Za-z0-9_.:-]{1,64}$/D';
-    private const MAX_CAPS = 64;
+    private const MAX_CAPS = 128;
 
     public function __construct(private readonly Sql $sql)
     {
     }
 
     /**
-     * Normalise the `capabilities` a check-in announced: strings of the allowed alphabet, at most 64 of at most 64 characters, unique and
+     * Normalise the `capabilities` a check-in announced: strings of the allowed alphabet, at most 128 of at most 64 characters, unique and
      * sorted. Anything else is ignored (an announcement can never fail a check-in).
      *
      * @return list<string>|null null when the request had no usable list (the stored value is then left alone)
