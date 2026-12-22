@@ -157,7 +157,11 @@ final class ConfigProfileStore
             $hash = ConfigRevision::hashOf($p->provider, $p->schemaVersion, $p->format, $p->body);
             $last = $this->sql->one('SELECT * FROM security_config_revision WHERE client_id = ? AND profile_id = ? ORDER BY number DESC LIMIT 1', [$clientId, $id]);
             if ($last !== null && hash_equals((string) $last['content_hash'], $hash)) {
-                return self::hydrateRevision($last)->asUnchanged();   // nothing new: the caller can see it through ->unchanged
+                $same = self::hydrateRevision($last);
+                // nothing new: the caller can see it through ->unchanged. When the revision is still waiting and the publisher qualifies, this publish approves it.
+                $this->approvals->approvePendingByPublishing($actor, $same, $this->editorsOf($clientId, $row, $actor), $expectedHash !== null);
+
+                return $same->asUnchanged();
             }
             $this->seedLegacyEditors($clientId, $row, $actor);
             $editors = $this->editorsOf($clientId, $row, $actor);
@@ -282,7 +286,19 @@ final class ConfigProfileStore
         $this->access->require($actor->userId, SecurityAbility::CONFIG_EDIT, $clientId);
         $row = $this->sql->one('SELECT * FROM security_config_profile WHERE client_id = ? AND id = ?', [$clientId, $id]) ?? throw new \InvalidArgumentException('No such profile for this client.');
 
-        return $this->approvals->outcome($actor, (string) $row['layer'], $clientId, $this->editorsOf($clientId, $row, $actor), $withHash)[0];
+        $p = self::hydrateProfile($row);
+        $last = $this->sql->one('SELECT * FROM security_config_revision WHERE client_id = ? AND profile_id = ? ORDER BY number DESC LIMIT 1', [$clientId, $id]);
+        $outcome = $this->approvals->outcome($actor, (string) $row['layer'], $clientId, $this->editorsOf($clientId, $row, $actor), $withHash)[0];
+        if ($last === null || !hash_equals((string) $last['content_hash'], ConfigRevision::hashOf($p->provider, $p->schemaVersion, $p->format, $p->body))) {
+            return $outcome;
+        }
+        // The body is the newest revision's: publishing creates nothing. It approves that revision only while it is waiting and the publisher qualifies.
+        $rec = $this->approvals->record($clientId, (int) $last['id']);
+        if ($rec !== null && $rec['status'] === ConfigApprovalService::PENDING) {
+            return $outcome === ConfigApprovalService::APPROVED ? ConfigApprovalService::APPROVED : ConfigApprovalService::PENDING;
+        }
+
+        return $rec !== null && $rec['status'] === ConfigApprovalService::REJECTED ? ConfigApprovalService::PENDING : ConfigApprovalService::NOT_REQUIRED;
     }
 
     public function get(?int $actorUserId, int $clientId, int $id): ?ConfigProfile

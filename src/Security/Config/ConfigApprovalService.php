@@ -97,7 +97,7 @@ final class ConfigApprovalService
             $needs = $needs || $policy->needsApproval($e->role, $layer);
         }
         $others = array_filter($editors, static fn (ConfigEditor $e): bool => $e->userId !== $author->userId);
-        $unknown = array_filter($editors, static fn (ConfigEditor $e): bool => $e->isUnknown()) !== [];
+        $unknown = array_filter($editors, static fn (ConfigEditor $e): bool => $e->isUnknown()) !== [];   // a writer not recorded, or recorded without a known role
         $forced = $unknown || (!$reviewed && $others !== []);
         $needs = $needs || ($forced && $policy->forLayer($layer)->enabled);
         if (!$needs) {
@@ -109,6 +109,34 @@ final class ConfigApprovalService
         }
 
         return [self::PENDING, $forced];
+    }
+
+    /**
+     * Publishing the body of a revision that is still waiting: when the publisher qualifies as {@see outcome()} says (matching hash, may approve, wrote no part),
+     * the pending revision is approved by that publish, as a real decision by the publisher, audited as approved by publishing. Otherwise nothing changes.
+     *
+     * @param list<ConfigEditor> $editors everybody who wrote the content since the last approved revision
+     * @internal
+     */
+    public function approvePendingByPublishing(ConfigActor $author, ConfigRevision $rev, array $editors, bool $reviewed): bool
+    {
+        $rec = $this->record($rev->clientId, $rev->id);
+        if ($rec === null || $rec['status'] !== self::PENDING || !$this->profileExists($rev->clientId, $rev->id)) {
+            return false;
+        }
+        if ($this->outcome($author, $rev->layer, $rev->clientId, $editors, $reviewed)[0] !== self::APPROVED) {
+            return false;
+        }
+        $n = $this->sql->run(
+            "UPDATE security_config_approval SET status = 'approved', decided_by = ?, decided_role = ?, reason = ?, decided_at = ? WHERE client_id = ? AND revision_id = ? AND status = 'pending'",
+            [$author->userId, $author->role, 'Approved by publishing.', $this->sql->utcNow(), $rev->clientId, $rev->id]
+        );
+        if ($n !== 1) {
+            return false;
+        }
+        $this->audit->record(ConfigAudit::APPROVAL_APPROVED, $author->userId, 'security_config_revision', $rev->id, 'Revision approved by publishing.', ['client_id' => $rev->clientId, 'revision' => $rev->id, 'role' => $author->role, 'author' => $rec['requested_by'], 'by_publishing' => true, 'editors' => count($editors)]);
+
+        return true;
     }
 
     private function mayDecide(ConfigActor $actor, int $clientId): bool
@@ -156,7 +184,7 @@ final class ConfigApprovalService
 
     /**
      * Everybody whose work is in a revision that has not been approved yet: the editors of the revision itself and of every earlier revision of the profile back
-     * to (not including) the last one that was approved or needed no approval, with the people who published them. A revision that was only rejected, or is still
+     * to (not including) the last one that was approved or needed no approval, with the people who published a revision that has no editor records (a publisher who did not edit is not a writer). A revision that was only rejected, or is still
      * waiting, passes its writers on to the next one, so a whitespace change and a second publish do not clear anybody.
      *
      * A revision published before the editor record existed has no rows: the creator and updater recorded on its profile stand in for its editors (role
@@ -180,7 +208,8 @@ final class ConfigApprovalService
                 break;
             }
             $rows = $this->sql->all('SELECT user_id, role FROM security_config_editor WHERE client_id = ? AND revision_id = ?', [$clientId, $id]);
-            if ($rows === []) {
+            $recorded = $rows !== [];
+            if (!$recorded) {
                 $profile ??= $this->sql->one('SELECT created_by, updated_by FROM security_config_profile WHERE client_id = ? AND id = ?', [$clientId, $profileId]) ?? [];
                 foreach (['created_by', 'updated_by'] as $k) {
                     if (isset($profile[$k])) {
@@ -191,7 +220,7 @@ final class ConfigApprovalService
             foreach ($rows as $w) {
                 $out[] = ['user_id' => (int) $w['user_id'], 'role' => (string) $w['role']];
             }
-            if ($r['requested_by'] !== null) {
+            if (!$recorded && $r['requested_by'] !== null) {   // only a revision without editor records: there the publisher is the best we know
                 $out[] = ['user_id' => (int) $r['requested_by'], 'role' => (string) $r['requested_role']];
             }
         }
@@ -271,9 +300,6 @@ final class ConfigApprovalService
         }
         if ($rec['status'] !== self::PENDING) {
             throw new \LogicException('This revision is not waiting for a decision (' . $rec['status'] . ').');
-        }
-        if ($rec['requested_by'] === $actor->userId) {
-            throw new \LogicException('Nobody approves or rejects their own revision.');
         }
         if (in_array($actor->userId, array_column($this->writersBack($clientId, (int) $rev['profile_id'], (int) $rev['number'], $revisionId), 'user_id'), true)) {
             throw new \LogicException('Nobody approves or rejects a revision they wrote, or one that carries content they wrote since the last approved revision.');

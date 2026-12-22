@@ -67,14 +67,14 @@ rejected ("The profile was deleted.", audited), `approve()` and `reject()` of su
   until the next revision; publishing moves them onto the revision. A revision carries the work of everybody back to the last revision that was approved (or
   needed no approval): a revision that is still waiting, or was rejected, passes its writers on to the next one, so another publish or a whitespace change clears
   nobody. The revision needs approval when the publisher's role OR the role of any of those writers needs it under the policy of its layer, and none of them
-  (the publishers of those revisions included) may approve or reject it.
+  may approve or reject it. A person who only published a revision, and edited none of its content, is not a writer: a super admin who publishes a technician's draft can approve it, and later revisions, afterwards.
 - **Publishing as approval.** When approval is needed and the publisher (1) sent the hash of exactly the body they reviewed, (2) has a role that may approve under
-  the policy and holds `config.approve`, and (3) wrote no part of the content (is none of those writers, and no writer is unrecorded), the publish is itself the
+  the policy and holds `config.approve`, and (3) wrote no part of the content (is none of those writers, and no writer is unrecorded or recorded with an unknown role), the publish is itself the
   approval: the approval row is `approved`, decided by the publisher at that moment with the reason "Approved by publishing.", audited as
   `security.config.approval_approved` ("Revision approved by publishing", `by_publishing` true). Without the hash it never counts and the revision waits; it never
   counts for somebody who edited any part (nobody approves their own work); a super admin's own draft still needs no approval; a manager's own draft follows the
   policy (pending). `ConfigProfileStore::publishOutcome()` (REST `GET profiles/{id}/publish_outcome`, optional `with_hash=0`) says in advance what a publish would
-  do (`not_required`, `pending` or `approved`).
+  do (`not_required`, `pending` or `approved`). Publishing the body of the newest revision creates nothing; while that revision is still waiting it approves it exactly when the outcome says `approved`, and the outcome says `pending` otherwise (also for a rejected one).
 - **No hash.** An edition that does not send the hash yet keeps working for a draft only the publisher wrote. When anybody else wrote the draft, or a writer is not
   known, the revision waits for approval whatever the policy says about the publisher (unless the policy is switched off altogether).
 - **Before the upgrade.** A draft that was last edited before migration 0074 has no editor rows. Core then reads its recorded updater (and the creator while nothing
@@ -246,3 +246,7 @@ a draft that changed after it was reviewed `ConfigConflict` (a `LogicException`)
 
 UI, an on-demand drift check route (`ConfigAgentDispatcher::checkDrift()` is there for an edition to call; the scheduled check runs every 6 hours), Wazuh `ossec.conf`, a cross-tenant global layer, per-key merge for YAML/XML, and managed-block markers
 (an adapter concern). `ConfigInheritance` is not yet wired into a deployment (it explains and previews).
+
+### Policy changes and queued jobs
+
+Tightening the approval policy does not take back approvals already given: a revision that was approved stays approved and deployable. Jobs that are already queued for devices are not recalled when the policy, a profile or a revision changes; stop a deployment to cancel what was not sent yet.

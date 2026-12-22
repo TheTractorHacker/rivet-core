@@ -10842,6 +10842,7 @@
             "methods": {
                 "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, ?RivetCore\\Security\\Config\\ConfigGate $gate = NULL, RivetCore\\Security\\SecurityAudit $audit = RivetCore\\Security\\SecurityAudit, ?RivetCore\\Contracts\\AccessPolicyInterface $policy = NULL)",
                 "approve": "approve(RivetCore\\Security\\Config\\ConfigActor $actor, int $clientId, int $revisionId, string $reason = ''): void",
+                "approvePendingByPublishing": "approvePendingByPublishing(RivetCore\\Security\\Config\\ConfigActor $author, RivetCore\\Security\\Config\\ConfigRevision $rev, array $editors, bool $reviewed): bool",
                 "closeForDeletedProfile": "closeForDeletedProfile(RivetCore\\Security\\Config\\ConfigActor $actor, int $clientId, int $profileId): int",
                 "isDeployable": "isDeployable(int $clientId, int $revisionId): bool",
                 "open": "open(RivetCore\\Security\\Config\\ConfigActor $author, RivetCore\\Security\\Config\\ConfigRevision $rev, array $editors = [], bool $reviewed = false): string",

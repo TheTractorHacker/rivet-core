@@ -138,11 +138,12 @@ final class ConfigApprovalBindingTest extends TestCase
         $rev = $this->profiles->publish($this->admin, 5, $id);
         $this->assertSame(ConfigApprovalService::PENDING, $this->approvalStatus($rev->id), 'the technician wrote it');
         $this->assertFalse($this->approvals->isDeployable(5, $rev->id));
+        // the publisher wrote none of it (the technician's change is the only content that is not theirs): they may decide, a writer may not
         try {
-            $this->approvals->approve($this->admin, 5, $rev->id);
-            $this->fail('the publisher approved');
-        } catch (\LogicException $e) {
-            $this->assertStringContainsString('own', $e->getMessage());
+            $this->approvals->approve($this->tech, 5, $rev->id);
+            $this->fail('a writer approved');
+        } catch (\LogicException | AccessDenied) {
+            $this->addToAssertionCount(1);
         }
         $this->approvals->approve($this->manager, 5, $rev->id);
         $this->assertTrue($this->approvals->isDeployable(5, $rev->id));
@@ -396,7 +397,7 @@ final class ConfigApprovalBindingTest extends TestCase
             'technician' => ['technician' => $P, 'manager' => $A, 'super_admin' => $A],
             'manager' => ['technician' => $P, 'manager' => $A, 'super_admin' => $A],
             'super_admin' => ['technician' => $P, 'manager' => $A, 'super_admin' => $N],
-            'unknown' => ['technician' => $P, 'manager' => $A, 'super_admin' => $A],
+            'unknown' => ['technician' => $P, 'manager' => $P, 'super_admin' => $P],   // the writer is known, their role is not: wait for a decision
             'unknown_unrecorded' => ['technician' => $P, 'manager' => $P, 'super_admin' => $P],
         ];
         foreach ($writers as $wName => $w) {
@@ -472,6 +473,64 @@ final class ConfigApprovalBindingTest extends TestCase
     }
 
     // ---------------------------------------------------------------- M1
+
+    // ---------------------------------------------------------------- review round 3
+
+    public function testASuperAdminWhoPublishesATechniciansDraftWithoutAHashCanApproveItAndTheNextRevisionToo(): void
+    {
+        $id = $this->draft($this->tech);
+        $r1 = $this->profiles->publish($this->admin, 5, $id);                 // no hash, as both editions do today
+        $this->assertSame(ConfigApprovalService::PENDING, $this->approvalStatus($r1->id));
+        $this->approvals->approve($this->admin, 5, $r1->id);                  // the publisher did not write it
+        $this->assertTrue($this->approvals->isDeployable(5, $r1->id));
+        $this->profiles->updateBody($this->tech, 5, $id, '{"interval":6}');
+        $r2 = $this->profiles->publish($this->admin, 5, $id);
+        $this->assertSame(ConfigApprovalService::PENDING, $this->approvalStatus($r2->id));
+        $this->approvals->approve($this->admin, 5, $r2->id);
+        $this->assertTrue($this->approvals->isDeployable(5, $r2->id));
+        // and the carry-over still holds for somebody who really edited it
+        $this->profiles->updateBody($this->manager, 5, $id, '{"interval":7}');
+        $r3 = $this->profiles->publish($this->admin, 5, $id);
+        $this->expectException(\LogicException::class);
+        $this->approvals->approve($this->manager, 5, $r3->id);
+    }
+
+    public function testAWriterWhoseRoleIsUnknownMeansPublishingNeverCountsAsApproval(): void
+    {
+        $id = $this->legacyProfile(13, 11, 'u');   // before the upgrade: a manager wrote, then a technician saved
+        $hash = $this->profiles->get(16, 5, $id)->contentHash();
+        $this->assertSame(ConfigApprovalService::PENDING, $this->profiles->publishOutcome($this->manager2, 5, $id, true));
+        $rev = $this->profiles->publish($this->manager2, 5, $id, $hash);
+        $this->assertSame(ConfigApprovalService::PENDING, $this->approvalStatus($rev->id), 'a writer of unknown role: the revision waits for a decision');
+        $this->approvals->approve($this->manager2, 5, $rev->id);               // a decision by somebody who wrote none of it
+        $this->assertTrue($this->approvals->isDeployable(5, $rev->id));
+    }
+
+    public function testPublishingTheIdenticalBodyApprovesTheWaitingRevisionExactlyWhenTheOutcomeSaysSo(): void
+    {
+        $id = $this->draft($this->tech);
+        $r1 = $this->profiles->publish($this->tech, 5, $id);
+        $this->assertSame(ConfigApprovalService::PENDING, $this->approvalStatus($r1->id));
+        $hash = $this->profiles->get(16, 5, $id)->contentHash();
+        // without the hash, or by the writer, the outcome says pending and nothing changes
+        $this->assertSame(ConfigApprovalService::PENDING, $this->profiles->publishOutcome($this->manager2, 5, $id, false));
+        $this->assertTrue($this->profiles->publish($this->manager2, 5, $id)->unchanged);
+        $this->assertSame(ConfigApprovalService::PENDING, $this->approvalStatus($r1->id));
+        $this->assertSame(ConfigApprovalService::PENDING, $this->profiles->publishOutcome($this->tech, 5, $id, true));
+        $this->assertTrue($this->profiles->publish($this->tech, 5, $id, $hash)->unchanged);
+        $this->assertSame(ConfigApprovalService::PENDING, $this->approvalStatus($r1->id));
+        // a publisher who qualifies approves it
+        $this->assertSame(ConfigApprovalService::APPROVED, $this->profiles->publishOutcome($this->manager2, 5, $id, true));
+        $same = $this->profiles->publish($this->manager2, 5, $id, $hash);
+        $this->assertTrue($same->unchanged);
+        $this->assertSame($r1->id, $same->id);
+        $rec = $this->approvals->record(5, $r1->id);
+        $this->assertSame(ConfigApprovalService::APPROVED, $rec['status']);
+        $this->assertSame(16, $rec['decided_by']);
+        $this->assertTrue($this->approvals->isDeployable(5, $r1->id));
+        // nothing is left to approve: the outcome no longer says approved
+        $this->assertSame(ConfigApprovalService::NOT_REQUIRED, $this->profiles->publishOutcome($this->manager2, 5, $id, true));
+    }
 
     public function testOnlyASuperAdminChangesTheApprovalPolicy(): void
     {
