@@ -11015,7 +11015,7 @@
                 "devices": "devices(?int $actorUserId, int $clientId, int $deploymentId): array",
                 "overriddenLayer": "overriddenLayer(RivetCore\\Security\\Config\\ConfigRevision $rev, int $deviceId): ?string",
                 "page": "page(?int $actorUserId, int $clientId, ?RivetCore\\Security\\Config\\DeploymentState $state, int $limit, int $offset): array",
-                "plan": "plan(int $clientId, int $deploymentId, int $deviceId): array",
+                "plan": "plan(int $clientId, int $deploymentId, int $deviceId, ?int $actorUserId = NULL): array",
                 "promote": "promote(RivetCore\\Security\\Config\\ConfigActor $actor, int $clientId, int $deploymentId): void",
                 "promoteRollout": "promoteRollout(RivetCore\\Security\\Config\\ConfigActor $actor, int $rolloutId): void",
                 "recordAgentReports": "recordAgentReports(int $clientId, int $deploymentId, int $deviceId, array $outputs): RivetCore\\Security\\Config\\DeploymentState",
