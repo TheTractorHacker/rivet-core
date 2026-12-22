@@ -70,13 +70,14 @@ provides it.
 - **Chat platforms (message text).** Event text can hold names that come from computers or users. For a chat destination set the option
   `template_markup` (`slack`, `discord`, `markdown` for Mattermost and Rocket.Chat, `teams`). It is meant for **message text**: a value that
   stands in a JSON string is then also escaped for that platform, after the filters ran. What it prevents: mentions (`@channel`, `@here`,
-  `@everyone`, `@all`, `@room` wherever they stand, also when split over two values, and a single `@name` at a word start; an e-mail
+  `@everyone`, `@all`, `@room` wherever they stand (the built-in `matrix` and `matrix_hookshot` formats break `@room` too; `ntfy` and `apprise` send event text unchanged), also when split over two values, and a single `@name` at a word start; an e-mail
   address stays readable), the angle-bracket forms (`<!channel>`, `<!subteam^...>`, `<@U1>`, `<@&role>`, `<url|label>`, `<at>`) and markdown or
   HTML injected through a value. What it does not prevent: a bare address in the text (`https://...`) can still be turned into a link by the
   chat program, and nothing is done to the template's own text, including `default:"..."`, which is yours. Numbers, ISO dates and times and simple
-  identifiers (`TCK-1042`, `DESKTOP-AB_1`) are left as they are, and so is any value outside message text: a bare position such as
-  `{"n":{{data.n}}}` and a field whose key ends in `url`, `uri`, `link`, `href`, `address`, `email`, `mail`, `webhook`, `image`, `icon` or
-  `thumbnail`. `|json` escapes the strings and the keys inside the literal. A value that is one plain http(s) address keeps working in a link you
+  identifiers (`TCK-1042`, `DESKTOP-AB_1`) are left as they are (they cannot start markup), and so is a value in an address field: the key has one of the
+  words `url`, `uri`, `link`, `href`, `address`, `email`, `webhook`, `image`, `icon`, `thumbnail` (split at `_`, `-`, `.` and capitals, so `footer_link` counts and
+  `curl` does not) and the value really is a web address, an e-mail address or an IP address; any other value there is message text and is escaped. A template
+  that is not JSON but is sent with the json encoding is message text throughout. `|json` escapes the strings and the keys inside the literal. A value that is one plain http(s) address keeps working in a link you
   build (`<{{data.url}}|Open>` on Slack, `[Open]({{data.url}})` elsewhere): an `@` in its path, query or fragment becomes `%40` (the same
   address) and for markdown `( ) [ ] { }` are percent-encoded; an address with a user part is escaped as text. On Slack a `|` in a value
   becomes a full-width bar so that it cannot set a link label. `discord` also adds `"allowed_mentions":{"parse":[]}` to a JSON object body

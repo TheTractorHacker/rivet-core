@@ -311,7 +311,7 @@ final class PayloadTemplate
             }
         }
         $s = self::stringify($value);
-        if ($markup !== null && !$literal && ($raw || self::isMessageText($before, $encoding))) {
+        if ($markup !== null && !$literal && ($raw || !self::isAddressField($before, $encoding, $s))) {
             if (!$raw) {
                 $s = self::escapeText($s, $markup);
             }
@@ -353,31 +353,29 @@ final class PayloadTemplate
     }
 
     /**
-     * Whether the placeholder stands in message text: not in a JSON number or other bare position, and not in the field of an address (a key ending in url, uri,
-     * link, href, address, email, mail, webhook, image, icon or thumbnail). Those values stay as they are.
+     * Whether the placeholder stands in an address field and holds an address: the key of the field has one of the words url, uri, link, href, address, email, webhook,
+     * image, icon or thumbnail (the name is split at "_", "-", "." and capitals, so `footer_link` counts and `curl` does not) AND the value really looks like a web
+     * address, an e-mail address or an IP address. Such a value is left exactly as it is; anything else, in any field, is message text and is escaped.
      */
-    private static function isMessageText(string $before, string $encoding): bool
+    private static function isAddressField(string $before, string $encoding, string $value): bool
     {
         if ($encoding === 'json') {
-            $in = false;
-            for ($i = 0, $n = strlen($before); $i < $n; $i++) {
-                if ($before[$i] === '\\' && $in) {
-                    $i++;
-                } elseif ($before[$i] === '"') {
-                    $in = !$in;
-                }
-            }
-            if (!$in) {
-                return false;
-            }
             $key = preg_match('/"((?:[^"\\\\]|\\\\.)*)"\s*:\s*"(?:[^"\\\\]|\\\\.)*\z/', $before, $m) === 1 ? $m[1] : '';
         } elseif ($encoding === 'form') {
             $key = preg_match('/([^&=]+)=[^&]*\z/', $before, $m) === 1 ? rawurldecode($m[1]) : '';
         } else {
-            $key = '';
+            return false;
+        }
+        $words = array_map('strtolower', preg_split('/[_\-.\s]+|(?<=[a-z0-9])(?=[A-Z])/', $key) ?: []);
+        if (array_intersect($words, ['url', 'uri', 'link', 'href', 'address', 'email', 'webhook', 'image', 'icon', 'thumbnail']) === []) {
+            return false;
         }
 
-        return preg_match('/(?:url|uri|link|href|address|email|mail|webhook|image|icon|thumbnail)$/i', $key) !== 1;
+        return (
+            preg_match('#^https?://[^\s<>"\'\\\\]+\z#iD', $value) === 1
+            || preg_match('/^(?:mailto:)?[^\s@<>"\'\\\\]+@[^\s@<>"\'\\\\]+\.[^\s@<>"\'\\\\]+\z/D', $value) === 1
+            || filter_var($value, FILTER_VALIDATE_IP) !== false
+        );
     }
 
     /**

@@ -25,7 +25,7 @@ namespace RivetCore\Webhooks;
  *
  * User text (subjects, client names, audit summaries) is untrusted: it is escaped for each platform so it can neither
  * mention people nor inject markup or links, truncated to the platform's limits, and secret-looking keys are never
- * copied. In the `template` format the same escaping is applied to the VALUES in message text (not to numbers, dates, simple identifiers, bare positions and address fields), when the option
+ * copied. In the `template` format the same escaping is applied to the VALUES in message text (not to numbers, dates, simple identifiers and real addresses in address fields), when the option
  * `template_markup` names the chat platform (`slack`, `discord`, `markdown` for Mattermost and Rocket.Chat, `teams`); `discord` also adds allowed_mentions with an empty parse list unless the template sets it; any other value is an error; the
  * template's own text is never touched. Without `template_markup` (a generic endpoint) only the encoding's escaping applies. Options: app_name, test (bool), link_url, link_label, chat_id, username, content, ntfy_priority (1-5),
  * ntfy_tags, gotify_priority (0-10), apprise_tag, template, template_encoding, template_markup.
@@ -378,7 +378,8 @@ final class PayloadFormatter
      */
     private static function matrix(array $s, string $label, bool $hookshot, array $options): FormattedPayload
     {
-        $esc = static fn (string $t): string => htmlspecialchars($t, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+        $raw = static fn (string $t): string => htmlspecialchars($t, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+        $esc = static fn (string $t): string => self::breakRoom($raw($t));   // @room notifies everybody in a Matrix room
         $html = '<strong>' . $esc($s['title']) . '</strong>';
         if ($s['summary'] !== '') {
             $html .= '<br>' . $esc($s['summary']);
@@ -387,9 +388,9 @@ final class PayloadFormatter
             $html .= '<br><em>' . $esc($f['name']) . ':</em> ' . $esc($f['value']);
         }
         if ($s['url'] !== null) {
-            $html .= '<br><a href="' . $esc($s['url']) . '">' . $esc($label) . '</a>';
+            $html .= '<br><a href="' . $raw($s['url']) . '">' . $esc($label) . '</a>';
         }
-        $text = self::plain($s) . ($s['url'] !== null ? "\n" . $s['url'] : '');
+        $text = self::breakRoom(self::plain($s)) . ($s['url'] !== null ? "\n" . $s['url'] : '');
         if ($hookshot) {
             $p = ['text' => $text, 'html' => $html];
             $user = EventSummary::clean((string) ($options['username'] ?? ''));
@@ -401,6 +402,12 @@ final class PayloadFormatter
         }
 
         return self::json(['msgtype' => 'm.text', 'body' => $text, 'format' => 'org.matrix.custom.html', 'formatted_body' => $html]);
+    }
+
+    /** Matrix: "@room" in event text would notify the whole room; a zero-width space after the @ stops it. */
+    private static function breakRoom(string $text): string
+    {
+        return (string) preg_replace('/@room\b/i', "@\u{200B}room", $text);
     }
 
     /**

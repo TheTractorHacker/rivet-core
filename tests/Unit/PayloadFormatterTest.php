@@ -521,6 +521,53 @@ final class PayloadFormatterTest extends TestCase
         self::assertSame("x@\u{200B}room", PayloadFormatter::slackEscape('x@room'));
     }
 
+    public function testMatrixAndHookshotBreakRoomMentionsAndNtfyAndAppriseAreUnchanged(): void
+    {
+        $e = self::event('ticket.created', ['ticket_subject' => 'hello @room and @ROOM', 'ticket_number' => 'T-1']);
+        foreach (['matrix', 'matrix_hookshot'] as $f) {
+            $b = PayloadFormatter::format($f, $e, ['link_url' => 'https://x.example/room'])->body;
+            $j = json_decode($b, true);
+            $all = json_encode($j, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+            self::assertDoesNotMatchRegularExpression('/@room\b/i', (string) $all, $f);
+            self::assertStringContainsString("@\u{200B}room", (string) $all, $f);
+            self::assertStringContainsString('https://x.example/room', (string) $all, "$f: the address itself is not rewritten");
+        }
+        // nothing is changed in these two: say so in the docs
+        foreach (['ntfy', 'apprise'] as $f) {
+            $p = PayloadFormatter::format($f, $e);
+            self::assertStringContainsString('@room', $p->body . json_encode($p->headers), $f);
+            self::assertStringNotContainsString("@\u{200B}room", $p->body, $f);
+        }
+    }
+
+    public function testAFieldNameIsMatchedByWholeWordsAndOnlyAnAddressStaysRaw(): void
+    {
+        $tpl = static fn (string $k): string => '{"' . $k . '":"{{data.v}}"}';
+        $out = static fn (string $k, string $v): string => json_decode(self::body('slack', $tpl($k), ['v' => $v]), true)[$k];
+        // a real address in an address field is left exactly as it is
+        self::assertSame('https://t.example.test/i_(1).png?a=1&b=@x', $out('footer_link', 'https://t.example.test/i_(1).png?a=1&b=@x'));
+        self::assertSame('https://t.example.test/a_b', $out('imageUrl', 'https://t.example.test/a_b'));
+        self::assertSame('10.0.0.1', $out('ip_address', '10.0.0.1'));
+        self::assertSame('ann.lee@example.test', $out('reply-email', 'ann.lee@example.test'));
+        // the name is not a whole word, or the value is not an address: it is message text
+        foreach ([['curl', 'https://t.example.test/a<b'], ['curl', '<!channel>'], ['footer_link', 'look <!channel> @everyone'], ['ip_address', '@everyone'], ['email_subject', '<!here> hi'],
+            ['urlencoded', '@everyone <@U1>'], ['email', '<!channel>']] as [$k, $v]) {
+            $o = $out($k, $v);
+            self::assertStringNotContainsString('<', $o, "$k: $v");
+            self::assertDoesNotMatchRegularExpression('/@(channel|here|everyone|all|room)\b/i', $o, "$k: $v");
+        }
+    }
+
+    public function testATemplateThatIsNotJsonButIsSentAsJsonIsMessageText(): void
+    {
+        foreach (['slack', 'discord', 'markdown', 'teams'] as $m) {
+            $b = self::body($m, 'Alert: {{data.v}} (id {{data.n}})', ['v' => '<!channel> @everyone', 'n' => -5]);
+            self::assertStringNotContainsString('<', str_replace('&lt;', '', $b), $m);
+            self::assertDoesNotMatchRegularExpression('/@(channel|here|everyone|all|room)\b/i', $b, $m);
+            self::assertStringEndsWith('(id -5)', $b, "$m: a number stays a number");
+        }
+    }
+
     public function testTemplateFormatRequiresValidTemplate(): void
     {
         foreach ([[], ['template' => '{{ system("id") }}'], ['template' => '{{x']] as $o) {
