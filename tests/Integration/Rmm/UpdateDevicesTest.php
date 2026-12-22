@@ -62,6 +62,9 @@ final class UpdateDevicesTest extends VulnTestCase
         foreach ([new \RivetCore\Security\Migration\Migration0066SecurityFoundation(), new \RivetCore\Security\Migration\Migration0070SecurityDashboard(), new \RivetCore\Security\Migration\Migration0071SecurityWiring()] as $m) {
             $m->up($this->h->db);
         }
+        foreach (['security_integration', 'security_finding', 'security_device_state', 'security_provider_health'] as $t) {
+            $this->h->q("DELETE FROM $t");   // the database is shared with other tests: the clients that hold Security data are the ones this test makes
+        }
         $this->switchOn(['security_config', 'security_providers', 'wazuh']);
     }
 
