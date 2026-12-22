@@ -62,6 +62,9 @@ final class BudgetedWazuhTransport implements WazuhTransport
 
             return $r;
         } catch (WazuhException $e) {
+            if ($e->getCode() === WazuhException::TIMEOUT && $leftOwn > $leftTotal) {
+                $e->fullShare = false;   // the overall cap, not its own budget, ended the wait
+            }
             if ($e->getCode() === WazuhException::TIMEOUT && $this->rememberSeconds > 0 && $this->origins[$origin]['answered'] === 0 && $leftOwn <= $leftTotal && $limit >= (int) ($this->budgetSeconds * 1000) - 50) {
                 $this->memory?->mark($origin, $this->rememberSeconds, 'timeout');   // it had its full share, and gave no answer at all
             }

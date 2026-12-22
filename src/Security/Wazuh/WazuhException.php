@@ -25,4 +25,10 @@ final class WazuhException extends \RuntimeException
     public const TIMEOUT = 8;
     /** A page request used up its time before this call: the manager was not asked at all (nothing is known about it). */
     public const SKIPPED = 9;
+
+    /**
+     * For {@see TIMEOUT}: false when the call was cut short by the request's overall time and so got less than its own share. That says nothing about the
+     * manager, so nothing pauses or marks it.
+     */
+    public bool $fullShare = true;
 }

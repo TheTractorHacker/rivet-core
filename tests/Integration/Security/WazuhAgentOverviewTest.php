@@ -623,4 +623,44 @@ final class WazuhAgentOverviewTest extends WazuhHardeningTestCase
         $this->assertGreaterThanOrEqual(400, $s);
         $this->assertStringContainsString('Unlink it first', (string) json_encode($j));
     }
+
+    public function testARefusedLinkByHandKeepsTheOldLink(): void
+    {
+        $this->bootTwo(['a' => 0], ['wazuh_request_timeout' => 1]);
+        $this->wazuh->addAgent('001', 'a1', '10.0.0.11');
+        $this->wazuh->addAgent('003', 'a3', '10.0.0.13');
+        $d1 = $this->device($this->a, 'a1', '10.0.0.11');
+        $d3 = $this->device($this->a, 'a3', '10.0.0.13');
+        $this->createOwn($this->a);
+        $this->call(self::SUPER, 'POST', ['wazuh', 'sync'], [], ['client_id' => $this->a]);
+        $this->assertSame(1, $this->rows('SELECT COUNT(*) c FROM security_wazuh_link WHERE device_id = ? AND agent_id = ?', [$d1, '001']));
+        $this->assertSame(1, $this->rows('SELECT COUNT(*) c FROM security_wazuh_link WHERE device_id = ? AND agent_id = ?', [$d3, '003']));
+        // the first computer's agent is gone from the manager; the person chooses an agent that belongs to the other computer
+        $this->wazuh->removeAgent('001');
+        [$s, $j] = $this->call(self::SUPER, 'POST', ['wazuh', 'devices', (string) $d1, 'link'], [], ['client_id' => $this->a, 'agent_id' => '003']);
+        $this->assertGreaterThanOrEqual(400, $s);
+        $this->assertStringContainsString('linked to another computer', (string) json_encode($j));
+        $this->assertSame(1, $this->rows('SELECT COUNT(*) c FROM security_wazuh_link WHERE device_id = ? AND agent_id = ?', [$d1, '001']), 'the refusal did not end the old link');
+        $this->assertSame(1, $this->rows('SELECT COUNT(*) c FROM security_wazuh_link WHERE device_id = ? AND agent_id = ?', [$d3, '003']));
+    }
+
+    public function testAConnectionThatGotOnlyTheEndOfTheCapIsNeitherMarkedNorPaused(): void
+    {
+        $st = $this->bootTwo(['a' => 0, 'b' => 0], ['wazuh_request_timeout' => 1, 'wazuh_request_total' => 1]);
+        $st->second->addAgent('001', 'b1', '10.0.1.11');
+        $this->twoManagers();
+        $this->call(self::SUPER, 'POST', ['wazuh', 'sync'], [], ['client_id' => $this->a]);
+        $this->call(self::SUPER, 'POST', ['wazuh', 'sync'], [], ['client_id' => $this->b]);
+        $this->h->db->execute('UPDATE security_wazuh_agent_snapshot SET read_at = ?', [gmdate('Y-m-d H:i:s', time() - 600)]);
+        $this->h->db->execute('DELETE FROM security_wazuh_slow_origin');
+        $st->delay = ['a' => 400, 'b' => 5000];   // A answers in 0.8 s of the 1 s cap; B has 0.2 s left and does not answer
+        $j = $this->overview(self::SUPER, ['client_ids' => $this->a . ',' . $this->b, 'refresh' => '1']);
+        $src = [];
+        foreach ($j['connections'] as $c) {
+            $src[$c['client_ids'][0]] = $c;
+        }
+        $this->assertSame('stored', $src[$this->b]['source']);
+        $this->assertSame(0, $this->rows('SELECT COUNT(*) c FROM security_wazuh_slow_origin'), 'a cut-short wait marks nothing and pauses nothing');
+        $this->assertNull($src[$this->b]['paused_until']);
+    }
 }
