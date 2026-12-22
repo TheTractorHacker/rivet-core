@@ -108,6 +108,22 @@ func TestRealClamd(t *testing.T) {
 	os.RemoveAll(decoy)
 	write(decoy, eicar, 0o644)
 
+	// 3b. the same, with directories named so that one printed result spans two lines and the second one starts with the path of the OTHER listed file
+	// (a directory name that ends in a line break, then components that spell that path): which entry changed is decided on the disk, so the real
+	// detection stays confirmed
+	m = scan(newEngine(func(list []string) {
+		os.Remove(decoy)
+		write(filepath.Join(decoy, "k\n", good, "f"), eicar, 0o644)
+	}))
+	f = byPath(m)
+	if f[good]["verified"] != true || f[decoy]["unverified"] != true || m["verification"] != "partial" {
+		t.Errorf("a swap for a directory with a crafted tree: %v", m)
+	}
+	os.RemoveAll(decoy)
+	os.RemoveAll(good)
+	write(good, eicar, 0o644)
+	write(decoy, eicar, 0o644)
+
 	// 4. a path the daemon is set to exclude: it answers "clean" and quarantine refuses with not_infected, whose text names the exclusion
 	excl := "/r/excl/bad.com"
 	write(excl, eicar, 0o644)
