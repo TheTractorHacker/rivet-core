@@ -3,7 +3,9 @@
 package jobs
 
 import (
+	"math/rand"
 	"os"
+	"os/exec"
 	"os/user"
 	"path/filepath"
 	"strconv"
@@ -15,6 +17,7 @@ import (
 // sets its own fake.
 func init() {
 	sudoDirs, doasDirs, doasConfs, doasConfDirs, searchPath = nil, nil, nil, nil, false
+	passwdFile, shadowFile = "/nonexistent/passwd", "/nonexistent/shadow"
 }
 
 const listDefaults = "Matching Defaults entries for alice on host:\n    env_reset, mail_badpass, secure_path=/usr/bin\n\n"
@@ -73,8 +76,18 @@ func TestParseSudoListIsAnAllowList(t *testing.T) {
 		{"quoted values with commas", d(`env_reset, env_keep+="A,B C", secure_path=/usr/bin\:/bin`) + rulesOf("    (ALL) ALL"), ""},
 		{"exempt_group, member", d("exempt_group=staff") + rulesOf("    (ALL) ALL"), sww},
 		{"exempt_group by gid", d("exempt_group=#50") + rulesOf("    (ALL) ALL"), sww},
-		{"exempt_group, not a member", d("exempt_group=other") + rulesOf("    (ALL) ALL"), ""},
-		{"exempt_group, odd value", d("exempt_group=+netgroup") + rulesOf("    (ALL) ALL"), unv},
+		{"exempt_group, not a member: refused all the same", d("exempt_group=other") + rulesOf("    (ALL) ALL"), sww},
+		{"exempt_group, odd value", d("exempt_group=+netgroup") + rulesOf("    (ALL) ALL"), sww},
+		// the four findings of the review, with the real sudo's listing of them (a quoted option value; a quote inside an argument; the tag after both)
+		{"A: a quoted option value with a space", listDefaults + rulesOf(`    (root) CWD="/tmp/a b" NOPASSWD: ALL`), sww},
+		{"A: chroot", listDefaults + rulesOf(`    (root) CHROOT="/srv/a b" NOPASSWD: ALL`), sww},
+		{"A: a quoted option value, with a password", listDefaults + rulesOf(`    (root) CWD="/tmp/a b" /bin/ls`), ""},
+		{"B: a quote in an argument hides the next tag", listDefaults + rulesOf(`    (root) /usr/bin/echo "a, NOPASSWD: /usr/bin/id`), sww},
+		{"B: the same, with a password only", listDefaults + rulesOf(`    (root) /usr/bin/echo "a, /usr/bin/id`), unv},
+		{"NOPASSWD in a command argument", listDefaults + rulesOf(`    (root) /bin/echo NOPASSWD:`), sww},
+		{"NOPASSWD across a wrap", listDefaults + rulesOf("    (root) /bin/a, NOPA", "        SSWD: /bin/c"), sww},
+		{"NOPASSWD in lower case", listDefaults + rulesOf("    (root) nopasswd: /bin/c"), sww},
+		{"NOPASSWD with an invisible character", listDefaults + rulesOf("    (root) NOPAS\u200bSWD: /bin/c"), sww},
 		{"timestamp_type=global", d("timestamp_type=global") + rulesOf("    (ALL) ALL"), ""}, // judged by askSudo, which knows the sudo
 		{"timestamp_type unknown", d("timestamp_type=weird") + rulesOf("    (ALL) ALL"), unv},
 		{"nothing at all", "", ""},
@@ -281,7 +294,7 @@ func TestSudoThatCannotBeAskedIsNotJudgedSafe(t *testing.T) {
 
 func TestDoasJudge(t *testing.T) {
 	a := account{name: "alice", uid: 1000}
-	g := []string{"wheel"}
+	g := []string{"wheel", "#10"}
 	cases := []struct {
 		conf string
 		want string
@@ -293,7 +306,20 @@ func TestDoasJudge(t *testing.T) {
 		{"permit nopass setenv { A=1 B } alice\n", "doas_without_password"},
 		{"permit nopass :wheel\n", "doas_without_password"},
 		{"permit nopass ALL\n", "doas_without_password"},
-		{"permit nopass #1000\n", "doas_unverifiable"}, // # starts a comment: an identity cut off is not understood
+		{"permit nopass #1000\n", "doas_without_password"}, // # starts a comment: the identity is cut off, and the line says nopass''
+		// the review's findings: numeric ids, a comment that ends in a backslash, a backslash in a word
+		{"permit nopass 1000\n", "doas_without_password"},
+		{"permit nopass 1001\n", ""},
+		{"permit nopass :10\n", "doas_without_password"},
+		{"permit nopass :11\n", ""},
+		{"# a comment ending in a backslash \\\npermit nopass alice\n", "doas_without_password"},
+		{"permit alice # \\\npermit nopass alice\n", "doas_without_password"},
+		{"permit nopass al\\ice\n", "doas_without_password"},
+		{"permit al\\ice\n", "doas_unverifiable"},
+		{"permit nopass bob cmd /bin/nopass\n", ""},
+		{"permit alice cmd /bin/nopass\n", "doas_without_password"},
+		{"permit alice nopass\n", "doas_without_password"},
+		{"PERMIT NOPASS alice\n", "doas_without_password"},
 		{"permit persist alice\n", ""},
 		{"permit alice as root\n", ""},
 		{"permit nopass bob\n", ""},
@@ -305,9 +331,9 @@ func TestDoasJudge(t *testing.T) {
 		{"", ""},
 		{"include /etc/other\n", "doas_unverifiable"},
 		{"permit\n", "doas_unverifiable"},
-		{"permit nopass alice wibble\n", "doas_unverifiable"},
-		{"permit nopass setenv alice\n", "doas_unverifiable"},
-		{"permit nopass \"alice\"\n", "doas_unverifiable"},
+		{"permit nopass alice wibble\n", "doas_without_password"},
+		{"permit nopass setenv alice\n", "doas_without_password"},
+		{"permit nopass \"alice\"\n", "doas_without_password"},
 	}
 	for _, c := range cases {
 		got, why := doasJudge(c.conf, a, g)
@@ -474,6 +500,184 @@ func TestRealDoasInAThrowawayContainer(t *testing.T) {
 		os.WriteFile("/etc/doas.conf", []byte(conf), 0o600)
 		if got, err := doasRoute(a, nil); got != want {
 			t.Errorf("%q: %q (%v), want %q", conf, got, err, want)
+		}
+	}
+}
+
+// Prints what the guard says about the accounts named in RIVETIT_GUARD_USERS (comma separated), with the real sudo and doas of a throwaway
+// container. It asserts nothing: it is how the table of default installs in docs/rmm/EXECUTION_CONTEXTS.md was made.
+func TestGuardForTheAccountsInTheEnvironment(t *testing.T) {
+	users := os.Getenv("RIVETIT_GUARD_USERS")
+	if users == "" || os.Geteuid() != 0 {
+		t.Skip("only in a throwaway root container with RIVETIT_GUARD_USERS")
+	}
+	oldD, oldDo, oldC, oldS := sudoDirs, doasDirs, doasConfs, searchPath
+	sudoDirs = []string{"/usr/bin", "/bin", "/usr/sbin", "/sbin", "/usr/local/bin", "/usr/lib/cargo/bin"}
+	doasDirs = []string{"/usr/bin", "/bin", "/usr/sbin", "/usr/local/bin"}
+	doasConfs = []string{"/etc/doas.conf"}
+	t.Cleanup(func() { sudoDirs, doasDirs, doasConfs, searchPath = oldD, oldDo, oldC, oldS })
+	passwdFile, shadowFile = "/etc/passwd", "/etc/shadow"
+	for _, u := range strings.Split(users, ",") {
+		a := account{name: u}
+		if au, err := user.Lookup(u); err == nil {
+			a.uid, _ = strconv.Atoi(au.Uid)
+		}
+		cause, err := passwordlessRootRoute(a, nil)
+		t.Logf("GUARD user=%s cause=%q err=%v", u, cause, err)
+	}
+}
+
+// The four listings of the review (real sudo 1.9.17p2 printed them) go through the whole route, with the rule named in the log.
+func TestReviewListingsAreRefusedThroughTheRoute(t *testing.T) {
+	for _, rule := range []string{
+		`    (root) CWD="/tmp/a b" NOPASSWD: ALL`,
+		`    (root) CHROOT="/srv/a b" NOPASSWD: ALL`,
+		`    (root) /usr/bin/echo "a, NOPASSWD: /usr/bin/id`,
+	} {
+		fakeSudo(t, verSudo, listDefaults+rulesOf(rule), 0)
+		cause, err := passwordlessRootRoute(account{name: "alice"}, nil)
+		if cause != sww || err == nil || !strings.Contains(err.Error(), "NOPASSWD") {
+			t.Errorf("%s: %q %v", rule, cause, err)
+		}
+	}
+}
+
+// A mutation test: one NOPASSWD rule with random quotes, backslashes, commas, wraps, options, tags and unicode around it. Whatever the parser makes of it,
+// the guard must never let it through.
+func TestFuzzNopasswdIsNeverAllowed(t *testing.T) {
+	junk := []string{`"`, `\`, `,`, ` `, "\n        ", "\n", `CWD="/tmp/a b" `, `CHROOT=/x `, `TIMEOUT=300 `, `PASSWD: `, `SETENV: `, `NOEXEC: `, "é", "\u0301", "\u200b", "\u202e", "'", `\"`, `, PASSWD: /bin/ls, `, `(root) `, `ALL`, `!`, `#`, `:`, `=`}
+	tags := []string{"NOPASSWD:", "nopasswd:", "NOPASSWD :", "!authenticate", "exempt_group=staff"}
+	rnd := rand.New(rand.NewSource(1))
+	pick := func() string {
+		var b strings.Builder
+		for n := rnd.Intn(4); n > 0; n-- {
+			b.WriteString(junk[rnd.Intn(len(junk))])
+		}
+		return b.String()
+	}
+	for i := 0; i < 30000; i++ {
+		tag := tags[rnd.Intn(len(tags))]
+		var out string
+		switch {
+		case strings.HasPrefix(tag, "NOPASSWD") || strings.HasPrefix(tag, "nopasswd"):
+			out = listDefaults + rulesOf("    ("+pick()+"root) "+pick()+tag+pick()+" "+pick()+"/usr/bin/id"+pick())
+		case tag == "!authenticate":
+			out = "Matching Defaults entries for alice on host:\n    env_reset, " + pick() + tag + pick() + "\n\n" + rulesOf("    (ALL) ALL")
+		default:
+			out = "Matching Defaults entries for alice on host:\n    " + pick() + tag + pick() + "\n\n" + rulesOf("    (ALL) ALL")
+		}
+		if v := parseSudoList(out, []string{"staff", "#50"}); v.cause == "" {
+			t.Fatalf("allowed: %q", out)
+		}
+	}
+}
+
+func TestDoasFuzzNopassIsNeverAllowed(t *testing.T) {
+	junk := []string{`\`, `"`, `'`, " ", "\t", "{", "}", "#", "\\\n", "é", "\u200b", "setenv { A=1 } ", "keepenv ", "persist ", "as root ", "cmd /bin/ls ", "nolog "}
+	rnd := rand.New(rand.NewSource(2))
+	pick := func() string {
+		var b strings.Builder
+		for n := rnd.Intn(3); n > 0; n-- {
+			b.WriteString(junk[rnd.Intn(len(junk))])
+		}
+		return b.String()
+	}
+	a := account{name: "alice", uid: 1000}
+	for i := 0; i < 30000; i++ {
+		id := []string{"alice", "1000", ":wheel", ":10", "ALL"}[rnd.Intn(5)]
+		conf := pick() + " permit " + pick() + " nopass " + pick() + " " + id + " " + pick() + "\n"
+		if c, _ := doasJudge(conf, a, []string{"wheel", "#10"}); c == "" {
+			// the only way through is a nopass that real doas does not see: inside a comment
+			if !strings.Contains(conf[:strings.Index(conf, "nopass")], "#") {
+				t.Fatalf("allowed: %q", conf)
+			}
+		}
+	}
+}
+
+func TestEmptyPasswordIsRefused(t *testing.T) {
+	dir := t.TempDir()
+	pw, sh := filepath.Join(dir, "passwd"), filepath.Join(dir, "shadow")
+	oldP, oldS := passwdFile, shadowFile
+	passwdFile, shadowFile = pw, sh
+	t.Cleanup(func() { passwdFile, shadowFile = oldP, oldS })
+	a := account{name: "alice", uid: 1000}
+	passwdOK := "root:x:0:0::/root:/bin/sh\nalice:x:1000:1000::/home/alice:/bin/sh\n"
+	cases := []struct {
+		name, passwd, shadow string
+		noShadow             bool
+		want                 string
+	}{
+		{"a hash", passwdOK, "alice:$6$abc:19000:0:99999:7:::\n", false, ""},
+		{"locked", passwdOK, "alice:!:19000::::::\n", false, ""},
+		{"no login", passwdOK, "alice:*:19000::::::\n", false, ""},
+		{"empty in shadow", passwdOK, "alice::19000:0:99999:7:::\n", false, "empty_password"},
+		{"empty in passwd", "alice::1000:1000::/home/alice:/bin/sh\n", "", true, "empty_password"},
+		{"not in shadow (LDAP, SSSD): not judged", passwdOK, "root:$6$x:1::::::\n", false, ""},
+		{"no shadow file at all", passwdOK, "", true, ""},
+		{"another account's empty password does not count", passwdOK, "bob::1::::::\nalice:$6$x:1::::::\n", false, ""},
+	}
+	for _, c := range cases {
+		os.WriteFile(pw, []byte(c.passwd), 0o600)
+		os.Remove(sh)
+		if !c.noShadow {
+			os.WriteFile(sh, []byte(c.shadow), 0o600)
+		}
+		if got, err := passwordlessRootRoute(a, nil); got != c.want {
+			t.Errorf("%s: %q (%v), want %q", c.name, got, err, c.want)
+		}
+	}
+	// a shadow file that cannot be read is not judged safe (a directory stands in for an unreadable file)
+	os.Remove(sh)
+	os.Mkdir(sh, 0o700)
+	if got, _ := passwordlessRootRoute(a, nil); got != "password_unverifiable" {
+		t.Errorf("unreadable shadow: %q", got)
+	}
+}
+
+// Real doas against the guard, in a throwaway container: for every configuration that the real doas reads as "permit nopass" for alice, the guard must
+// refuse. `doas -C file` asks the real parser what it decides for the calling user; the lines are the ones of the review (a numeric id, a comment that
+// ends in a backslash, a backslash in a word, a comment before a continuation).
+func TestRealDoasAgreesWithTheGuard(t *testing.T) {
+	if os.Getenv("RIVETIT_DOAS_CONTAINER_TEST") != "1" || os.Geteuid() != 0 {
+		t.Skip("only in a throwaway root container with RIVETIT_DOAS_CONTAINER_TEST=1")
+	}
+	au, err := user.Lookup("alice")
+	if err != nil {
+		t.Skip("no alice")
+	}
+	uid, _ := strconv.Atoi(au.Uid)
+	a := account{name: "alice", uid: uid}
+	groups := []string{"alice", "#" + au.Gid}
+	for _, conf := range []string{
+		"permit nopass alice\n",
+		"permit nopass " + au.Uid + "\n",
+		"permit nopass :" + au.Gid + "\n",
+		"permit nopass :alice\n",
+		"# a comment that ends in a backslash \\\npermit nopass alice\n",
+		"permit nopass alice # comment\n",
+		"permit nopass \\\n alice\n",
+		"permit nopass al\\ice\n",
+		"permit nopass \"alice\"\n",
+		"permit nopass #" + au.Uid + "\n",
+		"permit persist alice\n",
+		"permit nopass bob\n",
+		"permit nopass keepenv setenv { A=1 } alice as root\n",
+	} {
+		dir, err := os.MkdirTemp("/tmp", "doasconf")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer os.RemoveAll(dir)
+		os.Chmod(dir, 0o755)
+		f := filepath.Join(dir, "doas.conf")
+		os.WriteFile(f, []byte(conf), 0o644)
+		out, _ := exec.Command("su", "-s", "/bin/sh", "alice", "-c", "doas -C "+f+" true").CombinedOutput()
+		real := strings.TrimSpace(string(out))
+		cause, why := doasJudge(conf, a, groups)
+		t.Logf("conf=%q real doas says %q; guard says %q (%s)", conf, real, cause, why)
+		if strings.Contains(real, "nopass") && cause == "" {
+			t.Errorf("real doas permits %q without a password and the guard allows it", conf)
 		}
 	}
 }

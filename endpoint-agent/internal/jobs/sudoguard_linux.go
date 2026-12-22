@@ -16,6 +16,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 
 	"rivetit-agent/internal/childenv"
 )
@@ -28,7 +29,7 @@ import (
 // could not be obtained. An account that only belongs to the sudo, wheel or admin group, and has to type a password, is not refused: the job cannot
 // type it.
 //
-// Causes (policy): sudo_without_password, sudo_timestamp_global, sudo_unverifiable, doas_without_password, doas_unverifiable. The rule that caused a
+// Causes (policy): sudo_without_password, sudo_timestamp_global, sudo_unverifiable, doas_without_password, doas_unverifiable, empty_password, password_unverifiable. The rule that caused a
 // refusal is in the error of the agent's log line "refused job (not executed)", never in the report sent to the server.
 
 var (
@@ -49,10 +50,65 @@ const sudoTimeout = 10 * time.Second
 // passwordlessRootRoute returns the cause word of a refusal and the detail for the agent's log (the rule that caused it), or "" when the account has no
 // way to root without a password that the agent can see.
 func passwordlessRootRoute(a account, groups []uint32) (string, error) {
+	if c, err := emptyPassword(a); c != "" {
+		return c, err
+	}
 	if c, err := sudoRoute(a, groups); c != "" {
 		return c, err
 	}
 	return doasRoute(a, groups)
+}
+
+// ---- an account whose password is empty
+
+var (
+	passwdFile = "/etc/passwd"
+	shadowFile = "/etc/shadow"
+)
+
+// emptyPassword refuses an account that has no password at all. Where PAM allows an empty password (nullok, the default on Debian and Ubuntu), sudo for
+// such an account asks, and the answer is an empty line: the way to root then needs no secret, whatever the rules say. The agent is root, so it
+// can read the hash field. What it can and cannot see:
+//   - the account is in /etc/passwd with an empty field: refused;
+//   - the field is `x` (or similar) and /etc/shadow has the account with an empty hash field: refused (empty_password);
+//   - /etc/shadow exists, is readable and has no entry for the account: the password lives elsewhere (LDAP, SSSD, a directory service). The agent cannot see
+//     it and does not judge it; the sudo rules are still read. This is documented and not refused, because every such account would be refused otherwise;
+//   - /etc/passwd or /etc/shadow exists and cannot be read or understood: refused (password_unverifiable). A missing /etc/shadow is the same as
+//     "not in shadow" (a system with the hashes in passwd, which is covered by the first case).
+func emptyPassword(a account) (string, error) {
+	pw, err := os.ReadFile(passwdFile)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", nil
+		}
+		return "password_unverifiable", fmt.Errorf("cannot read %s: %w", passwdFile, err)
+	}
+	for _, l := range strings.Split(string(pw), "\n") {
+		f := strings.Split(l, ":")
+		if len(f) >= 2 && f[0] == a.name {
+			if f[1] == "" {
+				return "empty_password", fmt.Errorf("the account %s has an empty password in %s", a.name, passwdFile)
+			}
+			break
+		}
+	}
+	sh, err := os.ReadFile(shadowFile)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", nil
+		}
+		return "password_unverifiable", fmt.Errorf("cannot read %s: %w", shadowFile, err)
+	}
+	for _, l := range strings.Split(string(sh), "\n") {
+		f := strings.Split(l, ":")
+		if len(f) >= 2 && f[0] == a.name {
+			if f[1] == "" {
+				return "empty_password", fmt.Errorf("the account %s has an empty password in %s", a.name, shadowFile)
+			}
+			return "", nil
+		}
+	}
+	return "", nil // not in shadow: the password is kept elsewhere, which the agent cannot see
 }
 
 // ---- finding the tools
@@ -229,7 +285,7 @@ func askSudo(bin, user string, groups []string) (string, error) {
 	case !v.hasRules:
 		return "sudo_unverifiable", fmt.Errorf("%s: sudo -l printed no rules and no refusal", bin)
 	}
-	// A ticket another terminal made must not be usable: sudo-rs has no such setting (its tickets are per terminal, or per parent process without one).
+	// A ticket another terminal made must not be usable: sudo-rs has no such setting. Measured with sudo-rs 0.2.16: its tickets belong to the terminal; a ticket made in one terminal was not used from another terminal, by a process without a terminal (also after setsid, or reparented). Not tested: a systemd user service.
 	if !rs {
 		global := v.globalTimestamp
 		if !global && !v.timestampSet {
@@ -269,7 +325,7 @@ type sudoVerdict struct {
 var (
 	ruleRE     = regexp.MustCompile(`^\s+\(([^)]*)\)\s*(.*)$`)
 	tagRE      = regexp.MustCompile(`^([A-Z_]+):\s*(.*)$`)
-	optRE      = regexp.MustCompile(`^([A-Z_]+)=((?:\\.|[^\s\\])+)\s*(.*)$`)
+	optRE      = regexp.MustCompile(`^([A-Z_]+)=("(?:\\.|[^"\\])*"|(?:\\.|[^\s\\"])+)\s*(.*)$`)
 	runasRE    = regexp.MustCompile(`^[A-Za-z0-9_@.%#:, !+\-]*$`)
 	defaultRE  = regexp.MustCompile(`^(!?)([a-z_0-9]+)\s*(?:([+\-]?)=\s*(.*))?$`)
 	notAllow   = regexp.MustCompile(`^User \S+ is not allowed to run sudo on \S+\.$`)
@@ -333,6 +389,10 @@ func parseSudoList(out string, groups []string) sudoVerdict {
 		if v.cause == "" {
 			v.cause, v.detail = cause, detail
 		}
+	}
+	// The raw text is looked at before anything is split: the parser may only make the answer stricter, it is never the only thing that finds a danger.
+	if why := rawDanger(out); why != "" {
+		fail("sudo_without_password", why)
 	}
 	section := ""
 	for _, line := range joinContinuations(out) {
@@ -431,6 +491,10 @@ func (v *sudoVerdict) checkRule(line string, fail func(cause, detail string)) {
 		return
 	}
 	rule := strings.TrimSpace(line)
+	if unbalancedQuotes(m[2]) {
+		fail("sudo_unverifiable", "a quote that is not closed in the rule "+rule)
+		return
+	}
 	for _, item := range splitTop(m[2], ',') {
 		rest := strings.TrimSpace(item)
 		for {
@@ -461,6 +525,62 @@ func (v *sudoVerdict) checkRule(line string, fail func(cause, detail string)) {
 			return
 		}
 	}
+}
+
+// rawWords are what, anywhere in a listing and in any position (also inside a command argument, a quoted value or across a line wrap), makes the answer
+// "refused": the tag that skips the password, the setting that switches it off, and the group that is exempt from it. A false refusal with a clear
+// reason is acceptable, a wrong permission is not.
+var rawWords = []string{"nopasswd", "!authenticate", "exempt_group"}
+
+// squash lower-cases s and drops everything that could sit between the letters of a word without changing what a person reads: white space (line
+// wraps and indentation), quotes, backslashes and invisible format characters.
+func squash(s string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(s) {
+		if unicode.IsSpace(r) || unicode.Is(unicode.Cf, r) || r == '"' || r == '\'' || r == '\\' {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// rawDanger returns the reason when the raw listing holds one of rawWords, "" when it does not.
+func rawDanger(out string) string {
+	sq := squash(out)
+	for _, w := range rawWords {
+		if !strings.Contains(sq, w) {
+			continue
+		}
+		for _, l := range strings.Split(out, "\n") { // name the line when one line holds it whole
+			if strings.Contains(squash(l), w) {
+				return "the listing contains " + strings.ToUpper(w) + " (a rule or setting that may skip the password; any position counts): " + clipText(strings.TrimSpace(l), 200)
+			}
+		}
+		return "the listing contains " + strings.ToUpper(w) + " across a line wrap (a rule or setting that may skip the password; any position counts)"
+	}
+	return ""
+}
+
+func clipText(s string, n int) string {
+	if len(s) > n {
+		return s[:n] + "..."
+	}
+	return s
+}
+
+// unbalancedQuotes reports whether s has an odd number of double quotes that are not escaped.
+func unbalancedQuotes(s string) bool {
+	n := 0
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '\\':
+			i++
+		case '"':
+			n++
+		}
+	}
+	return n%2 == 1
 }
 
 // joinContinuations returns the lines of a listing, with the wrapped continuation of a rule (indented, not starting with "(") joined to its rule.
@@ -581,22 +701,55 @@ func embeddedConfPaths(bin string) []string {
 	return out
 }
 
-// doasJudge reads doas.conf: every line must be blank, a comment or a permit/deny rule it understands; any `permit ... nopass` rule whose identity is
-// the account, one of its groups or ALL (and whatever it runs as) is refused.
-func doasJudge(conf string, a account, groups []string) (cause, detail string) {
-	for _, line := range strings.Split(strings.ReplaceAll(conf, "\\\n", " "), "\n") {
-		if i := strings.IndexByte(line, '#'); i >= 0 {
-			line = line[:i]
+var doasIdentRE = regexp.MustCompile(`^:?[A-Za-z0-9_][A-Za-z0-9_.@-]*$`)
+
+// doasLines returns the logical lines of doas.conf in the order doas reads them: a comment runs to the end of its line (a backslash in a comment
+// continues nothing), and only after that does a backslash at the end of a line join it to the next. A `#` after a quote is not taken for a comment
+// (it may be part of a quoted word); the line is then returned as it is and the judge refuses a quote it cannot read anyway.
+func doasLines(conf string) []string {
+	var out []string
+	cur := ""
+	for _, l := range strings.Split(strings.ReplaceAll(conf, "\r", ""), "\n") {
+		if i := strings.IndexByte(l, '#'); i >= 0 && !strings.ContainsAny(l[:i], `"'`) {
+			l = l[:i]
 		}
+		if strings.HasSuffix(l, "\\") {
+			cur += strings.TrimSuffix(l, "\\") + " "
+			continue
+		}
+		out = append(out, cur+l)
+		cur = ""
+	}
+	if cur != "" {
+		out = append(out, cur)
+	}
+	return out
+}
+
+// doasJudge reads doas.conf. The text is looked at before it is parsed: a line that holds `nopass` (outside a comment) in any position is refused unless it
+// was read completely and is clearly a rule for somebody else; a word with a backslash, a quote or a brace the parser does not know is not understood and
+// refuses. A rule is for the account when its identity is the name, the numeric uid, ALL, or `:group` / `:gid` of a group of the account.
+func doasJudge(conf string, a account, groups []string) (cause, detail string) {
+	gids := map[string]bool{}
+	for _, g := range groups {
+		if n, ok := strings.CutPrefix(g, "#"); ok {
+			gids[n] = true
+		}
+	}
+	for _, line := range doasLines(conf) {
 		f := strings.Fields(line)
 		if len(f) == 0 {
 			continue
 		}
-		unknown := func() (string, string) {
+		mentionsNopass := strings.Contains(squash(line), "nopass")
+		bad := func() (string, string) {
+			if mentionsNopass {
+				return "doas_without_password", "the doas line \"" + strings.TrimSpace(line) + "\" mentions nopass and is not understood"
+			}
 			return "doas_unverifiable", "doas configuration line not understood: " + strings.TrimSpace(line)
 		}
-		if (f[0] != "permit" && f[0] != "deny") || len(f) < 2 {
-			return unknown()
+		if strings.ContainsAny(line, "\\\"'") || (f[0] != "permit" && f[0] != "deny") || len(f) < 2 {
+			return bad()
 		}
 		nopass := false
 		i := 1
@@ -608,22 +761,25 @@ func doasJudge(conf string, a account, groups []string) (cause, detail string) {
 			case "nolog", "persist", "keepenv":
 			case "setenv":
 				if i+1 >= len(f) || f[i+1] != "{" {
-					return unknown()
+					return bad()
 				}
 				for i < len(f) && f[i] != "}" {
 					i++
 				}
 				if i >= len(f) {
-					return unknown()
+					return bad()
 				}
 			default:
 				break opts
 			}
 		}
-		if i >= len(f) || strings.ContainsAny(f[i], `"'{}`) {
-			return unknown()
+		if i >= len(f) || strings.ContainsAny(f[i], "{}") {
+			return bad()
 		}
 		who := f[i]
+		if !doasIdentRE.MatchString(who) { // anything but a plain name or number (an invisible character, say) is not an account doas would know
+			return bad()
+		}
 		for j := i + 1; j < len(f); j++ { // the rest is "as target" and "cmd command args..."
 			if f[j] == "cmd" {
 				break
@@ -632,18 +788,25 @@ func doasJudge(conf string, a account, groups []string) (cause, detail string) {
 				j++
 				continue
 			}
-			return unknown()
+			return bad()
 		}
-		if f[0] == "deny" || !nopass {
-			continue
-		}
-		match := who == a.name || who == "ALL" || who == "#"+strconv.Itoa(a.uid)
+		match := who == a.name || who == "ALL" || who == strconv.Itoa(a.uid)
 		if g, ok := strings.CutPrefix(who, ":"); ok {
+			match = match || gids[g]
 			for _, mine := range groups {
 				if mine == g {
 					match = true
 				}
 			}
+		}
+		if f[0] == "deny" {
+			continue
+		}
+		if !nopass {
+			if mentionsNopass && match { // `nopass` somewhere that is not an option of this rule (a command argument, say): not relied on
+				return "doas_without_password", "the doas rule \"" + strings.TrimSpace(line) + "\" mentions nopass"
+			}
+			continue
 		}
 		if match {
 			return "doas_without_password", "the doas rule \"" + strings.TrimSpace(line) + "\" needs no password"
