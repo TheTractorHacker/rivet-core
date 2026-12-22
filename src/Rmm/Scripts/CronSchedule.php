@@ -178,9 +178,17 @@ final class CronSchedule
         if (intdiv($at + $zone->getOffset(new \DateTimeImmutable('@' . $at)), 86400) === intdiv($wall, 86400)) {
             return $at;
         }
-        $jump = array_slice($zone->getTransitions($at - 86400, $at) ?: [], 1);   // the first entry is the state at the begin, not a change
+        // The last minute with the old offset, found by halving. Not with getTransitions(): PHP builds differ in whether its end is included.
+        for ($old = intdiv($at, 60) - 1440, $new = intdiv($at, 60); $new - $old > 1;) {
+            $mid = intdiv($old + $new, 2);
+            if ($zone->getOffset(new \DateTimeImmutable('@' . $mid * 60)) === $before) {
+                $old = $mid;
+            } else {
+                $new = $mid;
+            }
+        }
 
-        return $jump === [] ? $at : (int) $jump[count($jump) - 1]['ts'] - 60;
+        return $old * 60;
     }
 
     /** Every hour: real minutes whose local reading matches, so the repeated hour runs too and the missing one simply does not happen. */
