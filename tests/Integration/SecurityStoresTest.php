@@ -59,9 +59,11 @@ final class SecurityStoresTest extends TestCase
         $this->assertSame([], $s->get(null, 11, 'wazuh')?->secretNames);
         $this->assertCount(1, $s->list(null, 10));
         $this->assertStringNotContainsString('p-SECRET', (string) $this->db->fetchOne('SELECT secrets_enc FROM security_integration WHERE client_id = 10')['secrets_enc']);
-        $s->save(1, 10, 'wazuh', ['url' => 'https://w2']);
+        $s->save(1, 10, 'wazuh', ['url' => 'https://w', 'label' => 'x']);
         $this->assertSame(['password'], $s->get(null, 10, 'wazuh')?->secretNames, 'null secrets keep the stored ones');
         $this->assertSame('p-SECRET', $s->withSecrets(null, 10, 'wazuh', static fn (array $x): string => $x['password']));
+        $s->save(1, 10, 'wazuh', ['url' => 'https://moved']);
+        $this->assertSame([], $s->get(null, 10, 'wazuh')?->secretNames, 'a changed address never keeps the secrets stored for the old one');
         $s->save(1, 10, 'wazuh', [], [], false);
         $s->save(1, 10, 'wazuh', ['url' => 'x']);
         $this->assertFalse($s->get(null, 10, 'wazuh')?->enabled, 'an update without $enabled keeps it disabled');

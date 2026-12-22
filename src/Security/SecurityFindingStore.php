@@ -38,7 +38,10 @@ final class SecurityFindingStore
         $last = $f->lastSeen->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d H:i:s');
         $this->sql->run(
             'INSERT INTO security_finding (client_id, provider, external_id, device_id, severity, kind, title, ref_url, first_seen, last_seen, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) '
-            . "ON DUPLICATE KEY UPDATE device_id = VALUES(device_id), severity = VALUES(severity), kind = VALUES(kind), title = VALUES(title), ref_url = VALUES(ref_url), last_seen = GREATEST(last_seen, VALUES(last_seen)), status = IF(status = 'resolved', 'open', status)",
+            . "ON DUPLICATE KEY UPDATE "
+            // status first: an ignored finding that got worse is open again, and the comparison needs the severity it had (assignments run left to right)
+            . "status = IF(status = 'resolved' OR (status = 'ignored' AND FIELD(VALUES(severity), 'info', 'low', 'medium', 'high', 'critical') > FIELD(severity, 'info', 'low', 'medium', 'high', 'critical')), 'open', status), "
+            . "suspended_at = NULL, device_id = VALUES(device_id), severity = VALUES(severity), kind = VALUES(kind), title = VALUES(title), ref_url = VALUES(ref_url), last_seen = GREATEST(last_seen, VALUES(last_seen))",
             [$f->clientId, $f->provider, mb_substr($f->externalId, 0, 190), $f->deviceId, $f->severity->value, mb_substr($f->kind, 0, 64), mb_substr($f->title, 0, 300), mb_substr($f->ref, 0, 500), $first, $last, $f->status->value]
         );
 
@@ -48,7 +51,7 @@ final class SecurityFindingStore
     public function get(?int $actorUserId, int $clientId, int $id): ?SecurityFinding
     {
         $this->access->require($actorUserId, SecurityAbility::VIEW, $clientId);
-        $row = $this->sql->one('SELECT * FROM security_finding WHERE client_id = ? AND id = ?', [$clientId, $id]);
+        $row = $this->sql->one('SELECT * FROM security_finding WHERE client_id = ? AND id = ? AND suspended_at IS NULL', [$clientId, $id]);
 
         return $row === null ? null : self::hydrate($row);
     }
@@ -57,7 +60,7 @@ final class SecurityFindingStore
     public function list(?int $actorUserId, int $clientId, ?FindingStatus $status = null, ?Severity $atLeast = null, ?int $deviceId = null, int $limit = 100): array
     {
         $this->access->require($actorUserId, SecurityAbility::VIEW, $clientId);
-        $sql = 'SELECT * FROM security_finding WHERE client_id = ?';
+        $sql = 'SELECT * FROM security_finding WHERE client_id = ? AND suspended_at IS NULL';
         $p = [$clientId];
         if ($status !== null) {
             $sql .= ' AND status = ?';
@@ -75,6 +78,47 @@ final class SecurityFindingStore
         $sql .= ' ORDER BY last_seen DESC, id DESC LIMIT ' . max(1, min(self::MAX_LIST, $limit));
 
         return array_map(self::hydrate(...), $this->sql->all($sql, $p));
+    }
+
+    /**
+     * A filtered, paged list with the total, so every finding that matches can be reached (an edition lists all open detections with `$kinds` and `$statuses`;
+     * {@see list()} returns only the newest `$limit`). Empty `$kinds` or `$statuses` mean "any". Newest first (`last_seen`, then id). Needs `security.view`.
+     *
+     * @param list<string> $kinds one or several finding kinds (`threat`, `vulnerability`, ...)
+     * @param list<FindingStatus> $statuses one or several statuses
+     * @return array{total:int,items:list<SecurityFinding>}
+     */
+    public function page(?int $actorUserId, int $clientId, array $kinds = [], array $statuses = [], ?Severity $atLeast = null, ?int $deviceId = null, ?string $provider = null, int $limit = 100, int $offset = 0): array
+    {
+        $this->access->require($actorUserId, SecurityAbility::VIEW, $clientId);
+        $where = ' FROM security_finding WHERE client_id = ? AND suspended_at IS NULL';
+        $p = [$clientId];
+        $kinds = array_values(array_unique(array_map(static fn (string $k): string => mb_substr($k, 0, 64), array_slice($kinds, 0, 50))));
+        if ($kinds !== []) {
+            $where .= ' AND kind IN (' . implode(',', array_fill(0, count($kinds), '?')) . ')';
+            array_push($p, ...$kinds);
+        }
+        if ($statuses !== []) {
+            $where .= ' AND status IN (' . implode(',', array_fill(0, count($statuses), '?')) . ')';
+            array_push($p, ...array_map(static fn (FindingStatus $s): string => $s->value, $statuses));
+        }
+        if ($provider !== null && preg_match(ProviderRegistry::TOKEN_RE, $provider) === 1) {
+            $where .= ' AND provider = ?';
+            $p[] = $provider;
+        }
+        if ($deviceId !== null) {
+            $where .= ' AND device_id = ?';
+            $p[] = $deviceId;
+        }
+        if ($atLeast !== null) {
+            $names = array_map(static fn (Severity $s): string => $s->value, array_filter(Severity::cases(), static fn (Severity $s): bool => $s->rank() >= $atLeast->rank()));
+            $where .= ' AND severity IN (' . implode(',', array_fill(0, count($names), '?')) . ')';
+            array_push($p, ...array_values($names));
+        }
+        $total = (int) $this->sql->val('SELECT COUNT(*)' . $where, $p);
+        $rows = $this->sql->all('SELECT *' . $where . ' ORDER BY last_seen DESC, id DESC LIMIT ' . max(1, min(self::MAX_LIST, $limit)) . ' OFFSET ' . max(0, $offset), $p);
+
+        return ['total' => $total, 'items' => array_map(self::hydrate(...), $rows)];
     }
 
     /**

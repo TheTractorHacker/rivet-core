@@ -5,10 +5,11 @@ declare(strict_types=1);
 namespace RivetCore\Security\Wazuh;
 
 use RivetCore\Webhooks\UrlPolicy;
+use RivetCore\Webhooks\WebhookDispatcher;
 
 /**
  * The real {@see WazuhTransport}: https only, the URL is vetted by {@see UrlPolicy} (SSRF guard; an internal manager needs its network listed in the connection's
- * `allowed_networks`, which extends an injected policy for that request only; loopback, link-local and cloud-metadata addresses are never allowed), the connection is pinned to the vetted addresses (no DNS rebinding), TLS peer and host verification are on, a pinned CA
+ * `allowed_networks`, which extends an injected policy for that request only; loopback, link-local and cloud-metadata addresses are never allowed), the connection is pinned to the vetted addresses (no DNS rebinding; the vetted host text, without a trailing dot, is what curl connects to, and the address that was really connected to is checked afterwards), environment proxies are never used, TLS peer and host verification are on, a pinned CA
  * (`caPem`) replaces the system store for that call, redirects are never followed and the answer is capped at 8 MiB. There is no way to turn
  * verification off. Error messages never include the URL's query, headers or body.
  *
@@ -33,7 +34,8 @@ final class CurlWazuhTransport implements WazuhTransport
         if ($target === null) {
             throw new WazuhException('The Wazuh address is not allowed (https is required and the host must resolve to a permitted address).', WazuhException::REFUSED);
         }
-        $ch = curl_init($request->url);
+        // the request goes to the vetted host text (a trailing dot removed), so the pin below is the name curl looks up
+        $ch = curl_init(WebhookDispatcher::pinnedUrl($request->url, $target));
         if ($ch === false) {
             throw new WazuhException('Could not start the request.', WazuhException::UNREACHABLE);
         }
@@ -56,6 +58,8 @@ final class CurlWazuhTransport implements WazuhTransport
             CURLOPT_TIMEOUT => $this->timeoutSeconds,
             CURLOPT_CONNECTTIMEOUT => 8,
             CURLOPT_PROTOCOLS => CURLPROTO_HTTPS,
+            CURLOPT_PROXY => '',   // an environment proxy would see the passwords and decide where the connection goes
+            CURLOPT_NOPROXY => '*',
             CURLOPT_RESOLVE => [$target['host'] . ':' . $target['port'] . ':' . implode(',', $target['ips'])],
             CURLOPT_WRITEFUNCTION => static function ($c, string $chunk) use (&$buf, &$tooBig): int {
                 if (strlen($buf) + strlen($chunk) > self::MAX_BYTES) {
@@ -81,6 +85,7 @@ final class CurlWazuhTransport implements WazuhTransport
         $ok = curl_exec($ch);
         $errno = curl_errno($ch);
         $status = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+        $connectedTo = curl_getinfo($ch, CURLINFO_PRIMARY_IP);
         unset($ch);
         if ($tooBig) {
             throw new WazuhException('The Wazuh answer is too large.', WazuhException::PROTOCOL);
@@ -89,6 +94,11 @@ final class CurlWazuhTransport implements WazuhTransport
             // curl error numbers: 35 SSL connect, 51 peer verification, 58 local cert, 60 untrusted CA, 77 CA file, 83 issuer check, 90 pinned key
             $tls = [35, 51, 58, 60, 77, 83, 90];
             throw new WazuhException(in_array($errno, $tls, true) ? 'TLS verification failed: the certificate is not trusted or does not match the host.' : 'The Wazuh server could not be reached.', in_array($errno, $tls, true) ? WazuhException::TLS : WazuhException::UNREACHABLE);
+        }
+
+        if (!UrlPolicy::connectedToVetted($connectedTo, $target)) {
+            // the answer came from an address that was not vetted: it is discarded, whatever it said
+            throw new WazuhException('The connection went to an address that was not vetted.', WazuhException::REFUSED);
         }
 
         return new WazuhResponse($status, $buf);

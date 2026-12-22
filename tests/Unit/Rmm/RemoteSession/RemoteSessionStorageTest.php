@@ -101,6 +101,7 @@ final class RemoteSessionStorageTest extends TestCase
                 '0072_security_config_jobs',
                 '0073_wazuh_sync_state',
                 '0074_config_editors',
+                '0075_wazuh_connection_hardening',
                 '0076_clamav_finding_detail',
                 '0077_clamav_apply_attempts',
                 '0078_clamav_apply_claims',

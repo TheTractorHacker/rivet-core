@@ -526,9 +526,9 @@ func TestMisplacedFileErrorSaysWhere(t *testing.T) {
 	}
 }
 
-// A restore whose permissions cannot be given after the rename still puts the file back: it is reported as a success with a fixed warning, and the
-// record (with its ACL information) is in the report.
-func TestRestoreThatCannotGivePermissionsReportsItAsAWarning(t *testing.T) {
+// A restore whose permissions cannot be given after the rename is refused: the file goes back into the quarantine and its record stays, so nothing
+// ends up with wider access than it had. A second try (with the fault gone) restores it.
+func TestRestoreThatCannotGivePermissionsIsRefusedAndKeepsTheFile(t *testing.T) {
 	e := qengine(t)
 	f := filepath.Join(t.TempDir(), "a")
 	os.WriteFile(f, []byte("x"), 0o644)
@@ -540,13 +540,26 @@ func TestRestoreThatCannotGivePermissionsReportsItAsAWarning(t *testing.T) {
 	testPostRestoreProtectFails = true
 	got, out := qjob(t, e, `{"action":"restore","id":"`+id+`"}`)
 	testPostRestoreProtectFails = false
-	if got == nil || got["warning"] != "permissions_not_restored" || got["item"].(map[string]any)["id"] != id {
+	if got != nil || !strings.Contains(out, "permissions_not_restored") {
 		t.Fatalf("%v %q", got, out)
+	}
+	if _, err := os.Stat(f); err == nil {
+		t.Fatal("the file was left at its original place")
+	}
+	q := filepath.Join(e.StateDir, "quarantine")
+	for _, n := range []string{id + ".json", id + ".bin"} {
+		if _, err := os.Stat(filepath.Join(q, n)); err != nil {
+			t.Errorf("%s is gone: %v", n, err)
+		}
+	}
+	got, out = qjob(t, e, `{"action":"restore","id":"`+id+`"}`)
+	if got == nil {
+		t.Fatal(out)
 	}
 	if b, _ := os.ReadFile(f); string(b) != "x" {
 		t.Fatal("the file is not back")
 	}
-	if _, err := os.Stat(filepath.Join(e.StateDir, "quarantine", id+".json")); err == nil {
+	if _, err := os.Stat(filepath.Join(q, id+".json")); err == nil {
 		t.Error("the record of a restored file is still there")
 	}
 }

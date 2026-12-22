@@ -50,9 +50,31 @@ final class FakeWazuhServer implements WazuhTransport
     }
 
     /** @param list<string> $groups */
-    public function addAgent(string $id, string $name, string $ip, string $status = 'active', string $version = 'Wazuh v5.0.0', array $groups = ['default']): self
+    public function addAgent(string $id, string $name, string $ip, string $status = 'active', string $version = 'Wazuh v5.0.0', array $groups = ['default'], string $registeredAt = '2026-01-01T00:00:00Z'): self
     {
-        $this->agents[] = ['id' => $id, 'name' => $name, 'ip' => $ip, 'registerIP' => $ip, 'status' => $status, 'version' => $version, 'group' => $groups, 'os' => ['name' => 'Ubuntu', 'platform' => 'ubuntu'], 'lastKeepAlive' => '2026-12-16T10:00:00Z'];
+        $this->agents[] = ['id' => $id, 'name' => $name, 'ip' => $ip, 'registerIP' => $ip, 'status' => $status, 'version' => $version, 'group' => $groups, 'os' => ['name' => 'Ubuntu', 'platform' => 'ubuntu'], 'lastKeepAlive' => '2026-12-16T10:00:00Z', 'dateAdd' => $registeredAt];
+
+        return $this;
+    }
+
+    /** Takes an agent off the manager (as if it were deleted there), with whatever the Indexer holds for it. */
+    public function removeAgent(string $id): self
+    {
+        $this->agents = array_values(array_filter($this->agents, static fn (array $a): bool => $a['id'] !== $id));
+        $this->vulns = array_values(array_filter($this->vulns, static fn (array $v): bool => $v['agent'] !== $id));
+        $this->sca = array_values(array_filter($this->sca, static fn (array $v): bool => $v['agent'] !== $id));
+        $this->fim = array_values(array_filter($this->fim, static fn (string $a): bool => $a !== $id));
+
+        return $this;
+    }
+
+    /** Forgets what the Indexer reports for one agent, or for every agent (the findings are fixed on the endpoints). */
+    public function clearFindings(?string $agent = null): self
+    {
+        $keep = static fn (string $a): bool => $agent !== null && $a !== $agent;
+        $this->vulns = array_values(array_filter($this->vulns, static fn (array $v): bool => $keep($v['agent'])));
+        $this->sca = array_values(array_filter($this->sca, static fn (array $v): bool => $keep($v['agent'])));
+        $this->fim = array_values(array_filter($this->fim, $keep));
 
         return $this;
     }

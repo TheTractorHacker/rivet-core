@@ -423,9 +423,8 @@ func (h *heldFile) protect(f finalize) error { return protectHandle(h.h, f) }
 // had, which may let the user read it), and gives a restored file the ACL its new directory hands down.
 func protectHandle(h windows.Handle, f finalize) error {
 	if f.ACL != "" && !f.Protect {
-		if applySDDL(h, f.ACL) == nil {
-			return nil
-		}
+		// a recorded ACL that cannot be applied is an error: falling back to inheritance could give a stricter file wider access
+		return applySDDL(h, f.ACL)
 	}
 	switch {
 	case f.Protect:

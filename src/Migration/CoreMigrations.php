@@ -77,6 +77,7 @@ use RivetCore\Security\Migration\Migration0070SecurityDashboard;
 use RivetCore\Security\Migration\Migration0071SecurityWiring;
 use RivetCore\Security\Migration\Migration0072SecurityConfigJobs;
 use RivetCore\Security\Migration\Migration0073WazuhSyncState;
+use RivetCore\Security\Migration\Migration0075WazuhConnectionHardening;
 use RivetCore\Todo\Migration\Migration0065TodoBoard;
 use RivetCore\Webhooks\Migration\Migration0005WebhookDeliveries;
 use RivetCore\Workflow\Migration\Migration0007WorkflowTables;
@@ -163,6 +164,7 @@ final class CoreMigrations
             new Migration0072SecurityConfigJobs(),
             new Migration0073WazuhSyncState(),
             new Migration0074ConfigEditors(),
+            new Migration0075WazuhConnectionHardening(),
             new Migration0076ClamAvFindingDetail(),
             new Migration0077ClamAvApplyAttempts(),
             new Migration0078ClamAvApplyClaims(),
