@@ -254,6 +254,7 @@ final class WazuhProvider implements SecurityProvider, DetailedSharedHealthProvi
     {
         $conn = $this->safeResolve($clientId);
         $this->complete = false;
+        $this->kinds = [];
         if ($conn === null || !$conn->hasIndexer() || $this->directory === null) {
             return null;
         }
@@ -263,6 +264,7 @@ final class WazuhProvider implements SecurityProvider, DetailedSharedHealthProvi
             $summary = new WazuhFindingsSummary();
             $found = $summary->summarise($clientId, $conn, new WazuhIndexerClient($conn, $this->transport), $links, $now);
             $this->complete = $summary->missingKinds === [];
+            $this->kinds = $summary->kindStatus;
         } catch (\Throwable) {
             return null;
         }
@@ -272,6 +274,20 @@ final class WazuhProvider implements SecurityProvider, DetailedSharedHealthProvi
 
     /** @var bool whether the last {@see queryEvents()} read every kind of finding (an index that was missing leaves its kind unread: nothing may be resolved then) */
     private bool $complete = true;
+
+    /** @var array<string,string> kind => `ok`, `index_missing` or `read_failed` of the last {@see queryEvents()} */
+    private array $kinds = [];
+
+    /**
+     * What the last {@see queryEvents()} could read, per kind of finding (`vulnerability`, `sca`, `fim`): `ok`, `index_missing` or `read_failed`. Only a kind
+     * that is `ok` may resolve findings; the others are paused and the reason is shown ({@see WazuhManagement::syncState()} `kinds`).
+     *
+     * @return array<string,string>
+     */
+    public function lastKindStatus(): array
+    {
+        return $this->kinds;
+    }
 
     /** True when the last {@see queryEvents()} that returned a list read every kind; false when an index was missing. A caller resolves findings only after a complete read. */
     public function lastReadWasComplete(): bool

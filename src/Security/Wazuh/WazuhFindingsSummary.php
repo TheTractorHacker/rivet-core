@@ -27,6 +27,9 @@ final class WazuhFindingsSummary
     /** @var list<string> the kinds whose index was missing in the last {@see summarise()}: their findings were not read, so nothing may be resolved from the result */
     public array $missingKinds = [];
 
+    /** @var array<string,string> kind => `ok`, `index_missing` (the Indexer answered 404) or `read_failed`, for the kinds read in the last {@see summarise()} */
+    public array $kindStatus = [];
+
     /**
      * @param array<string,int> $links Wazuh agent id => device id (only linked agents are summarised)
      * @return list<SecurityFinding>
@@ -39,13 +42,18 @@ final class WazuhFindingsSummary
         }
         $out = [];
         $this->missingKinds = [];
-        $read = function (string $kind, \Closure $do): array {
+        $this->kindStatus = [];
+        $first = null;
+        $read = function (string $kind, \Closure $do) use (&$first): array {
             try {
-                return $do();
-            } catch (WazuhException $e) {
-                if ($e->getCode() !== WazuhException::NOT_FOUND) {
-                    throw $e;
-                }
+                $r = $do();
+                $this->kindStatus[$kind] = 'ok';
+
+                return $r;
+            } catch (\Throwable $e) {
+                // one kind that cannot be read leaves only that kind unread: the others are still imported and may still resolve
+                $first ??= $e;
+                $this->kindStatus[$kind] = $e instanceof WazuhException && $e->getCode() === WazuhException::NOT_FOUND ? 'index_missing' : 'read_failed';
                 $this->missingKinds[] = $kind;
 
                 return [];
@@ -80,6 +88,10 @@ final class WazuhFindingsSummary
                     $out[] = $this->finding($clientId, $conn, (string) $agent, $links, self::KIND_FIM, Severity::Info, $n . ' ' . ($n === 1 ? 'file' : 'files') . ' under file integrity monitoring', $now);
                 }
             }
+        }
+
+        if ($first !== null && !in_array('ok', $this->kindStatus, true)) {
+            throw $first;   // nothing could be read at all: an outage, not a missing kind
         }
 
         return $out;

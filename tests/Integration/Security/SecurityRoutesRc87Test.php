@@ -263,7 +263,7 @@ final class SecurityRoutesRc87Test extends TestCase
         $this->assertSame(['a1', '1.4.1', 'ok'], [$first['hostname'], $first['installed_version'], $first['service_health']]);
         $this->assertEqualsWithDelta(3600, $first['signatures_age_seconds'], 5);
         $this->assertNull($first['rules_updated_at']);
-        $this->assertSame(['devices_total' => 3, 'devices_covered' => 1, 'devices_uncovered' => 2, 'percent' => 33.3, 'by_provider' => ['clamav' => 1, 'wazuh' => 0]], array_diff_key($r['coverage'], ['providers' => 1]), 'only a really installed provider covers a device; a Wazuh state row without an agent link does not');
+        $this->assertSame(['devices_total' => 3, 'devices_covered' => 1, 'devices_uncovered' => 2, 'percent' => 33.3, 'by_provider' => ['clamav' => 1, 'wazuh' => 0]], array_diff_key($r['coverage'], ['providers' => 1, 'hidden' => 1]), 'only a really installed provider covers a device; a Wazuh state row without an agent link does not');
         $this->assertSame(['installed_ok' => 1, 'installed_problem' => 0, 'not_installed' => 1, 'never_checked' => 1, 'unsupported' => 0], $r['coverage']['providers']['clamav']);
         $this->assertSame(['installed_ok' => 0, 'installed_problem' => 0, 'not_installed' => 3, 'never_checked' => 0, 'unsupported' => 0], $r['coverage']['providers']['wazuh']);
 

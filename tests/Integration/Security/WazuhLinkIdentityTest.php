@@ -113,12 +113,11 @@ final class WazuhLinkIdentityTest extends WazuhHardeningTestCase
         $r->setValue($this->wazuh, array_values(array_filter($r->getValue($this->wazuh), static fn (array $a): bool => $a['id'] !== '001')));
         $this->wazuh->addAgent('002', 'web01', '10.0.0.5');
         $this->syncAll();
-        $this->assertSame(['001'], $this->links($this->a), 'one complete read without the agent ends nothing: it must be missing several times over a day');
-        $this->assertSame('open', $this->statusOf((int) $f['id']));
-        $this->h->db->execute("UPDATE security_wazuh_link SET missing_count = 2, missing_since = ? WHERE agent_id = '001'", [gmdate('Y-m-d H:i:s', time() - 2 * 86400)]);
+        $this->assertSame(['002'], $this->links($this->a), 'the same computer enrolled again: the one present agent that fits it by the same rules takes it over at once');
+        $this->assertSame('open', $this->statusOf((int) $f['id']), 'but the old agent\'s finding is not resolved: the new agent has not been around for a day');
+        $this->h->db->execute("UPDATE security_wazuh_link SET linked_at = ? WHERE agent_id = '002'", [gmdate('Y-m-d H:i:s', time() - 2 * 86400)]);
         $this->syncAll();
-        $this->assertSame(['002'], $this->links($this->a), 'missing from three complete reads over more than a day: pruned, and the new agent linked');
-        $this->assertSame('resolved', $this->statusOf((int) $f['id']), 'the finding of the vanished agent is resolved');
+        $this->assertSame('resolved', $this->statusOf((int) $f['id']), 'a complete read of the new agent for the same computer does not list it');
     }
 
     public function testUnlinkEndsTheLinkAndItsFindingsThroughTheServiceAndRest(): void

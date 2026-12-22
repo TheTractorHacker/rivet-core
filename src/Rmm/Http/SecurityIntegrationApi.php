@@ -52,6 +52,9 @@ use RivetCore\Security\Wazuh\WazuhManagement;
  *   POST         wazuh/devices/{id}/unlink                  end a device's agent link (client_id)
  *   GET          wazuh/suggestions                          name matches of the company-wide connection that wait for a person (administrator); ?state=rejected lists the pairs a person decided against (rejected or unlinked), which `confirm` links again
  *   POST         wazuh/suggestions/{id}/confirm|reject      link or decline a suggestion
+ *   GET          wazuh/hidden_links                         links that are hidden until a person decides (administrator; ?client_id= narrows)
+ *   POST         wazuh/hidden_links/{device_id}/restore|discard   confirm or end a hidden link (client_id in the body)
+ *   POST         wazuh/accept_rebuild                       accept the manager's state after a hold ({client_id}: 0 or none is the company-wide connection)
  *   GET|PUT      wazuh/group_mappings[/{group}]             Wazuh group to client mapping of the company-wide connection
  *   POST         wazuh/groups/{name}/assign                 put a linked device's agent into a group
  *
@@ -342,7 +345,7 @@ final class SecurityIntegrationApi
         if ($problems !== []) {
             return SecurityHttp::json(422, ['error' => 'The settings are not valid.', 'code' => 'invalid', 'problems' => $problems]);
         }
-        $i = $store->save($who->userId, $client, $provider, $newSettings, $merged, isset($in['enabled']) ? (bool) $in['enabled'] : null);
+        $i = $store->save($who->userId, $client, $provider, $newSettings, $merged, isset($in['enabled']) ? (bool) $in['enabled'] : null, $current?->version);
 
         return SecurityHttp::json($status, self::integration($i));
     }
@@ -761,7 +764,7 @@ final class SecurityIntegrationApi
     private function wazuhRoute(RmmRequest $req, RmmPrincipal $who, string $method, array $rest): RmmResponse
     {
         $f = ['wazuh'];
-        if (in_array($rest[0] ?? '', ['suggestions', 'group_mappings'], true)) {
+        if (in_array($rest[0] ?? '', ['suggestions', 'group_mappings', 'hidden_links', 'accept_rebuild'], true)) {
             return $this->wazuhCompany($req, $who, $f, $method, $rest);
         }
         if ($rest === ['sync_now']) {
@@ -828,9 +831,12 @@ final class SecurityIntegrationApi
     {
         $what = $rest[0];
         $sub = $rest[2] ?? null;
-        $ok = $what === 'suggestions'
-            ? ($rest === ['suggestions'] ? $method === 'GET' : (count($rest) === 3 && SecurityHttp::id($rest[1]) !== null && in_array($sub, ['confirm', 'reject'], true) && $method === 'POST'))
-            : ($rest === ['group_mappings'] ? $method === 'GET' : (count($rest) === 2 && $method === 'PUT'));
+        $ok = match ($what) {
+            'suggestions' => $rest === ['suggestions'] ? $method === 'GET' : (count($rest) === 3 && SecurityHttp::id($rest[1]) !== null && in_array($sub, ['confirm', 'reject'], true) && $method === 'POST'),
+            'hidden_links' => $rest === ['hidden_links'] ? $method === 'GET' : (count($rest) === 3 && SecurityHttp::id($rest[1]) !== null && in_array($sub, ['restore', 'discard'], true) && $method === 'POST'),
+            'accept_rebuild' => $rest === ['accept_rebuild'] && $method === 'POST',
+            default => $rest === ['group_mappings'] ? $method === 'GET' : (count($rest) === 2 && $method === 'PUT'),
+        };
         if (!$ok) {
             return $this->afterGate($who, $f, in_array($method, ['GET', 'POST', 'PUT'], true) && (count($rest) <= 3) ? SecurityHttp::notFound() : SecurityHttp::methodNotAllowed());
         }
@@ -848,6 +854,35 @@ final class SecurityIntegrationApi
 
         return SecurityHttp::guard(function () use ($m, $who, $rest, $in, $what, $sub, $req): RmmResponse {
             try {
+                if ($what === 'hidden_links') {
+                    if ($rest === ['hidden_links']) {
+                        $only = isset($req->query['client_id']) && SecurityHttp::id((string) $req->query['client_id']) !== null ? (int) $req->query['client_id'] : null;
+
+                        return SecurityHttp::json(200, ['items' => $m->hiddenLinks($who->userId, $only)]);
+                    }
+                    $c = $in['client_id'] ?? null;
+                    if (!is_int($c) || $c <= 0) {
+                        return SecurityHttp::json(422, ['error' => 'client_id is a client id.', 'code' => 'invalid']);
+                    }
+                    $dev = (int) $rest[1];
+                    if ($sub === 'restore') {
+                        $m->restoreHiddenLink($who->userId, $c, $dev);
+
+                        return SecurityHttp::json(200, ['device_id' => $dev, 'restored' => true]);
+                    }
+                    $m->discardHiddenLink($who->userId, $c, $dev);
+
+                    return SecurityHttp::json(200, ['device_id' => $dev, 'discarded' => true]);
+                }
+                if ($what === 'accept_rebuild') {
+                    $c = $in['client_id'] ?? 0;
+                    if (!is_int($c) || $c < 0) {
+                        return SecurityHttp::json(422, ['error' => 'client_id is a client id, or 0 for the company-wide connection.', 'code' => 'invalid']);
+                    }
+                    $m->acceptRebuild($who->userId, $c);
+
+                    return SecurityHttp::json(200, ['client_id' => $c, 'accepted' => true]);
+                }
                 if ($what === 'suggestions' && $rest === ['suggestions']) {
                     $state = (string) ($req->query['state'] ?? 'pending');
                     if (!in_array($state, ['pending', 'rejected'], true)) {

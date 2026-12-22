@@ -131,7 +131,8 @@ final class WazuhReviewFixesTest extends WazuhHardeningTestCase
         $this->h->db->execute("UPDATE security_wazuh_link SET missing_count = 2, missing_since = ? WHERE agent_id = '001'", [gmdate('Y-m-d H:i:s', time() - 90000)]);
         $this->syncAll();
         $this->assertSame([], $this->links($this->a));
-        $this->assertSame('resolved', $this->row($f)['status']);
+        $this->assertSame('open', $this->row($f)['status'], 'a missing agent says nothing about the computer: the finding is kept, never resolved from missing data');
+        $this->assertSame(1, (int) $this->h->db->fetchOne('SELECT COUNT(*) c FROM security_finding WHERE suspended_at IS NULL')['c'], 'and it stays visible');
     }
 
     // ------------------------------------------------------------------ F3: only a healthy, complete read resolves
@@ -164,32 +165,41 @@ final class WazuhReviewFixesTest extends WazuhHardeningTestCase
 
     // ------------------------------------------------------------------ F4: the manager reuses an agent id
 
-    public function testAnAgentIdThatTheManagerGivesToAnotherMachineIsANewAgent(): void
+    public function testAnAgentIdThatTheManagerGivesToAnotherMachineHidesTheLinkUntilAPersonDecides(): void
     {
         $this->boots();
-        [, $f] = $this->linkedWithFinding();
+        [$dev, $f] = $this->linkedWithFinding();
         $this->assertSame('web01', (string) $this->h->db->fetchOne("SELECT agent_name FROM security_wazuh_link WHERE agent_id = '001'")['agent_name']);
-        // same manager address, the id 001 now belongs to client B's server
+        // same manager address, the id 001 now belongs to another machine
         $r = new \ReflectionProperty($this->wazuh, 'agents');
         $r->setValue($this->wazuh, []);
         $this->wazuh->addAgent('001', 'dc01-of-b', '10.9.9.9', registeredAt: '2026-12-01T00:00:00Z')->addVulnerability('001', 'Critical');
         $this->syncAll();
         $this->assertSame([], $this->links($this->a), 'the link is not carried over to the machine that got the id');
-        $this->assertSame('resolved', $this->row($f)['status']);
+        $this->assertSame(['001'], $this->links($this->a, true), 'it is hidden, not deleted');
+        $this->assertSame(['open', true], [$this->row($f)['status'], $this->row($f)['suspended_at'] !== null], 'nothing is resolved because the data is doubtful; the finding is kept and hidden');
         [$s, $j] = $this->call(self::TECH, 'GET', ['wazuh', 'agents'], ['client_id' => (string) $this->a]);
         $this->assertSame(200, $s);
         $this->assertSame([], array_values(array_filter($j['items'], static fn (array $i): bool => $i['device_id'] !== null)), 'client A sees nothing of the other machine');
-        // a changed registration date alone is enough
-        $this->h->db->execute('DELETE FROM security_finding');
+        $this->assertSame(['hidden_links' => 1, 'findings_hidden' => 1, 'missing_agents' => 0], $this->call(self::VIEWER, 'GET', ['security_state', 'devices'], ['client_id' => (string) $this->a])[1]['coverage']['hidden']);
+        // the way back: the administrator sees it and discards it
+        [$s, $j] = $this->call(self::SUPER, 'GET', ['wazuh', 'hidden_links']);
+        $this->assertSame([200, [[$this->a, $dev, '001', 'identity', 1]]], [$s, array_map(static fn (array $i): array => [$i['client_id'], $i['device_id'], $i['agent_id'], $i['reason'], $i['findings_hidden']], $j['items'])]);
+        $this->assertSame(403, $this->call(self::TECH, 'GET', ['wazuh', 'hidden_links'])[0], 'host names: administrators only');
+        $this->assertSame(200, $this->call(self::SUPER, 'POST', ['wazuh', 'hidden_links', (string) $dev, 'discard'], [], ['client_id' => $this->a])[0]);
+        $this->assertSame('resolved', $this->row($f)['status'], 'a person decided');
+        $this->assertSame([], $this->links($this->a, true));
+        // the pair is remembered as rejected, also by name: the same name on a new id is not linked behind the decision, and a person can undo it
         $r->setValue($this->wazuh, []);
-        $this->wazuh->addAgent('001', 'web01', '10.0.0.5', registeredAt: '2026-01-01T00:00:00Z');
+        $this->wazuh->addAgent('007', 'web01', '10.0.0.5', registeredAt: '2026-12-02T00:00:00Z');
         $this->syncAll();
-        $this->assertSame(['001'], $this->links($this->a));
+        $this->assertSame([], $this->links($this->a));
+        $j = $this->call(self::SUPER, 'GET', ['wazuh', 'suggestions'], ['state' => 'rejected'])[1];
+        $this->assertSame(1, count($j['items']));
         $r->setValue($this->wazuh, []);
         $this->wazuh->addAgent('001', 'web01', '10.0.0.5', registeredAt: '2026-12-02T00:00:00Z');
-        $this->syncAll();
-        $this->assertSame(['001'], $this->links($this->a), 're-linked by name after the old link ended');
-        $this->assertSame('2026-12-02T00:00:00Z', (string) $this->h->db->fetchOne("SELECT agent_registered FROM security_wazuh_link WHERE agent_id = '001'")['agent_registered']);
+        $this->assertSame(200, $this->call(self::SUPER, 'POST', ['wazuh', 'suggestions', (string) $j['items'][0]['id'], 'confirm'])[0], 'a rejected pair of a client\'s own connection can be undone');
+        $this->assertSame(['001'], $this->links($this->a));
     }
 
     // ------------------------------------------------------------------ F5 / F9: suspended, not deleted
@@ -455,7 +465,7 @@ final class WazuhReviewFixesTest extends WazuhHardeningTestCase
         } catch (WazuhException $e) {
             $this->assertSame(WazuhException::BUSY, $e->getCode());
         }
-        $this->assertSame(['clients' => 1, 'linked' => 0, 'findings' => 0, 'resolved' => 0, 'failed' => 0], $this->syncAll(), 'the scheduled pass skips it without counting a failure');
+        $this->assertSame(['clients' => 1, 'linked' => 0, 'findings' => 0, 'resolved' => 0, 'failed' => 0, 'skipped' => 1], $this->syncAll(), 'the scheduled pass reports it as skipped, not as a failure');
         $other->query("SELECT RELEASE_LOCK('" . $other->real_escape_string($name) . "')");
         $other->close();
     }

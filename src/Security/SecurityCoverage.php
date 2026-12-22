@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace RivetCore\Security;
 
 use RivetCore\Rmm\Support\Sql;
+use RivetCore\Security\Wazuh\WazuhSyncStateStore;
 
 /**
  * Security coverage of a set of clients: how many enrolled devices (not revoked, retired or RivetPanel-only) really have a provider, and what is the state of each
@@ -16,6 +17,8 @@ use RivetCore\Rmm\Support\Sql;
  *  - `installed_problem`: installed and the service is not `ok` (degraded, down, unknown);
  *  - `not_installed`: the provider answered that it is not there (Wazuh: the device is not linked to an agent);
  *  - `never_checked`: no answer yet although the device can give one;
+ *  - `hidden` (not per provider): `hidden_links` (links hidden until a person confirms them), `findings_hidden` (open findings behind them) and `missing_agents` (linked
+ *    agents the manager did not list). A hidden or missing link is never counted as covered.
  *  - `unsupported`: the device's agent does not announce the capability (ClamAV: `clamav:status`), so it cannot be asked.
  *
  * @internal
@@ -26,11 +29,11 @@ final class SecurityCoverage
 
     /**
      * @param list<int> $clients
-     * @return array{devices_total:int,devices_covered:int,devices_uncovered:int,percent:?float,by_provider:array<string,int>,providers:array<string,array{installed_ok:int,installed_problem:int,not_installed:int,never_checked:int,unsupported:int}>}
+     * @return array{devices_total:int,devices_covered:int,devices_uncovered:int,percent:?float,by_provider:array<string,int>,providers:array<string,array{installed_ok:int,installed_problem:int,not_installed:int,never_checked:int,unsupported:int}>,hidden:array{hidden_links:int,findings_hidden:int,missing_agents:int}}
      */
     public static function of(Sql $sql, array $clients): array
     {
-        $empty = ['devices_total' => 0, 'devices_covered' => 0, 'devices_uncovered' => 0, 'percent' => null, 'by_provider' => [], 'providers' => []];
+        $empty = ['devices_total' => 0, 'devices_covered' => 0, 'devices_uncovered' => 0, 'percent' => null, 'by_provider' => [], 'providers' => [], 'hidden' => ['hidden_links' => 0, 'findings_hidden' => 0, 'missing_agents' => 0]];
         if ($clients === []) {
             return $empty;
         }
@@ -40,7 +43,7 @@ final class SecurityCoverage
         $covered = (int) $sql->val(
             "SELECT COUNT(*) FROM endpoint_agent_devices d WHERE $live AND (
                 EXISTS (SELECT 1 FROM security_device_state s WHERE s.client_id = d.client_id AND s.device_id = d.device_id AND s.provider <> 'wazuh' AND s.installed_version IS NOT NULL)
-                OR EXISTS (SELECT 1 FROM security_wazuh_link l WHERE l.client_id = d.client_id AND l.device_id = d.device_id))",
+                OR EXISTS (SELECT 1 FROM security_wazuh_link l WHERE l.client_id = d.client_id AND l.device_id = d.device_id AND l.suspended_at IS NULL AND l.missing_count = 0))",
             $clients
         );
         $providers = [];
@@ -64,7 +67,7 @@ final class SecurityCoverage
                             COALESCE(SUM(l.device_id IS NOT NULL AND s.device_id IS NOT NULL AND s.service_health <> 'ok'), 0) AS prob,
                             COALESCE(SUM(l.device_id IS NULL), 0) AS notinst
                      FROM endpoint_agent_devices d
-                     LEFT JOIN security_wazuh_link l ON l.client_id = d.client_id AND l.device_id = d.device_id
+                     LEFT JOIN security_wazuh_link l ON l.client_id = d.client_id AND l.device_id = d.device_id AND l.suspended_at IS NULL AND l.missing_count = 0
                      LEFT JOIN security_device_state s ON s.client_id = d.client_id AND s.device_id = d.device_id AND s.provider = 'wazuh'
                      WHERE $live",
                     $clients
@@ -90,6 +93,6 @@ final class SecurityCoverage
         }
         $covered = min($covered, $total);
 
-        return ['devices_total' => $total, 'devices_covered' => $covered, 'devices_uncovered' => $total - $covered, 'percent' => $total > 0 ? round(100 * $covered / $total, 1) : null, 'by_provider' => $by, 'providers' => $detail];
+        return ['devices_total' => $total, 'devices_covered' => $covered, 'devices_uncovered' => $total - $covered, 'percent' => $total > 0 ? round(100 * $covered / $total, 1) : null, 'by_provider' => $by, 'providers' => $detail, 'hidden' => WazuhSyncStateStore::counts($sql, $clients)];
     }
 }

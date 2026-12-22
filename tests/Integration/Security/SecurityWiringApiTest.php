@@ -412,7 +412,7 @@ final class SecurityWiringApiTest extends TestCase
         $this->wazuh->addAgent('001', 'web01', '10.0.0.5')->addVulnerability('001', 'High');
         $this->call(self::SUPER, 'POST', ['security_integrations'], [], ['client_id' => $this->a, 'provider' => 'wazuh', 'settings' => ['manager_url' => 'https://wazuh.example.test:55000', 'api_user' => 'wazuh-wui', 'indexer_url' => 'https://wazuh.example.test:9200', 'indexer_user' => 'admin'], 'secrets' => ['api_password' => 'api-pass', 'indexer_password' => 'idx-pass']]);
         $now = gmdate('Y-m-d H:i:s');
-        $this->h->db->execute("INSERT INTO security_finding (provider, client_id, device_id, severity, kind, title, ref_url, first_seen, last_seen, external_id, status) VALUES ('wazuh', ?, ?, 'high', 'vuln', 'CVE-gone', '', ?, ?, 'ext-gone', 'open')", [$this->a, $dev, $now, $now]);
+        $this->h->db->execute("INSERT INTO security_finding (provider, client_id, device_id, severity, kind, title, ref_url, first_seen, last_seen, external_id, status) VALUES ('wazuh', ?, ?, 'high', 'sca', '1 failed SCA check', '', ?, ?, 'agent:001:sca', 'open')", [$this->a, $dev, $now, $now]);
         $id = (int) $this->h->db->fetchOne('SELECT LAST_INSERT_ID() AS id')['id'];
         try {
             $this->h->module->securityFindings()->setStatus(null, $this->a, $id, \RivetCore\Security\FindingStatus::Resolved);

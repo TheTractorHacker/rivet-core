@@ -394,12 +394,13 @@ final class WazuhSyncStateTest extends TestCase
         $this->h->db->execute('DROP TABLE security_wazuh_sync_state');
         try {
             $r = $this->sync();
-            $this->assertSame(['clients' => 1, 'linked' => 2, 'findings' => 1, 'resolved' => 0, 'failed' => 0], $r);
+            $this->assertSame(['clients' => 1, 'linked' => 2, 'findings' => 1, 'resolved' => 0, 'failed' => 0, 'skipped' => 0], $r);
             $this->assertSame(200, $this->call(self::TECH, 'POST', ['wazuh', 'sync'], [], ['client_id' => $this->a])[0]);
             $this->wazuh->failWith = 'unreachable';
             $this->assertSame(502, $this->call(self::TECH, 'POST', ['wazuh', 'sync'], [], ['client_id' => $this->a])[0], 'the original error, not a storage error');
         } finally {
             (new Migration0073WazuhSyncState())->up($this->h->db);
+            (new \RivetCore\Security\Migration\Migration0075WazuhConnectionHardening())->up($this->h->db);   // the table has its later columns again
         }
     }
 
@@ -448,5 +449,6 @@ final class WazuhSyncStateTest extends TestCase
         $this->assertSame(0, $this->rowCount());
         $cols = array_column($this->h->db->fetchAll("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'security_wazuh_sync_state' ORDER BY ORDINAL_POSITION"), 'COLUMN_NAME');
         $this->assertSame(['client_id', 'last_attempt_at', 'last_success_at', 'agents_total', 'agents_matched', 'agents_ambiguous', 'agents_unmatched', 'findings_read', 'last_error'], $cols);
+        (new \RivetCore\Security\Migration\Migration0075WazuhConnectionHardening())->up($this->h->db);   // and its later columns again, for the next test
     }
 }

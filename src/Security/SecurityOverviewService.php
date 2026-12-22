@@ -73,8 +73,8 @@ final class SecurityOverviewService
             'client_ids' => $clients,
             'providers' => [],
             'provider_summary' => ['ok' => 0, 'degraded' => 0, 'down' => 0, 'unknown' => 0],
-            'coverage' => ['devices_total' => 0, 'devices_covered' => 0, 'devices_uncovered' => 0, 'percent' => null, 'by_provider' => new \stdClass(), 'providers' => new \stdClass()],
-            'findings' => ['open_total' => 0, 'by_severity' => self::zeroSeverities(), 'by_provider' => new \stdClass()],
+            'coverage' => ['devices_total' => 0, 'devices_covered' => 0, 'devices_uncovered' => 0, 'percent' => null, 'by_provider' => new \stdClass(), 'providers' => new \stdClass(), 'hidden' => ['hidden_links' => 0, 'findings_hidden' => 0, 'missing_agents' => 0]],
+            'findings' => ['open_total' => 0, 'by_severity' => self::zeroSeverities(), 'by_provider' => new \stdClass(), 'hidden' => 0],
             'top_devices' => [],
             'stale' => [
                 'signatures_threshold_seconds' => $this->options->staleSignaturesSeconds,
@@ -161,9 +161,10 @@ final class SecurityOverviewService
         return [
             'generated_at' => $this->sql->isoNow(),
             'device' => ['device_id' => (int) $dev['device_id'], 'client_id' => $clientId, 'hostname' => (string) $dev['hostname'], 'os' => (string) $dev['os']],
-            'covered' => $providers !== [],
+            'covered' => $providers !== [] || (int) $this->sql->val('SELECT COUNT(*) FROM security_wazuh_link WHERE client_id = ? AND device_id = ? AND suspended_at IS NULL AND missing_count = 0', [$clientId, $deviceId]) > 0,
             'providers' => $providers,
             'findings' => ['open_total' => array_sum($by), 'by_severity' => $by, 'items' => $findings],
+            'hidden' => $this->deviceHidden($clientId, $deviceId),
             'deployments' => $this->deployments([$clientId], '?', $deviceId),
         ];
     }
@@ -222,6 +223,23 @@ final class SecurityOverviewService
     }
 
     /**
+     * What is not shown for this computer: `hidden_link` (its Wazuh link waits for a person), `findings_hidden` (open findings behind it) and `agent_missing_since`
+     * (UTC ISO 8601, or null: its Wazuh agent was not in the manager's last complete agent list). Numbers and times only, never the agent or what the doubt is.
+     *
+     * @return array{hidden_link:bool,findings_hidden:int,agent_missing_since:?string}
+     */
+    private function deviceHidden(int $clientId, int $deviceId): array
+    {
+        $l = $this->sql->one('SELECT suspended_at, missing_count, missing_since FROM security_wazuh_link WHERE client_id = ? AND device_id = ?', [$clientId, $deviceId]);
+
+        return [
+            'hidden_link' => $l !== null && $l['suspended_at'] !== null,
+            'findings_hidden' => (int) $this->sql->val("SELECT COUNT(*) FROM security_finding WHERE client_id = ? AND device_id = ? AND suspended_at IS NOT NULL AND status = 'open'", [$clientId, $deviceId]),
+            'agent_missing_since' => $l !== null && $l['suspended_at'] === null && (int) $l['missing_count'] > 0 ? Sql::iso($l['missing_since'] ?? null) : null,
+        ];
+    }
+
+    /**
      * @param list<int> $clients
      * @return array<string,mixed>
      */
@@ -255,7 +273,7 @@ final class SecurityOverviewService
             $by[$p][$s] += $n;
         }
 
-        return ['open_total' => array_sum($sev), 'by_severity' => $sev, 'by_provider' => $by === [] ? new \stdClass() : $by];
+        return ['open_total' => array_sum($sev), 'by_severity' => $sev, 'by_provider' => $by === [] ? new \stdClass() : $by, 'hidden' => (int) $this->sql->val("SELECT COUNT(*) FROM security_finding WHERE suspended_at IS NOT NULL AND client_id IN ($in) AND status = 'open'", $clients)];
     }
 
     /**

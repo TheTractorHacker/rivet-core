@@ -33,6 +33,10 @@ final class WazuhManagement
     public const AUDIT_SUGGESTION_CONFIRMED = 'security.wazuh.suggestion_confirmed';
     public const AUDIT_SUGGESTION_REJECTED = 'security.wazuh.suggestion_rejected';
     public const AUDIT_GROUP_MAPPED = 'security.wazuh.group_mapped';
+    public const AUDIT_LINK_RESTORED = 'security.wazuh.link_restored';
+    public const AUDIT_LINK_DISCARDED = 'security.wazuh.link_discarded';
+    public const AUDIT_CONNECTION_HELD = 'security.wazuh.connection_held';
+    public const AUDIT_REBUILD_ACCEPTED = 'security.wazuh.rebuild_accepted';
 
     private readonly SecurityAccess $access;
 
@@ -83,15 +87,21 @@ final class WazuhManagement
             }
             throw $e;
         }
-        if ($global) {
-            $all = $this->matchGlobal($agents, $clientId, $conn, [$clientId]);
+        $base = $global ? ($this->globalScope()?->servedClients() ?? [$clientId]) : [$clientId];
+        $held = $this->maintain($scope, [$clientId], $base, $conn, $agents, $actorUserId);
+        if ($held) {
+            // many links changed at once: nothing is changed, linked or offered until an administrator accepts it
+            $result = new WazuhSyncResult([], array_keys($this->linksOf($clientId, $conn)), [], [], $global ? null : count($agents));
+        } elseif ($global) {
+            $all = $this->matchGlobal($agents, $clientId, $conn);
             $r = $all[$clientId] ?? new WazuhSyncResult();
             // agents that fit no device may be another client's, and so may their number: this client's answer holds its own agents only (the fleet's size and ids stay with the administrator's company-wide run)
             $result = new WazuhSyncResult($r->linked, $r->alreadyLinked, $r->ambiguous, [], null);
         } else {
-            $this->maintainLinks($clientId, $conn, $agents);
-            $m = WazuhAgentMatcher::match($agents, $this->directory->candidates($clientId), $this->linksOf($clientId, $conn), $this->links?->rejectedPairs($conn->identity) ?? []);
-            $result = new WazuhSyncResult($m->linked, $m->alreadyLinked, $m->ambiguous, $m->unmatched, count($agents));
+            $active = $this->linksOf($clientId, $conn);
+            $m = WazuhAgentMatcher::match($agents, $this->directory->candidates($clientId), $this->linksOf($clientId, $conn, true), $this->links?->rejectedPairs($conn->identity) ?? [], null, $this->replaceable($clientId, $conn));
+            // an agent whose link is hidden for a changed identity is neither matched nor unmatched: it waits for a person
+            $result = new WazuhSyncResult($m->linked, array_values(array_filter($m->alreadyLinked, static fn (string $id): bool => isset($active[$id]))), $m->ambiguous, $m->unmatched, count($agents));
         }
         $byId = self::byId($agents);
         foreach ($result->linked as $agentId => $deviceId) {
@@ -170,7 +180,8 @@ final class WazuhManagement
             }
             throw $e;
         }
-        $results = $this->matchGlobal($agents, null, $conn, $served);
+        $held = $this->maintain(SecurityIntegrationStore::GLOBAL_CLIENT_ID, $served, $served, $conn, $agents, $actorUserId);
+        $results = $held ? array_map(fn (int $c): WazuhSyncResult => new WazuhSyncResult([], array_keys($this->linksOf($c, $conn)), [], [], count($agents)), array_combine($served, $served)) : $this->matchGlobal($agents, null, $conn);
         $byId = self::byId($agents);
         foreach ($results as $clientId => $result) {
             foreach ($result->linked as $agentId => $deviceId) {
@@ -224,7 +235,11 @@ final class WazuhManagement
      *    `agents_matched` is the number of agents linked to this client's devices; `agents_total`, `agents_ambiguous`, `agents_unmatched` and `findings_read`
      *    are null, because they would show the other clients' numbers.
      *
-     * @return array{scope:string,client_id:int,last_attempt_at:string,last_success_at:?string,agents_total:?int,agents_matched:?int,agents_ambiguous:?int,agents_unmatched:?int,findings_read:?int,last_error:?string}|null
+     * Added to every answer: `hidden_links`, `findings_hidden` and `missing_agents` (what is not shown or not covered, see {@see hiddenCounts()}; for client 0 over
+     * every client the connection serves), `kinds` (per kind of finding: `ok`, or why it is not read or not resolved) and `hold` (null, or `{reason, since, count}`
+     * when many links changed at once and an administrator must accept it; for a client of the company-wide connection `count` is 0).
+     *
+     * @return array{scope:string,client_id:int,last_attempt_at:string,last_success_at:?string,agents_total:?int,agents_matched:?int,agents_ambiguous:?int,agents_unmatched:?int,findings_read:?int,last_error:?string,kinds:?array<string,string>,hold:?array{reason:string,since:string,count:int},hidden_links:int,findings_hidden:int,missing_agents:int}|null
      */
     public function syncState(?int $actorUserId, int $clientId): ?array
     {
@@ -244,7 +259,11 @@ final class WazuhManagement
         if ($shared) {
             $row['agents_total'] = $row['agents_ambiguous'] = $row['agents_unmatched'] = $row['findings_read'] = null;
             $row['agents_matched'] = $row['last_success_at'] === null ? null : $this->state->linkedCount($clientId);
+            if ($row['hold'] !== null) {
+                $row['hold']['count'] = 0;   // how many links changed says how big the fleet is
+            }
         }
+        $row += $this->state->hiddenCounts($clientId === SecurityIntegrationStore::GLOBAL_CLIENT_ID ? ($this->globalScope()?->servedClients() ?? []) : [$clientId]);
 
         return ['scope' => $shared || $clientId === SecurityIntegrationStore::GLOBAL_CLIENT_ID ? 'global' : 'client', 'client_id' => $clientId] + $row;
     }
@@ -294,10 +313,9 @@ final class WazuhManagement
      *  3. The name fits several computers, of one client or of several: ambiguous (suggestions for each candidate), never linked.
      *
      * @param list<WazuhAgent> $agents
-     * @param list<int> $maintain the clients whose stale links are ended and pruned in this pass
      * @return array<int,WazuhSyncResult> client id => result, for every client the company-wide connection serves (plus `$ensure`)
      */
-    private function matchGlobal(array $agents, ?int $ensure, WazuhConnection $conn, array $maintain): array
+    private function matchGlobal(array $agents, ?int $ensure, WazuhConnection $conn): array
     {
         $clients = $this->connections instanceof WazuhGlobalScope ? $this->connections->servedClients() : [];
         if ($ensure !== null && !in_array($ensure, $clients, true)) {
@@ -306,14 +324,18 @@ final class WazuhManagement
         $cands = [];
         $links = [];
         $owner = [];
+        $repl = [];
+        $heldAgents = [];
         foreach ($clients as $c) {
-            if (in_array($c, $maintain, true)) {
-                $this->maintainLinks($c, $conn, $agents);
-            }
             $cands[$c] = $this->directory->candidates($c);
-            $links[$c] = $this->linksOf($c, $conn);
-            foreach ($links[$c] as $agentId => $_) {
+            $active = $this->linksOf($c, $conn);
+            $links[$c] = $this->linksOf($c, $conn, true);   // a link hidden for a changed identity still holds its agent and its computer
+            $repl[$c] = $this->replaceable($c, $conn);
+            foreach ($active as $agentId => $_) {
                 $owner[(string) $agentId] = $c;
+            }
+            foreach (array_diff_key($links[$c], $active) as $agentId => $_) {
+                $heldAgents[(string) $agentId] = true;
             }
         }
         // computers of clients that are not served (they have a connection of their own) still count when asking "is this name unique in the company"
@@ -336,6 +358,9 @@ final class WazuhManagement
                 $already[$owner[$a->id]][] = $a->id;
                 continue;
             }
+            if (isset($heldAgents[$a->id])) {
+                continue;   // hidden until a person restores or discards it: not matched, not unmatched
+            }
             $mapped = [];
             foreach ($a->groups as $g) {
                 if (isset($map[$g])) {
@@ -344,7 +369,7 @@ final class WazuhManagement
             }
             if ($mapped !== []) {
                 $c = count($mapped) === 1 ? (int) array_key_first($mapped) : 0;
-                $r = in_array($c, $clients, true) ? WazuhAgentMatcher::match([$a], $cands[$c], $links[$c], $rejected, $dups) : null;
+                $r = in_array($c, $clients, true) ? WazuhAgentMatcher::match([$a], $cands[$c], $links[$c], $rejected, $dups, $repl[$c]) : null;
                 if ($r !== null && $r->linked !== []) {
                     $linked[$c][$a->id] = $r->linked[$a->id];
                     $links[$c][$a->id] = $r->linked[$a->id];
@@ -359,7 +384,7 @@ final class WazuhManagement
             $hitLinked = [];
             $hitAmbiguous = [];
             foreach ($clients as $c) {
-                $r = WazuhAgentMatcher::match([$a], $cands[$c], $links[$c], $rejected, $dups);
+                $r = WazuhAgentMatcher::match([$a], $cands[$c], $links[$c], $rejected, $dups, $repl[$c]);
                 if ($r->linked !== []) {
                     $hitLinked[$c] = $r->linked[$a->id];
                 } elseif ($r->ambiguous !== []) {
@@ -388,7 +413,7 @@ final class WazuhManagement
         // links that migration 0075 suspended: whoever the sync did not restore by itself is offered again, already filled in
         foreach ($this->links?->suspendedPairs($clients, $agents) ?? [] as $p) {
             $c = $p['client_id'];
-            if (($linked[$c][$p['agent_id']] ?? null) === $p['device_id'] || isset($rejected[$p['agent_id'] . '|' . $p['device_id']]) || isset($owner[$p['agent_id']])) {
+            if (($linked[$c][$p['agent_id']] ?? null) === $p['device_id'] || isset($rejected[$p['agent_id'] . '|' . $p['device_id']]) || isset($rejected['name:' . strtolower(rtrim(trim($p['agent_name']), '.')) . '|' . $p['device_id']]) || isset($owner[$p['agent_id']])) {
                 continue;
             }
             $suggest[] = $p;
@@ -404,25 +429,70 @@ final class WazuhManagement
     }
 
     /**
-     * Ends the client's links that another connection made and the links of agents the manager no longer lists (when its list is certainly complete).
+     * Keeps the links of a connection honest after a **complete** agent read, and tells whether the connection is held:
+     *  - links of another connection are ended (a person changed the connection);
+     *  - a link whose agent is not the one it was made with (another registration instant) is hidden, not ended ({@see WazuhLinkStore::bindingChanges()});
+     *  - an agent that stayed missing for several reads over a day has its link ended **without resolving anything**;
+     *  - when 3 or more links and more than 20 percent of the connection's would change at once, nothing is changed: the manager looks restored or rebuilt, the
+     *    connection is held (`security_wazuh_sync_state.hold_*`), the administrator is told once (audit `security.wazuh.connection_held` and the sync note) and
+     *    {@see acceptRebuild()} is the one action that takes the new state. A hold also ends by itself when the manager is back to what the links say.
      *
+     * @param list<int> $clients the clients maintained now
+     * @param list<int> $base every client of the connection (what "many" is measured against)
      * @param list<WazuhAgent> $agents
+     * @return bool true when the connection is held
      */
-    private function maintainLinks(int $clientId, WazuhConnection $conn, array $agents): void
+    private function maintain(int $scope, array $clients, array $base, WazuhConnection $conn, array $agents, ?int $actorUserId): bool
     {
         if ($this->links === null || $conn->identity === '') {
-            return;
+            return false;
         }
-        $this->links->purgeForeign($clientId, $conn->identity);
-        $this->links->verifyBinding($clientId, $conn->identity, $agents);   // an agent id the manager gave to another machine is a new agent
-        $this->links->pruneVanished($clientId, $conn->identity, array_map(static fn (WazuhAgent $a): string => $a->id, $agents));   // after several complete reads only; never on an empty list
+        $key = $conn->identity;
+        foreach ($clients as $c) {
+            $this->links->purgeForeign($c, $key);
+        }
+        $identity = $this->links->bindingChanges($clients, $key, $agents);
+        $present = array_map(static fn (WazuhAgent $a): string => $a->id, $agents);
+        $due = [];
+        foreach ($clients as $c) {
+            foreach ($this->links->trackMissing($c, $key, $present) as $agentId) {
+                $due[] = ['client_id' => $c, 'agent_id' => $agentId];
+            }
+        }
+        $n = count($identity) + count($due);
+        $held = $this->state?->hold($scope) !== null;
+        if ($n >= WazuhLinkStore::HOLD_MIN_LINKS && $n * 100 > WazuhLinkStore::HOLD_PERCENT * max(1, $this->links->activeCount($base, $key))) {
+            if ($this->state?->setHold($scope, 'rebuilt', $n) ?? true) {
+                $this->audit->record(self::AUDIT_CONNECTION_HELD, $actorUserId, 'client', $scope, 'Wazuh connection held: many agent links changed at once', ['scope' => $scope, 'links' => $n, 'reason' => 'the manager looks restored or rebuilt']);
+            }
+
+            return true;
+        }
+        if ($held) {
+            if ($n > 0) {
+                return true;   // still held until an administrator accepts it
+            }
+            $this->state->clearHold($scope);   // the manager is back to what the links say
+        }
+        foreach ($clients as $c) {
+            $this->links->suspendIdentity($c, array_values(array_map(static fn (array $r): string => $r['agent_id'], array_filter($identity, static fn (array $r): bool => $r['client_id'] === $c))));
+            $this->links->endMissing($c, array_values(array_map(static fn (array $r): string => $r['agent_id'], array_filter($due, static fn (array $r): bool => $r['client_id'] === $c))));
+        }
+
+        return false;
+    }
+
+    /** @return list<int> the devices whose link is to an agent that is missing from the manager: a present agent may take them over */
+    private function replaceable(int $clientId, WazuhConnection $conn): array
+    {
+        return $this->links === null || $conn->identity === '' ? [] : array_values($this->links->missingLinks($clientId, $conn->identity));
     }
 
     /** @return array<string,int> agent id => device id of the links the connection made (links of another connection are not seen) */
-    private function linksOf(int $clientId, ?WazuhConnection $conn): array
+    private function linksOf(int $clientId, ?WazuhConnection $conn, bool $withHeld = false): array
     {
         if ($this->links !== null && $conn !== null && $conn->identity !== '') {
-            return $this->links->linksFor($clientId, $conn->identity);
+            return $this->links->linksFor($clientId, $conn->identity, $withHeld);
         }
 
         return $this->directory->links($clientId);
@@ -530,7 +600,7 @@ final class WazuhManagement
         if ($this->links === null) {
             throw new WazuhException('Links cannot be changed on this server.', WazuhException::REFUSED);
         }
-        $agent = $this->links->unlinkDevice($clientId, $deviceId);
+        $agent = $this->links->unlinkDevice($clientId, $deviceId, $this->currentKey($clientId));
         if ($agent === null) {
             return false;
         }
@@ -554,7 +624,9 @@ final class WazuhManagement
             throw new \InvalidArgumentException('State is pending or rejected.');
         }
 
-        return $this->links?->suggestions($state) ?? [];
+        $served = $this->globalScope()?->servedClients() ?? [];
+
+        return $this->links?->suggestions($state, 500, $served === [] ? null : $this->connection($served[0])->identity) ?? [];
     }
 
     /**
@@ -568,11 +640,19 @@ final class WazuhManagement
     {
         $this->requireCompanyAdmin($actorUserId);
         $row = $this->links?->suggestion($suggestionId);
-        $served = $this->globalScope()?->servedClients() ?? [];
-        if ($row === null || !in_array($row['state'], [WazuhLinkStore::PENDING, WazuhLinkStore::REJECTED], true) || $served === []) {
+        if ($row === null || !in_array($row['state'], [WazuhLinkStore::PENDING, WazuhLinkStore::REJECTED], true)) {
             throw new WazuhException('That suggestion does not exist any more.', WazuhException::REFUSED);
         }
-        $conn = $this->connection($served[0]);
+        // the connection that made it: the company-wide one for a client that uses it, else the client's own (a pair that was unlinked there can be linked again)
+        $served = $this->globalScope()?->servedClients() ?? [];
+        try {
+            $conn = $this->connection(in_array($row['client_id'], $served, true) ? $served[0] : $row['client_id']);
+        } catch (WazuhException) {
+            $conn = null;
+        }
+        if ($conn === null) {
+            throw new WazuhException('That suggestion does not exist any more.', WazuhException::REFUSED);
+        }
         if ($row['connection_key'] !== $conn->identity) {
             throw new WazuhException('That suggestion belongs to a connection that was replaced.', WazuhException::REFUSED);
         }
@@ -623,6 +703,134 @@ final class WazuhManagement
         $this->requireCompanyAdmin($actorUserId);
 
         return $this->links?->groupMap() ?? [];
+    }
+
+    // ------------------------------------------------------------------ hidden links, the held connection
+
+    /**
+     * What is hidden or not covered for one client, as numbers only (no agent, no computer, no name): `hidden_links` suspended links that wait for a person,
+     * `findings_hidden` the open findings behind them, `missing_agents` linked agents the manager did not list in the last complete read. Needs `security.view`
+     * on the client, also under the company-wide connection: the numbers are the client's own.
+     *
+     * @return array{hidden_links:int,findings_hidden:int,missing_agents:int}
+     */
+    public function hiddenCounts(?int $actorUserId, int $clientId): array
+    {
+        $this->access->require($actorUserId, SecurityAbility::VIEW, $clientId);
+
+        return $this->state?->hiddenCounts([$clientId]) ?? ['hidden_links' => 0, 'findings_hidden' => 0, 'missing_agents' => 0];
+    }
+
+    /**
+     * The links that are hidden until a person decides (migration 0075, or an agent that is not the one the link was made with), for the company-wide connection
+     * and for clients with a connection of their own alike: `client_id`, `device_id`, `device_hostname`, `agent_id`, `agent_name`, `reason` (`migration` or
+     * `identity`), `suspended_at` and `findings_hidden`. They show host names, so this needs an administrator ({@see suggestions()}). `$clientId` narrows to one client.
+     *
+     * @return list<array{client_id:int,device_id:int,device_hostname:?string,agent_id:string,agent_name:string,reason:string,suspended_at:string,findings_hidden:int}>
+     */
+    public function hiddenLinks(?int $actorUserId, ?int $clientId = null): array
+    {
+        $this->requireCompanyAdmin($actorUserId);
+
+        return $this->requireLinks()->hiddenLinks($clientId === null ? [] : [$clientId]);
+    }
+
+    /**
+     * A person confirms a hidden link: the agent must still be on the manager; the link and its findings are active again under the current connection, taking
+     * the agent's current name and registration. Audited.
+     *
+     * @throws WazuhException when the agent is not listed
+     * @throws \InvalidArgumentException `No such link`
+     */
+    public function restoreHiddenLink(?int $actorUserId, int $clientId, int $deviceId): void
+    {
+        $this->requireCompanyAdmin($actorUserId);
+        $links = $this->requireLinks();
+        $hidden = $links->hiddenLink($clientId, $deviceId);
+        if ($hidden === null) {
+            throw new \InvalidArgumentException('No such link.');
+        }
+        $conn = $this->connection($clientId);
+        $agent = self::byId((new WazuhManagerClient($conn, $this->transport))->agents())[$hidden['agent_id']] ?? null;
+        if ($agent === null) {
+            throw new WazuhException('That agent is not on the manager any more.', WazuhException::REFUSED);
+        }
+        $links->restoreHidden($clientId, $deviceId, $conn->identity, $agent);
+        $this->audit->record(self::AUDIT_LINK_RESTORED, $actorUserId, 'client', $clientId, 'Hidden Wazuh agent link restored', ['client_id' => $clientId, 'device_id' => $deviceId, 'agent_id' => $hidden['agent_id'], 'reason' => $hidden['reason']]);
+    }
+
+    /**
+     * A person discards a hidden link: it is ended, its findings are resolved (the person's decision) and the pair is remembered as rejected, so no sync links it
+     * again until it is confirmed ({@see confirmSuggestion()}). Audited.
+     *
+     * @throws \InvalidArgumentException `No such link`
+     */
+    public function discardHiddenLink(?int $actorUserId, int $clientId, int $deviceId): void
+    {
+        $this->requireCompanyAdmin($actorUserId);
+        $links = $this->requireLinks();
+        $hidden = $links->hiddenLink($clientId, $deviceId);
+        if ($hidden === null) {
+            throw new \InvalidArgumentException('No such link.');
+        }
+        $links->unlinkDevice($clientId, $deviceId, $this->currentKey($clientId));
+        $this->audit->record(self::AUDIT_LINK_DISCARDED, $actorUserId, 'client', $clientId, 'Hidden Wazuh agent link discarded', ['client_id' => $clientId, 'device_id' => $deviceId, 'agent_id' => $hidden['agent_id'], 'reason' => $hidden['reason']]);
+    }
+
+    /**
+     * Accepts what the manager looks like now after a hold ("the manager looks restored or rebuilt", see {@see maintain()}): the links take the agents' current
+     * name and registration and the hold ends. `$clientId` 0 is the company-wide connection, a client id a client's own. An administrator only. Audited.
+     *
+     * @throws WazuhException when the connection is not held
+     */
+    public function acceptRebuild(?int $actorUserId, int $clientId): void
+    {
+        $this->requireCompanyAdmin($actorUserId);
+        $links = $this->requireLinks();
+        $clients = $clientId === SecurityIntegrationStore::GLOBAL_CLIENT_ID ? ($this->globalScope()?->servedClients() ?? []) : [$clientId];
+        if ($clients === [] || $this->state?->hold($clientId) === null) {
+            throw new WazuhException('This connection is not held.', WazuhException::REFUSED);
+        }
+        $conn = $this->connection($clients[0]);
+        $agents = (new WazuhManagerClient($conn, $this->transport))->agents();
+        $byId = self::byId($agents);
+        $n = 0;
+        foreach ($links->bindingChanges($clients, $conn->identity, $agents) as $change) {
+            $links->adopt($change['client_id'], $byId[$change['agent_id']]);
+            ++$n;
+        }
+        foreach ($clients as $c) {
+            $links->endMissing($c, $links->dueMissing($c, $conn->identity));
+        }
+        $this->state->clearHold($clientId);
+        $this->audit->record(self::AUDIT_REBUILD_ACCEPTED, $actorUserId, 'client', $clientId, 'Wazuh manager state accepted after a restore or rebuild', ['scope' => $clientId, 'links_adopted' => $n]);
+    }
+
+    /** @return array{reason:string,since:string,count:int}|null why the connection of this scope (0: company-wide, else a client's own) is held, or null. No authorization: for the sync. */
+    public function hold(int $scope): ?array
+    {
+        return $this->state?->hold($scope);
+    }
+
+    private function requireLinks(): WazuhLinkStore
+    {
+        if ($this->links === null) {
+            throw new WazuhException('Links cannot be changed on this server.', WazuhException::REFUSED);
+        }
+
+        return $this->links;
+    }
+
+    /** The identity of the connection that applies to the client, or null when it has none. */
+    private function currentKey(int $clientId): ?string
+    {
+        try {
+            $key = $this->connection($clientId)->identity;
+
+            return $key === '' ? null : $key;
+        } catch (WazuhException) {
+            return null;
+        }
     }
 
     private function requireCompanyAdmin(?int $actorUserId): void

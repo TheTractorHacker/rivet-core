@@ -33,6 +33,9 @@ final class WazuhScheduledSync
     /** A manual sync of one connection is refused when the connection was synced less than this many seconds ago. */
     public const MANUAL_COOLDOWN_SECONDS = 60;
 
+    /** A new agent that took over a computer from one that vanished resolves that agent's findings only after this long (its first scan may not have run yet). */
+    public const REPLACEMENT_SECONDS = 86400;
+
     public function __construct(
         private readonly Sql $sql,
         private readonly WazuhManagement $management,
@@ -47,11 +50,13 @@ final class WazuhScheduledSync
      * The scheduled pass: {@see syncConnection()} for every client with a Wazuh connection of its own and once for the company-wide connection. One connection
      * failing never stops the others.
      *
-     * @return array{clients:int,linked:int,findings:int,resolved:int,failed:int}
+     * `skipped` counts the connections (or clients of the company-wide one) that were left to a run that was going on: they were not synced this time, which is not a failure.
+     *
+     * @return array{clients:int,linked:int,findings:int,resolved:int,failed:int,skipped:int}
      */
     public function run(): array
     {
-        $out = ['clients' => 0, 'linked' => 0, 'findings' => 0, 'resolved' => 0, 'failed' => 0];
+        $out = ['clients' => 0, 'linked' => 0, 'findings' => 0, 'resolved' => 0, 'failed' => 0, 'skipped' => 0];
         $system = SecuritySystemActor::instance();
         foreach ($this->sql->all("SELECT client_id FROM security_integration WHERE provider = 'wazuh' AND enabled = 1 AND client_id > 0 ORDER BY client_id LIMIT 1000") as $row) {
             ++$out['clients'];
@@ -66,7 +71,7 @@ final class WazuhScheduledSync
         return $out;
     }
 
-    /** @param array{clients:int,linked:int,findings:int,resolved:int,failed:int} $out */
+    /** @param array{clients:int,linked:int,findings:int,resolved:int,failed:int,skipped:int} $out */
     private function runOne(SecuritySystemActor $actor, int $clientId, array &$out): void
     {
         try {
@@ -75,8 +80,11 @@ final class WazuhScheduledSync
             $out['findings'] += $r['findings'];
             $out['resolved'] += $r['resolved'];
             $out['failed'] += $r['failed'];
+            $out['skipped'] += $r['skipped'];
         } catch (WazuhException $e) {
-            if ($e->getCode() !== WazuhException::BUSY) {   // another run of this connection is going on: that one does the work
+            if ($e->getCode() === WazuhException::BUSY) {   // another run of this connection is going on: that one does the work
+                ++$out['skipped'];
+            } else {
                 ++$out['failed'];
                 error_log('security wazuh sync: ' . get_class($e));
             }
@@ -106,7 +114,9 @@ final class WazuhScheduledSync
      * Result: `agents` the manager's agents (for a client that uses the company-wide connection: the agents linked to that client, never the fleet),
      * `matched` the agents linked to a device, `findings` the findings read, `resolved` the findings that were resolved, and `reason` only when findings were not read.
      *
-     * @return array{agents:int,matched:int,findings:int,resolved:int,reason?:string}
+     * `skipped` appears only when clients of the company-wide connection were left to a run of their own that was going on.
+     *
+     * @return array{agents:int,matched:int,findings:int,resolved:int,skipped?:int,reason?:string}
      * @throws WazuhException when there is no connection or the manager cannot be read
      * @throws \RivetCore\Contracts\AccessDenied when the actor may not manage the client
      */
@@ -115,21 +125,25 @@ final class WazuhScheduledSync
         $this->management->assertMaySync($actor, $clientId);   // before anything is claimed or written
         $r = $this->execute($actor, $clientId);
         unset($r['linked'], $r['failed']);
+        if ($r['skipped'] === 0) {
+            unset($r['skipped']);
+        }
 
         return $r;
     }
 
-    /** @return array{agents:int,matched:int,findings:int,resolved:int,linked:int,failed:int,reason?:string} */
+    /** @return array{agents:int,matched:int,findings:int,resolved:int,linked:int,failed:int,skipped:int,reason?:string} */
     private function execute(int|SecuritySystemActor|null $actor, int $clientId): array
     {
         $global = $clientId === SecurityIntegrationStore::GLOBAL_CLIENT_ID || ($this->management->globalScope()?->usesGlobal($clientId) ?? false);
-        $scope = $global ? SecurityIntegrationStore::GLOBAL_CLIENT_ID : $clientId;
-        $lock = 'rivetcore_wazuh_sync:' . (string) $this->sql->val('SELECT DATABASE()') . ':' . $scope;
-        if ((int) $this->sql->val('SELECT GET_LOCK(?, 0)', [$lock]) !== 1) {
+        // one lock and one limit per connection and client: a run for one client of the company-wide connection does not hold up another client's, nor the company-wide run
+        $part = $clientId === SecurityIntegrationStore::GLOBAL_CLIENT_ID ? '0' : ($global ? '0:' . $clientId : (string) $clientId);
+        $lock = $this->lockName($part);
+        if (!$this->tryLock($lock)) {
             throw new WazuhException('A sync of this connection is already running.', WazuhException::BUSY);
         }
         try {
-            if (!$this->claimSlot($scope, !$actor instanceof SecuritySystemActor)) {
+            if (!$this->claimSlot('wazuh_sync_' . str_replace(':', '_', $part), !$actor instanceof SecuritySystemActor)) {
                 throw new WazuhException('This connection was synced less than a minute ago. Try again in a moment.', WazuhException::BUSY);
             }
 
@@ -139,10 +153,19 @@ final class WazuhScheduledSync
         }
     }
 
-    /** Notes that the connection is being synced now; false when a person asks within the cooldown of the last run. */
-    private function claimSlot(int $scope, bool $manual): bool
+    private function lockName(string $part): string
     {
-        $name = 'wazuh_sync_' . $scope;
+        return 'rivetcore_wazuh_sync:' . (string) $this->sql->val('SELECT DATABASE()') . ':' . $part;
+    }
+
+    private function tryLock(string $name): bool
+    {
+        return (int) $this->sql->val('SELECT GET_LOCK(?, 0)', [$name]) === 1;
+    }
+
+    /** Notes that the connection is being synced now; false when a person asks within the cooldown of the last run. */
+    private function claimSlot(string $name, bool $manual): bool
+    {
         $now = $this->sql->utcNow();
         if (!$manual || $this->manualCooldownSeconds <= 0) {
             $this->sql->run('INSERT INTO security_job_run (name, last_run_at) VALUES (?, ?) ON DUPLICATE KEY UPDATE last_run_at = VALUES(last_run_at)', [$name, $now]);
@@ -156,18 +179,18 @@ final class WazuhScheduledSync
         return $this->sql->run('INSERT IGNORE INTO security_job_run (name, last_run_at) VALUES (?, ?)', [$name, $now]) === 1;
     }
 
-    /** @return array{agents:int,matched:int,findings:int,resolved:int,linked:int,failed:int,reason?:string} */
+    /** @return array{agents:int,matched:int,findings:int,resolved:int,linked:int,failed:int,skipped:int,reason?:string} */
     private function executeLocked(int|SecuritySystemActor|null $actor, int $clientId): array
     {
         $record = $this->state === null;   // without a state store of its own the management stores the agent counts
-        $system = SecuritySystemActor::instance();
-        $res = ['agents' => 0, 'matched' => 0, 'findings' => 0, 'resolved' => 0, 'linked' => 0, 'failed' => 0];
+        $res = ['agents' => 0, 'matched' => 0, 'findings' => 0, 'resolved' => 0, 'linked' => 0, 'failed' => 0, 'skipped' => 0];
         $global = $clientId === SecurityIntegrationStore::GLOBAL_CLIENT_ID || ($this->management->globalScope()?->usesGlobal($clientId) ?? false);
         $scope = $global ? SecurityIntegrationStore::GLOBAL_CLIENT_ID : $clientId;
         // a run for one client of the company-wide connection never writes the company-wide row: that row is the administrator's run
         $store = !$global || $clientId === SecurityIntegrationStore::GLOBAL_CLIENT_ID;
         $results = [];
         $import = [];
+        $kinds = [];
         try {
             if ($clientId === SecurityIntegrationStore::GLOBAL_CLIENT_ID) {
                 $results = $this->management->syncGlobalAgents($actor, $record);
@@ -181,30 +204,51 @@ final class WazuhScheduledSync
             foreach ($results as $r) {
                 $res['linked'] += count($r->linked);
             }
+            $hold = $this->management->hold($scope);
             $health = $this->provider->health($probe);   // one manager: one health answer for all of its clients
             $read = null;
-            if (in_array($health->status, [HealthStatus::Ok, HealthStatus::Degraded], true)) {
+            $note = $health->status === HealthStatus::Ok ? null : $health->message;
+            if ($hold !== null) {
+                // many links changed at once: nothing is imported or resolved until an administrator accepts it (or the manager is back to what the links say)
+                $res['reason'] = 'held';
+                $note = 'The manager looks restored or rebuilt: many agents changed at once. Nothing was changed. An administrator has to accept it.';
+            } elseif (in_array($health->status, [HealthStatus::Ok, HealthStatus::Degraded], true)) {
                 $before = $res['findings'];
                 $complete = true;
+                $kinds = ['vulnerability' => 'ok', 'sca' => 'ok', 'fim' => 'ok'];
                 foreach ($import as $client) {
+                    // one client of the company-wide connection at a time, never while that client's own run is going on
+                    $clientLock = $global && $clientId === SecurityIntegrationStore::GLOBAL_CLIENT_ID ? $this->lockName('0:' . $client) : null;
+                    if ($clientLock !== null && !$this->tryLock($clientLock)) {
+                        ++$res['skipped'];
+                        $complete = false;
+                        continue;
+                    }
                     try {
-                        $complete = $this->importFindings($client, $res, $health->status === HealthStatus::Ok) && $complete;
+                        $complete = $this->importFindings($client, $res, $health->status === HealthStatus::Ok, $kinds) && $complete;
                     } catch (\Throwable $e) {
                         ++$res['failed'];
                         $complete = false;
                         error_log('security wazuh sync: ' . get_class($e));
+                    } finally {
+                        if ($clientLock !== null) {
+                            $this->sql->run('DO RELEASE_LOCK(?)', [$clientLock]);
+                        }
                     }
                 }
                 if ($complete) {
                     $read = $res['findings'] - $before;
-                } else {
+                } elseif ($res['skipped'] === 0) {
                     $res['reason'] = 'indexer_unavailable';
                 }
             } else {
                 $res['reason'] = $health->status === HealthStatus::Down ? 'health_down' : 'health_unknown';
             }
             if ($store) {
-                $this->storeSuccess($scope, $results, $read, $health->status === HealthStatus::Ok ? null : $health->message);
+                $this->storeSuccess($scope, $results, $read, $note);
+                if ($kinds !== []) {
+                    $this->state?->recordKinds($scope, $kinds);
+                }
             }
         } catch (\Throwable $e) {
             if ($store) {
@@ -261,27 +305,59 @@ final class WazuhScheduledSync
     }
 
     /**
+     * Imports one client's findings and resolves the ones the manager no longer reports, by kind of finding. A finding is resolved only when all of this holds:
+     * the manager's health is `ok`; the read of **its kind** was complete (`ok`, not `index_missing` or `read_failed`); and its agent is present (linked and listed
+     * in the last complete agent read), or the computer is linked to another agent that is present and was linked at least a day ago (the agent was replaced; its first scan has run). Missing data never resolves anything.
+     * `$kinds` is updated with the first reason a kind was paused (`manager_degraded`, `index_missing`, `read_failed`).
+     *
      * @param array{findings:int,resolved:int,...} $out
-     * @return bool false when the findings could not be read (nothing was changed for this client)
+     * @param array<string,string> $kinds
+     * @return bool false when the findings could not be read at all (nothing was changed for this client)
      */
-    private function importFindings(int $client, array &$out, bool $mayResolve): bool
+    private function importFindings(int $client, array &$out, bool $healthy, array &$kinds): bool
     {
         $events = $this->provider->queryEvents($client, new \DateTimeImmutable('-1 hour', new \DateTimeZone('UTC')));
         if ($events === null) {
+            foreach ($kinds as $k => $v) {
+                $kinds[$k] = $v === 'ok' ? 'read_failed' : $v;
+            }
+
             return false;   // the Indexer could not be read (outage, bad credentials, removed): resolve nothing
         }
-        $mayResolve = $mayResolve && $this->provider->lastReadWasComplete();
+        $status = $this->provider->lastKindStatus();
+        $may = [];
+        foreach (['vulnerability', 'sca', 'fim'] as $k) {
+            $st = $healthy ? ($status[$k] ?? 'ok') : 'manager_degraded';
+            $may[$k] = $st === 'ok';
+            if ($st !== 'ok' && ($kinds[$k] ?? 'ok') === 'ok') {
+                $kinds[$k] = $st;
+            }
+        }
         $seen = [];
         foreach ($events as $finding) {
             $this->findings->record($finding);
             $seen[$finding->externalId] = true;
             ++$out['findings'];
         }
-        if (!$mayResolve) {
-            return true;   // a manager that is not plainly healthy (newer than tested, say) may answer differently: what it does not report now is not resolved
+        if (!in_array(true, $may, true)) {
+            return true;
         }
-        foreach ($this->sql->all("SELECT id, external_id FROM security_finding WHERE client_id = ? AND provider = 'wazuh' AND status IN ('open','acknowledged') AND suspended_at IS NULL LIMIT 5000", [$client]) as $f) {
-            if (!isset($seen[(string) $f['external_id']]) && $this->findings->setStatus(SecuritySystemActor::instance(), $client, (int) $f['id'], FindingStatus::Resolved)) {
+        $present = [];   // agent id => whether it is listed (not missing)
+        $byDevice = [];
+        foreach ($this->sql->all('SELECT agent_id, device_id, missing_count, linked_at FROM security_wazuh_link WHERE client_id = ? AND suspended_at IS NULL', [$client]) as $l) {
+            $present[(string) $l['agent_id']] = (int) $l['missing_count'] === 0;
+            if ((int) $l['missing_count'] === 0 && strtotime((string) $l['linked_at'] . ' UTC') <= $this->sql->time() - self::REPLACEMENT_SECONDS) {
+                $byDevice[(int) $l['device_id']] = true;
+            }
+        }
+        foreach ($this->sql->all("SELECT id, external_id, device_id FROM security_finding WHERE client_id = ? AND provider = 'wazuh' AND status IN ('open','acknowledged') AND suspended_at IS NULL LIMIT 5000", [$client]) as $f) {
+            $ext = (string) $f['external_id'];
+            if (isset($seen[$ext]) || preg_match('/^agent:(.+):(vulnerability|sca|fim)$/D', $ext, $m) !== 1 || !$may[$m[2]]) {
+                continue;
+            }
+            // present agent: its kind was read completely and does not list this. No link any more: only when the same computer is linked to an agent that is present.
+            $ok = isset($present[$m[1]]) ? $present[$m[1]] : (isset($f['device_id']) && isset($byDevice[(int) $f['device_id']]));
+            if ($ok && $this->findings->setStatus(SecuritySystemActor::instance(), $client, (int) $f['id'], FindingStatus::Resolved)) {
                 ++$out['resolved'];
             }
         }
