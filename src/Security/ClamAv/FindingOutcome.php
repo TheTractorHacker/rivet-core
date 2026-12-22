@@ -88,20 +88,39 @@ final class FindingOutcome
         return preg_match('/^[a-z0-9_]{1,40}$/D', $reason) === 1 ? 'the device reported "' . $reason . '"' : self::REASONS['unrecognised'];
     }
 
+    /** Reason codes of {@see ClamAvService::canQuarantine()}. */
+    public const BLOCK_NOT_CLAMAV = 'not_clamav_finding';
+    public const BLOCK_UNLISTED = 'unlisted';
+    public const BLOCK_UNREADABLE_ENTRY = 'unverified_entry';
+    public const BLOCK_AGENT_UPDATE = 'agent_update_required';
+
+    /** The sentence to show for a reason code of {@see ClamAvService::canQuarantine()} (fixed text, nothing from a device). */
+    public static function blockText(string $code): string
+    {
+        return match ($code) {
+            self::BLOCK_AGENT_UPDATE => "Update this computer's agent to use quarantine.",
+            self::BLOCK_UNLISTED => 'That finding records detections that could not be listed; it names no file.',
+            self::BLOCK_UNREADABLE_ENTRY => 'The scanner\'s output for that detection could not be read with certainty, so no file can be named. Scan again, or check the device.',
+            self::BLOCK_NOT_CLAMAV => 'That finding is not a ClamAV finding of this device.',
+            default => 'Quarantine is not possible for that finding.',
+        };
+    }
+
     /**
-     * What a ClamAV finding stands for, read from its external id: `confirmed` (`ca:`, a detection a separate scan of that file confirmed), `unverified` (`cu:`: the agent could
-     * not read the scanner's output for this entry with certainty; or `ca:` with the title prefix "Unverified detection: ": the agent sent no proof, as every agent from
-     * before `verified` does), `unlisted` (`cl:`, the device has detections the scan could not list; the finding holds no
-     * file) or `''` (not a ClamAV finding). A `cu:` or `cl:` finding is never quarantined; an unverified `ca:` finding only for a device whose agent announced `clamav:verified`.
+     * What a ClamAV finding stands for: `confirmed` (`ca:` AND the detail record says the agent proved the detection with a separate scan of exactly that file:
+     * `$detail->verified`), `unverified` (`cu:`: the agent could not read the scanner's output for this entry with certainty; or any `ca:` finding without that record,
+     * which includes everything stored before the proof existed and every finding of an older agent), `unlisted` (`cl:`, the device has detections the scan could not list;
+     * the finding holds no file) or `''` (not a ClamAV finding). Without `$detail` a `ca:` finding reads `unverified`: "confirmed" needs a positive record
+     * ({@see FindingDetailStore::read()}, or {@see ClamAvService::findingMark()} which reads it). Whether a quarantine can be offered is {@see ClamAvService::canQuarantine()}.
      */
-    public static function markOf(SecurityFinding $f): string
+    public static function markOf(SecurityFinding $f, ?FindingDetail $detail = null): string
     {
         if ($f->provider !== ClamAvProtocol::PROVIDER) {
             return '';
         }
 
         return match (substr($f->externalId, 0, 3)) {
-            'ca:' => str_starts_with($f->title, ClamAvProtocol::UNVERIFIED_PREFIX) ? self::MARK_UNVERIFIED : self::MARK_CONFIRMED,
+            'ca:' => $detail !== null && $detail->verified && !$detail->unverified && !str_starts_with($f->title, ClamAvProtocol::UNVERIFIED_PREFIX) ? self::MARK_CONFIRMED : self::MARK_UNVERIFIED,
             'cu:' => self::MARK_UNVERIFIED,
             'cl:' => self::MARK_UNLISTED,
             default => '',
