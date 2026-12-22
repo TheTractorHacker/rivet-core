@@ -1,0 +1,86 @@
+{
+    "about": "Parameters of sec_config_apply and sec_config_hash as the server builds them (ConfigAgentJobs::applyParams / hashParams). ConfigAgentContractTest.php checks the server builds exactly these; secconfig.TestServerParamsAreWhatTheAgentAccepts checks the agent accepts them (and refuses the damaged ones).",
+    "apply": [
+        {
+            "body": "# clamd.conf, managed by Rivet. Changes made here by hand are replaced at the next deployment.\nLogFile /var/log/clamav/clamd.log\nLogTime yes\nMaxThreads 4\nExcludePath ^/proc\nExcludePath ^/sys\n",
+            "params": {
+                "provider": "clamav",
+                "file": "clamd.conf",
+                "os": "linux",
+                "revision": "aae2c213d37be884cb0d3a3fe22085a508f831b8fb344068458297cf24f752e4",
+                "sha256": "6adb67c2d627e6c67fbb93053103fd8fdfdd83b74d2884df9931fdc313284256",
+                "size": 191,
+                "body_01": "# clamd.conf, managed by Rivet. Changes made here by hand are replaced at the next deployment.\nLogFile /var/log/clamav/clamd.log\nLogTime yes\nMaxThreads 4\nExcludePath ^/proc\nExcludePath ^/sys\n"
+            }
+        },
+        {
+            "body": "# clamd.conf, managed by Rivet. Changes made here by hand are replaced at the next deployment.\r\nExcludePath ^/srv/archive/000/\r\nExcludePath ^/srv/archive/001/\r\nExcludePath ^/srv/archive/002/\r\nExcludePath ^/srv/archive/003/\r\nExcludePath ^/srv/archive/004/\r\nExcludePath ^/srv/archive/005/\r\nExcludePath ^/srv/archive/006/\r\nExcludePath ^/srv/archive/007/\r\nExcludePath ^/srv/archive/008/\r\nExcludePath ^/srv/archive/009/\r\nExcludePath ^/srv/archive/010/\r\nExcludePath ^/srv/archive/011/\r\nExcludePath ^/srv/archive/012/\r\nExcludePath ^/srv/archive/013/\r\nExcludePath ^/srv/archive/014/\r\nExcludePath ^/srv/archive/015/\r\nExcludePath ^/srv/archive/016/\r\nExcludePath ^/srv/archive/017/\r\nExcludePath ^/srv/archive/018/\r\nExcludePath ^/srv/archive/019/\r\nExcludePath ^/srv/archive/020/\r\nExcludePath ^/srv/archive/021/\r\nExcludePath ^/srv/archive/022/\r\nExcludePath ^/srv/archive/023/\r\nExcludePath ^/srv/archive/024/\r\nExcludePath ^/srv/archive/025/\r\nExcludePath ^/srv/archive/026/\r\nExcludePath ^/srv/archive/027/\r\nExcludePath ^/srv/archive/028/\r\nExcludePath ^/srv/archive/029/\r\nExcludePath ^/srv/archive/030/\r\nExcludePath ^/srv/archive/031/\r\nExcludePath ^/srv/archive/032/\r\nExcludePath ^/srv/archive/033/\r\nExcludePath ^/srv/archive/034/\r\nExcludePath ^/srv/archive/035/\r\nExcludePath ^/srv/archive/036/\r\nExcludePath ^/srv/archive/037/\r\nExcludePath ^/srv/archive/038/\r\nExcludePath ^/srv/archive/039/\r\nExcludePath ^/srv/archive/040/\r\nExcludePath ^/srv/archive/041/\r\nExcludePath ^/srv/archive/042/\r\nExcludePath ^/srv/archive/043/\r\nExcludePath ^/srv/archive/044/\r\nExcludePath ^/srv/archive/045/\r\nExcludePath ^/srv/archive/046/\r\nExcludePath ^/srv/archive/047/\r\nExcludePath ^/srv/archive/048/\r\nExcludePath ^/srv/archive/049/\r\n",
+            "params": {
+                "provider": "clamav",
+                "file": "clamd.conf",
+                "os": "windows",
+                "revision": "fb465647adfb00f1a07bf44e2dcaa6f2eb9d22970f9324a8b351ac3119aa95d0",
+                "sha256": "023e41baa8215ef62daa3c41d5a372a402b1ef0710f7270a15897928e333005e",
+                "size": 1696,
+                "body_01": "# clamd.conf, managed by Rivet. Changes made here by hand are replaced at the next deployment.\r\nExcludePath ^/srv/archive/000/\r\nExcludePath ^/srv/archive/001/\r\nExcludePath ^/srv/archive/002/\r\nExcludePath ^/srv/archive/003/\r\nExcludePath ^/srv/archive/004/\r\nExcludePath ^/srv/archive/005/\r\nExcludePath ^/srv/archive/006/\r\nExcludePath ^/srv/archive/007/\r\nExcludePath ^/srv/archive/008/\r\nExcludePath ^/srv/archive/009/\r\nExcludePath ^/srv/archive/010/\r\nExcludePath ^/srv/archive/011/\r\nExcludePath ^/srv/archive/012/\r\nExcludePath ^/srv/archive/013/\r\nExcludePath ^/srv/archive/014/\r\nExcludePath ^/srv/archive/015/\r\nExcludePath ^/srv/archive/016/\r\nExcludePath ^/srv/archive/017/\r\nExcludePath ^/srv/archive/018/\r\nExcludePath ^/srv/archive/019/\r\nExcludePath ^/srv/archive/020/\r\nExcludePath ^/srv/archive/021/\r\nExcludePath ^/srv/archive/022/\r\nExcludePath ^/srv/archive/023/\r\nExcludePath ^/srv/archive/024/\r\nExcludePath ^/srv/archive/025/\r\nExcludePath ^/srv/archive/026/\r\nExcludePath ^/srv/archive/027/\r\nExcludePath ^/srv/archive/028/\r\n",
+                "body_02": "ExcludePath ^/srv/archive/029/\r\nExcludePath ^/srv/archive/030/\r\nExcludePath ^/srv/archive/031/\r\nExcludePath ^/srv/archive/032/\r\nExcludePath ^/srv/archive/033/\r\nExcludePath ^/srv/archive/034/\r\nExcludePath ^/srv/archive/035/\r\nExcludePath ^/srv/archive/036/\r\nExcludePath ^/srv/archive/037/\r\nExcludePath ^/srv/archive/038/\r\nExcludePath ^/srv/archive/039/\r\nExcludePath ^/srv/archive/040/\r\nExcludePath ^/srv/archive/041/\r\nExcludePath ^/srv/archive/042/\r\nExcludePath ^/srv/archive/043/\r\nExcludePath ^/srv/archive/044/\r\nExcludePath ^/srv/archive/045/\r\nExcludePath ^/srv/archive/046/\r\nExcludePath ^/srv/archive/047/\r\nExcludePath ^/srv/archive/048/\r\nExcludePath ^/srv/archive/049/\r\n"
+            }
+        }
+    ],
+    "hash": [
+        {
+            "provider": "clamav",
+            "file": "freshclam.conf",
+            "os": "windows"
+        },
+        {
+            "provider": "clamav",
+            "file": "clamd.conf",
+            "os": "linux"
+        }
+    ],
+    "refused_apply": [
+        {
+            "mutation": "unknown file",
+            "set": {
+                "file": "ossec.conf"
+            }
+        },
+        {
+            "mutation": "unknown os",
+            "set": {
+                "os": "macos"
+            }
+        },
+        {
+            "mutation": "unknown provider",
+            "set": {
+                "provider": "wazuh"
+            }
+        },
+        {
+            "mutation": "size does not match",
+            "set": {
+                "size": 5
+            }
+        },
+        {
+            "mutation": "revision is not hex",
+            "set": {
+                "revision": "xyz"
+            }
+        },
+        {
+            "mutation": "an extra key",
+            "set": {
+                "extra": "x"
+            }
+        },
+        {
+            "mutation": "a gap in the chunks",
+            "drop": [
+                "body_01"
+            ]
+        }
+    ]
+}

@@ -143,6 +143,18 @@ adapter (`ClamAvConfig`) and builds the parameters; a revision with several file
    `<ProgramFiles|ProgramData>\ClamAV\clamd.conf` and `freshclam.conf`). The file must exist (`not_installed`), no component of the path may be a symbolic link,
    it must be a regular file not writable by group or others, and (Linux) it and every directory above it must be owned by root and not writable by others
    (`unsafe_path`). The service that reads it must be known to the service manager, otherwise nothing is changed (a change that cannot be verified is not made).
+   One job carries one file, so the agent checks and changes one file at a time: everything that can be refused is refused before the file is written (body,
+   hash, path, service, and the privilege check below), and a change that fails after the write is restored from the backup. A deployment of several files
+   is sequenced by the dispatcher; a body with no setting at all (only the header) is refused (`invalid_config`) without any change, so the dispatcher
+   should send only files that have settings.
+   The body replaces the whole file, but a directive that makes the program drop its privileges (`User` in clamd.conf, `DatabaseOwner` in freshclam.conf) is
+   not something a job may set. If the file being replaced has one and the body has none, the agent keeps that line (the report lists it in `preserved`,
+   and the effective hash is the hash of what was written); if it cannot be kept unchanged the job is refused (`privilege_drop_not_kept`) and nothing is written.
+   When the job carries the optional parameter `preserve` (`User` for clamd.conf, `DatabaseOwner` for freshclam.conf, Linux only; announced by the capability
+   `securitycfg:preserve`; any other value, file or OS is refused as `invalid_params`), the agent appends the last active line of that directive from the file being
+   replaced, unchanged, or nothing when there is none; several such lines or a value that is not a plain account name fail the job with `preserve_unreadable`
+   before anything is written. The reported `effective_hash` is still the revision's hash while the file is what the agent wrote. `set` and `set_size` are not accepted
+   and `securitycfg:set` is not announced.
 3. `applying`: back up the current file to `<state dir>/secconfig/backups` (directory 0700, file 0600, newest ten kept per file), write the new file
    atomically (temp file in the same directory, mode and owner of the old file, fsync, rename, directory fsync), restart the one service through the closed
    allowlist (Linux `systemctl restart -- clamav-daemon|clamd@scan|clamd` for clamd.conf, `clamav-freshclam|freshclam` for freshclam.conf; Windows

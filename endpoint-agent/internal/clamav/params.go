@@ -31,6 +31,7 @@ type QuarantineParams struct {
 	Path   string // quarantine only
 	ID     string // restore and delete
 	Threat string // quarantine only, informational
+	SHA256 string // quarantine only, optional: the hash recorded at scan time (64 lower-case hex); a file with another hash is not moved
 }
 
 func strictDecode(raw json.RawMessage, into any) error {
@@ -118,6 +119,7 @@ func ParseQuarantineParams(raw json.RawMessage) (QuarantineParams, error) {
 		Path   string `json:"path"`
 		ID     string `json:"id"`
 		Threat string `json:"threat"`
+		SHA256 string `json:"sha256"`
 	}
 	if err := strictDecode(raw, &in); err != nil {
 		return QuarantineParams{}, err
@@ -125,17 +127,17 @@ func ParseQuarantineParams(raw json.RawMessage) (QuarantineParams, error) {
 	q := QuarantineParams{Action: in.Action}
 	switch in.Action {
 	case ActQuarantine:
-		if !absClean(in.Path) || in.ID != "" || filepath.Base(in.Path) == "" || len(in.Threat) > maxThreat {
+		if !absClean(in.Path) || in.ID != "" || filepath.Base(in.Path) == "" || len(in.Threat) > maxThreat || (in.SHA256 != "" && !validSum(in.SHA256)) {
 			return q, errParams
 		}
-		q.Path, q.Threat = in.Path, clip(in.Threat, maxThreat)
+		q.Path, q.Threat, q.SHA256 = in.Path, clip(in.Threat, maxThreat), in.SHA256
 	case ActRestore, ActDelete:
-		if !ValidID(in.ID) || in.Path != "" || in.Threat != "" {
+		if !ValidID(in.ID) || in.Path != "" || in.Threat != "" || in.SHA256 != "" {
 			return q, errParams
 		}
 		q.ID = in.ID
 	case ActList:
-		if in.Path != "" || in.ID != "" || in.Threat != "" {
+		if in.Path != "" || in.ID != "" || in.Threat != "" || in.SHA256 != "" {
 			return q, errParams
 		}
 	default:

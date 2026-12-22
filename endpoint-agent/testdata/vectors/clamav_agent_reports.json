@@ -1,0 +1,256 @@
+{
+  "about": "What the endpoint agent sends for clamav_scan and clamav_quarantine, written by TestClamavAgentReportsMatchTheVectorFile and read by ClamAvAgentContractTest.php. Regenerate with RIVET_UPDATE_VECTORS=1.",
+  "capabilities": [
+    "clamav:status",
+    "clamav:scan",
+    "clamav:quarantine",
+    "clamav:sha256",
+    "clamav:verified"
+  ],
+  "failure_details": [
+    "busy",
+    "changed_during_move",
+    "destination_exists",
+    "hard_linked",
+    "inside_quarantine",
+    "invalid_params",
+    "io_error",
+    "link_in_path",
+    "misplaced_file",
+    "not_a_regular_file",
+    "not_found",
+    "not_infected",
+    "not_installed",
+    "parent_missing",
+    "path_not_clean",
+    "quarantine_tampered",
+    "relative_rename_unsupported",
+    "scan_error",
+    "scan_failed",
+    "scan_unavailable",
+    "sha256_mismatch",
+    "unsupported"
+  ],
+  "quarantine": {
+    "linked": {
+      "expect": {
+        "hard_linked": 1,
+        "id": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+        "original_path": "/srv/scan/linked.exe",
+        "sha256": "b35ef2d8a3ee0d29eecb83acf45c1f192ceca75ab10dec861166af2b7bda373b"
+      },
+      "report": {
+        "action": "quarantine",
+        "item": {
+          "hard_linked": 1,
+          "id": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+          "mode": 420,
+          "original_path": "/srv/scan/linked.exe",
+          "owner": {
+            "gid": 0,
+            "uid": 0
+          },
+          "quarantined_at": "2026-12-16T10:00:00Z",
+          "sha256": "b35ef2d8a3ee0d29eecb83acf45c1f192ceca75ab10dec861166af2b7bda373b",
+          "size": 5,
+          "threat": "Test.Sig"
+        },
+        "ok": true,
+        "v": 1
+      }
+    },
+    "moved": {
+      "expect": {
+        "hard_linked": 0,
+        "id": "abababababababababababababababab",
+        "original_path": "/srv/scan/move.exe",
+        "sha256": "b35ef2d8a3ee0d29eecb83acf45c1f192ceca75ab10dec861166af2b7bda373b"
+      },
+      "report": {
+        "action": "quarantine",
+        "item": {
+          "id": "abababababababababababababababab",
+          "mode": 420,
+          "original_path": "/srv/scan/move.exe",
+          "owner": {
+            "gid": 0,
+            "uid": 0
+          },
+          "quarantined_at": "2026-12-16T10:00:00Z",
+          "sha256": "b35ef2d8a3ee0d29eecb83acf45c1f192ceca75ab10dec861166af2b7bda373b",
+          "size": 5,
+          "threat": "Test.Sig"
+        },
+        "ok": true,
+        "v": 1
+      }
+    }
+  },
+  "scans": {
+    "clean": {
+      "report": {
+        "ended_at": "2026-12-16T10:00:00Z",
+        "error_files": 0,
+        "findings": [],
+        "infected_files": 0,
+        "ok": true,
+        "scanned_files": 9,
+        "scanner": "clamscan",
+        "started_at": "2026-12-16T10:00:00Z",
+        "truncated": false,
+        "v": 1
+      },
+      "expect": {
+        "ambiguous": false,
+        "confirmed": [],
+        "infected": 0,
+        "scanner": "clamscan",
+        "unproven": [],
+        "unverified": []
+      }
+    },
+    "confirmed": {
+      "report": {
+        "ended_at": "2026-12-16T10:00:00Z",
+        "error_files": 0,
+        "findings": [
+          {
+            "path": "/srv/scan/bad.exe",
+            "sha256": "b35ef2d8a3ee0d29eecb83acf45c1f192ceca75ab10dec861166af2b7bda373b",
+            "threat": "Test.Sig",
+            "verified": true
+          }
+        ],
+        "infected_files": 1,
+        "ok": true,
+        "scanned_files": 9,
+        "scanner": "clamscan",
+        "started_at": "2026-12-16T10:00:00Z",
+        "truncated": false,
+        "v": 1,
+        "verification": "complete"
+      },
+      "expect": {
+        "ambiguous": false,
+        "confirmed": [
+          "/srv/scan/bad.exe"
+        ],
+        "infected": 1,
+        "scanner": "clamscan",
+        "unproven": [],
+        "unverified": []
+      }
+    },
+    "forged_line_is_unverified": {
+      "report": {
+        "ended_at": "2026-12-16T10:00:00Z",
+        "error_files": 1,
+        "findings": [
+          {
+            "path": "/srv/scan/bad.exe",
+            "sha256": "b35ef2d8a3ee0d29eecb83acf45c1f192ceca75ab10dec861166af2b7bda373b",
+            "threat": "Test.Sig",
+            "verified": true
+          },
+          {
+            "path": "/srv/scan/other.exe",
+            "threat": "Win.Test.EICAR",
+            "unverified": true
+          }
+        ],
+        "findings_ambiguous": true,
+        "infected_files": 1,
+        "ok": true,
+        "scanned_files": 9,
+        "scanner": "clamscan",
+        "started_at": "2026-12-16T10:00:00Z",
+        "truncated": false,
+        "v": 1,
+        "verification": "partial"
+      },
+      "expect": {
+        "ambiguous": true,
+        "confirmed": [
+          "/srv/scan/bad.exe"
+        ],
+        "infected": 2,
+        "scanner": "clamscan",
+        "unproven": [],
+        "unverified": [
+          "/srv/scan/other.exe"
+        ]
+      }
+    },
+    "line_break_in_a_name": {
+      "report": {
+        "ended_at": "2026-12-16T10:00:00Z",
+        "error_files": 0,
+        "findings": [
+          {
+            "path": "/srv/scan/bad.exe",
+            "sha256": "b35ef2d8a3ee0d29eecb83acf45c1f192ceca75ab10dec861166af2b7bda373b",
+            "threat": "Test.Sig",
+            "verified": true
+          },
+          {
+            "path": "/srv/scan/other.exe",
+            "threat": "Win.Test.EICAR",
+            "unverified": true
+          }
+        ],
+        "findings_ambiguous": true,
+        "infected_files": 2,
+        "ok": true,
+        "scanned_files": 9,
+        "scanner": "clamscan",
+        "started_at": "2026-12-16T10:00:00Z",
+        "truncated": false,
+        "v": 1,
+        "verification": "partial"
+      },
+      "expect": {
+        "ambiguous": true,
+        "confirmed": [
+          "/srv/scan/bad.exe"
+        ],
+        "infected": 2,
+        "scanner": "clamscan",
+        "unproven": [],
+        "unverified": [
+          "/srv/scan/other.exe"
+        ]
+      }
+    },
+    "second_run_failed": {
+      "report": {
+        "ended_at": "2026-12-16T10:00:00Z",
+        "error_files": 0,
+        "findings": [
+          {
+            "path": "/srv/scan/bad.exe",
+            "threat": "Win.Test.EICAR",
+            "unverified": true
+          }
+        ],
+        "infected_files": 1,
+        "ok": true,
+        "scanned_files": 9,
+        "scanner": "clamscan",
+        "started_at": "2026-12-16T10:00:00Z",
+        "truncated": false,
+        "v": 1,
+        "verification": "failed"
+      },
+      "expect": {
+        "ambiguous": false,
+        "confirmed": [],
+        "infected": 1,
+        "scanner": "clamscan",
+        "unproven": [],
+        "unverified": [
+          "/srv/scan/bad.exe"
+        ]
+      }
+    }
+  }
+}
