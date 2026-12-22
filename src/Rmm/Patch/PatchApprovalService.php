@@ -194,7 +194,7 @@ final class PatchApprovalService
             if (!is_array($pair) || count($pair) !== 2 || !is_int($pair[0]) || !is_string($pair[1])) {
                 continue;
             }
-            $r = $this->sql->one("SELECT id, device_id, client_id, update_id, kind, status, title, kb, severity FROM rmm_patch_available WHERE device_id = ? AND update_id = ? AND $act", [$pair[0], $pair[1], ...$ap]);
+            $r = $this->sql->one("SELECT id, device_id, client_id, update_id, kind, status, title, kb, severity FROM rmm_patch_available WHERE device_id = ? AND update_id = ? AND status IN ('available', 'declined', 'failed') AND $act", [$pair[0], $pair[1], ...$ap]);   // the rows {@see confirmation()} counts
             if ($r !== null) {
                 $rows[] = ['id' => (int) $r['id'], 'device_id' => (int) $r['device_id'], 'client_id' => (int) $r['client_id'], 'update_id' => (string) $r['update_id'], 'kind' => (string) $r['kind'],
                     'status' => (string) $r['status'], 'title' => (string) $r['title'], 'kb' => (string) $r['kb'], 'severity' => (string) $r['severity']];
