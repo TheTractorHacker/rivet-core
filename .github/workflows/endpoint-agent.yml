@@ -18,7 +18,7 @@ on:
         required: true
         type: string
   push:
-    branches: ['**']
+    branches: [main]   # other branches are built through their pull request
     tags: ['agent-v*']
     paths:
       - 'endpoint-agent/**'
