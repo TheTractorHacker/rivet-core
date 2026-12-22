@@ -398,6 +398,21 @@ final class UpdateDevicesTest extends VulnTestCase
         $this->assertSame(422, $c, 'the states are the source\'s');
     }
 
+    public function testWithoutAnAccessPolicyTheWazuhKindAsksTheSourceForNobody(): void
+    {
+        $this->securityOn();
+        $m = $this->h->module;
+        $actions = new \RivetCore\Rmm\Technician\AppDevicesActions($m->patchActions(), $m->vulnerabilityActions(), $m->authorizer(), ['wazuh' => $this->wazuh], $m->sql(), null, $m->settings());
+        $before = count($this->wazuh->calls);
+        foreach ([[], ['client_id' => (string) $this->h->clientB]] as $extra) {
+            foreach ([$this->admin, $this->scoped] as $who) {
+                $r = $actions->devices($who, ['kind' => 'wazuh', 'key' => 'curl'] + $extra);
+                $this->assertSame(404, $r->http, 'fail closed: nobody is known to hold the Security right, so the answer is that of an unknown app');
+            }
+        }
+        $this->assertCount($before, $this->wazuh->calls, 'the source is never asked');
+    }
+
     public function testTheWazuhSwitchIsCheckedByCoreBeforeTheSourceIsAsked(): void
     {
         $before = count($this->wazuh->calls);

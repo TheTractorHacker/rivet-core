@@ -107,7 +107,7 @@ final class AppDevicesActions
             }
         }
         if ($this->policy === null) {
-            return $candidates;
+            return [];   // fail closed: without an access policy nobody is known to hold the Security right
         }
 
         return array_values(array_filter($candidates, fn (int $c): bool => $this->policy->can($userId, \RivetCore\Security\SecurityAbility::VIEW, 'client', $c)));
