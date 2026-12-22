@@ -312,7 +312,7 @@ final class PayloadFormatterTest extends TestCase
     public function testADiscordAndAMattermostTemplateEscapeValuesForMarkdown(): void
     {
         foreach (['discord', 'mattermost', 'rocketchat'] as $chat) {
-            $j = self::templated('markdown', '{"content":"**new** {{data.ticket_subject}}"}');
+            $j = self::templated($chat === 'discord' ? 'discord' : 'markdown', '{"content":"**new** {{data.ticket_subject}}"}');
             self::assertStringStartsWith('**new** ', $j['content'], $chat);
             $value = substr($j['content'], strlen('**new** '));
             self::assertStringNotContainsString('<', $value, $chat);
@@ -362,8 +362,84 @@ final class PayloadFormatterTest extends TestCase
     public function testASingleUsernameMentionIsBrokenInTheBuiltInFormatsToo(): void
     {
         self::assertSame("hi @\u{200B}bob and a@b.example", PayloadFormatter::markdownEscape('hi @bob and a@b.example'));
+        self::assertSame("x@\u{200B}everyone", PayloadFormatter::markdownEscape('x@everyone'));
         self::assertSame("@\u{200B}channel @\u{200B}here @\u{200B}all", PayloadFormatter::markdownEscape('@channel @here @all'));
         self::assertSame("@\u{200B}bob", PayloadFormatter::slackEscape('@bob'));
+    }
+
+    /** The rule before this change: the four group mentions, wherever they stand. */
+    private static function oldRule(string $t): string
+    {
+        return (string) preg_replace('/@(channel|here|everyone|all)\b/i', "@\u{200B}$1", $t);
+    }
+
+    public function testNothingTheOldRuleStoppedPassesNow(): void
+    {
+        $corpus = ['_@channel', 'x@everyone', 'a1@here', 'https://x.example/@everyone', '(@all)', '*@channel*', '@CHANNEL', 'foo.@here', "tab\t@all", 'name@all.example', '@@everyone', '_@_@here',
+            'https://x.example/?u=@channel#@here', '<!channel> <!here> <!everyone> <!subteam^S123> <@U123> <@&987> <@123456> <at>x</at>', 'wow@everyone@here'];
+        foreach ($corpus as $text) {
+            foreach ([PayloadFormatter::slackEscape($text), PayloadFormatter::markdownEscape($text), PayloadFormatter::markdownEscape($text, true),
+                self::templated('slack', '{"t":"{{data.v}}"}', 'json', ['v' => $text])['t'], self::templated('markdown', '{"t":"{{data.v}}"}', 'json', ['v' => $text])['t'],
+                self::templated('discord', '{"t":"{{data.v}}"}', 'json', ['v' => $text])['t'], self::templated('teams', '{"t":"{{data.v}}"}', 'json', ['v' => $text])['t']] as $out) {
+                self::assertDoesNotMatchRegularExpression('/@(channel|here|everyone|all)\b/i', $out, "live group mention in: $text");
+                self::assertStringNotContainsString('<', str_replace(['&lt;'], '', $out), "live angle bracket in: $text");
+                self::assertDoesNotMatchRegularExpression('/(?<![\p{L}\p{N}])@[\p{L}\p{N}_]/u', $out, "live single mention in: $text");
+            }
+            // and wherever the old rule left no live group mention, the new output has none either (it is never weaker)
+            if (preg_match('/@(channel|here|everyone|all)\b/i', self::oldRule($text)) === 0) {
+                self::assertDoesNotMatchRegularExpression('/@(channel|here|everyone|all)\b/i', PayloadFormatter::markdownEscape($text));
+            }
+        }
+    }
+
+    public function testAnEmailAddressStaysReadableAndSingleNamesAreBroken(): void
+    {
+        self::assertSame('write to name@company.com', PayloadFormatter::markdownEscape('write to name@company.com'));
+        self::assertSame("_@\u{200B}bob", str_replace('\\', '', PayloadFormatter::markdownEscape('_@bob')));
+        self::assertSame("(@\u{200B}bob)", str_replace('\\', '', PayloadFormatter::markdownEscape('(@bob)')));
+        self::assertSame('mail name@company.com', self::templated('slack', '{"t":"mail {{data.v}}"}', 'json', ['v' => 'name@company.com'])['t']);
+    }
+
+    public function testAnAtSignInALinkBuiltFromAValueIsNotAMentionAndKeepsTheAddress(): void
+    {
+        $url = 'https://tickets.example.test/@everyone/@bob?u=@here#@all';
+        $s = self::templated('slack', '{"t":"<{{data.u}}|Open>"}', 'json', ['u' => $url])['t'];
+        self::assertSame('<https://tickets.example.test/%40everyone/%40bob?u=%40here#%40all|Open>', $s);
+        $m = self::templated('markdown', '{"t":"[Open]({{data.u}})"}', 'json', ['u' => $url])['t'];
+        self::assertSame('[Open](https://tickets.example.test/%40everyone/%40bob?u=%40here#%40all)', $m);
+        // a user part is the address itself: it is not rewritten as a link (escaped as text), and mailto stays readable
+        $u = self::templated('markdown', '{"t":"{{data.u}}"}', 'json', ['u' => 'https://user@host.example/p'])['t'];
+        self::assertStringContainsString('user@host', $u);
+        self::assertSame('mailto:name@company.com', self::templated('markdown', '{"t":"{{data.u}}"}', 'json', ['u' => 'mailto:name@company.com'])['t']);
+        self::assertStringNotContainsString('%40', $u);
+    }
+
+    public function testEveryMentionFormIsInert(): void
+    {
+        $forms = ['<!channel>', '<!here>', '<!everyone>', '<!subteam^S0123|team>', '<@U0123ABC>', '<@U0123|bob>', '<@123456789012345678>', '<@!123456789012345678>', '<@&987654321098765432>', '<#C0123>', '<at>bob</at>', '<at id="0">x</at>'];
+        foreach (['slack', 'discord', 'markdown', 'teams'] as $markup) {
+            foreach ($forms as $f) {
+                $out = self::templated($markup, '{"t":"x {{data.v}} y"}', 'json', ['v' => $f])['t'];
+                self::assertStringNotContainsString('<', $out, "$markup: $f");
+                self::assertStringNotContainsString('x ' . $f, $out, "$markup: $f");
+            }
+        }
+    }
+
+    public function testADiscordTemplateGetsAnEmptyMentionListUnlessItSetsOne(): void
+    {
+        $p = PayloadFormatter::format('template', self::event('x.y', ['v' => '@everyone <@&1>']), ['template' => '{"content":"{{data.v}}"}', 'template_markup' => 'discord']);
+        $d = json_decode($p->body, true);
+        self::assertSame(['parse' => []], $d['allowed_mentions']);
+        self::assertStringStartsWith('{"allowed_mentions":{"parse":[]},"content":"', $p->body, 'the template\'s bytes are kept');
+        $own = PayloadFormatter::format('template', self::event('x.y'), ['template' => '{"allowed_mentions":{"parse":["users"]},"content":"hi"}', 'template_markup' => 'discord']);
+        self::assertSame('{"allowed_mentions":{"parse":["users"]},"content":"hi"}', $own->body, 'the administrator\'s own setting wins');
+        $empty = PayloadFormatter::format('template', self::event('x.y'), ['template' => '{}', 'template_markup' => 'discord']);
+        self::assertSame('{"allowed_mentions":{"parse":[]}}', $empty->body);
+        $other = PayloadFormatter::format('template', self::event('x.y'), ['template' => '{"content":"hi"}', 'template_markup' => 'markdown']);
+        self::assertSame('{"content":"hi"}', $other->body, 'only discord gets the key');
+        $built = json_decode(PayloadFormatter::format('discord', self::event('x.y', ['v' => '@everyone']))->body, true);
+        self::assertSame(['parse' => []], $built['allowed_mentions'], 'the built-in format already carries it');
     }
 
     public function testTemplateFormatRequiresValidTemplate(): void

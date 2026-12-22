@@ -26,7 +26,7 @@ namespace RivetCore\Webhooks;
  * User text (subjects, client names, audit summaries) is untrusted: it is escaped for each platform so it can neither
  * mention people nor inject markup or links, truncated to the platform's limits, and secret-looking keys are never
  * copied. In the `template` format the same escaping is applied to the VALUES put into the template, when the option
- * `template_markup` names the chat platform (`slack`, `markdown` for Discord, Mattermost and Rocket.Chat, `teams`); the
+ * `template_markup` names the chat platform (`slack`, `discord`, `markdown` for Mattermost and Rocket.Chat, `teams`); `discord` also adds allowed_mentions with an empty parse list unless the template sets it; the
  * template's own text is never touched. Without `template_markup` (a generic endpoint) only the encoding's escaping applies. Options: app_name, test (bool), link_url, link_label, chat_id, username, content, ntfy_priority (1-5),
  * ntfy_tags, gotify_priority (0-10), apprise_tag, template, template_encoding, template_markup.
  *
@@ -129,10 +129,16 @@ final class PayloadFormatter
         return self::breakMentions($text);
     }
 
-    /** Every "@name" that starts a word (so @channel, @here, @all and a single @username alike) gets a zero-width space after the @: it is no longer a mention. An e-mail address is left as it is. */
+    /**
+     * First the group mentions (@channel, @here, @everyone, @all), whatever stands before them (`_@channel`, `x@everyone`, a path `/@everyone`); then
+     * a single "@name" that starts a word (a letter or digit before it makes it part of an address, an underscore does not). Each gets a zero-width
+     * space after the @: no longer a mention. An e-mail address such as name@company.com is left as it is.
+     */
     private static function breakMentions(string $text): string
     {
-        return (string) preg_replace('/(?<![\p{L}\p{N}_])@(?=[\p{L}\p{N}_])/u', "@\u{200B}", $text);
+        $text = (string) preg_replace('/@(channel|here|everyone|all)\b/i', "@\u{200B}$1", $text);
+
+        return (string) preg_replace('/(?<![\p{L}\p{N}])@(?=[\p{L}\p{N}_])/u', "@\u{200B}", $text);
     }
 
     // ----- chat formats -----------------------------------------------------------------------------------------
@@ -443,9 +449,31 @@ final class PayloadFormatter
         $markup = $options['template_markup'] ?? null;
         $body = PayloadTemplate::render($template, ['event' => $type, 'timestamp' => $timestamp, 'data' => self::redact($data), 'summary' => $s], $enc, is_string($markup) && $markup !== '' ? $markup : null);
 
+        if ($markup === 'discord' && $enc === 'json') {
+            $body = self::withoutMentions($body);
+        }
+
         return new FormattedPayload($body, match ($enc) {
             'json' => self::JSON_CT, 'form' => 'application/x-www-form-urlencoded', default => 'text/plain; charset=utf-8',
         });
+    }
+
+    /**
+     * Adds `"allowed_mentions":{"parse":[]}` to a JSON object body unless the template sets allowed_mentions itself; the administrator's bytes are kept
+     * (the key is inserted right after the opening brace). A body that is not a JSON object is returned as it is.
+     */
+    private static function withoutMentions(string $body): string
+    {
+        $d = json_decode($body, true);
+        if (!is_array($d) || array_is_list($d) && $d !== [] || array_key_exists('allowed_mentions', $d)) {
+            return $body;
+        }
+        $pos = strpos($body, '{');
+        if ($pos === false) {
+            return $body;
+        }
+
+        return substr($body, 0, $pos + 1) . '"allowed_mentions":{"parse":[]}' . ($d === [] ? '' : ',') . substr($body, $pos + 1);
     }
 
     // ----- helpers ----------------------------------------------------------------------------------------------

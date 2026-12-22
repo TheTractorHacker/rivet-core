@@ -68,10 +68,10 @@ provides it.
 - In a JSON template a plain `{{x}}` is escaped for the inside of a string, so put it between quotes; use `|json`
   (without quotes) for numbers, booleans, lists and objects. In `text` it is inserted as is; in `form` it is percent-encoded.
 - **Chat platforms.** Event text can hold names that come from computers or users, so for a chat destination set the option
-  `template_markup` (`slack`; `markdown` for Discord, Mattermost and Rocket.Chat; `teams`). Every VALUE put into the template is then
-  also escaped for that platform (`<!channel>`, `<url|label>`, `<@U1>`, `@everyone` and a single `@name` stay inert; the `|json` filter
+  `template_markup` (`slack`, `discord`, `markdown` for Mattermost and Rocket.Chat, `teams`). Every VALUE put into the template is then
+  also escaped for that platform (`<!channel>`, `<!subteam^...>`, `<url|label>`, `<@U1>`, `<@&role>`, `<at>`, `@everyone` wherever it stands and a single `@name` stay inert; an e-mail address stays readable; the `|json` filter
   escapes the strings inside the literal), after the filters ran. The template's own text, including `default:"..."`, is yours and is
-  never touched, so write the markup you want there. A value that is one plain http(s) address keeps working inside a link you build
+  never touched, so write the markup you want there. `discord` also adds `"allowed_mentions":{"parse":[]}` to a JSON object body unless your template sets `allowed_mentions` itself (the built-in Discord format always carries it). A value that is one plain http(s) address keeps working inside a link you build; an `@` in its path, query or fragment becomes `%40` (the same address, no mention; an address with a user part is escaped as text)
   (`<{{data.url}}|Open>` on Slack, `[Open]({{data.url}})` elsewhere; for markdown the characters `( ) [ ] * _` of the address are
   percent-encoded). Without `template_markup` (a generic endpoint) only the encoding's escaping applies, as before. There is no raw
   value filter.

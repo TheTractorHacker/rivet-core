@@ -37,8 +37,8 @@ final class PayloadTemplate
     public const MAX_PLACEHOLDERS = 100;
     public const ENCODINGS = ['json', 'text', 'form'];
     public const FILTERS = ['default', 'json', 'upper', 'lower', 'trim', 'truncate'];
-    /** The chat platforms whose markup a value can be escaped for (`slack`; `markdown` for Discord, Mattermost and Rocket.Chat; `teams`). */
-    public const MARKUPS = ['slack', 'markdown', 'teams'];
+    /** The chat platforms whose markup a value can be escaped for (`slack`, `discord`, `markdown` for Mattermost and Rocket.Chat, `teams`). */
+    public const MARKUPS = ['slack', 'discord', 'markdown', 'teams'];
 
     private const PATH_RE = '/^[A-Za-z_][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*$/D';
     private const JSON_FLAGS = JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE;
@@ -341,18 +341,25 @@ final class PayloadTemplate
         return $v;
     }
 
-    /** One value for a chat platform. One plain http(s) address stays a working link: only the characters that would end or open markup are percent-encoded. */
+    /**
+     * One value for a chat platform. One plain http(s) address (no user part) stays a working link: an @ in its path, query or fragment becomes %40 (the same address, and no
+     * mention), and for markdown the characters that would end or open markup are percent-encoded too.
+     */
     private static function escapeText(string $s, string $markup): string
     {
         if ($s === '') {
             return $s;
         }
-        $isUrl = EventSummary::isSafeUrl($s);
+        if (strlen($s) <= 1000 && preg_match('#^(https?://[^\s<>"\'|\\\\@/?\#]+)([/?\#][^\s<>"\'|\\\\]*)?\z#iD', $s, $m) === 1 && parse_url($s, PHP_URL_HOST) !== null) {
+            $rest = str_replace('@', '%40', $m[2] ?? '');
+            if ($markup === 'slack') {
+                return str_replace('&', '&amp;', $m[1] . $rest);
+            }
+
+            return strtr($m[1] . $rest, ['(' => '%28', ')' => '%29', '[' => '%5B', ']' => '%5D', '{' => '%7B', '}' => '%7D', '*' => '%2A', '_' => '%5F', '`' => '%60', '~' => '%7E']);
+        }
         if ($markup === 'slack') {
             return PayloadFormatter::slackEscape($s);
-        }
-        if ($isUrl) {
-            return strtr($s, ['(' => '%28', ')' => '%29', '[' => '%5B', ']' => '%5D', '{' => '%7B', '}' => '%7D', '*' => '%2A', '_' => '%5F', '`' => '%60', '~' => '%7E']);
         }
 
         return PayloadFormatter::markdownEscape($s, $markup === 'teams');

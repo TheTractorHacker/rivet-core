@@ -110,7 +110,7 @@ $policy->vet('http://127.0.0.1/');             // null, loopback is never allowe
 (`body`, `contentType`, extra `headers`, such as ntfy's Title and Priority). `PayloadFormatter::FORMATS`:
 `json`, `form`, `slack`, `slack_attachments`, `teams`, `discord`, `ntfy`, `gotify`, `telegram`, `matrix`,
 `matrix_hookshot`, `apprise`, `template`. `formats()` and `isFormat()` are helpers. Options include `app_name`,
-`link_url`, `link_label`, `test`, `chat_id` (telegram, required), `template` (required for the `template` format) and `template_markup` (`slack`, `markdown` or `teams`: the VALUES put into a template are escaped for that chat platform, the template's own text is not; none = only the encoding's escaping).
+`link_url`, `link_label`, `test`, `chat_id` (telegram, required), `template` (required for the `template` format) and `template_markup` (`slack`, `discord`, `markdown` or `teams`: the VALUES put into a template are escaped for that chat platform, the template's own text is not; none = only the encoding's escaping).
 It throws `InvalidArgumentException` for an unknown format or missing required option. `EventSummary::fromEvent($type,
 $data)` turns any event into `{type, title, summary, url, severity, actor, client, fields}`, dropping secret-looking keys
 and unsafe URLs; chat formats escape text for their platform so event data cannot ping a channel or inject markup.
