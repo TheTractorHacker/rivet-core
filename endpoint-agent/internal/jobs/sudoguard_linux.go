@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"rivetit-agent/internal/childenv"
 )
@@ -79,6 +80,12 @@ func emptyPassword(a account) (string, error) {
 	if c, err := emptyPasswordText(a); c != "" {
 		return c, err
 	}
+	// The helper is asked only for an account that has a line in /etc/shadow: it answers "user unknown" for any other (measured: exit 9 and a line
+	// "check pass; user unknown" in the auth log), which would be written on every job for each LDAP or SSSD account. For a local account with a
+	// password the helper writes nothing (measured with the real helper: no log line for exit 7 or 0).
+	if !inShadow(a.name) {
+		return "", nil
+	}
 	return emptyPasswordByHelper(a)
 }
 
@@ -123,11 +130,24 @@ func emptyPasswordText(a account) (string, error) {
 // all have a salt), so the text of shadow cannot show it; the helper can: with a single NUL on its standard input (an empty password) and "nullok" it
 // answers 0 when that password is accepted. It is run as root (the agent is root) with a clean environment and a time limit.
 var (
-	chkpwdPaths    = []string{"/usr/sbin/unix_chkpwd", "/sbin/unix_chkpwd", "/usr/bin/unix_chkpwd", "/usr/lib/unix_chkpwd"}
+	chkpwdPaths    = []string{"/usr/sbin/unix_chkpwd", "/sbin/unix_chkpwd", "/usr/bin/unix_chkpwd", "/usr/lib/unix_chkpwd", "/run/wrappers/bin/unix_chkpwd"}
 	chkpwdTimeout  = sudoTimeout
 	chkpwdTrustAny bool // tests only: take a helper that is not owned by root
-	chkpwdNameRE   = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.@-]{0,63}$`)
 )
+
+// validAccountName: the name is one argument of a program started without a shell, so anything without a control character that does not start with a
+// dash is fine (DOMAIN\user, a name with spaces, a name in another script).
+func validAccountName(n string) bool {
+	if n == "" || len(n) > 256 || n[0] == '-' || !utf8.ValidString(n) {
+		return false
+	}
+	for _, r := range n {
+		if unicode.IsControl(r) {
+			return false
+		}
+	}
+	return true
+}
 
 // emptyPasswordByHelper decides explicitly for every outcome:
 //   - no helper at any fixed path (Alpine, NixOS, a system without pam_unix): nothing to ask; the text check above stands, no refusal;
@@ -153,7 +173,7 @@ func emptyPasswordByHelper(a account) (string, error) {
 	if st, ok := fi.Sys().(*syscall.Stat_t); !chkpwdTrustAny && (!ok || st.Uid != 0 || fi.Mode().Perm()&0o022 != 0) {
 		return "password_unverifiable", fmt.Errorf("%s is not a root-owned file that others cannot write", bin)
 	}
-	if !chkpwdNameRE.MatchString(a.name) {
+	if !validAccountName(a.name) {
 		return "password_unverifiable", fmt.Errorf("the account name %q is not one the password check will pass on", a.name)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), chkpwdTimeout)
@@ -380,7 +400,7 @@ func askSudo(bin, user string, groups []string) (string, error) {
 	if v.otherPassword {
 		other := "root"
 		if v.runasDefault != "" {
-			if !chkpwdNameRE.MatchString(v.runasDefault) {
+			if !validAccountName(v.runasDefault) {
 				return "sudo_unverifiable", fmt.Errorf("%s: runas_default %q is not a name the password check will pass on", bin, v.runasDefault)
 			}
 			other = v.runasDefault

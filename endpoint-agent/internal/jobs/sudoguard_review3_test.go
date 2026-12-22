@@ -4,7 +4,9 @@ package jobs
 
 import (
 	"os"
+	"os/user"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -34,16 +36,21 @@ func TestAnEmptyPasswordWithARealLookingHashIsRefused(t *testing.T) {
 	passwdFile, shadowFile = filepath.Join(dir, "passwd"), filepath.Join(dir, "shadow")
 	t.Cleanup(func() { passwdFile, shadowFile = "/nonexistent/passwd", "/nonexistent/shadow" })
 	os.WriteFile(passwdFile, []byte("alice:x:1000:1000::/h:/bin/sh\nempty:x:1001:1001::/h:/bin/sh\n"), 0o600)
-	os.WriteFile(shadowFile, []byte("alice:$y$j9T$salt$hash:19000::::::\nempty:$y$j9T$salt$otherhash:19000::::::\nshadow9:$y$j9T$salt$h:19000::::::\nshadow10:$y$j9T$salt$h:19000::::::\n"), 0o600)
+	os.WriteFile(shadowFile, []byte("alice:$y$j9T$salt$hash:19000::::::\nempty:$y$j9T$salt$otherhash:19000::::::\nodd:$y$j9T$salt$h:19000::::::\nslow:$y$j9T$salt$h:19000::::::\nshadow9:$y$j9T$salt$h:19000::::::\nshadow10:$y$j9T$salt$h:19000::::::\n"), 0o600)
 	fakeChkpwd(t)
 	cases := []struct {
 		name, want string
 	}{
-		{"alice", ""}, {"empty", "empty_password"}, {"ldap", ""}, {"ghost", ""}, {"shadow9", "password_unverifiable"}, {"shadow10", "password_unverifiable"}, {"odd", "password_unverifiable"}, {"not a name; rm", "password_unverifiable"},
+		{"alice", ""}, {"DOMAIN\\user", ""}, {"first last", ""}, {"-n", ""}, {"tab\tname", ""}, {"empty", "empty_password"}, {"ldap", ""}, {"ghost", ""}, {"shadow9", "password_unverifiable"}, {"shadow10", "password_unverifiable"}, {"odd", "password_unverifiable"}, {"not a name; rm", ""},
 	}
 	for _, c := range cases {
 		if got, err := emptyPassword(account{name: c.name}); got != c.want {
 			t.Errorf("%s: %q (%v), want %q", c.name, got, err, c.want)
+		}
+	}
+	for n, ok := range map[string]bool{"DOMAIN\\user": true, "first last": true, "ünï": true, "a;b": true, "-n": false, "": false, "a\tb": false, "a\nb": false, "a\x00b": false} {
+		if validAccountName(n) != ok {
+			t.Errorf("validAccountName(%q) = %v", n, !ok)
 		}
 	}
 	if got, _ := emptyPassword(account{name: "slow"}); got != "password_unverifiable" {
@@ -51,9 +58,11 @@ func TestAnEmptyPasswordWithARealLookingHashIsRefused(t *testing.T) {
 	}
 	// a helper that is not owned by root, or can be written by others, is not trusted
 	chkpwdTrustAny = false
+	os.Chmod(chkpwdPaths[0], 0o777) // writable by others: refused whoever owns it (the test may run as root)
 	if got, _ := emptyPassword(account{name: "alice"}); got != "password_unverifiable" {
-		t.Errorf("a helper owned by the test user: %q", got)
+		t.Errorf("a helper that others can write to: %q", got)
 	}
+	os.Chmod(chkpwdPaths[0], 0o755)
 	chkpwdTrustAny = true
 	// no helper anywhere (no pam_unix: Alpine, NixOS): the text check stands, and nobody is refused for that
 	chkpwdPaths = []string{"/nonexistent/unix_chkpwd"}
@@ -65,6 +74,11 @@ func TestAnEmptyPasswordWithARealLookingHashIsRefused(t *testing.T) {
 // With rootpw, runaspw or targetpw sudo asks for another account's password; the check then runs for that account. targetpw alone is not refused.
 func TestOtherAccountPasswordSettingsRunTheCheckOnThatAccount(t *testing.T) {
 	fakeChkpwd(t)
+	dir := t.TempDir()
+	passwdFile, shadowFile = filepath.Join(dir, "passwd"), filepath.Join(dir, "shadow")
+	t.Cleanup(func() { passwdFile, shadowFile = "/nonexistent/passwd", "/nonexistent/shadow" })
+	os.WriteFile(passwdFile, []byte("root:x:0:0::/root:/bin/sh\n"), 0o600)
+	os.WriteFile(shadowFile, []byte("root:$y$j$s$h:1::::::\nempty:$y$j$s$h:1::::::\nodd:$y$j$s$h:1::::::\n"), 0o600)
 	a := account{name: "alice", uid: 1000, gid: 1000}
 	list := func(def string) string {
 		return "Matching Defaults entries for alice on host:\n    " + def + "\n\n" + rulesOf("    (ALL : ALL) ALL")
@@ -80,7 +94,7 @@ func TestOtherAccountPasswordSettingsRunTheCheckOnThatAccount(t *testing.T) {
 		{"runaspw, runas_default=empty", "", "empty_password"},
 		{"runaspw, runas_default=odd", "", "password_unverifiable"},
 		{"runaspw, runas_default=ldap", "", ""},
-		{"runaspw, runas_default=\"a;b\"", "", unv},
+		{"runaspw, runas_default=\"a;b\"", "", ""}, {"runaspw, runas_default=\"-x\"", "", unv},
 		{"!rootpw", "", ""},
 	}
 	for _, c := range cases {
@@ -98,7 +112,13 @@ func TestRootpwChecksRoot(t *testing.T) {
 	os.WriteFile(p, []byte("#!/bin/sh\ncase \"$1\" in root) exit 0;; *) exit 7;; esac\n"), 0o755)
 	oldP, oldT := chkpwdPaths, chkpwdTrustAny
 	chkpwdPaths, chkpwdTrustAny = []string{p}, true
-	t.Cleanup(func() { chkpwdPaths, chkpwdTrustAny = oldP, oldT })
+	passwdFile, shadowFile = filepath.Join(dir, "passwd"), filepath.Join(dir, "shadow")
+	os.WriteFile(passwdFile, []byte("root:x:0:0::/root:/bin/sh\n"), 0o600)
+	os.WriteFile(shadowFile, []byte("root:$y$j9T$s$h:19000::::::\n"), 0o600)
+	t.Cleanup(func() {
+		chkpwdPaths, chkpwdTrustAny = oldP, oldT
+		passwdFile, shadowFile = "/nonexistent/passwd", "/nonexistent/shadow"
+	})
 	a := account{name: "alice", uid: 1000, gid: 1000}
 	for def, want := range map[string]string{"rootpw": "empty_password", "targetpw": "empty_password", "env_reset": ""} {
 		fakeSudo(t, verSudo, "Matching Defaults entries for alice on host:\n    "+def+"\n\n"+rulesOf("    (ALL : ALL) ALL"), 0)
@@ -142,47 +162,70 @@ func TestDoasEscapedCarriageReturnAndNumericIDs(t *testing.T) {
 	}
 }
 
-// A group the session holds but the group database no longer lists is found in the leader's /proc status.
+// A group the user manager holds but the group database no longer lists is found in the manager's /proc status (only its Groups line is read).
 func TestSessionExtraGroups(t *testing.T) {
 	root := t.TempDir()
-	old := procRoot
+	oldP, oldM := procRoot, userManagerPID
 	procRoot = root
-	t.Cleanup(func() { procRoot = old })
-	status := func(pid, uid string, gids, groups string) {
+	t.Cleanup(func() { procRoot, userManagerPID = oldP, oldM })
+	status := func(pid, name, uid, groups string) {
 		d := filepath.Join(root, pid)
 		os.MkdirAll(d, 0o755)
-		os.WriteFile(filepath.Join(d, "status"), []byte("Name:\tbash\nUid:\t"+uid+"\t"+uid+"\t"+uid+"\t"+uid+"\nGid:\t"+gids+"\nGroups:\t"+groups+" \n"), 0o644)
+		os.WriteFile(filepath.Join(d, "status"), []byte("Name:\t"+name+"\nUid:\t"+uid+"\t"+uid+"\t"+uid+"\t"+uid+"\nGid:\t1000\t1000\t1000\t1000\nGroups:\t"+groups+" \n"), 0o644)
 	}
 	a := account{name: "alice", uid: 1000, gid: 1000}
 	db := []uint32{1000, 27}
-	s := session.Session{UID: 1000, Leader: 11}
-	status("11", "1000", "1000\t1000\t1000\t1000", "1000 27")
+	pid := 0
+	userManagerPID = func(uid int) int { return pid }
+	s := session.Session{UID: 1000}
+	pid = 11
+	status("11", "systemd", "1000", "1000 27")
 	if e := sessionExtraGroups(s, a, db); len(e) != 0 {
 		t.Errorf("same groups: %v", e)
 	}
-	status("11", "1000", "1000\t1000\t1000\t1000", "1000 27 0")
+	status("11", "systemd", "1000", "1000 27 0")
 	if e := sessionExtraGroups(s, a, db); len(e) != 1 || e[0] != 0 {
 		t.Errorf("an extra group 0: %v", e)
 	}
-	status("11", "1000", "1000\t1000\t1000\t1000", "27 998")
+	status("11", "systemd", "1000", "27 998")
 	if e := sessionExtraGroups(s, a, db); len(e) != 1 || e[0] != 998 {
 		t.Errorf("an extra group: %v", e)
 	}
-	status("11", "1000", "1000\t1000\t1000\t1000", "27")
+	status("11", "systemd", "1000", "27")
 	if e := sessionExtraGroups(s, a, []uint32{1000}); len(e) != 1 || e[0] != 27 {
 		t.Errorf("a group the database does not list: %v", e)
 	}
-	// an effective gid that is not in the database counts as well
-	status("11", "1000", "1000\t5\t1000\t5", "")
-	if e := sessionExtraGroups(s, a, db); len(e) != 1 || e[0] != 5 {
-		t.Errorf("effective gid: %v", e)
-	}
-	// another account's process (a recycled pid), an unknown leader and an unreadable status prove nothing
-	status("12", "1001", "1000", "0")
-	for _, pid := range []int{12, 0, 99} {
-		if e := sessionExtraGroups(session.Session{UID: 1000, Leader: pid}, a, db); e != nil {
-			t.Errorf("pid %d: %v", pid, e)
+	// a pid that is not that account's systemd, or no manager at all, or an unreadable status, proves nothing
+	status("12", "systemd", "1001", "0")
+	status("13", "bash", "1000", "0")
+	for _, p := range []int{12, 13, 0, 99} {
+		pid = p
+		if e := sessionExtraGroups(s, a, db); e != nil {
+			t.Errorf("pid %d: %v", p, e)
 		}
+	}
+}
+
+// The manager is found through the cgroup of user@<uid>.service when systemd does not answer (init.scope first, then the unit's own cgroup).
+func TestUserManagerFoundThroughTheCgroup(t *testing.T) {
+	root, cg := t.TempDir(), t.TempDir()
+	oldP, oldC := procRoot, cgroupRoot
+	procRoot, cgroupRoot = root, cg
+	t.Cleanup(func() { procRoot, cgroupRoot = oldP, oldC })
+	for pid, name := range map[string]string{"21": "(sd-pam)", "22": "systemd"} {
+		os.MkdirAll(filepath.Join(root, pid), 0o755)
+		os.WriteFile(filepath.Join(root, pid, "status"), []byte("Name:\t"+name+"\nUid:\t1000\t1000\t1000\t1000\nGroups:\t1000 \n"), 0o644)
+	}
+	unit := filepath.Join(cg, "user.slice", "user-1000.slice", "user@1000.service")
+	os.MkdirAll(filepath.Join(unit, "init.scope"), 0o755)
+	os.WriteFile(filepath.Join(unit, "init.scope", "cgroup.procs"), []byte("21\n22\n"), 0o644)
+	if got := realUserManagerPID(1000); got != 22 {
+		t.Errorf("init.scope: %d", got)
+	}
+	os.RemoveAll(filepath.Join(unit, "init.scope"))
+	os.WriteFile(filepath.Join(unit, "cgroup.procs"), []byte("22\n"), 0o644)
+	if got := realUserManagerPID(1000); got != 22 {
+		t.Errorf("the unit's own cgroup: %d", got)
 	}
 }
 
@@ -199,5 +242,35 @@ func TestRealChkpwdInAThrowawayContainer(t *testing.T) {
 		if got, err := emptyPassword(account{name: name}); got != want {
 			t.Errorf("%s: %q (%v), want %q", name, got, err, want)
 		}
+	}
+}
+
+// Against a real systemd user manager, in a systemd container only: RIVET_GROUPS_USER is an account whose user manager is running (lingering), and
+// RIVET_GROUPS_EXTRA the gid the account was removed from while that manager ran ("none" when it was not). The groups are read from the real /proc.
+func TestRealUserManagerGroups(t *testing.T) {
+	name, want := os.Getenv("RIVET_GROUPS_USER"), os.Getenv("RIVET_GROUPS_EXTRA")
+	if name == "" || os.Geteuid() != 0 {
+		t.Skip("only in a systemd container as root with RIVET_GROUPS_USER and RIVET_GROUPS_EXTRA")
+	}
+	a, err := lookupAccount(func() int { u, _ := user.Lookup(name); n, _ := strconv.Atoi(u.Uid); return n }())
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := lookupGroups(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid := userManagerPID(a.uid)
+	t.Logf("user manager pid %d, database groups %v", pid, db)
+	if pid <= 0 {
+		t.Fatal("no user manager found")
+	}
+	extra := sessionExtraGroups(session.Session{UID: a.uid}, a, db)
+	got := "none"
+	if len(extra) > 0 {
+		got = strconv.FormatUint(uint64(extra[0]), 10)
+	}
+	if got != want || len(extra) > 1 {
+		t.Errorf("extra groups %v, want %s", extra, want)
 	}
 }
