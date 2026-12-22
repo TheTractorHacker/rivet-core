@@ -85,6 +85,7 @@ final class SecuritySystemActorTest extends TestCase
         $this->assertSame([
             'Security/SecurityAccess.php',
             'Security/SecurityFindingStore.php',
+            'Security/SecurityIntegrationStore.php',
             'Security/SecuritySystemActor.php',
             'Security/Wazuh/WazuhManagement.php',
             'Security/Wazuh/WazuhScheduledSync.php',

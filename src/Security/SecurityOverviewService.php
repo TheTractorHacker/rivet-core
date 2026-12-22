@@ -73,8 +73,8 @@ final class SecurityOverviewService
             'client_ids' => $clients,
             'providers' => [],
             'provider_summary' => ['ok' => 0, 'degraded' => 0, 'down' => 0, 'unknown' => 0],
-            'coverage' => ['devices_total' => 0, 'devices_covered' => 0, 'devices_uncovered' => 0, 'percent' => null, 'by_provider' => new \stdClass()],
-            'findings' => ['open_total' => 0, 'by_severity' => self::zeroSeverities(), 'by_provider' => new \stdClass()],
+            'coverage' => ['devices_total' => 0, 'devices_covered' => 0, 'devices_uncovered' => 0, 'percent' => null, 'by_provider' => new \stdClass(), 'providers' => new \stdClass(), 'hidden' => ['hidden_links' => 0, 'findings_hidden' => 0, 'missing_agents' => 0]],
+            'findings' => ['open_total' => 0, 'by_severity' => self::zeroSeverities(), 'by_provider' => new \stdClass(), 'hidden' => 0],
             'top_devices' => [],
             'stale' => [
                 'signatures_threshold_seconds' => $this->options->staleSignaturesSeconds,
@@ -145,14 +145,14 @@ final class SecurityOverviewService
             ];
         }
         $by = self::zeroSeverities();
-        foreach ($this->sql->all("SELECT severity, COUNT(*) AS n FROM security_finding WHERE client_id = ? AND device_id = ? AND status = 'open' GROUP BY severity", [$clientId, $deviceId]) as $r) {
+        foreach ($this->sql->all("SELECT severity, COUNT(*) AS n FROM security_finding WHERE suspended_at IS NULL AND client_id = ? AND device_id = ? AND status = 'open' GROUP BY severity", [$clientId, $deviceId]) as $r) {
             if (isset($by[(string) $r['severity']])) {
                 $by[(string) $r['severity']] = (int) $r['n'];
             }
         }
         $findings = [];
         foreach ($this->sql->all(
-            "SELECT * FROM security_finding WHERE client_id = ? AND device_id = ? AND status IN ('open','acknowledged') ORDER BY FIELD(severity,'critical','high','medium','low','info'), last_seen DESC, id DESC LIMIT " . max(1, min(200, $findingLimit)),
+            "SELECT * FROM security_finding WHERE suspended_at IS NULL AND client_id = ? AND device_id = ? AND status IN ('open','acknowledged') ORDER BY FIELD(severity,'critical','high','medium','low','info'), last_seen DESC, id DESC LIMIT " . max(1, min(200, $findingLimit)),
             [$clientId, $deviceId]
         ) as $f) {
             $findings[] = self::findingRow($f);
@@ -161,9 +161,10 @@ final class SecurityOverviewService
         return [
             'generated_at' => $this->sql->isoNow(),
             'device' => ['device_id' => (int) $dev['device_id'], 'client_id' => $clientId, 'hostname' => (string) $dev['hostname'], 'os' => (string) $dev['os']],
-            'covered' => $providers !== [],
+            'covered' => $providers !== [] || (int) $this->sql->val('SELECT COUNT(*) FROM security_wazuh_link WHERE client_id = ? AND device_id = ? AND suspended_at IS NULL AND missing_count = 0', [$clientId, $deviceId]) > 0,
             'providers' => $providers,
             'findings' => ['open_total' => array_sum($by), 'by_severity' => $by, 'items' => $findings],
+            'hidden' => $this->deviceHidden($clientId, $deviceId),
             'deployments' => $this->deployments([$clientId], '?', $deviceId),
         ];
     }
@@ -222,28 +223,33 @@ final class SecurityOverviewService
     }
 
     /**
+     * What is not shown for this computer: `hidden_link` (its Wazuh link waits for a person), `findings_hidden` (open findings behind it) and `agent_missing_since`
+     * (UTC ISO 8601, or null: its Wazuh agent was not in the manager's last complete agent list). Numbers and times only, never the agent or what the doubt is.
+     *
+     * @return array{hidden_link:bool,findings_hidden:int,agent_missing_since:?string}
+     */
+    private function deviceHidden(int $clientId, int $deviceId): array
+    {
+        $l = $this->sql->one('SELECT suspended_at, missing_count, missing_since FROM security_wazuh_link WHERE client_id = ? AND device_id = ?', [$clientId, $deviceId]);
+
+        return [
+            'hidden_link' => $l !== null && $l['suspended_at'] !== null,
+            'findings_hidden' => (int) $this->sql->val("SELECT COUNT(*) FROM security_finding WHERE client_id = ? AND device_id = ? AND suspended_at IS NOT NULL AND status = 'open'", [$clientId, $deviceId]),
+            'agent_missing_since' => $l !== null && $l['suspended_at'] === null && (int) $l['missing_count'] > 0 ? Sql::iso($l['missing_since'] ?? null) : null,
+        ];
+    }
+
+    /**
      * @param list<int> $clients
      * @return array<string,mixed>
      */
     private function coverage(array $clients, string $in): array
     {
-        $total = (int) $this->sql->val("SELECT COUNT(*) FROM endpoint_agent_devices WHERE client_id IN ($in) AND revoked_at IS NULL AND retired_at IS NULL AND link_state <> 'panel'", $clients);
-        $covered = (int) $this->sql->val(
-            "SELECT COUNT(DISTINCT s.device_id) FROM security_device_state s JOIN endpoint_agent_devices d ON d.device_id = s.device_id AND d.client_id = s.client_id WHERE s.client_id IN ($in) AND d.revoked_at IS NULL AND d.retired_at IS NULL AND d.link_state <> 'panel'",
-            $clients
-        );
-        $by = [];
-        foreach ($this->sql->all("SELECT provider, COUNT(DISTINCT device_id) AS n FROM security_device_state WHERE client_id IN ($in) GROUP BY provider ORDER BY provider", $clients) as $r) {
-            $by[(string) $r['provider']] = (int) $r['n'];
-        }
+        $c = SecurityCoverage::of($this->sql, $clients);
+        $c['by_provider'] = $c['by_provider'] === [] ? new \stdClass() : $c['by_provider'];
+        $c['providers'] = $c['providers'] === [] ? new \stdClass() : $c['providers'];
 
-        return [
-            'devices_total' => $total,
-            'devices_covered' => min($covered, $total),
-            'devices_uncovered' => max(0, $total - $covered),
-            'percent' => $total > 0 ? round(100 * min($covered, $total) / $total, 1) : null,
-            'by_provider' => $by === [] ? new \stdClass() : $by,
-        ];
+        return $c;
     }
 
     /**
@@ -254,7 +260,7 @@ final class SecurityOverviewService
     {
         $sev = self::zeroSeverities();
         $by = [];
-        foreach ($this->sql->all("SELECT provider, severity, COUNT(*) AS n FROM security_finding WHERE client_id IN ($in) AND status = 'open' GROUP BY provider, severity ORDER BY provider", $clients) as $r) {
+        foreach ($this->sql->all("SELECT provider, severity, COUNT(*) AS n FROM security_finding WHERE suspended_at IS NULL AND client_id IN ($in) AND status = 'open' GROUP BY provider, severity ORDER BY provider", $clients) as $r) {
             $s = (string) $r['severity'];
             if (!isset($sev[$s])) {
                 continue;
@@ -267,7 +273,7 @@ final class SecurityOverviewService
             $by[$p][$s] += $n;
         }
 
-        return ['open_total' => array_sum($sev), 'by_severity' => $sev, 'by_provider' => $by === [] ? new \stdClass() : $by];
+        return ['open_total' => array_sum($sev), 'by_severity' => $sev, 'by_provider' => $by === [] ? new \stdClass() : $by, 'hidden' => (int) $this->sql->val("SELECT COUNT(*) FROM security_finding WHERE suspended_at IS NOT NULL AND client_id IN ($in) AND status = 'open'", $clients)];
     }
 
     /**
@@ -280,7 +286,7 @@ final class SecurityOverviewService
             "SELECT f.client_id, f.device_id, d.hostname, COUNT(*) AS open_total,
                 SUM(f.severity = 'critical') AS critical, SUM(f.severity = 'high') AS high, SUM(f.severity = 'medium') AS medium, SUM(f.severity = 'low') AS low, SUM(f.severity = 'info') AS info
              FROM security_finding f LEFT JOIN endpoint_agent_devices d ON d.device_id = f.device_id AND d.client_id = f.client_id
-             WHERE f.client_id IN ($in) AND f.status = 'open' AND f.device_id IS NOT NULL
+             WHERE f.client_id IN ($in) AND f.status = 'open' AND f.suspended_at IS NULL AND f.device_id IS NOT NULL
              GROUP BY f.client_id, f.device_id, d.hostname
              ORDER BY critical DESC, high DESC, open_total DESC, f.device_id LIMIT " . max(1, $this->options->topDevices),
             $clients
@@ -341,7 +347,7 @@ final class SecurityOverviewService
         }
         $k = implode(',', array_fill(0, count($kinds), '?'));
         $rows = $this->sql->all(
-            "SELECT * FROM security_finding WHERE client_id IN ($in) AND kind IN ($k) AND status IN ('open','acknowledged') ORDER BY last_seen DESC, id DESC LIMIT " . max(1, $this->options->recentThreats),
+            "SELECT * FROM security_finding WHERE suspended_at IS NULL AND client_id IN ($in) AND kind IN ($k) AND status IN ('open','acknowledged') ORDER BY last_seen DESC, id DESC LIMIT " . max(1, $this->options->recentThreats),
             [...$clients, ...$kinds]
         );
 

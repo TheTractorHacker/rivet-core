@@ -69,6 +69,8 @@ An integration is one connection of one client to one provider. Fields come from
 ]}
 ```
 
+**Writes are administrator-only.** `POST`, `PUT|PATCH`, `DELETE` and `POST .../test` below also need the `super_admin` role (module option `security_roles`), for a client's own connection as much as for the company-wide one: `403 {"error": "...", "code": "admin_required"}`. A `PUT` that changes `manager_url`, `indexer_url` or `ca_pem` of an existing connection is refused with `422 {"error": "...", "code": "secrets_required", "required_secrets": ["api_password", "indexer_password"]}` until every secret that was stored is sent again in `secrets` (`null` removes one, and the stored values are never merged into the changed address); a change that is not an address keeps the secrets as before.
+
 `POST security_integrations` (`security.manage`) creates (`201`, the object above; `409 conflict` when the client already has that provider):
 
 ```json
@@ -104,11 +106,11 @@ Anything else is `403 {"code": "forbidden"}`. `allowed_networks` stays super-adm
 
 Reading what a client uses: `GET security_integrations?client_id=1` adds `"inherited": [...]`, the global integrations of providers the client has no row for (the client's own rows stay in `items`); `GET security_integrations/{provider}?client_id=1&effective=1` returns the client's own row, else the global one (`scope` says which; `404` when neither exists). Without `effective=1` only the client's own row counts, as before. A client user sees the global connection's non-secret settings but never its secrets.
 
-What the scheduler does with it: a global Wazuh manager is asked for its health once and its agent list once per pass, the answer being stored for each served client; agents are matched against the devices of **all** served clients and linked only when exactly one client has a single matching device (a host name that fits devices of two clients is `ambiguous` for both and never linked); findings are then imported per client from that client's own linked agents only, so each finding keeps the client of its device and no agent is counted for two clients. `POST wazuh/sync` by a client user under a global connection links only that client's devices and withholds the host names of agents that fit no device (it returns `"unmatched": {"004": ""}`); `GET wazuh/agents` lists only the agents linked to that client's devices. Manager-level `wazuh/groups` are the manager's and are not filtered per client.
+What the scheduler does with it: a global Wazuh manager is asked for its health once and its agent list once per pass, the answer being stored for each served client; agents are matched against the devices of **all** served clients and linked only when exactly one client has a single matching device (a host name that fits devices of two clients is `ambiguous` for both and never linked); findings are then imported per client from that client's own linked agents only, so each finding keeps the client of its device and no agent is counted for two clients. `POST wazuh/sync` by a client user under a global connection links only that client's devices and withholds the host names of agents that fit no device (it returns `"unmatched": {"004": ""}`); `GET wazuh/agents` lists only the agents linked to that client's devices. `GET wazuh/groups` of a client under the global connection lists only the groups of that client's own linked agents, with counts over those agents (creating and assigning stay behind `wazuh.manager.edit`). A host name alone does not link an agent under the company-wide connection unless the edition turns on the module option `wazuh_auto_match_by_name`; otherwise it becomes a suggestion (below) and a Wazuh group can be mapped to a client. A client's health under it carries the status and a general sentence only (no totals, no version).
 
 ### Last Wazuh sync result
 
-Core stores what the Wazuh sync did, so an edition can show "Computers matched: M of N Wazuh agents, last synced ..." and follow the scheduled runs too. One row per connection in `security_wazuh_sync_state`, keyed by the connection's scope: `client_id` 0 for the company-wide connection, otherwise the client that owns the connection (never one row per served client). It is written by `WazuhScheduledSync::run()` and by the manual `POST wazuh/sync` (`WazuhManagement::syncAgents()`, `syncGlobalAgents()`); each agent is counted once however many clients a company-wide connection serves. A failed run changes `last_attempt_at` and `last_error` only; the counts and `last_success_at` stay those of the last success. Storing never breaks a sync (a failure to write is logged by class name and ignored). `last_error` is a short sentence from the same safe messages the health check shows, with every address, user info, long token and the manager-wide "N of M agents active" sentence removed and cut to 200 characters; never a credential or a response body. Rows are not removed when an integration is deleted.
+Core stores what the Wazuh sync did, so an edition can show "Computers matched: M of N Wazuh agents, last synced ..." and follow the scheduled runs too. One row per connection in `security_wazuh_sync_state`, keyed by the connection's scope: `client_id` 0 for the company-wide connection, otherwise the client that owns the connection (never one row per served client). It is written by `WazuhScheduledSync::run()` and by the manual `POST wazuh/sync` (`WazuhManagement::syncAgents()`, `syncGlobalAgents()`); each agent is counted once however many clients a company-wide connection serves. A failed run changes `last_attempt_at` and `last_error` only; the counts and `last_success_at` stay those of the last success. Storing never breaks a sync (a failure to write is logged by class name and ignored). `last_error` is a short sentence from the same safe messages the health check shows, with every address, user info, long token and the manager-wide "N of M agents active" sentence removed and cut to 200 characters; never a credential or a response body. The row of a Wazuh connection is removed when that connection is created again, moved to another manager address or deleted (a fresh connection starts without counts).
 
 Read it with `RmmModule::wazuhSyncState(?int $actorUserId, int $clientId): ?array`, or as `sync_state` in `GET security_integrations/wazuh?client_id=1` (also with `effective=1` and `scope=global`), under the same checks as that route (`security.view`, the client scope, the `wazuh` switch). Without a stored result it is `null`:
 
@@ -121,14 +123,16 @@ Read it with `RmmModule::wazuhSyncState(?int $actorUserId, int $clientId): ?arra
 
 ## Findings and device state
 
-`GET security_findings?client_id=1&status=open&min_severity=high&device_id=12&limit=100` (`security.view`; all filters optional; `status` is `open`, `acknowledged`, `resolved` or `ignored`; `min_severity` is `info`, `low`, `medium`, `high` or `critical`; `limit` 1 to 500):
+`GET security_findings?client_id=1&status=open,acknowledged&kind=malware,threat&provider=clamav&min_severity=high&device_id=12&limit=100&offset=0` (`security.view`; all filters optional; `status` and `kind` take one value or a comma-separated list; `provider` is a provider token; `offset` 0 or more; `status` is `open`, `acknowledged`, `resolved` or `ignored`; `min_severity` is `info`, `low`, `medium`, `high` or `critical`; `limit` 1 to 500):
 
 ```json
-{"items": [
+{"total": 1, "limit": 100, "offset": 0, "items": [
   {"id": 7, "client_id": 1, "device_id": 12, "provider": "clamav", "severity": "high", "kind": "malware", "title": "Eicar-Test-Signature in /data/e.com",
    "ref": "", "status": "open", "first_seen": "2026-12-17T09:59:00Z", "last_seen": "2026-12-17T09:59:00Z"}
 ]}
 ```
+
+`total` counts every finding the filters match, whatever `limit` and `offset` show (`SecurityFindingStore::page()`); `items` and the older query parameters are unchanged, so an existing caller that only reads `items` keeps working. A `status` that is not one of the four, a `kind` that is not a token (lower-case letters, digits and `_`; at most 20 of them) or an out-of-range `offset` is `422 invalid`; a well-formed kind nobody uses simply matches nothing.
 
 `POST security_findings/{id}/status` (`security.manage`), body `{"client_id": 1, "status": "acknowledged"}` returns `{"id": 7, "status": "acknowledged", "changed": true}` (`changed` is false when it already had that status; audited as `security.finding.status_changed`).
 
@@ -150,10 +154,12 @@ Read it with `RmmModule::wazuhSyncState(?int $actorUserId, int $clientId): ?arra
    "signatures_updated_at": "2026-12-17T09:00:00Z", "signatures_age_seconds": 3600,
    "rules_updated_at": null, "rules_age_seconds": null, "last_seen": "2026-12-17T09:59:55Z"}
  ],
- "coverage": {"devices_total": 3, "devices_covered": 2, "devices_uncovered": 1, "percent": 66.7, "by_provider": {"clamav": 2, "wazuh": 1}}}
+ "coverage": {"devices_total": 3, "devices_covered": 2, "devices_uncovered": 1, "percent": 66.7, "by_provider": {"clamav": 2, "wazuh": 1},
+   "providers": {"clamav": {"installed_ok": 1, "installed_problem": 1, "not_installed": 1, "never_checked": 0, "unsupported": 0},
+                 "wazuh": {"installed_ok": 1, "installed_problem": 0, "not_installed": 2, "never_checked": 0, "unsupported": 0}}}}
 ```
 
-`coverage` counts the client's enrolled devices (not revoked, retired or panel-only) and how many have a state row from any provider (`percent` is `null` with no device). A device of another client is never listed.
+`coverage` counts the client's enrolled devices (not revoked, retired or panel-only) and how many have a provider **really installed** (a state with an installed version, or for Wazuh a link to an agent); a state row that says "not installed" no longer counts as covered (the meaning of these numbers was corrected, see CHANGELOG). `percent` is `null` with no device. `providers` is additive: per provider, `installed_ok` and `installed_problem` (installed, service ok or not), `not_installed`, `never_checked` (no answer yet) and `unsupported` (the agent does not announce the capability, ClamAV `clamav:status`); they add up to `devices_total`. A device of another client is never listed.
 
 ## ClamAV
 
@@ -214,6 +220,12 @@ Scans and quarantine actions are signed jobs; these routes only queue them. The 
 ```json
 {"linked": {"001": 12}, "already_linked": ["003"], "ambiguous": {"004": [12, 15]}, "unmatched": {"005": "db09"}}
 ```
+
+`POST wazuh/sync_now` (`security.manage`), body `{"client_id": 1}` or query `scope=global` (the company-wide connection, administrator only): the scheduler's pass for one connection, now (`WazuhScheduledSync::syncConnection()`). Answers `{"agents": 40, "matched": 12, "findings": 31, "resolved": 2}` and, when findings were not read, `"reason"`: `health_down`, `health_unknown` or `indexer_unavailable` (nothing is resolved then). Under the company-wide connection a client's own call reports that client's matched computers as `agents`.
+
+`POST wazuh/devices/{device_id}/unlink` (`security.manage`), body `{"client_id": 1}`: ends the link and resolves the Wazuh findings imported through it, `200 {"device_id": 12, "unlinked": true}`, `404` when the device is not linked.
+
+Company-wide decisions (administrator only, `403 admin_required` otherwise): `GET wazuh/suggestions` returns `{"items": [{"id": 3, "agent_id": "001", "agent_name": "web01", "client_id": 1, "device_id": 12, "device_hostname": "web01", "state": "pending", "created_at": "..."}]}`; `POST wazuh/suggestions/{id}/confirm` links it (`{"id": 3, "confirmed": true}`, `409 conflict` for a suggestion that is old, replaced or whose agent is gone); `POST wazuh/suggestions/{id}/reject` (`{"id": 3, "rejected": true}`, `404` when it is not pending); `GET wazuh/group_mappings` returns `{"items": {"servers": 1}}`; `PUT wazuh/group_mappings/{group}` with `{"client_id": 1}` maps a Wazuh group to a client, `{"client_id": null}` removes the mapping.
 
 `POST wazuh/groups` (`wazuh.manager.edit`), body `{"client_id": 1, "name": "servers"}`: `201 {"name": "servers"}`; `422` for a name Wazuh does not allow. `POST wazuh/groups/{name}/assign` (`wazuh.manager.edit`), body `{"client_id": 1, "device_id": 12}`: `200 {"device_id": 12, "group": "servers"}`; `422` for a device that is not the client's or not linked to an agent.
 
@@ -327,3 +339,11 @@ A service refusal is mapped as in Conventions; anything else (a database error) 
 `tests/Integration/Security/SecurityRoutesRc87Test.php` (scratch database): the three routes of this section onwards (`clamav/findings/{id}/quarantine`, `clamav/scans`, `security_state/devices`): switch off 404 (and `clamav` off with `security_providers` on), tenant isolation (another client's finding, device and rows), ability denial, paging and filters, the path coming from the finding only (a body path refused, a cut or edited title, a relative or `..` path, another provider's finding, a resolved finding).
 
 `tests/Integration/Security/SecurityWiringApiTest.php` (scratch database): every route family with its switch off, the sub-switch rule, secrets write-only, tenant isolation (a user limited to one client, ids of another client), ability denial per route, the ClamAV flow (scan, cancel, status report through the finished-job listener, a missed report applied by housekeeping, quarantine actions), the Wazuh flow against `FakeWazuhServer` (sync, groups, scheduled findings and health, throttling), and the approval rule through the API (super admin exempt, technician needs a manager, author never approves their own, policy change).
+
+## Wazuh hardening, round 2
+
+See `docs/modules/wazuh.md` ("Suspended links, binding and what a person decided"). In short: links the migration cannot vouch for are suspended with their findings hidden, not deleted; incomplete agent or Indexer answers change nothing; `GET wazuh/suggestions?state=pending|rejected`; `POST wazuh/sync` and `POST wazuh/sync_now` answer `429 {"code":"busy"}` while another run holds the connection or within the 60 second cooldown; an inherited company-wide connection shows only `scope`, `provider` and `enabled` to non-super-admins.
+
+Round 3 (see `docs/modules/wazuh.md`, "What is hidden, missing or paused"): `GET wazuh/hidden_links` (administrator, `?client_id=`), `POST wazuh/hidden_links/{device_id}/restore` and `.../discard` (body `client_id`), `POST wazuh/accept_rebuild` (body `client_id`, 0 or none = company-wide; answers `adopted` and `waiting`). `GET security_state/devices` and the overview carry `coverage.hidden`, `findings.hidden` and a device `hidden` object; the Wazuh sync state adds `hidden_links`, `findings_hidden`, `missing_agents`, `kinds` and `hold`. Saving a connection with an outdated `version` answers `409 {"code":"conflict"}`. A run result may carry `skipped`.
+
+Round 4: `POST wazuh/devices/{device_id}/link` (administrator; body `client_id`, `agent_id`) links a computer to an agent by hand, the way out when `restore` or `confirm` answers `409`. `GET wazuh/hidden_links` and `GET wazuh/suggestions` add `current_agent_name`, `current_agent_ip` and `current_agent_state` (`same|different|gone|unknown`).

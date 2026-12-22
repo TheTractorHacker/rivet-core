@@ -23,6 +23,7 @@ final class WazuhAgent
         public readonly ?string $osName,
         public readonly ?string $osPlatform,
         public readonly ?\DateTimeImmutable $lastKeepAlive,
+        public readonly ?string $registeredAt = null,
     ) {
     }
 
@@ -54,7 +55,7 @@ final class WazuhAgent
             $version = preg_replace('/^Wazuh\s+v?/i', '', $version) ?? $version;
         }
 
-        return new self($id, is_string($a['name'] ?? null) ? $a['name'] : '', $s($a['ip'] ?? null), $s($a['registerIP'] ?? null), is_string($a['status'] ?? null) ? $a['status'] : 'unknown', $version, $groups, $s($os['name'] ?? null), $s($os['platform'] ?? null), $ka);
+        return new self($id, is_string($a['name'] ?? null) ? $a['name'] : '', $s($a['ip'] ?? null), $s($a['registerIP'] ?? null), is_string($a['status'] ?? null) ? $a['status'] : 'unknown', $version, $groups, $s($os['name'] ?? null), $s($os['platform'] ?? null), $ka, $s($a['dateAdd'] ?? null));
     }
 
     public function isManager(): bool
