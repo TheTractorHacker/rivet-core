@@ -17,7 +17,14 @@ use RivetCore\Rmm\Contracts\RmmArchivedClientsInterface;
  */
 final class ActiveSelection
 {
-    private const MAX_ARCHIVED = 500;
+    /** One `NOT IN` list per this many ids; any number of lists can be combined, so the number of archived clients is not limited by it. */
+    private const CHUNK = 500;
+
+    /** Beyond this the statement would exceed what a database accepts as parameters: refused with a clear error instead of leaving some clients out. */
+    public const MAX_ARCHIVED = 30000;
+
+    /** @var list<int>|null asked of the tenancy adapter once per request (this object lives as long as the module) */
+    private ?array $archivedIds = null;
 
     public function __construct(private readonly ?RmmArchivedClientsInterface $archived = null)
     {
@@ -51,16 +58,35 @@ final class ActiveSelection
         return [implode(' AND ', $c), $p];
     }
 
+    /** Forgets the archived clients read so far (a long-running process that keeps this object, a test that archives a client in the middle). */
+    public function forget(): void
+    {
+        $this->archivedIds = null;
+    }
+
+    /** @return list<int> */
+    private function archivedIds(): array
+    {
+        if ($this->archivedIds === null) {
+            $ids = $this->archived === null ? [] : array_values(array_unique(array_map('intval', $this->archived->archivedClientIds())));
+            if (count($ids) > self::MAX_ARCHIVED) {
+                throw new \LengthException('More than ' . self::MAX_ARCHIVED . ' archived clients: the list of active computers cannot be built. Remove archived clients that have no computers from the answer of archivedClientIds().');
+            }
+            $this->archivedIds = $ids;
+        }
+
+        return $this->archivedIds;
+    }
+
     /**
      * @param list<string> $conditions
      * @param list<int> $params
      */
     private function archivedClause(string $clientColumn, array &$conditions, array &$params): void
     {
-        $ids = $this->archived === null ? [] : array_slice(array_values(array_unique(array_map('intval', $this->archived->archivedClientIds()))), 0, self::MAX_ARCHIVED);
-        if ($ids !== []) {
-            $conditions[] = "$clientColumn NOT IN (" . implode(',', array_fill(0, count($ids), '?')) . ')';
-            array_push($params, ...$ids);
+        foreach (array_chunk($this->archivedIds(), self::CHUNK) as $chunk) {
+            $conditions[] = "$clientColumn NOT IN (" . implode(',', array_fill(0, count($chunk), '?')) . ')';
+            array_push($params, ...$chunk);
         }
     }
 }

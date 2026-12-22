@@ -29,6 +29,8 @@ final class AppDevicesActions
         private readonly VulnActions $vulns,
         private readonly RmmAuthorizer $authz,
         private readonly array $sources = [],
+        private readonly ?\RivetCore\Security\SecurityOverviewService $security = null,
+        private readonly ?\RivetCore\Rmm\Settings\RmmSettings $settings = null,
     ) {
     }
 
@@ -42,7 +44,8 @@ final class AppDevicesActions
             return ActionResult::fail(422, 'invalid', 'kind must be one of ' . implode(', ', UpdateDeviceList::KINDS) . '.');
         }
         $source = $kind === 'wazuh' ? ($this->sources['wazuh'] ?? null) : null;
-        if ($kind === 'wazuh' && $source === null) {
+        // Core checks the `wazuh` switch itself before it asks the source (a switch that is off answers like a source that is not there)
+        if ($kind === 'wazuh' && ($source === null || $this->settings === null || !$this->settings->featureOn('wazuh'))) {
             return ActionResult::fail(422, 'invalid', 'kind wazuh is not available here.');
         }
         $key = $query['key'] ?? null;
@@ -54,7 +57,7 @@ final class AppDevicesActions
         }
         $client = isset($query['client_id']) && $query['client_id'] !== '' ? (int) $query['client_id'] : null;
         $states = match ($kind) {
-            'update' => UpdateDeviceList::PATCH_STATES,
+            'update' => [...UpdateDeviceList::PATCH_STATES, 'all'],
             'vulnerability' => UpdateDeviceList::APP_STATES,
             default => $source->states(),
         };
@@ -71,8 +74,9 @@ final class AppDevicesActions
         if (($denied = $this->authz->check($who->userId, RmmAbility::DEVICE_VIEW, 0)) !== null) {
             return ActionResult::fail(403, 'forbidden', $denied);
         }
-        $visible = $this->authz->visibleClientIds($who->userId);
-        if ($client !== null && $client > 0 && $visible !== null && !in_array($client, $visible, true)) {
+        // and the Security right: the source is given only the clients the caller may see AND holds `security.view` on (never "all"), and a client outside them is the same 404
+        $visible = $this->security?->scope($who->userId, $this->authz->visibleClientIds($who->userId), $client !== null && $client > 0 ? $client : null) ?? [];
+        if ($visible === []) {
             return ActionResult::fail(404, 'not_found', 'No such app.');
         }
         $r = $source->devices($who->userId, $visible, $key, $client !== null && $client > 0 ? $client : null, $o);

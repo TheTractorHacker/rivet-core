@@ -14,8 +14,11 @@ namespace RivetCore\Rmm\Read;
  * `state`, `blocked_by`, `last_seen_at`, `last_checkin_at`); `data` (optional) is merged into the answer's `data`. Computers that cannot take the update now (offline for long, a restart
  * pending) are LISTED and marked with `blocked_by`, never left out, so the total is the number of the list the row belongs to.
  *
- * Access: `$visibleClientIds` is what {@see \RivetCore\Rmm\Authz\RmmAuthorizer::visibleClientIds()} returns (null = all); the total and the items cover only the computers of those
- * clients that are active (see {@see ActiveSelection}). A key nobody the caller may see has answers like one that does not exist: null.
+ * Access: Core checks the right BEFORE it calls the source: the `wazuh` switch must be on (otherwise the kind answers 422 like a missing source), and the caller needs the Security
+ * right `security.view` on the clients concerned. `$visibleClientIds` is therefore the list of clients the caller may see in the RMM AND holds `security.view` on, never null and never
+ * empty (an empty one is answered 404 by Core without calling the source). The source does NOT have to check the switch or the right again, but it must never return computers of other
+ * clients; the total and the items cover only the computers of those clients that are active (see {@see ActiveSelection}). A key nobody the caller may see has answers like
+ * one that does not exist: null.
  *
  * @api
  */
@@ -29,7 +32,7 @@ interface AppDeviceSource
     public function states(): array;
 
     /**
-     * @param list<int>|null $visibleClientIds
+     * @param list<int> $visibleClientIds clients the caller may see and holds the Security view right on (see above)
      * @param array{q:string,sort:string,dir:string,limit:int,offset:int,state:?string} $options see {@see UpdateDeviceList::options()}
      * @return array{total:int,items:list<array<string,mixed>>,data?:array<string,mixed>}|null null when no computer the caller may see has the key
      */

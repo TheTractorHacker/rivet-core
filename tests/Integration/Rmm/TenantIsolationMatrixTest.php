@@ -52,6 +52,8 @@ final class TenantIsolationMatrixTest extends TestCase
         \RivetCore\Rmm\Exec\ExecAuditReader::class, \RivetCore\Rmm\Http\ExecAuditApi::class,
         // application vulnerability scanning: the REST routes (VulnActions is exercised by VulnerabilityApiTest, like StorageScanActions by StorageScanTest)
         \RivetCore\Rmm\Http\VulnApi::class,
+        // the computers behind an update or an app: one route for three lists (its actions have no id parameter; the REST rows below go through it)
+        \RivetCore\Rmm\Http\AppDevicesApi::class,
     ];
 
     /**
@@ -1313,8 +1315,8 @@ final class TenantIsolationMatrixTest extends TestCase
             ['PatchApi', 'POST', 'patches/decline', ['update_ids' => [E::WIN_UPDATE], 'device_id' => '{dn}'], [A::PATCH_MANAGE], null, '', ['reset' => true]],
             ['PatchApi', 'GET', 'patches/compliance?client_id={client}', null, [A::PATCH_VIEW]],
             ['PatchApi', 'GET', 'patches?client_id={client}', null, [A::PATCH_VIEW]],
-            ['AppDevicesApi', 'GET', 'app_devices?kind=update&key=' . E::WIN_UPDATE . '&client_id={client}', null, [A::PATCH_VIEW]],
-            ['AppDevicesApi', 'GET', 'app_devices?kind=vulnerability&key=' . rawurlencode(E::VULN_APP) . '&client_id={client}', null, [A::DEVICE_VIEW, A::SOFTWARE_VIEW]],
+            ['AppDevicesApi', 'GET', 'app_devices?kind=update&state=all&key=' . E::WIN_UPDATE . '&client_id={client}', null, [A::PATCH_VIEW], null, '', ['reset' => true]],
+            ['AppDevicesApi', 'GET', 'app_devices?kind=vulnerability&key=' . rawurlencode(E::VULN_APP) . '&client_id={client}', null, [A::DEVICE_VIEW, A::SOFTWARE_VIEW], null, '', ['resetVuln' => true]],
             ['PatchApi', 'PUT', 'patches/rules/{prule}', ['name' => 'rr', 'after_days' => 2, 'client_id' => '{ownclient}'], [A::PATCH_MANAGE]],
             ['PatchApi', 'DELETE', 'patches/rules/{prule}', null, [A::PATCH_MANAGE]],
             ['PatchApi', 'PUT', 'patch_policies/{ppolicy}', ['name' => 'pp'], [A::PATCH_MANAGE], null, 'fleet-wide', ['ctl' => 'admin']],
@@ -1362,18 +1364,21 @@ final class TenantIsolationMatrixTest extends TestCase
             $name = $api . ' ' . $method . ' ' . $path . ($note !== '' ? " ($note)" : '');
             $m = $api === 'TechnicianApi' ? 'TechnicianApi::handle' : (str_starts_with($path, '{d') ? $api . '::device' : $api . '::fleet');
             $rows[] = self::row($m, $ab, 'REST: ' . ($note !== '' ? $note : 'looked up through the same client scope as the action it calls'), $o['w'] ?? $method !== 'GET',
-                self::rest($method, $path, $body, !empty($o['reset'])), $o + ['rest' => true, 'name' => $name, 'idx' => $i]);
+                self::rest($method, $path, $body, !empty($o['reset']), !empty($o['resetVuln'])), $o + ['rest' => true, 'name' => $name, 'idx' => $i]);
         }
 
         return $rows;
     }
 
     /** @return \Closure(E,string,RmmPrincipal):\Closure():RmmResponse */
-    private static function rest(string $method, string $path, mixed $body, bool $resetPatches = false): \Closure
+    private static function rest(string $method, string $path, mixed $body, bool $resetPatches = false, bool $resetVuln = false): \Closure
     {
-        return function (E $e, string $t, RmmPrincipal $p) use ($method, $path, $body, $resetPatches): \Closure {
+        return function (E $e, string $t, RmmPrincipal $p) use ($method, $path, $body, $resetPatches, $resetVuln): \Closure {
             if ($resetPatches) {
                 $e->resetPatches();
+            }
+            if ($resetVuln) {
+                $e->resetVulnFindings();
             }
             $map = self::restTokens($e, $t, $path . json_encode($body));
             $subst = static function (mixed $v) use ($map, &$subst): mixed {

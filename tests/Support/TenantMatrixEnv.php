@@ -435,6 +435,12 @@ final class TenantMatrixEnv
         $this->h->q("UPDATE rmm_patch_available SET status = 'available', approval_id = NULL, status_by = NULL WHERE update_id = '" . self::WIN_UPDATE . "'");
     }
 
+    /** The vulnerable application of both devices is open again (a rescan of a device, run by an earlier row, resolves a finding its inventory does not show). */
+    public function resetVulnFindings(): void
+    {
+        $this->h->q("UPDATE rmm_vuln_finding SET status = 'open', fixed_at = NULL WHERE software_name = '" . self::VULN_APP . "'");
+    }
+
     public function newScript(): int
     {
         $r = $this->h->module->scriptActions()->createScript($this->admin, ['name' => 'Script ' . (++$this->seq), 'language' => 'powershell', 'body' => "Get-Date\n", 'params' => []]);

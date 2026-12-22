@@ -6555,6 +6555,7 @@
                 "assignPolicy": "assignPolicy(RivetCore\\Rmm\\Authz\\RmmPrincipal $who, int $policyId, array $in): RivetCore\\Rmm\\Technician\\ActionResult",
                 "compliance": "compliance(RivetCore\\Rmm\\Authz\\RmmPrincipal $who, array $filters): RivetCore\\Rmm\\Technician\\ActionResult",
                 "configure": "configure(RivetCore\\Rmm\\Authz\\RmmPrincipal $who, int $deviceId, array $in): RivetCore\\Rmm\\Technician\\ActionResult",
+                "confirmationView": "confirmationView(array $approval, array $request): array",
                 "decideApproval": "decideApproval(RivetCore\\Rmm\\Authz\\RmmPrincipal $who, array $approval, array $request, bool $approve, Closure $decide): RivetCore\\Rmm\\Technician\\ActionResult",
                 "decline": "decline(RivetCore\\Rmm\\Authz\\RmmPrincipal $who, array $in): RivetCore\\Rmm\\Technician\\ActionResult",
                 "deletePolicy": "deletePolicy(RivetCore\\Rmm\\Authz\\RmmPrincipal $who, int $policyId): RivetCore\\Rmm\\Technician\\ActionResult",
@@ -6588,6 +6589,7 @@
                 "approve": "approve(array $rows, string $source, ?int $userId, ?int $approvalId = NULL): int",
                 "autoApprove": "autoApprove(array $dev): int",
                 "clientsOf": "clientsOf(array $request): array",
+                "confirmation": "confirmation(array $request): array",
                 "decline": "decline(array $rows, ?int $userId, string $reason): int",
                 "deleteRule": "deleteRule(int $ruleId): bool",
                 "needsSecondPerson": "needsSecondPerson(array $rows): bool",
@@ -7170,8 +7172,12 @@
         },
         "RivetCore\\Rmm\\Read\\ActiveSelection": {
             "kind": "final class",
+            "constants": {
+                "MAX_ARCHIVED": 30000
+            },
             "methods": {
                 "__construct": "__construct(?RivetCore\\Rmm\\Contracts\\RmmArchivedClientsInterface $archived = NULL)",
+                "forget": "forget(): void",
                 "joined": "joined(string $alias = 'd', ?string $clientColumn = NULL): array",
                 "rows": "rows(string $deviceColumn = 'device_id', string $clientColumn = 'client_id'): array"
             }
@@ -10316,7 +10322,7 @@
         "RivetCore\\Rmm\\Technician\\AppDevicesActions": {
             "kind": "final class",
             "methods": {
-                "__construct": "__construct(RivetCore\\Rmm\\Patch\\PatchActions $patches, RivetCore\\Rmm\\Vuln\\VulnActions $vulns, RivetCore\\Rmm\\Authz\\RmmAuthorizer $authz, array $sources = [])",
+                "__construct": "__construct(RivetCore\\Rmm\\Patch\\PatchActions $patches, RivetCore\\Rmm\\Vuln\\VulnActions $vulns, RivetCore\\Rmm\\Authz\\RmmAuthorizer $authz, array $sources = [], ?RivetCore\\Security\\SecurityOverviewService $security = NULL, ?RivetCore\\Rmm\\Settings\\RmmSettings $settings = NULL)",
                 "devices": "devices(RivetCore\\Rmm\\Authz\\RmmPrincipal $who, array $query): RivetCore\\Rmm\\Technician\\ActionResult"
             }
         },
@@ -10374,6 +10380,7 @@
                 "__construct": "__construct(RivetCore\\Rmm\\Device\\DeviceRepository $devices, RivetCore\\Rmm\\Authz\\RmmAuthorizer $authz, RivetCore\\Rmm\\Settings\\RmmSettings $settings, RivetCore\\Rmm\\Scripts\\ScriptService $scripts, RivetCore\\Rmm\\Scripts\\ScriptRunner $runner, RivetCore\\Rmm\\Scripts\\BulkRunner $bulk, RivetCore\\Rmm\\Scripts\\TargetResolver $targets, RivetCore\\Rmm\\Approvals\\ApprovalService $approvals, RivetCore\\Rmm\\Scripts\\ScheduleService $schedules, RivetCore\\Rmm\\Scripts\\ApprovedRunExecutor $executor, RivetCore\\Rmm\\Contracts\\RmmAuditInterface $audit, ?RivetCore\\Rmm\\Support\\RmmEventPublisher $events = NULL, ?RivetCore\\Rmm\\Exec\\ExecPolicy $exec = NULL, ?RivetCore\\Rmm\\Exec\\ExecAudit $execAudit = NULL)",
                 "approvalVisible": "approvalVisible(int $userId, array $approval): bool",
                 "cancel": "cancel(RivetCore\\Rmm\\Authz\\RmmPrincipal $who, int $approvalId): RivetCore\\Rmm\\Technician\\ActionResult",
+                "confirmationView": "confirmationView(array $approval): array",
                 "contextDenied": "contextDenied(RivetCore\\Rmm\\Authz\\RmmPrincipal $who, string $ctx, int $client, int $asset, string $what, array $meta = []): ?RivetCore\\Rmm\\Technician\\ActionResult",
                 "contextFor": "contextFor(array $in, string $default): array",
                 "createScript": "createScript(RivetCore\\Rmm\\Authz\\RmmPrincipal $who, array $in): RivetCore\\Rmm\\Technician\\ActionResult",

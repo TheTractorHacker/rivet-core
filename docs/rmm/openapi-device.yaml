@@ -3167,12 +3167,15 @@ paths:
         and in `total`; only active computers are counted (not retired, not revoked, not of an archived client). A key that only other clients' computers have, a `client_id` outside the
         caller's clients and an unknown key are the same 404. Computers that cannot take the update now are listed and marked in `blocked_by` (`offline`, `restart_pending`), never left out.
         States of an update: `available`, `declined`, `scheduled` (approved), `failed`, `installed`, `installed_pending_restart`; of an application: `available` (a fixed version is known), `no_fix`.
+        Without `state` an update's list shows `available`, the state the row of `GET /endpoint_devices/patches` counts, so the number of the row and `total` are the same; `state=all` shows every
+        state and `data.state_counts` has the number of computers in each (the caller's computers, not changed by `q`). `wazuh` is answered only when the `wazuh` switch is on and the caller holds
+        `security.view` on the clients concerned (Core checks both before it asks the source).
       security: [{userToken: []}]
       parameters:
         - {name: kind, in: query, required: true, schema: {type: string, enum: [update, vulnerability, wazuh]}}
         - {name: key, in: query, required: true, schema: {type: string, maxLength: 400}}
         - {name: client_id, in: query, schema: {type: integer}}
-        - {name: state, in: query, schema: {type: string}}
+        - {name: state, in: query, description: 'One state of the kind (`all` for an update shows every state; without it an update shows `available`)', schema: {type: string}}
         - {name: q, in: query, description: Part of the host name (text, never a pattern), schema: {type: string, maxLength: 80}}
         - {name: sort, in: query, schema: {type: string, enum: [hostname, state, version, last_seen_at], default: hostname}}
         - {name: dir, in: query, schema: {type: string, enum: [asc, desc], default: asc}}
@@ -4359,6 +4362,8 @@ components:
             sources: {type: array, items: {type: string}}
             can_install: {type: boolean}
             enabled: {type: boolean, description: Patch rows only; whether the patching switch is on}
+            state: {type: string, description: Patch rows only; the state shown (`available` when none was asked, or `all`)}
+            state_counts: {type: object, additionalProperties: {type: integer}, description: Patch rows only; the caller's computers in each state}
         items:
           type: array
           items:

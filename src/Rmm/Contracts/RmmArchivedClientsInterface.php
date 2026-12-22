@@ -14,7 +14,7 @@ namespace RivetCore\Rmm\Contracts;
 interface RmmArchivedClientsInterface
 {
     /**
-     * @return list<int> ids of the archived clients (a few; the list is put into a query as it is, at most the first 500 are used)
+     * @return list<int> ids of the archived clients (asked once per request; any number up to {@see \RivetCore\Rmm\Read\ActiveSelection::MAX_ARCHIVED}, beyond that Core refuses with a clear error instead of leaving some clients out)
      */
     public function archivedClientIds(): array;
 }

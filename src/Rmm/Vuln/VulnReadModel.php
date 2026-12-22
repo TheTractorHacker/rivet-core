@@ -178,7 +178,7 @@ final class VulnReadModel
     public function softwareDevices(?array $clientIds, string $software, array $o): ?array
     {
         [$sc, $sp] = self::scope($clientIds);
-        $from = 'FROM rmm_vuln_finding f JOIN endpoint_agent_devices d ON d.device_id = f.device_id';
+        $from = 'FROM rmm_vuln_finding f STRAIGHT_JOIN endpoint_agent_devices d ON d.device_id = f.device_id';   // start from the software's findings (idx_vuln_finding_sw), never scan the devices
         [$act, $ap] = ($this->active ?? new ActiveSelection())->joined();
         $base = "f.software_name = ? AND f.status = 'open' AND $act$sc";
         $bp = array_merge([$software], $ap, $sp);

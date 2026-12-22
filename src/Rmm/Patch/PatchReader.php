@@ -364,7 +364,7 @@ final class PatchReader
      *
      * @param list<int>|null $visible
      * @param array{q:string,sort:string,dir:string,limit:int,offset:int,state:?string} $o {@see UpdateDeviceList::options()}
-     * @return array{items:list<array<string,mixed>>,total:int}|null
+     * @return array{items:list<array<string,mixed>>,total:int,counts:array<string,int>}|null `counts`: the computers of the update in every state (the search and the state filter do not change it)
      */
     public function updateDevices(?array $visible, string $updateId, ?int $clientId, array $o): ?array
     {
@@ -383,10 +383,15 @@ final class PatchReader
             $p[] = $clientId;
         }
         $key = implode(' AND ', $w);
-        if ((int) $this->sql->val("SELECT EXISTS (SELECT 1 FROM rmm_patch_available p JOIN endpoint_agent_devices d ON d.device_id = p.device_id WHERE $key)", $p) === 0) {
+        if ((int) $this->sql->val("SELECT EXISTS (SELECT 1 FROM rmm_patch_available p STRAIGHT_JOIN endpoint_agent_devices d ON d.device_id = p.device_id WHERE $key)", $p) === 0) {
             return null;
         }
         $state = "CASE p.status WHEN 'approved' THEN 'scheduled' WHEN 'installed' THEN IF(p.reboot_required = 1 AND d.pending_reboot = 1, 'installed_pending_restart', 'installed') ELSE p.status END";
+        $from = 'FROM rmm_patch_available p STRAIGHT_JOIN endpoint_agent_devices d ON d.device_id = p.device_id';   // start from the update's rows (idx_update), never scan the devices
+        $counts = array_fill_keys(UpdateDeviceList::PATCH_STATES, 0);
+        foreach ($this->sql->all("SELECT ($state) AS s, COUNT(*) AS c $from WHERE $key GROUP BY s", $p) as $r) {
+            $counts[(string) $r['s']] = (int) $r['c'];
+        }
         $filter = $w;
         $fp = $p;
         if ($o['state'] !== null) {
@@ -398,12 +403,11 @@ final class PatchReader
             $fp[] = UpdateDeviceList::like($o['q']);
         }
         $where = implode(' AND ', $filter);
-        $from = 'FROM rmm_patch_available p JOIN endpoint_agent_devices d ON d.device_id = p.device_id';
         $total = (int) $this->sql->val("SELECT COUNT(*) $from WHERE $where", $fp);
         $order = UpdateDeviceList::orderBy($o['sort'], $o['dir'], ['hostname' => 'd.hostname', 'state' => $state, 'version' => 'p.current_version', 'last_seen_at' => 'p.last_seen_at']);
         $rows = $this->sql->all("SELECT p.device_id, p.client_id, d.hostname, d.asset_id, d.pending_reboot, p.current_version AS version, p.version AS target_version, ($state) AS state, p.last_seen_at, d.last_checkin_at
             $from WHERE $where ORDER BY $order LIMIT " . (int) $o['limit'] . ' OFFSET ' . (int) $o['offset'], $fp);
 
-        return ['items' => UpdateDeviceList::items($rows, $this->assetNames, $this->sql->utcAt(-(int) $this->settings->get()['offline_after_s'])), 'total' => $total];
+        return ['items' => UpdateDeviceList::items($rows, $this->assetNames, $this->sql->utcAt(-(int) $this->settings->get()['offline_after_s'])), 'total' => $total, 'counts' => $counts];
     }
 }

@@ -24,7 +24,7 @@ final class UpdateDevicesTest extends VulnTestCase
 
     protected function makeHarness(): RmmHarness
     {
-        $abilities = [RmmAbility::DEVICE_VIEW, RmmAbility::SOFTWARE_VIEW, RmmAbility::PATCH_VIEW];
+        $abilities = [RmmAbility::DEVICE_VIEW, RmmAbility::SOFTWARE_VIEW, RmmAbility::PATCH_VIEW, \RivetCore\Security\SecurityAbility::VIEW];
 
         $wazuh = new class implements AppDeviceSource {
             /** @var list<array<string,mixed>> */
@@ -56,6 +56,15 @@ final class UpdateDevicesTest extends VulnTestCase
         $this->b1 = $this->device('charlie', $this->h->clientB);
     }
 
+    /** The Security tables and the three switches the wazuh kind needs. */
+    private function securityOn(): void
+    {
+        foreach ([new \RivetCore\Security\Migration\Migration0066SecurityFoundation(), new \RivetCore\Security\Migration\Migration0070SecurityDashboard(), new \RivetCore\Security\Migration\Migration0071SecurityWiring()] as $m) {
+            $m->up($this->h->db);
+        }
+        $this->switchOn(['security_config', 'security_providers', 'wazuh']);
+    }
+
     private function patch(int $device, int $client, string $id, string $status, array $more = []): void
     {
         $m = $more + ['reboot_required' => 0, 'current_version' => '', 'version' => '', 'seen' => '2026-12-01 10:00:00'];
@@ -84,7 +93,7 @@ final class UpdateDevicesTest extends VulnTestCase
         $this->patch($this->a2, $this->h->clientA, 'KB1', 'approved');
         $this->patch($this->b1, $this->h->clientB, 'KB1', 'failed');
         $this->h->q("UPDATE endpoint_agent_devices SET pending_reboot = 1 WHERE device_id = {$this->a1}");
-        [$c, $j] = $this->get(['app_devices'], $this->admin, ['kind' => 'update', 'key' => 'KB1']);
+        [$c, $j] = $this->get(['app_devices'], $this->admin, ['kind' => 'update', 'key' => 'KB1', 'state' => 'all']);
         $this->assertSame(200, $c);
         $this->assertSame(3, $j['total']);
         $this->assertSame(['alpha', 'bravo', 'charlie'], array_column($j['items'], 'hostname'));
@@ -99,10 +108,30 @@ final class UpdateDevicesTest extends VulnTestCase
         $this->patch($this->a1, $this->h->clientA, 'KB2', 'installed', ['reboot_required' => 1]);
         $this->patch($this->a2, $this->h->clientA, 'KB2', 'installed', ['reboot_required' => 1]);
         $this->patch($this->b1, $this->h->clientB, 'KB2', 'installed');
-        [, $j] = $this->get(['app_devices'], $this->admin, ['kind' => 'update', 'key' => 'KB2']);
+        [, $j] = $this->get(['app_devices'], $this->admin, ['kind' => 'update', 'key' => 'KB2', 'state' => 'all']);
         $this->assertSame(['installed_pending_restart', 'installed', 'installed'], array_column($j['items'], 'state'));
         [, $j] = $this->get(['app_devices'], $this->admin, ['kind' => 'update', 'key' => 'KB2', 'state' => 'installed_pending_restart']);
         $this->assertSame([1, ['alpha']], [$j['total'], array_column($j['items'], 'hostname')]);
+    }
+
+    public function testWithoutAStateTheListShowsWhatTheRowCountsAndTheOtherStatesAreCountedSeparately(): void
+    {
+        $this->patch($this->a1, $this->h->clientA, 'KB1', 'available');
+        $this->patch($this->a2, $this->h->clientA, 'KB1', 'approved');
+        $this->patch($this->b1, $this->h->clientB, 'KB1', 'failed');
+        [, $fleet] = $this->get(['patches'], $this->admin);
+        $row = array_values(array_filter($fleet['items'], static fn (array $i): bool => $i['update_id'] === 'KB1'))[0];
+        $this->assertSame(1, $row['devices'], 'the fleet row counts the computers where the update is available');
+        [, $j] = $this->get(['app_devices'], $this->admin, ['kind' => 'update', 'key' => 'KB1']);
+        $this->assertSame([1, ['alpha'], 'available'], [$j['total'], array_column($j['items'], 'hostname'), $j['data']['state']], 'the list has the row\'s number without the page doing anything');
+        $this->assertSame(['available' => 1, 'declined' => 0, 'scheduled' => 1, 'failed' => 1, 'installed' => 0, 'installed_pending_restart' => 0], $j['data']['state_counts']);
+        [, $j] = $this->get(['app_devices'], $this->admin, ['kind' => 'update', 'key' => 'KB1', 'q' => 'bravo']);
+        $this->assertSame([0, 1], [$j['total'], $j['data']['state_counts']['scheduled']], 'a search narrows the list, not the counts of the states');
+        [, $j] = $this->get(['app_devices'], $this->admin, ['kind' => 'update', 'key' => 'KB1', 'state' => 'all']);
+        $this->assertSame([3, 'all'], [$j['total'], $j['data']['state']]);
+        [, $j] = $this->get(['app_devices'], $this->scoped, ['kind' => 'update', 'key' => 'KB1', 'state' => 'all']);
+        $this->assertSame([1, 1], [$j['total'], $j['data']['state_counts']['failed']], 'the counts are the caller\'s too');
+        $this->assertSame(0, $j['data']['state_counts']['available']);
     }
 
     public function testPagingSearchAndSortingAreTheServers(): void
@@ -204,7 +233,7 @@ final class UpdateDevicesTest extends VulnTestCase
         $this->assertSame(0, (int) $this->h->module->sql()->val("SELECT COUNT(*) FROM rmm_patch_available WHERE update_id = '22222222-0000-4000-8000-00000000a001' AND device_id IN ($rev, $revoked) AND status <> 'available'"));
         // a computer that comes back is simply not approved yet
         $this->h->q("UPDATE endpoint_agent_devices SET retired_at = NULL WHERE device_id = $rev");
-        [, $list] = $this->get(['app_devices'], $this->admin, ['kind' => 'update', 'key' => '22222222-0000-4000-8000-00000000a001']);
+        [, $list] = $this->get(['app_devices'], $this->admin, ['kind' => 'update', 'key' => '22222222-0000-4000-8000-00000000a001', 'state' => 'all']);
         $this->assertSame(3, $list['total']);
         $this->assertSame('available', $list['items'][array_search('retired-one', array_column($list['items'], 'hostname'), true)]['state']);
     }
@@ -222,6 +251,83 @@ final class UpdateDevicesTest extends VulnTestCase
         $r = $this->h->module->patchActions()->approve($this->admin, ['update_ids' => [$id]]);
         $this->assertSame(1, $r->data['changed']);
         $this->assertSame('available', $this->h->module->sql()->val("SELECT status FROM rmm_patch_available WHERE update_id = '$id' AND device_id = {$this->b1}"));
+    }
+
+    public function testArchivedClientsAreAskedOncePerRequestAndThereIsNoSilentLimit(): void
+    {
+        $archived = new class implements \RivetCore\Rmm\Contracts\RmmArchivedClientsInterface {
+            public int $asked = 0;
+
+            /** @param list<int> $ids */
+            public function __construct(public array $ids = [])
+            {
+            }
+
+            public function archivedClientIds(): array
+            {
+                ++$this->asked;
+
+                return $this->ids;
+            }
+        };
+        $archived->ids = range(1000, 1999);   // a thousand archived clients, and the one that matters is the last
+        $sel = new \RivetCore\Rmm\Read\ActiveSelection($archived);
+        for ($i = 0; $i < 50; ++$i) {
+            [$cond, $params] = $sel->rows();
+        }
+        $this->assertSame(1, $archived->asked, 'once for all the calls of the request, not once per pair');
+        $this->assertCount(1000, $params, 'every archived client is in the condition, none is cut off');
+        $this->assertSame(2, substr_count($cond, 'NOT IN'));
+        $archived->ids = range(1, \RivetCore\Rmm\Read\ActiveSelection::MAX_ARCHIVED + 1);
+        $this->expectException(\LengthException::class);
+        $this->expectExceptionMessage('archived clients');
+        (new \RivetCore\Rmm\Read\ActiveSelection($archived))->joined();
+    }
+
+    public function testAnArchivedClientBeyondTheFirstFiveHundredIsStillLeftOut(): void
+    {
+        $id = '22222222-0000-4000-8000-00000000a004';
+        $this->patch($this->a1, $this->h->clientA, $id, 'available');
+        $this->patch($this->b1, $this->h->clientB, $id, 'available');
+        foreach (range(500000, 500799) as $other) {
+            $this->h->tenancy->archiveClient($other);
+        }
+        $this->h->tenancy->archiveClient($this->h->clientB);   // the 801st
+        [, $list] = $this->get(['app_devices'], $this->admin, ['kind' => 'update', 'key' => $id]);
+        $this->assertSame([1, ['alpha']], [$list['total'], array_column($list['items'], 'hostname')]);
+        $r = $this->h->module->patchActions()->approve($this->admin, ['update_ids' => [$id]]);
+        $this->assertSame(1, $r->data['changed']);
+    }
+
+    public function testTheSummaryOfAnApprovalRequestShowsTheComputersThatCountAtConfirmation(): void
+    {
+        $id = '22222222-0000-4000-8000-00000000a005';
+        foreach ([$this->a1, $this->a2, $this->b1] as $d) {
+            $this->patch($d, $d === $this->b1 ? $this->h->clientB : $this->h->clientA, $id, 'available');
+        }
+        $approvals = $this->h->module->patchApprovals();
+        $a = $approvals->requestSecond($approvals->select(['update_ids' => [$id]], null), 10);
+        $this->assertSame('Approve 1 update on 3 devices', $a['summary']);
+        $request = $this->h->module->approvals()->requestOf($a['approval_id']);
+        $c = $approvals->confirmation($request);
+        $this->assertSame([3, 0, 'Approve 1 update on 3 devices'], [$c['devices'], $c['dropped'], $c['summary']]);
+        // two computers drop out between the request and the confirmation
+        $this->h->q("UPDATE endpoint_agent_devices SET retired_at = '2026-12-01 00:00:00' WHERE device_id = {$this->a2}");
+        $this->h->tenancy->archiveClient($this->h->clientB);
+        $this->h->module->activeSelection()->forget();   // the archived clients are read once per request; this test is one request that changes them
+        $c = $approvals->confirmation($request);
+        $this->assertSame([1, 2, 3], [$c['devices'], $c['dropped'], $c['requested_devices']]);
+        $this->assertStringContainsString('Approve 1 update on 1 device', $c['summary']);
+        $this->assertStringContainsString('the request named 1 on 3', $c['summary']);
+        $this->assertStringContainsString('2 no longer apply', $c['summary']);
+        // what the approver reads over REST is the same, with the old text beside it
+        [$code, $j] = $this->get(['approvals', (string) $a['approval_id']], $this->admin);
+        $this->assertSame(200, $code);
+        $this->assertSame([1, 2, 'Approve 1 update on 3 devices', 3], [$j['approval']['device_count'], $j['approval']['dropped'], $j['approval']['requested_summary'], $j['approval']['requested_device_count']]);
+        $this->assertStringContainsString('2 no longer apply', $j['approval']['summary']);
+        // and confirming approves only what still counts, and says so
+        $r = $approvals->applyApproved($request, $a['approval_id'], 1);
+        $this->assertSame([1, 3, 2], [$r['approved'], $r['requested'], $r['dropped']]);
     }
 
     public function testTheKindsAreChosenByTheCallerAndAnUnknownOrUnavailableOneIs422(): void
@@ -242,6 +348,7 @@ final class UpdateDevicesTest extends VulnTestCase
 
     public function testTheWazuhKindGoesToTheSourceWithTheCallersVisibleClientsAndKeepsTheShape(): void
     {
+        $this->securityOn();
         [$c, $j] = $this->get(['app_devices'], $this->scoped, ['kind' => 'wazuh', 'key' => 'curl', 'limit' => '5']);
         $this->assertSame([200, 1], [$c, $j['total']]);
         $this->assertSame(['wazuh', 'curl', ['wazuh'], false, 'x'], [$j['data']['kind'], $j['data']['key'], $j['data']['sources'], $j['data']['can_install'], $j['data']['read_at']]);
@@ -250,12 +357,27 @@ final class UpdateDevicesTest extends VulnTestCase
         [$c2, $j2] = $this->get(['app_devices'], $this->scoped, ['kind' => 'wazuh', 'key' => 'curl', 'client_id' => (string) $this->h->clientA]);
         $this->assertSame([404, 404], [$c, $c2]);
         $this->assertSame($j, $j2, 'a client the caller may not see answers like an unknown app');
+        $before = count($this->wazuh->calls);
         [$c] = $this->get(['app_devices'], $this->viewer, ['kind' => 'wazuh', 'key' => 'curl']);
-        $this->assertSame(200, $c, 'the source decides what a viewer sees; the module only asks for device view');
+        $this->assertSame(404, $c, 'a person without the Security right gets the answer of an unknown app, and the source is not asked');
+        $this->assertCount($before, $this->wazuh->calls);
         [$c] = $this->get(['app_devices'], new RmmPrincipal(99, 'nobody'), ['kind' => 'wazuh', 'key' => 'curl']);
         $this->assertSame(403, $c);
+        [$c] = $this->get(['app_devices'], $this->admin, ['kind' => 'wazuh', 'key' => 'curl']);
+        $this->assertSame(404, $c, 'a caller who sees every client is given the clients that hold Security data and the right on them: none here, so nothing to ask');
         [$c, $j] = $this->get(['app_devices'], $this->admin, ['kind' => 'wazuh', 'key' => 'curl', 'state' => 'nope']);
         $this->assertSame(422, $c, 'the states are the source\'s');
+    }
+
+    public function testTheWazuhSwitchIsCheckedByCoreBeforeTheSourceIsAsked(): void
+    {
+        $before = count($this->wazuh->calls);
+        [$c, $j] = $this->get(['app_devices'], $this->scoped, ['kind' => 'wazuh', 'key' => 'curl']);
+        $this->assertSame([422, 'invalid'], [$c, $j['code']], 'with the switch off the kind is not available, like a missing source');
+        $this->assertCount($before, $this->wazuh->calls);
+        $this->securityOn();
+        [$c] = $this->get(['app_devices'], $this->scoped, ['kind' => 'wazuh', 'key' => 'curl']);
+        $this->assertSame(200, $c);
     }
 
     public function testComputersThatCannotTakeTheUpdateNowAreListedAndMarked(): void
@@ -272,7 +394,7 @@ final class UpdateDevicesTest extends VulnTestCase
         $this->assertSame(['offline', 'restart_pending', null], array_column($j['items'], 'blocked_by'));
     }
 
-    public function testWithFiveThousandDevicesTheLookupUsesItsIndexAndIsFast(): void
+    public function testWithFiveThousandDevicesTheLookupIsFastAndReadsOnlyTheRowsOfTheKey(): void
     {
         $db = $this->h->module->sql();
         $now = '2026-12-01 00:00:00';
@@ -303,6 +425,16 @@ final class UpdateDevicesTest extends VulnTestCase
             $this->h->q('INSERT INTO rmm_patch_available (device_id, client_id, update_id, title, kind, status, first_seen_at, last_seen_at) VALUES ' . implode(',', $p));
             $this->h->q('INSERT INTO rmm_vuln_finding (device_id, software_key, advisory_id, software_name, installed_version, fixed_version, severity, status, first_seen_at, last_seen_at) VALUES ' . implode(',', $f));
         }
+        // an update and an application that only ten of the 5000 computers have: a lookup that started from the device table would read all of them
+        $rareP = [];
+        $rareF = [];
+        foreach (array_slice($ids, 0, 10) as $d) {
+            $client = $d % 2 === 0 ? $this->h->clientA : $this->h->clientB;
+            $rareP[] = "($d, $client, 'KB-RARE', 'T', 'security', 'available', '$now', '$now')";
+            $rareF[] = "($d, 'kr$d', 'ADV-RARE', 'RareApp', '1.0', '1.1', 'high', 'open', '$now', '$now')";
+        }
+        $this->h->q('INSERT INTO rmm_patch_available (device_id, client_id, update_id, title, kind, status, first_seen_at, last_seen_at) VALUES ' . implode(',', $rareP));
+        $this->h->q('INSERT INTO rmm_vuln_finding (device_id, software_key, advisory_id, software_name, installed_version, fixed_version, severity, status, first_seen_at, last_seen_at) VALUES ' . implode(',', $rareF));
         $this->h->q('ANALYZE TABLE rmm_patch_available, rmm_vuln_finding, endpoint_agent_devices');
 
         foreach ([['app_devices', null, ['kind' => 'update', 'key' => 'KB-BIG']], ['app_devices', null, ['kind' => 'vulnerability', 'key' => 'BigApp']]] as [$a, $b, $q]) {
@@ -315,11 +447,26 @@ final class UpdateDevicesTest extends VulnTestCase
             [$c, $j] = $this->get([$a], $this->scoped, $q);
             $this->assertSame([200, 2500], [$c, $j['total']], 'the scoped total counts only their computers');
         }
-        // the lookups use their indexes (EXPLAIN of the key condition of each)
-        $plan = static fn (string $sql, array $p): string => (string) json_encode($db->all('EXPLAIN ' . $sql, $p));
-        $this->assertStringContainsString('"key":"idx_update"', $plan("SELECT 1 FROM rmm_patch_available p JOIN endpoint_agent_devices d ON d.device_id = p.device_id WHERE p.update_id = ? AND p.client_id IN (?)", ['KB-BIG', $this->h->clientA]));
-        $this->assertStringContainsString('"key":"idx_vuln_finding_sw"', $plan("SELECT 1 FROM rmm_vuln_finding f JOIN endpoint_agent_devices d ON d.device_id = f.device_id WHERE f.software_name = ? AND f.status = 'open'", ['BigApp']));
-        fwrite(STDERR, "\n[plan patches] " . $plan("SELECT 1 FROM rmm_patch_available p JOIN endpoint_agent_devices d ON d.device_id = p.device_id WHERE p.update_id = ? AND p.client_id IN (?)", ['KB-BIG', $this->h->clientA]) . "\n");
-        fwrite(STDERR, "[plan vuln] " . $plan("SELECT 1 FROM rmm_vuln_finding f JOIN endpoint_agent_devices d ON d.device_id = f.device_id WHERE f.software_name = ? AND f.status = 'open'", ['BigApp']) . "\n");
+        // the rows the database READS for a rare key, counted by the engine itself on the connection that ran the real request (not the name of an index, which an optimizer may
+        // replace): the lookup starts from the key's rows, so it reads about ten rows and never the 5000 devices, whatever the version of the engine
+        $reads = static function (\RivetCore\Rmm\Support\Sql $sql): int {
+            $n = 0;
+            foreach ($sql->all("SHOW SESSION STATUS WHERE Variable_name IN ('Handler_read_first', 'Handler_read_next', 'Handler_read_prev', 'Handler_read_rnd', 'Handler_read_rnd_next', 'Handler_read_last')") as $r) {
+                $n += (int) $r['Value'];
+            }
+
+            return $n;
+        };
+        foreach ([['update', 'KB-RARE'], ['vulnerability', 'RareApp']] as [$kind, $key]) {
+            $this->get(['app_devices'], $this->admin, ['kind' => $kind, 'key' => $key]);   // the first call warms what is cached (settings, schema)
+            $r0 = $reads($db);
+            $t = microtime(true);
+            [$c, $j] = $this->get(['app_devices'], $this->admin, ['kind' => $kind, 'key' => $key] + ($kind === 'update' ? ['state' => 'all'] : []));
+            $took = microtime(true) - $t;
+            $read = $reads($db) - $r0;
+            $this->assertSame([200, 10], [$c, $j['total']]);
+            fwrite(STDERR, sprintf("[rare %s] %d rows read in %.3f s\n", $kind, $read, $took));
+            $this->assertLessThan(600, $read, "$kind: a key that ten computers have read $read rows; 5000 would mean it started from the device table");
+        }
     }
 }
