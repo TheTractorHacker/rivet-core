@@ -6,12 +6,12 @@ namespace RivetCore\Security\Wazuh;
 
 use RivetCore\Contracts\ClockInterface;
 use RivetCore\Security\DeployStep;
+use RivetCore\Security\DetailedSharedHealthProvider;
 use RivetCore\Security\HealthStatus;
 use RivetCore\Security\ProviderHealth;
 use RivetCore\Security\SecurityDeviceState;
 use RivetCore\Security\SecurityFinding;
 use RivetCore\Security\SecurityProvider;
-use RivetCore\Security\SharedHealthProvider;
 use RivetCore\Security\UpgradeInfo;
 
 /**
@@ -23,7 +23,7 @@ use RivetCore\Security\UpgradeInfo;
  *
  * @api
  */
-final class WazuhProvider implements SecurityProvider, SharedHealthProvider
+final class WazuhProvider implements SecurityProvider, DetailedSharedHealthProvider
 {
     public const ID = 'wazuh';
     private const CACHE_SECONDS = 60;
@@ -37,6 +37,7 @@ final class WazuhProvider implements SecurityProvider, SharedHealthProvider
         private readonly ?WazuhDeviceDirectory $directory = null,
         private readonly ?ClockInterface $clock = null,
         private readonly ?WazuhCompatibility $compatibility = null,
+        private readonly ?WazuhLinkStore $linkStore = null,
     ) {
     }
 
@@ -71,6 +72,9 @@ final class WazuhProvider implements SecurityProvider, SharedHealthProvider
         if ($deviceId !== null) {
             return $this->agentFor($clientId, $deviceId)?->version;
         }
+        if ($this->connections instanceof WazuhGlobalScope && $this->connections->usesGlobal($clientId)) {
+            return null;   // the manager's version belongs to the company-wide connection, not to a client that shares it (an agent's own version is answered above)
+        }
         try {
             return $this->managerVersion($clientId);
         } catch (\Throwable) {
@@ -78,6 +82,10 @@ final class WazuhProvider implements SecurityProvider, SharedHealthProvider
         }
     }
 
+    /**
+     * The health of the connection. For a client that uses the company-wide connection the message is a general sentence: the manager's fleet totals and its
+     * version belong to the connection, not to the client ({@see sharedHealth()} has the full answer for an administrator).
+     */
     public function health(int $clientId, ?int $deviceId = null): ProviderHealth
     {
         if ($deviceId !== null) {
@@ -85,6 +93,26 @@ final class WazuhProvider implements SecurityProvider, SharedHealthProvider
 
             return $s === null ? ProviderHealth::unknown('No Wazuh agent is linked to this device.') : new ProviderHealth($s->serviceHealth, 'Agent ' . $s->serviceHealth->value . '.', $s->lastSeen);
         }
+        $h = $this->sharedHealth($clientId);
+
+        return $this->connections instanceof WazuhGlobalScope && $this->connections->usesGlobal($clientId) ? $this->clientView($h) : $h;
+    }
+
+    public function clientView(ProviderHealth $full): ProviderHealth
+    {
+        if ($full->status === HealthStatus::Unknown) {
+            return $full;
+        }
+
+        return new ProviderHealth($full->status, match ($full->status) {
+            HealthStatus::Ok => 'The company-wide Wazuh connection is working.',
+            HealthStatus::Degraded => 'The company-wide Wazuh connection works with a warning. Ask an administrator.',
+            default => 'The company-wide Wazuh connection is not working. Ask an administrator.',
+        }, $full->checkedAt);
+    }
+
+    public function sharedHealth(int $clientId): ProviderHealth
+    {
         $now = $this->now();
         try {
             $conn = $clientId > 0 ? $this->connections->resolve($clientId) : null;
@@ -225,13 +253,21 @@ final class WazuhProvider implements SecurityProvider, SharedHealthProvider
     public function queryEvents(int $clientId, \DateTimeImmutable $since): ?array
     {
         $conn = $this->safeResolve($clientId);
+        $this->complete = false;
+        $this->kinds = [];
+        $this->waiting = [];
         if ($conn === null || !$conn->hasIndexer() || $this->directory === null) {
             return null;
         }
         try {
-            $links = $this->directory->links($clientId);
+            $r = $this->readableLinks($clientId, $conn);
+            $links = $r['links'];
+            $this->waiting = $r['waiting'];
             $now = $this->now();
-            $found = (new WazuhFindingsSummary())->summarise($clientId, $conn, new WazuhIndexerClient($conn, $this->transport), $links, $now);
+            $summary = new WazuhFindingsSummary();
+            $found = $summary->summarise($clientId, $conn, new WazuhIndexerClient($conn, $this->transport), $links, $now);
+            $this->complete = $summary->missingKinds === [];
+            $this->kinds = $summary->kindStatus;
         } catch (\Throwable) {
             return null;
         }
@@ -239,9 +275,59 @@ final class WazuhProvider implements SecurityProvider, SharedHealthProvider
         return array_values(array_filter($found, static fn ($f): bool => $f->lastSeen >= $since));
     }
 
+    /** @var list<array{agent_id:string,device_id:int}> the linked agents the last {@see queryEvents()} did not read because the manager's agent is not the one the link was made with */
+    private array $waiting = [];
+
+    /**
+     * The linked agents that the last {@see queryEvents()} skipped: the manager lists another computer under their id (a rebuilt manager hands ids out again). Their
+     * findings are neither imported, updated nor resolved until a run of the whole connection has dealt with them.
+     *
+     * @return list<array{agent_id:string,device_id:int}>
+     */
+    public function lastWaiting(): array
+    {
+        return $this->waiting;
+    }
+
+    /** @var bool whether the last {@see queryEvents()} read every kind of finding (an index that was missing leaves its kind unread: nothing may be resolved then) */
+    private bool $complete = true;
+
+    /** @var array<string,string> kind => `ok`, `index_missing` or `read_failed` of the last {@see queryEvents()} */
+    private array $kinds = [];
+
+    /**
+     * What the last {@see queryEvents()} could read, per kind of finding (`vulnerability`, `sca`, `fim`): `ok`, `index_missing` or `read_failed`. Only a kind
+     * that is `ok` may resolve findings; the others are paused and the reason is shown ({@see WazuhManagement::syncState()} `kinds`).
+     *
+     * @return array<string,string>
+     */
+    public function lastKindStatus(): array
+    {
+        return $this->kinds;
+    }
+
+    /** True when the last {@see queryEvents()} that returned a list read every kind; false when an index was missing. A caller resolves findings only after a complete read. */
+    public function lastReadWasComplete(): bool
+    {
+        return $this->complete;
+    }
+
     public function upgradeInfo(): UpgradeInfo
     {
         return $this->compat()->info();
+    }
+
+    /** @return array<string,int> agent id => device id of the links this connection made; links of another connection are not seen */
+    private function linksOf(int $clientId, ?WazuhConnection $conn): array
+    {
+        if ($this->directory === null) {
+            return [];
+        }
+        if ($this->linkStore !== null && $conn !== null && $conn->identity !== '') {
+            return $this->linkStore->linksFor($clientId, $conn->identity);
+        }
+
+        return $this->directory->links($clientId);
     }
 
     private function compat(): WazuhCompatibility
@@ -279,25 +365,52 @@ final class WazuhProvider implements SecurityProvider, SharedHealthProvider
         return $v;
     }
 
+    /**
+     * The links of this client that may be read now: see {@see WazuhLinkStore::readable()}. An agent whose identity differs from its link is left out, so no reader
+     * shows another computer's name, address or findings under this client. Fails closed: when the agents cannot be read nothing may be read.
+     *
+     * @return array{links:array<string,int>,waiting:list<array{agent_id:string,device_id:int}>}
+     * @throws \Throwable when the manager's agents cannot be read
+     */
+    private function readableLinks(int $clientId, ?WazuhConnection $conn, bool $fresh = false): array
+    {
+        if ($this->linkStore === null || $conn === null || $conn->identity === '') {
+            return ['links' => $this->linksOf($clientId, $conn), 'waiting' => []];
+        }
+
+        $r = $this->linkStore->readable($clientId, $conn->identity, $this->agentsOf($clientId, $conn, $fresh));
+        if ($r['waiting'] !== [] && !$fresh) {
+            // the short cache may be older than the change (or than an administrator's accept): look again before leaving anything out
+            $r = $this->linkStore->readable($clientId, $conn->identity, $this->agentsOf($clientId, $conn, true));
+        }
+
+        return $r;
+    }
+
+    /** @return list<WazuhAgent> the manager's agents, from the short cache unless `$fresh` */
+    private function agentsOf(int $clientId, WazuhConnection $conn, bool $fresh = false): array
+    {
+        $agents = $fresh ? null : $this->cached($clientId)['agents'];
+        if ($agents === null) {
+            $agents = (new WazuhManagerClient($conn, $this->transport, $this->clock))->agents();
+            $this->cache[$this->cacheKey($clientId)] = ['at' => $this->now()->getTimestamp(), 'version' => $this->cache[$this->cacheKey($clientId)]['version'] ?? '', 'agents' => $agents];
+        }
+
+        return $agents;
+    }
+
     private function agentFor(int $clientId, int $deviceId): ?WazuhAgent
     {
         if ($this->directory === null || $clientId <= 0) {
             return null;
         }
         try {
-            $agentId = array_search($deviceId, $this->directory->links($clientId), true);
-            if ($agentId === false) {
+            $conn = $this->safeResolve($clientId);
+            $agentId = array_search($deviceId, $this->readableLinks($clientId, $conn)['links'], true);
+            if ($agentId === false || $conn === null) {
                 return null;
             }
-            $agents = $this->cached($clientId)['agents'];
-            if ($agents === null) {
-                $conn = $this->safeResolve($clientId);
-                if ($conn === null) {
-                    return null;
-                }
-                $agents = (new WazuhManagerClient($conn, $this->transport, $this->clock))->agents();
-                $this->cache[$this->cacheKey($clientId)] = ['at' => $this->now()->getTimestamp(), 'version' => $this->cache[$this->cacheKey($clientId)]['version'] ?? '', 'agents' => $agents];
-            }
+            $agents = $this->agentsOf($clientId, $conn);
             foreach ($agents as $a) {
                 if ($a->id === (string) $agentId) {
                     return $a;

@@ -90,22 +90,17 @@ final class SecurityDeviceStateStore
     }
 
     /**
-     * The dashboard's coverage numbers for one client (same rules as the overview: enrolled devices, not revoked, retired or panel-only). Needs `security.view`.
+     * The dashboard's coverage numbers for one client (same rules as the overview: enrolled devices, not revoked, retired or panel-only). A device is covered when a
+     * provider is really installed on it (see {@see SecurityCoverage}); a provider that answered "not installed" does not cover it. `providers` breaks each provider
+     * down into `installed_ok`, `installed_problem`, `not_installed`, `never_checked` and `unsupported`. Needs `security.view`.
      *
-     * @return array{devices_total:int,devices_covered:int,devices_uncovered:int,percent:?float,by_provider:array<string,int>}
+     * @return array{devices_total:int,devices_covered:int,devices_uncovered:int,percent:?float,by_provider:array<string,int>,providers:array<string,array{installed_ok:int,installed_problem:int,not_installed:int,never_checked:int,unsupported:int}>}
      */
     public function coverage(?int $actorUserId, int $clientId): array
     {
         $this->access->require($actorUserId, SecurityAbility::VIEW, $clientId);
-        $live = "d.revoked_at IS NULL AND d.retired_at IS NULL AND d.link_state <> 'panel'";
-        $total = (int) $this->sql->val("SELECT COUNT(*) FROM endpoint_agent_devices d WHERE d.client_id = ? AND $live", [$clientId]);
-        $covered = min($total, (int) $this->sql->val("SELECT COUNT(DISTINCT s.device_id) FROM security_device_state s JOIN endpoint_agent_devices d ON d.device_id = s.device_id AND d.client_id = s.client_id WHERE s.client_id = ? AND $live", [$clientId]));
-        $by = [];
-        foreach ($this->sql->all('SELECT provider, COUNT(DISTINCT device_id) AS n FROM security_device_state WHERE client_id = ? GROUP BY provider ORDER BY provider', [$clientId]) as $r) {
-            $by[(string) $r['provider']] = (int) $r['n'];
-        }
 
-        return ['devices_total' => $total, 'devices_covered' => $covered, 'devices_uncovered' => $total - $covered, 'percent' => $total > 0 ? round(100 * $covered / $total, 1) : null, 'by_provider' => $by];
+        return SecurityCoverage::of($this->sql, [$clientId]);
     }
 
     private static function fmt(?\DateTimeImmutable $t): ?string

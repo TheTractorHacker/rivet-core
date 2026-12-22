@@ -16,7 +16,8 @@ use RivetCore\Contracts\ClockInterface;
 final class WazuhManagerClient implements WazuhManagerApi
 {
     private const PAGE = 500;
-    private const MAX_AGENTS = 20000;
+    /** The most agents one read returns; a list this long may be cut short. */
+    public const MAX_AGENTS = 20000;
     private const TOKEN_TTL = 840;
 
     private ?string $token = null;
@@ -37,25 +38,46 @@ final class WazuhManagerClient implements WazuhManagerApi
         return $m[1];
     }
 
+    /**
+     * Every agent of the manager, read completely or not at all: an answer that carries an error, failed items, no total, a total that is not met by the items
+     * read, or more agents than {@see MAX_AGENTS} is a protocol failure, never a shorter list. A caller that ends links or resolves findings from the list
+     * can therefore trust it.
+     */
     public function agents(): array
     {
         $out = [];
+        $seen = 0;
+        $total = -1;
         for ($offset = 0; $offset < self::MAX_AGENTS; $offset += self::PAGE) {
             $d = $this->getJson('/agents?limit=' . self::PAGE . '&offset=' . $offset . '&sort=%2Bid');
             $items = $d['data']['affected_items'] ?? null;
-            if (!is_array($items)) {
-                throw new WazuhException('Unexpected agent list.', WazuhException::PROTOCOL);
+            $t = $d['data']['total_affected_items'] ?? null;
+            if (!is_array($items) || !is_int($t) || $t < 0 || (int) ($d['error'] ?? 0) !== 0 || !empty($d['data']['failed_items'])) {
+                throw new WazuhException('Unexpected or incomplete agent list.', WazuhException::PROTOCOL);
+            }
+            if ($total >= 0 && $t !== $total) {
+                throw new WazuhException('The agent list changed while it was read.', WazuhException::PROTOCOL);
+            }
+            $total = $t;
+            if ($total > self::MAX_AGENTS) {
+                throw new WazuhException('The manager has more agents than can be read.', WazuhException::PROTOCOL);
             }
             foreach ($items as $item) {
+                ++$seen;
                 $a = is_array($item) ? WazuhAgent::fromApi($item) : null;
                 if ($a !== null && !$a->isManager()) {
                     $out[$a->id] = $a;
                 }
             }
-            $total = (int) ($d['data']['total_affected_items'] ?? 0);
-            if ($items === [] || $offset + self::PAGE >= $total) {
+            if ($offset + self::PAGE >= $total) {
                 break;
             }
+            if ($items === []) {
+                throw new WazuhException('The agent list ended early.', WazuhException::PROTOCOL);
+            }
+        }
+        if ($seen < $total) {
+            throw new WazuhException('The agent list is incomplete.', WazuhException::PROTOCOL);
         }
 
         return array_values($out);

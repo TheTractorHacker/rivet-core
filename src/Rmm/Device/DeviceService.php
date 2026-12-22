@@ -219,7 +219,10 @@ final class DeviceService
     public static function moveCarriedRows(Sql $sql, int $deviceId, int $clientId): void
     {
         foreach (self::CLIENT_CARRYING_TABLES as $table) {
-            self::moveRows($sql, "UPDATE `$table` SET client_id = ? WHERE device_id = ?", [$clientId, $deviceId]);
+            // A Wazuh finding that is hidden (its link is suspended) belongs to the old client's connection: it must not reach the new client, so it stays with the old client, still hidden and
+            // still counted there (`findings_hidden`); the link it hung on ends below.
+            $keep = $table === 'security_finding' ? " AND NOT (provider = 'wazuh' AND suspended_at IS NOT NULL)" : '';
+            self::moveRows($sql, "UPDATE `$table` SET client_id = ? WHERE device_id = ?$keep", [$clientId, $deviceId]);
         }
         self::moveRows($sql, 'UPDATE rmm_alert_meta SET client_id = ? WHERE device_id = ? AND resolved_at IS NULL', [$clientId, $deviceId]);
         // ClamAV alerts that are waiting to be opened for the client the device left are not carried (they would reach the new client with the old one's rows): they end here and
@@ -233,6 +236,8 @@ final class DeviceService
         }
         // A Wazuh agent link belongs to the Wazuh of the client the device left: it ends here (the new client's Wazuh matches the device by host name on its next sync).
         self::moveRows($sql, 'DELETE FROM security_wazuh_link WHERE device_id = ? AND client_id <> ?', [$deviceId, $clientId]);
+        // a pending name match offered the device to a person under its old client: it ends too
+        self::moveRows($sql, 'DELETE FROM security_wazuh_suggestion WHERE device_id = ? AND client_id <> ?', [$deviceId, $clientId]);
         // CORE-DS-63: a device and its parent must belong to the same client, so a link whose other end is now in another client ends here (it would show ids and host names across clients)
         self::moveRows($sql, 'DELETE p FROM rmm_device_parents p JOIN endpoint_agent_devices o ON ((p.device_id = ? AND o.device_id = p.parent_device_id) OR (p.parent_device_id = ? AND o.device_id = p.device_id))
             WHERE o.client_id <> ?', [$deviceId, $deviceId, $clientId]);

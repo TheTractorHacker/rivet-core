@@ -25,6 +25,8 @@ final class WazuhConnection
         public readonly ?string $dashboardLinkTemplate = null,
         public readonly ?string $caPem = null,
         public readonly array $allowedNetworks = [],
+        /** Which connection this is ({@see WazuhConnectionIdentity}): what an agent link records. Empty for a connection built without a stored row. */
+        public readonly string $identity = '',
     ) {
     }
 
@@ -48,8 +50,9 @@ final class WazuhConnection
      *
      * @param array<string,mixed> $settings
      * @param array<string,string> $secrets
+     * @param int|null $rowId the id of the `security_integration` row, for the connection's identity
      */
-    public static function fromParts(array $settings, array $secrets): ?self
+    public static function fromParts(array $settings, array $secrets, ?int $rowId = null): ?self
     {
         $str = static fn (string $k): ?string => isset($settings[$k]) && is_string($settings[$k]) && $settings[$k] !== '' ? $settings[$k] : null;
         $manager = $str('manager_url');
@@ -68,7 +71,7 @@ final class WazuhConnection
         }
         $ipass = ($secrets['indexer_password'] ?? '') !== '' ? $secrets['indexer_password'] : null;
 
-        return new self($manager, $user, $pass, $str('indexer_url'), $str('indexer_user'), $ipass, $str('dashboard_url'), $str('dashboard_link_template'), $str('ca_pem'), $nets);
+        return new self($manager, $user, $pass, $str('indexer_url'), $str('indexer_user'), $ipass, $str('dashboard_url'), $str('dashboard_link_template'), $str('ca_pem'), $nets, $rowId === null ? '' : WazuhConnectionIdentity::of($rowId, $manager));
     }
 
     /** @return array<string,mixed> */

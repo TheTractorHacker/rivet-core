@@ -65,7 +65,7 @@ final class WazuhSyncStateTest extends TestCase
             }
         };
         $env = new Envelope(KeyRing::single(random_bytes(32), 'k1'));
-        $this->h = new RmmHarness(options: ['security_envelope' => $env, 'security_roles' => $roles, 'wazuh_transport' => $this->wazuh], policy: $policy);
+        $this->h = new RmmHarness(options: ['security_envelope' => $env, 'security_roles' => $roles, 'wazuh_transport' => $this->wazuh, 'wazuh_auto_match_by_name' => true], policy: $policy);
         (new MigrationRunner($this->h->db, CoreMigrations::all(), $this->h->clock))->run();
         foreach (['security_integration', 'security_finding', 'security_device_state', 'security_provider_health', 'security_alert_state', 'security_wazuh_link', 'security_job_run', 'security_wazuh_sync_state'] as $t) {
             $this->h->mysqli->query("DELETE FROM `$t`");
@@ -115,7 +115,7 @@ final class WazuhSyncStateTest extends TestCase
 
     private function ownConnection(int $client): void
     {
-        $this->assertSame(201, $this->call(self::TECH, 'POST', ['security_integrations'], [], ['client_id' => $client, 'provider' => 'wazuh', 'settings' => self::SETTINGS, 'secrets' => self::SECRETS])[0]);
+        $this->assertSame(201, $this->call(self::SUPER, 'POST', ['security_integrations'], [], ['client_id' => $client, 'provider' => 'wazuh', 'settings' => self::SETTINGS, 'secrets' => self::SECRETS])[0]);
     }
 
     private function globalConnection(): void
@@ -371,10 +371,8 @@ final class WazuhSyncStateTest extends TestCase
         $this->agentsOfTwoClients();
         $this->globalConnection();
         $this->assertSame(200, $this->call(self::TECH, 'POST', ['wazuh', 'sync'], [], ['client_id' => $this->a])[0]);
-        $this->assertSame(1, $this->rowCount());
-        $row = $this->row(0);
-        $this->assertNotNull($row);
-        $this->assertSame([4, 1], [(int) $row['agents_total'], (int) $row['agents_matched']], 'only this client\'s link exists so far; no per-client row');
+        $this->assertSame(0, $this->rowCount(), 'a run for one client of the company-wide connection never writes the company-wide row');
+        $this->assertNull($this->row(0));
     }
 
     public function testSyncGlobalAgentsWritesTheCompanyRowOnce(): void
@@ -396,12 +394,13 @@ final class WazuhSyncStateTest extends TestCase
         $this->h->db->execute('DROP TABLE security_wazuh_sync_state');
         try {
             $r = $this->sync();
-            $this->assertSame(['clients' => 1, 'linked' => 2, 'findings' => 1, 'resolved' => 0, 'failed' => 0], $r);
+            $this->assertSame(['clients' => 1, 'linked' => 2, 'findings' => 1, 'resolved' => 0, 'failed' => 0, 'skipped' => 0], $r);
             $this->assertSame(200, $this->call(self::TECH, 'POST', ['wazuh', 'sync'], [], ['client_id' => $this->a])[0]);
             $this->wazuh->failWith = 'unreachable';
             $this->assertSame(502, $this->call(self::TECH, 'POST', ['wazuh', 'sync'], [], ['client_id' => $this->a])[0], 'the original error, not a storage error');
         } finally {
             (new Migration0073WazuhSyncState())->up($this->h->db);
+            (new \RivetCore\Security\Migration\Migration0075WazuhConnectionHardening())->up($this->h->db);   // the table has its later columns again
         }
     }
 
@@ -450,5 +449,6 @@ final class WazuhSyncStateTest extends TestCase
         $this->assertSame(0, $this->rowCount());
         $cols = array_column($this->h->db->fetchAll("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'security_wazuh_sync_state' ORDER BY ORDINAL_POSITION"), 'COLUMN_NAME');
         $this->assertSame(['client_id', 'last_attempt_at', 'last_success_at', 'agents_total', 'agents_matched', 'agents_ambiguous', 'agents_unmatched', 'findings_read', 'last_error'], $cols);
+        (new \RivetCore\Security\Migration\Migration0075WazuhConnectionHardening())->up($this->h->db);   // and its later columns again, for the next test
     }
 }

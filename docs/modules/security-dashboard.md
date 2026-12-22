@@ -33,7 +33,8 @@ Timestamps are RFC 3339 UTC. Severities, in this order: `critical`, `high`, `med
     {"client_id": 1, "provider": "wazuh", "enabled": true, "status": "degraded", "message": "slow", "checked_at": "2026-12-16T09:55:00Z", "stale": false}
   ],
   "provider_summary": {"ok": 0, "degraded": 1, "down": 0, "unknown": 0},
-  "coverage": {"devices_total": 3, "devices_covered": 2, "devices_uncovered": 1, "percent": 66.7, "by_provider": {"wazuh": 2}},
+  "coverage": {"devices_total": 3, "devices_covered": 2, "devices_uncovered": 1, "percent": 66.7, "by_provider": {"wazuh": 2},
+    "providers": {"wazuh": {"installed_ok": 1, "installed_problem": 1, "not_installed": 1, "never_checked": 0, "unsupported": 0}}},
   "findings": {
     "open_total": 3,
     "by_severity": {"critical": 1, "high": 1, "medium": 0, "low": 1, "info": 0},
@@ -56,7 +57,7 @@ Timestamps are RFC 3339 UTC. Severities, in this order: `critical`, `high`, `med
 ```
 
 - `providers`: one row per integration of the clients in scope. `status` is `ok`, `degraded`, `down` or `unknown` (no health answer yet). `stale` is true when the snapshot is older than `healthStaleSeconds` (6 hours) or missing. Needs `SecurityHealthMonitor::run()` on a cron to be fresh.
-- `coverage`: devices are the enrolled endpoint-agent devices that are not revoked, retired or RivetPanel devices; covered means any provider reported state for the device. `percent` is `null` with no devices. `by_provider` is an object (`{}` when empty).
+- `coverage`: devices are the enrolled endpoint-agent devices that are not revoked, retired or RivetPanel devices. **Covered means a provider is really installed on the device**: a provider state with an installed version (ClamAV and other providers) or, for Wazuh, a link to an agent. A state row that says "not installed" is an answer, not coverage (before this was corrected, any state row counted, so a fleet could show 69 covered devices with 5 installed). `devices_uncovered` is the rest and `percent` is covered over total (`null` with no devices). `by_provider` is an object (`{}` when empty) with the number of devices that have that provider installed (`installed_ok + installed_problem`). `providers` (additive) breaks each provider down into five buckets that add up to `devices_total`: `installed_ok` (installed, service ok), `installed_problem` (installed, service degraded, down or unknown), `not_installed` (the provider answered that it is not there; Wazuh: no agent link), `never_checked` (no answer yet although the device can give one) and `unsupported` (the device's agent does not announce the capability, ClamAV `clamav:status`, so it cannot be asked).
 - `top_devices`: by critical, then high, then total open findings; `topDevices` (10) rows.
 - `stale`: counts are over everything; the lists are the oldest `listLimit` (50). A device that never reported a time is not stale, it is unknown.
 - `recent_threats`: open or acknowledged findings whose `kind` is in `threatKinds` (`threat`, `malware`, `virus`, `detection`, `intrusion`), newest first, `recentThreats` (10) rows. A provider adapter must use one of those kinds for a detection.
@@ -114,3 +115,9 @@ Not alerted yet: stale signatures, failed deployments, drift and unsupported ver
 ## Fails how
 
 The overview with no client in scope is an empty overview, not an error. A provider that throws during the monitor pass is stored as `down` with a fixed message (the exception text can hold a host or a credential and is never stored). Nothing here logs or returns a secret.
+
+## Alert keys and flapping
+
+A grouped alert key includes the finding's episode, so a new detection after a resolved one opens a new alert (an edition's `openAlert()` that returns the old id for a known key no longer reopens the old one). Findings hidden by `suspended_at` neither open nor resolve alerts. A provider that fails on and off opens its alert after `flapFailures` (constructor argument of `SecurityAlerter`, default 5) failed checks within 6 hours (`window_failures`, `window_started_at`) and holds it until the window is quiet.
+
+`coverage.hidden` (`hidden_links`, `findings_hidden`, `missing_agents`) and `findings.hidden` count what is suspended or whose agent is missing; these devices and findings are not counted as covered or as resolved. A user who sees one client gets the numbers only.

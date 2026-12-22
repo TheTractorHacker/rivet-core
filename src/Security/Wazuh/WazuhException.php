@@ -17,4 +17,8 @@ final class WazuhException extends \RuntimeException
     public const AUTH = 3;
     public const REFUSED = 4;
     public const PROTOCOL = 5;
+    /** A sync of that connection is running, or ran a moment ago: nothing was done. */
+    public const BUSY = 6;
+    /** The Indexer has no index of that name (404): not an outage, but not "nothing is reported" either. */
+    public const NOT_FOUND = 7;
 }

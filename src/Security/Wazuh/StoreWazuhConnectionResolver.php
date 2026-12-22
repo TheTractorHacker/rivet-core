@@ -24,13 +24,13 @@ final class StoreWazuhConnectionResolver implements WazuhConnectionResolver, Waz
         if ($clientId <= 0) {
             return null;
         }
-        $integration = $this->store->forClient($this->actorUserId, $clientId, WazuhProvider::ID);
-        if ($integration === null || !$integration->enabled) {
-            return null;
-        }
-        $settings = $integration->settings;
-
-        return $this->store->withSecretsFor($this->actorUserId, $clientId, WazuhProvider::ID, static fn (array $secrets): ?WazuhConnection => WazuhConnection::fromParts($settings, $secrets));
+        // one row, read once: its address and its secrets always belong together
+        return $this->store->withConnectionFor(
+            $this->actorUserId,
+            $clientId,
+            WazuhProvider::ID,
+            static fn (?\RivetCore\Security\SecurityIntegration $i, array $secrets): ?WazuhConnection => $i === null || !$i->enabled ? null : WazuhConnection::fromParts($i->settings, $secrets, $i->id)
+        );
     }
 
     public function whyMissing(int $clientId): array
