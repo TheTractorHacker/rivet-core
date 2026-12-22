@@ -375,8 +375,14 @@ func TestWindowsNoFileLandsOutsideWhileADirectoryIsAttacked(t *testing.T) {
 			t.Fatalf("iteration %d: %s", i, out)
 		}
 		id := m["item"].(map[string]any)["id"].(string)
-		os.WriteFile(filepath.Join(ctl, "target"), []byte(dir), 0o600) // from now on the helper attacks this empty directory
+		// the helper starts attacking the empty directory the moment the restore has it open, and goes on during the rename
+		testAfterParentOpen = func(p string) {
+			if p == dir {
+				os.WriteFile(filepath.Join(ctl, "target"), []byte(dir), 0o600)
+			}
+		}
 		_, rout := qjob(t, e, `{"action":"restore","id":"`+id+`"}`)
+		testAfterParentOpen = nil
 		os.WriteFile(filepath.Join(ctl, "target"), nil, 0o600)
 		if ents, _ := os.ReadDir(victim); len(ents) != 0 {
 			t.Fatalf("iteration %d: a file landed in the victim directory: %v (restore said %q)", i, ents, rout)
