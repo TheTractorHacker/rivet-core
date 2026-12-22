@@ -11,7 +11,7 @@ use RivetCore\Migration\MigrationInterface;
  * Script schedules that also run when a computer starts, and a named time zone for cron schedules (docs/rmm/SCRIPT_SCHEDULES.md):
  *
  *  - `rmm_schedules.on_start` (default 0) and `timezone` (default `UTC`): every existing schedule keeps running exactly as before;
- *  - `rmm_schedule_runs.run_trigger` (default `time`, or `start`), and the unique key of a slot includes it, so a start run never takes the place of a timed
+ *  - `rmm_schedule_runs.run_trigger` (default `time`, or `start`, `held`) and `held_back` (computers whose start was held back), and the unique key of a slot includes it, so a start run never takes the place of a timed
  *    slot of the same second;
  *  - `endpoint_agent_settings.start_schedules` (default 0): a copy of "is there an active start schedule", so a check-in learns it from the row it reads anyway;
  *  - `rmm_device_starts`: starts the scheduler has not worked yet, at most one row per device and kind;
@@ -27,6 +27,7 @@ final class Migration0083ScheduleAtStart implements MigrationInterface
         ['rmm_schedules', 'on_start', 'tinyint(1) NOT NULL DEFAULT 0'],
         ['rmm_schedules', 'timezone', "varchar(64) NOT NULL DEFAULT 'UTC'"],
         ['rmm_schedule_runs', 'run_trigger', "varchar(8) NOT NULL DEFAULT 'time'"],
+        ['rmm_schedule_runs', 'held_back', 'int(11) NOT NULL DEFAULT 0'],
         ['endpoint_agent_settings', 'start_schedules', 'tinyint(1) NOT NULL DEFAULT 0'],
     ];
 

@@ -351,7 +351,7 @@ final class ScheduleAtStartTest extends AutomationTestCase
         $this->pass(1200);
         $this->ci($this->t1, 20);
         $this->h->q('UPDATE rmm_schedules SET expires_s = 600');
-        $this->pass(2400);
+        $this->pass(4200);
         $this->assertSame(0, $this->starts());
         $gate->mode = $gate::RUN;
         $this->hk();
@@ -528,14 +528,14 @@ final class ScheduleAtStartTest extends AutomationTestCase
      * @param list<int|null> $spread seconds after now at which computer n comes back; null = it was there all the time
      * @return list<int>
      */
-    private function fleet(array $spread, int $silence, int $drop = 0): array
+    private function fleet(array $spread, int $silence, int $drop = 0, ?int $client = null): array
     {
         $now = $this->h->clock->now()->getTimestamp();
         $sql = static fn (int $t): string => "'" . gmdate('Y-m-d H:i:s', $t) . "'";
         $ids = [];
         foreach ($spread as $n => $back) {
             $this->h->q("INSERT INTO endpoint_agent_devices (install_id, hostname, os, arch, agent_version, asset_id, client_id, link_state, first_seen_at, last_checkin_at)
-                VALUES (UUID(), 'F-$n', 'windows', 'amd64', '1.0.0', " . (9000 + $n) . ", {$this->h->clientA}, 'linked', UTC_TIMESTAMP(), UTC_TIMESTAMP())");
+                VALUES (UUID(), 'F-$n', 'windows', 'amd64', '1.0.0', " . (9000 + $n) . ', ' . ($client ?? $this->h->clientA) . ", 'linked', UTC_TIMESTAMP(), UTC_TIMESTAMP())");
             $ids[] = $id = (int) $this->h->mysqli->insert_id;
             $last = $now - $silence - ($n % 5) * 50 - $n * $drop;
             $rows = [];
@@ -558,10 +558,10 @@ final class ScheduleAtStartTest extends AutomationTestCase
     private array $fleetBack = [];
 
     /** Let $seconds pass with a scheduler pass a minute; the computers of the fleet come back when their time has come. */
-    private function fleetPass(int $seconds, string $kind = 'gap'): void
+    private function fleetPass(int $seconds, string $kind = 'gap', int $step = 60): void
     {
-        for ($i = 0; $i < $seconds; $i += 60) {
-            $this->setClock(60);
+        for ($i = 0; $i < $seconds; $i += $step) {
+            $this->setClock($step);
             $now = $this->h->clock->now()->getTimestamp();
             foreach ($this->fleetBack as $id => [$back, $last]) {
                 if ($back <= $now) {
@@ -630,6 +630,107 @@ final class ScheduleAtStartTest extends AutomationTestCase
         $this->assertSame([2, 0], [$this->starts(), (int) $this->h->one('SELECT COUNT(*) FROM endpoint_agent_jobs')], 'it could still be an outage');
         $this->fleetPass(600);
         $this->assertSame([0, 2], [$this->starts(), (int) $this->h->one('SELECT COUNT(*) FROM endpoint_agent_jobs')]);
+    }
+
+    /** @param list<int> $devices @return int how many of them have a job */
+    private function started(array $devices): int
+    {
+        return (int) $this->h->one('SELECT COUNT(DISTINCT device_id) FROM endpoint_agent_jobs WHERE device_id IN (' . implode(',', $devices) . ')');
+    }
+
+    /** The scheduler has run all the time; nothing of an earlier case is left. */
+    private function quiet(): void
+    {
+        foreach (['endpoint_agent_checkins', 'endpoint_agent_jobs', 'rmm_job_extra', 'rmm_schedule_runs', 'rmm_device_starts'] as $t) {
+            $this->h->q("DELETE FROM $t");
+        }
+        $this->fleetPass(60);
+        $this->h->q("UPDATE rmm_scheduler_watch SET away_json = '[]'");
+    }
+
+    public function testAnotherClientThatGoesHomeTogetherHoldsNobodyElseBack(): void
+    {
+        $this->schedule(['target' => ['type' => 'all']]);
+        [$a, $b, $c] = [$this->h->clientA, $this->h->clientB, 77];
+        // six of A and the kiosk of B come back together, the server of C was there all night
+        $this->quiet();
+        $of = [$this->fleet([0, 30, 60, 90, 120, 150], 36000, 0, $a), $this->fleet([60], 36000, 0, $b), $this->fleet([null], 36000, 0, $c)];
+        $this->fleetPass(240);
+        $this->assertSame([0, 1], [$this->started($of[0]), $this->started($of[1])], 'without a delay for B');
+        // a department of its own size is judged by its own computers
+        $this->quiet();
+        $of = [$this->fleet(array_fill(0, 8, 30), 36000, 0, $a), $this->fleet([30, null, null], 36000, 0, $b)];
+        $this->fleetPass(240);
+        $this->assertSame([0, 1], [$this->started($of[0]), $this->started($of[1])]);
+        // only these two clients and both silent: nothing tells it from an outage
+        $this->quiet();
+        $of = [$this->fleet([0, 30, 60, 90, 120, 150], 36000, 0, $a), $this->fleet([60], 36000, 0, $b)];
+        $this->fleetPass(2400);
+        $this->assertSame([0, 0, 0], [$this->started($of[0]), $this->started($of[1]), $this->starts()]);
+    }
+
+    public function testATotalOutageStartsNothingForSmallClientsEither(): void
+    {
+        $this->schedule(['target' => ['type' => 'all']]);
+        $this->quiet();
+        mt_srand(5);
+        $late = static fn (int $n): array => array_map(static fn (): int => mt_rand(0, 900), range(1, $n));
+        $all = [];
+        foreach ([[6, $this->h->clientA], [1, $this->h->clientB], [2, 71], [1, 72], [1, 73]] as [$n, $client]) {
+            $all = [...$all, ...$this->fleet($late($n), 28800, 0, $client)];
+        }
+        $this->fleet([null, null], 28800, 0, 74);   // a client in the same building as the server never lost it
+        $this->fleetPass(3000);
+        $this->assertSame([0, 0], [$this->started($all), $this->starts()]);
+    }
+
+    public function testHeldBackStartsAreShownOnceForEachEvent(): void
+    {
+        $one = (int) $this->schedule()['schedule_id'];
+        $two = (int) $this->schedule(['name' => 'Other', 'target' => ['type' => 'all']])['schedule_id'];
+        $none = (int) $this->schedule(['name' => 'Elsewhere', 'target' => ['type' => 'client', 'id' => $this->h->clientB]])['schedule_id'];
+        $this->quiet();
+        $this->fleet([0, 0, 60, 120, 600, 700], 36000);
+        $this->fleetPass(2400);
+        $svc = $this->h->module->schedules();
+        foreach ([$one, $two] as $id) {
+            $runs = $svc->runs($id);
+            $this->assertCount(1, $runs);
+            $this->assertSame(['held', 6, 0], [$runs[0]['trigger'], $runs[0]['held_back'], $runs[0]['jobs_created']]);
+            $this->assertSame('Not started: 6 computers came back together after a silence, which looks like an outage. The scheduled times are not affected.', $runs[0]['note']);
+        }
+        $this->assertSame([[], null], [$svc->runs($none), $svc->startNotice($none)]);
+        $lines = array_values(array_filter($this->h->audit->records(), static fn (array $r): bool => $r['action'] === 'Starts Held Back'));
+        $this->assertCount(1, $lines, 'one line for the event');
+        $this->assertStringNotContainsString('secret-key-93af', (string) json_encode($lines));
+        [$c, $j] = $this->h->tech('GET', ['schedules', (string) $one], $this->viewer);
+        $this->assertSame([200, 6, $runs[0]['note']], [$c, $j['start_notice']['computers'], $j['start_notice']['text']]);
+        // a week later the page no longer mentions it
+        $this->setClock(8 * 86400);
+        $this->assertNull($svc->startNotice($one));
+    }
+
+    public function testManyDifferentShutdownTimesAreSpreadOverThePasses(): void
+    {
+        $this->schedule();
+        $this->quiet();
+        $ids = $this->fleet(array_fill(0, 120, 60), 7200, 700);   // 120 different questions
+        $this->fleetPass(60);
+        $this->assertSame(\RivetCore\Rmm\Scripts\FleetSilence::MAX_QUESTIONS, $this->started($ids));
+        $this->fleetPass(60);
+        $this->fleetPass(60);
+        $this->assertSame([120, 0], [$this->started($ids), $this->starts()]);
+    }
+
+    public function testASchedulerThatRunsEveryTenMinutesStillStartsAfterTheWait(): void
+    {
+        $this->schedule(['expires_s' => 60]);
+        $this->quiet();
+        $ids = $this->fleet([60, 60, 9000, 12000, 15000], 36000);   // five off together, two come back
+        $this->fleetPass(1200, 'gap', 600);
+        $this->assertSame([0, 2], [$this->started($ids), $this->starts()]);
+        $this->fleetPass(1200, 'gap', 600);
+        $this->assertSame([2, 0], [$this->started($ids), $this->starts()]);
     }
 
     public function testEveryAbsenceOfTheServerCountsAndAWaitingRestartLendsNothing(): void

@@ -293,10 +293,28 @@ final class ScheduleService
         foreach ($this->sql->all("SELECT * FROM rmm_schedule_runs WHERE schedule_id = ? ORDER BY run_id DESC LIMIT $limit", [$scheduleId]) as $r) {
             $out[] = ['run_id' => (int) $r['run_id'], 'slot_at' => Sql::iso((string) $r['slot_at']), 'trigger' => (string) ($r['run_trigger'] ?? 'time'), 'state' => (string) $r['state'], 'jobs_created' => (int) $r['jobs_created'],
                 'skipped_overlap' => (int) $r['skipped_overlap'], 'skipped_gate' => (int) $r['skipped_gate'], 'skipped_other' => (int) $r['skipped_other'],
-                'started_at' => Sql::iso((string) $r['started_at']), 'finished_at' => Sql::iso($r['finished_at'] === null ? null : (string) $r['finished_at'])];
+                'started_at' => Sql::iso((string) $r['started_at']), 'finished_at' => Sql::iso($r['finished_at'] === null ? null : (string) $r['finished_at']),
+                'held_back' => (int) ($r['held_back'] ?? 0), 'note' => (int) ($r['held_back'] ?? 0) > 0 ? self::heldText((int) $r['held_back']) : ''];
         }
 
         return $out;
+    }
+
+    /**
+     * What a schedule page shows about starts that were held back in the last seven days ({@see FleetSilence}): the latest time it happened, or null.
+     *
+     * @return array{at:string,computers:int,text:string}|null
+     */
+    public function startNotice(int $scheduleId): ?array
+    {
+        $r = $this->sql->one("SELECT started_at, held_back FROM rmm_schedule_runs WHERE schedule_id = ? AND run_trigger = 'held' AND started_at >= ? ORDER BY run_id DESC LIMIT 1", [$scheduleId, $this->sql->utcAt(-7 * 86400)]);
+
+        return $r === null ? null : ['at' => (string) Sql::iso((string) $r['started_at']), 'computers' => (int) $r['held_back'], 'text' => self::heldText((int) $r['held_back'])];
+    }
+
+    private static function heldText(int $n): string
+    {
+        return 'Not started: ' . ($n === 1 ? '1 computer came back together with others' : "$n computers came back together") . ' after a silence, which looks like an outage. The scheduled times are not affected.';
     }
 
     /**

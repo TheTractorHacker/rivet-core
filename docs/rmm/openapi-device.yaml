@@ -1558,7 +1558,7 @@ paths:
       summary: One schedule with its recent runs (Phase 2)
       security: [{userToken: []}]
       responses:
-        '200': {description: The schedule, content: {application/json: {schema: {type: object, properties: {schedule: {$ref: '#/components/schemas/Schedule'}, runs: {type: array, items: {type: object}}}}}}}
+        '200': {description: The schedule, content: {application/json: {schema: {type: object, properties: {schedule: {$ref: '#/components/schemas/Schedule'}, runs: {type: array, items: {type: object}}, start_notice: {$ref: '#/components/schemas/ScheduleStartNotice'}}}}}}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFoundOrDisabled'}
@@ -5152,6 +5152,13 @@ components:
         last_run_at: {type: [string, 'null'], format: date-time}
         timezone: {type: string, description: 'The zone of cron; UTC for an interval'}
         on_start: {type: boolean}
+    ScheduleStartNotice:
+      type: [object, 'null']
+      description: '`start_notice` of GET schedules/{id}: starts that were held back in the last seven days because they looked like an outage'
+      properties:
+        at: {type: string, format: date-time}
+        computers: {type: integer}
+        text: {type: string}
     CustomFieldInput:
       type: object
       properties:

@@ -8387,7 +8387,8 @@
                 "row": "static row(array $r): array",
                 "runs": "runs(int $scheduleId, int $limit = 50): array",
                 "save": "save(?int $id, array $in, int $userId, ?Closure $needsApproval = NULL): array",
-                "setEnabled": "setEnabled(int $scheduleId, bool $enabled): bool"
+                "setEnabled": "setEnabled(int $scheduleId, bool $enabled): bool",
+                "startNotice": "startNotice(int $scheduleId): ?array"
             }
         },
         "RivetCore\\Rmm\\Scripts\\ScriptLanguage": {

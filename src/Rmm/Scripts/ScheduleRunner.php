@@ -46,6 +46,8 @@ final class ScheduleRunner
     private const STARTS_LIMIT = 500;
     /** The shortest time between two start runs of one schedule on one device, whatever the device reports. */
     public const START_DISTANCE_S = 900;
+    /** A start is dropped after the schedule's `expires_s`, but never before this: the wait for the fleet (20 minutes) or the distance, and several passes of a slow cron. */
+    private const START_WINDOW_S = 3600;
     /** The scheduler runs every few minutes at most: a longer pause between two passes means that the server was away. */
     private const AWAY_AFTER_S = 600;
     /** Absences of the server that are remembered. */
@@ -185,9 +187,10 @@ final class ScheduleRunner
     {
         $out = ['starts' => 0, 'created' => 0, 'skipped' => 0];
         $fleet = new FleetSilence($this->sql);
-        $rows = $this->sql->all('SELECT * FROM rmm_device_starts ORDER BY checked_at IS NOT NULL, checked_at, device_id, kind LIMIT ' . self::STARTS_LIMIT);
+        $rows = $this->sql->all('SELECT st.*, d.client_id FROM rmm_device_starts st LEFT JOIN endpoint_agent_devices d ON d.device_id = st.device_id ORDER BY st.checked_at IS NOT NULL, st.checked_at, st.device_id, st.kind LIMIT ' . self::STARTS_LIMIT);
         $real = [DeviceStart::BOOT => [], DeviceStart::GAP => []];
         $waiting = [DeviceStart::BOOT => [], DeviceStart::GAP => []];
+        $held = [];
         foreach ($rows as $row) {
             $id = (int) $row['device_id'];
             $verdict = $row['kind'] === DeviceStart::BOOT ? FleetSilence::OK : $this->silence($row, $away, $fleet, $now);
@@ -195,7 +198,16 @@ final class ScheduleRunner
                 $real[$row['kind']][$id] = $row;
             } elseif ($verdict === FleetSilence::WAIT) {
                 $waiting[$row['kind']][$id] = true;
+            } elseif ($verdict === FleetSilence::OUTAGE) {
+                $held[$id] = $row;
             }
+        }
+        if ($held !== []) {
+            $this->sql->transaction(function () use ($schedules, $held, $now): bool {
+                $this->holdBack($schedules, $held, $now);
+
+                return true;
+            });
         }
         // Proven restarts first: their job then covers a silence of the same computer.
         foreach ($real as $kind => $starts) {
@@ -226,6 +238,7 @@ final class ScheduleRunner
      *
      * @param array<string,mixed> $row
      * @param list<array{0:int,1:int}> $away
+     * @return string a verdict of {@see FleetSilence}, or `away`
      */
     private function silence(array $row, array $away, FleetSilence $fleet, int $now): string
     {
@@ -235,7 +248,43 @@ final class ScheduleRunner
             $silent -= max(0, min($until, $b) - max($from, $a));   // absences never overlap each other
         }
 
-        return $silent < $gapMin ? FleetSilence::OUTAGE : $fleet->verdict($from, Sql::ts((string) $row['detected_at']), $gapMin, $now);
+        return $silent < $gapMin ? 'away' : $fleet->verdict((int) $row['client_id'], $from, Sql::ts((string) $row['detected_at']), $gapMin, $now);
+    }
+
+    /**
+     * Make starts that were held back visible: one run record with the trigger `held` per schedule and event, and one audit line per event. The computers of one event
+     * arrive over several passes, so a record of the last while is counted up.
+     *
+     * @param list<array<string,mixed>> $schedules
+     * @param array<int,array<string,mixed>> $held device id => row of rmm_device_starts
+     */
+    private function holdBack(array $schedules, array $held, int $now): void
+    {
+        $at = gmdate('Y-m-d H:i:s', $now);
+        $recent = gmdate('Y-m-d H:i:s', $now - 2 * FleetSilence::RETURN_S);
+        $known = $this->sql->one("SELECT run_id FROM rmm_schedule_runs WHERE run_trigger = 'held' AND started_at >= ? LIMIT 1", [$recent]) !== null;
+        $seen = [];
+        foreach ($schedules as $s) {
+            $ids = array_keys(array_filter($held, static fn (array $row): bool => (string) $row['detected_at'] >= (string) $s['approved_at']));
+            $language = $this->sql->val('SELECT language FROM rmm_scripts_v2 WHERE script_id = ?', [$s['script_id']]);
+            if ($ids === [] || !is_string($language)) {
+                continue;
+            }
+            $devices = $this->targets->devices((string) $s['target_type'], (int) $s['target_id'], null, ScriptLanguage::platforms($language), 0, self::STARTS_LIMIT,
+                ['d.device_id IN (' . implode(',', array_fill(0, count($ids), '?')) . ')', $ids]);
+            if ($devices === []) {
+                continue;
+            }
+            $seen += array_flip(array_map('intval', array_column($devices, 'device_id')));
+            if ($this->sql->run("UPDATE rmm_schedule_runs SET held_back = held_back + ?, finished_at = ? WHERE schedule_id = ? AND run_trigger = 'held' AND started_at >= ? ORDER BY run_id DESC LIMIT 1",
+                [count($devices), $at, $s['schedule_id'], $recent]) === 0) {
+                $this->sql->run("INSERT IGNORE INTO rmm_schedule_runs (schedule_id, slot_at, run_trigger, state, held_back, started_at, finished_at) VALUES (?, ?, 'held', 'done', ?, ?, ?)", [$s['schedule_id'], $at, count($devices), $at, $at]);
+            }
+        }
+        if ($seen !== [] && !$known) {
+            $this->audit?->record('Starts Held Back', 'Computers came back together after a silence, which looks like an outage (' . count($seen) . ' so far). Script schedules that run at a start were not started for them; '
+                . 'the run records of the schedules count them.', 0, 0);
+        }
     }
 
     /**
@@ -249,7 +298,7 @@ final class ScheduleRunner
     {
         $out = ['created' => 0, 'skipped' => 0, 'waiting' => []];
         $sid = (int) $s['schedule_id'];
-        $window = max((int) $s['expires_s'], 2 * self::START_DISTANCE_S);
+        $window = max((int) $s['expires_s'], self::START_WINDOW_S);
         // Nothing older than the approval, and nothing past the schedule's window.
         $keys = [];
         foreach ($starts as $id => $row) {

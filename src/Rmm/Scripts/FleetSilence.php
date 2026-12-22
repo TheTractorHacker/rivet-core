@@ -10,11 +10,19 @@ use RivetCore\Rmm\Support\Sql;
  * Was a silence one computer that was off, or an outage between the fleet and the server that the scheduler cannot see (web server, certificate, firewall, internet)?
  * Asked only for a start whose sole evidence is the silence.
  *
- * An outage looks like this: the computers that were there fall silent within minutes of each other and come back within minutes of each other. So: of the computers
- * the server heard when the silence began, how many fell silent then too, and how many of those came back together with this one? When that is at least
- * {@see MIN_DEVICES} computers and at least half, it is taken for an outage. Three, because two computers are often switched on together; half, because an outage that
- * reaches fewer still leaves each computer's own backlog as proof ({@see DeviceStart}). An agent retries at most every 15 minutes, so the return is known for certain
- * only {@see RETURN_S} after the first one: until then a start waits, but only when enough computers did fall silent together.
+ * An outage looks like this: the computers that were there fall silent within minutes of each other and come back within minutes of each other. A start is held back
+ * when this is true for the whole installation AND for the computer's own client:
+ *
+ *  - installation: at least {@see MIN_DEVICES} computers and at least half of those the server heard when the silence began. Three, because two computers are often
+ *    switched on together; half, because an outage that reaches fewer still leaves each computer's own backlog as proof ({@see DeviceStart});
+ *  - client (a department, in a single company) with at least {@see MIN_DEVICES} computers there: at least half of them. Another client that goes home together
+ *    therefore holds nobody else back;
+ *  - a smaller client cannot be judged by itself, so the other clients decide: more than half of them must have been silent (each: at least half of its computers).
+ *    An outage reaches many clients, a closing time one. When the only other client was silent too, nothing tells the two apart; the start is then held back,
+ *    because a missed start is made up for by the next time or start and a script that runs on every computer after an outage cannot be taken back.
+ *
+ * An agent retries at most every 15 minutes, so the return is known for certain only {@see RETURN_S} after the first one: until then a start waits, but only when
+ * enough computers did fall silent together. One question is asked once per pass for all computers with the same times, and at most {@see MAX_QUESTIONS} in a pass.
  *
  * @internal
  */
@@ -25,8 +33,9 @@ final class FleetSilence
     public const OUTAGE = 'outage';
     public const MIN_DEVICES = 3;
     public const RETURN_S = 1200;
+    public const MAX_QUESTIONS = 50;
 
-    /** @var array<string,array{0:int,1:int,2:int}> */
+    /** @var array<string,array<int,array{there:int,silent:int,returned:int}>> times => client => computers */
     private array $seen = [];
 
     public function __construct(private readonly Sql $sql)
@@ -34,30 +43,59 @@ final class FleetSilence
     }
 
     /** @return self::OK|self::WAIT|self::OUTAGE */
-    public function verdict(int $from, int $back, int $gapMin, int $now): string
+    public function verdict(int $clientId, int $from, int $back, int $gapMin, int $now): string
     {
-        // Rounded to 100 seconds, so the computers of one outage share one question.
-        [$from, $back] = [intdiv($from, 100) * 100, intdiv($back, 100) * 100];
-        $third = intdiv(max(1, $back - $from), 3);
+        // Rounded, so the computers of one outage share one question.
+        $step = $back - $from >= 3600 ? 300 : 100;
+        [$from, $back] = [intdiv($from, $step) * $step, intdiv($back, $step) * $step];
         $key = "$from:$back:$gapMin";
-        [$there, $silent, $returned] = $this->seen[$key] ??= $this->count($from, min(intdiv($gapMin * 2, 3), $third), $back - min(self::RETURN_S, $third), $back + self::RETURN_S, $gapMin);
-        $large = static fn (int $n): bool => $n >= self::MIN_DEVICES && $n * 2 >= $there;
-        if ($large($returned)) {
+        if (!isset($this->seen[$key])) {
+            if (count($this->seen) >= self::MAX_QUESTIONS) {
+                return self::WAIT;   // the next pass goes on with the ones not asked yet
+            }
+            $third = intdiv(max(1, $back - $from), 3);
+            $this->seen[$key] = $this->count($from, min(intdiv($gapMin * 2, 3), $third), $back - min(self::RETURN_S, $third), $back + self::RETURN_S, $gapMin);
+        }
+        if (self::together($this->seen[$key], $clientId, 'returned')) {
             return self::OUTAGE;
         }
 
-        return $large($silent) && $now < $back + self::RETURN_S ? self::WAIT : self::OK;
+        return $now < $back + self::RETURN_S && self::together($this->seen[$key], $clientId, 'silent') ? self::WAIT : self::OK;
     }
 
-    /** @return array{0:int,1:int,2:int} computers heard when the silence began, those not heard after it began, and those of them heard again around the return */
+    /**
+     * @param array<int,array{there:int,silent:int,returned:int}> $clients
+     * @param 'silent'|'returned' $what
+     */
+    private static function together(array $clients, int $clientId, string $what): bool
+    {
+        $all = array_sum(array_column($clients, $what));
+        if ($all < self::MIN_DEVICES || $all * 2 < array_sum(array_column($clients, 'there'))) {
+            return false;
+        }
+        $half = static fn (array $c): bool => $c[$what] * 2 >= $c['there'];
+        $own = $clients[$clientId] ?? null;
+        if ($own !== null && $own['there'] >= self::MIN_DEVICES) {
+            return $half($own);
+        }
+        unset($clients[$clientId]);
+
+        return count(array_filter($clients, $half)) * 2 > count($clients);
+    }
+
+    /** @return array<int,array{there:int,silent:int,returned:int}> per client: computers heard when the silence began, those not heard after it began, and those of them heard again around the return */
     private function count(int $from, int $around, int $backFrom, int $backUntil, int $gapMin): array
     {
         $at = static fn (int $t): string => gmdate('Y-m-d H:i:s', $t);
         $heard = 'SELECT DISTINCT device_id FROM endpoint_agent_checkins WHERE received_at';
-        $r = $this->sql->one("SELECT COUNT(*) AS there, COALESCE(SUM(m.device_id IS NULL), 0) AS silent, COALESCE(SUM(m.device_id IS NULL AND b.device_id IS NOT NULL), 0) AS returned
-            FROM ($heard BETWEEN ? AND ?) t LEFT JOIN ($heard > ? AND received_at < ?) m ON m.device_id = t.device_id LEFT JOIN ($heard BETWEEN ? AND ?) b ON b.device_id = t.device_id",
-            [$at($from - $around), $at($from + $around), $at($from + $around), $at(min($from + $around + $gapMin, $backFrom)), $at($backFrom), $at($backUntil)]) ?? [];
+        $out = [];
+        foreach ($this->sql->all("SELECT d.client_id, COUNT(*) AS there, COALESCE(SUM(m.device_id IS NULL), 0) AS silent, COALESCE(SUM(m.device_id IS NULL AND b.device_id IS NOT NULL), 0) AS returned
+            FROM ($heard BETWEEN ? AND ?) t JOIN endpoint_agent_devices d ON d.device_id = t.device_id LEFT JOIN ($heard > ? AND received_at < ?) m ON m.device_id = t.device_id
+            LEFT JOIN ($heard BETWEEN ? AND ?) b ON b.device_id = t.device_id GROUP BY d.client_id",
+            [$at($from - $around), $at($from + $around), $at($from + $around), $at(min($from + $around + $gapMin, $backFrom)), $at($backFrom), $at($backUntil)]) as $r) {
+            $out[(int) $r['client_id']] = ['there' => (int) $r['there'], 'silent' => (int) $r['silent'], 'returned' => (int) $r['returned']];
+        }
 
-        return [(int) ($r['there'] ?? 0), (int) ($r['silent'] ?? 0), (int) ($r['returned'] ?? 0)];
+        return $out;
     }
 }
