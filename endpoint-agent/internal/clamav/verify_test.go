@@ -24,10 +24,11 @@ func listArg(args []string) string {
 // first as their output. A nil infected set reports everything in the list. calls counts the list runs.
 type reportRunner struct {
 	fakeRunner
-	first    string
-	infected map[string]bool // nil = every listed path
-	failList bool
-	lists    [][]string
+	first      string
+	infected   map[string]bool // nil = every listed path
+	failList   bool
+	noFirstHit bool // the first run reports nothing and exits 0
+	lists      [][]string
 }
 
 func newReportRunner(first string, infected map[string]bool) *reportRunner {
@@ -35,6 +36,9 @@ func newReportRunner(first string, infected map[string]bool) *reportRunner {
 	r.fn = func(name string, args []string) (string, string, int, error) {
 		lf := listArg(args)
 		if lf == "" {
+			if r.noFirstHit {
+				return r.first, "", 0, nil
+			}
 			return r.first, "", 1, nil
 		}
 		b, err := os.ReadFile(lf)
