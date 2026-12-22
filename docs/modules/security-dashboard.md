@@ -119,3 +119,5 @@ The overview with no client in scope is an empty overview, not an error. A provi
 ## Alert keys and flapping
 
 A grouped alert key includes the finding's episode, so a new detection after a resolved one opens a new alert (an edition's `openAlert()` that returns the old id for a known key no longer reopens the old one). Findings hidden by `suspended_at` neither open nor resolve alerts. A provider that fails on and off opens its alert after `flapFailures` (constructor argument of `SecurityAlerter`, default 5) failed checks within 6 hours (`window_failures`, `window_started_at`) and holds it until the window is quiet.
+
+`coverage.hidden` (`hidden_links`, `findings_hidden`, `missing_agents`) and `findings.hidden` count what is suspended or whose agent is missing; these devices and findings are not counted as covered or as resolved. A user who sees one client gets the numbers only.
