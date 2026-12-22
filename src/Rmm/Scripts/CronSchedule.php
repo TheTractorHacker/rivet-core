@@ -11,7 +11,7 @@ namespace RivetCore\Rmm\Scripts;
  *
  * With a time zone ({@see nextIn()}) the fields are read on that zone's wall clock. When the clocks change, an expression with fixed hours (`0 5 * * *`) keeps
  * running once per local day: a time that happens twice runs the first time, a time that does not exist runs as much later as the clocks jumped (02:30 at
- * 03:30). An expression for every hour (`*` as the hour) follows real time and runs in the repeated hour too.
+ * 03:30), or, when that would be the next day, in the last minute before the jump. An expression for every hour (`*` as the hour) follows real time and runs in the repeated hour too.
  *
  * @api
  */
@@ -157,7 +157,7 @@ final class CronSchedule
                     $wall = $day * 86400 + $h * 3600 + $m * 60;
                     $before = $offset($wall - 86400);
                     $valid = array_filter([$wall - $before, $wall - $offset($wall + 86400)], static fn (int $t): bool => $t + $offset($t) === $wall);
-                    $at = $valid === [] ? $wall - $before : min($valid);   // no valid reading: the time does not exist on that day
+                    $at = $valid === [] ? $this->missing($wall, $before, $zone) : min($valid);
                     if ($at > $after && ($best === null || $at < $best)) {
                         $best = $at;
                     }
@@ -169,6 +169,18 @@ final class CronSchedule
         }
 
         return null;
+    }
+
+    /** A reading the clocks jump over: the offset of before the jump moves it on by the length of the jump, but never into the next local day (that day has its own run). */
+    private function missing(int $wall, int $before, \DateTimeZone $zone): int
+    {
+        $at = $wall - $before;
+        if (intdiv($at + $zone->getOffset(new \DateTimeImmutable('@' . $at)), 86400) === intdiv($wall, 86400)) {
+            return $at;
+        }
+        $jump = array_slice($zone->getTransitions($at - 86400, $at) ?: [], 1);   // the first entry is the state at the begin, not a change
+
+        return $jump === [] ? $at : (int) $jump[count($jump) - 1]['ts'] - 60;
     }
 
     /** Every hour: real minutes whose local reading matches, so the repeated hour runs too and the missing one simply does not happen. */

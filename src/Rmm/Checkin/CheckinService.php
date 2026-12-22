@@ -164,8 +164,8 @@ final class CheckinService
 
         // Script schedules that run when a computer starts: nothing at all while there is none (the flag is part of the settings row read above).
         if ($features['jobs'] && $features['scripts'] && $this->settings->startSchedules()) {
-            $announce['start_gap'] = DeviceStart::gapMin((int) ($policy['check_in_interval_s'] ?? $cfg['check_in_interval_s']) * ((int) ($cfg['shed_level'] ?? 0) >= 2 ? 2 : 1),
-                (int) ($policy['collect_interval_s'] ?? $cfg['collect_interval_s']));
+            $every = [(int) ($policy['check_in_interval_s'] ?? $cfg['check_in_interval_s']) * ((int) ($cfg['shed_level'] ?? 0) >= 2 ? 2 : 1), (int) ($policy['collect_interval_s'] ?? $cfg['collect_interval_s'])];
+            $announce['start'] = [DeviceStart::gapMin(...$every), DeviceStart::freshMax(...$every)];
         }
 
         $this->events?->hold();
@@ -332,7 +332,7 @@ final class CheckinService
      * @param array<mixed> $buffered
      * @param array<string,mixed> $cfg
      * @param array<string,bool> $features
-     * @param array{clock_offset?:?int,caps?:?list<string>,platform?:?string,software?:?array<string,mixed>,alert_defs?:array<string,array<string,mixed>>,mesh_agent?:mixed,hypervisor?:mixed,start_gap?:int} $announce what the agent announced (capabilities, platform) and its validated software report
+     * @param array{clock_offset?:?int,caps?:?list<string>,platform?:?string,software?:?array<string,mixed>,alert_defs?:array<string,array<string,mixed>>,mesh_agent?:mixed,hypervisor?:mixed,start?:array{0:int,1:int}} $announce what the agent announced (capabilities, platform) and its validated software report
      * @param array{last_checkin_at:string,last_ip:string} $live the liveness columns, written with the rest of the device row in ONE statement
      * @return array<string,mixed> the device row as the check-in leaves it
      */
@@ -348,9 +348,9 @@ final class CheckinService
         $offset = $announce['clock_offset'] ?? null;
         if ($newer) {
             $clean = $metrics === null ? null : self::cleanMetrics($metrics);
-            if (isset($announce['start_gap'])) {
+            if (isset($announce['start'])) {
                 $uptime = self::intOrNull($metrics['uptime_s'] ?? $inventory['uptime_s'] ?? null);
-                $this->noteStart($dev, $collected->getTimestamp(), $uptime, $buffered, $cfg, $announce['start_gap']);
+                $this->noteStart($dev, $collected->getTimestamp(), $uptime, $buffered, $cfg, ...$announce['start']);
                 if ($clean !== null && $uptime !== null) {
                     $clean['uptime_s'] = $uptime;   // the next check-in compares with it
                 }
@@ -409,7 +409,7 @@ final class CheckinService
      * @param array<mixed> $buffered
      * @param array<string,mixed> $cfg
      */
-    private function noteStart(array $dev, int $collected, ?int $uptime, array $buffered, array $cfg, int $gapMin): void
+    private function noteStart(array $dev, int $collected, ?int $uptime, array $buffered, array $cfg, int $gapMin, int $freshMax): void
     {
         if ($dev['link_state'] !== 'linked') {
             return;
@@ -428,7 +428,7 @@ final class CheckinService
             return $out;
         };
         $start = DeviceStart::detect(['last_checkin' => Sql::ts($dev['last_checkin_at']), 'last_collected' => Sql::ts($dev['last_collected_at']), 'uptime' => self::intOrNull(is_array($last) ? ($last['uptime_s'] ?? null) : null)],
-            $this->sql->time(), $collected, $uptime, $times, self::MAX_BUFFERED, $gapMin);
+            $this->sql->time(), $collected, $uptime, $times, $freshMax, $gapMin);
         if ($start !== null) {
             DeviceStart::record($this->sql, (int) $dev['device_id'], $start, $gapMin);
         }

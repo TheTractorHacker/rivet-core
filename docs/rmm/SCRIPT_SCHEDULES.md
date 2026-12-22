@@ -22,7 +22,8 @@ Both input fields are part of what is approved: changing one asks for a new appr
 With fixed hours (`0 5 * * *`) each local day has exactly one run:
 
 - a time that happens twice (clocks go back) runs the first time;
-- a time that does not exist (clocks go forward) runs as much later as the clocks jumped: 02:30 runs at 03:30.
+- a time that does not exist (clocks go forward) runs as much later as the clocks jumped: 02:30 runs at 03:30. When that would be the next day
+  (Greenland's clocks jump from 23:00 to midnight), it runs in the last minute before the jump.
 
 An expression for every hour (`*` as the hour) follows real time and runs in the repeated hour too. Offsets such as `+02:00` and Windows names such as
 `Eastern Standard Time` are refused (422). `next_run_at` is UTC, as before.
@@ -40,9 +41,20 @@ The second rule exists because Windows Fast Startup keeps the uptime running thr
 
 - **Sleep and hibernation of 15 minutes or more count as a start.** They cannot be told apart from Fast Startup. So does an agent service that was stopped that long.
 - Shut down with Fast Startup and switched on again within 15 minutes is **not** noticed. "Restart" always is, once the computer had been on for two minutes.
-- A lost connection does not count, however long: the agent keeps sampling and sends the samples later (up to 100), which proves that the computer was on.
-- Time in which the server was away does not count as silence. The scheduler notes each of its passes; a pause of more than 10 minutes is an absence. An
-  edition must therefore run housekeeping at least every 10 minutes, or only restarts are recognised.
+- **A lost connection** normally does not count: the agent keeps sampling and sends its newest samples when it is back (at most 99 besides the latest, fewer when they
+  are large). A computer that was off comes back with only a few minutes of samples. A backlog of more than two check-in intervals and a sample (at least 15 minutes, at
+  most 75 collect intervals) means that it was running, so the silence is no start. A backlog from before a shutdown is recognised by its times and does not count.
+  A lost connection **can** count when the agent has no such backlog: its buffer was lost, or its service did not run. It is also the other way round: a computer
+  that starts (Fast Startup) without a connection and stays offline for longer than that is not recognised, because its backlog looks the same.
+- **Time in which the server was away** does not count as silence. The scheduler notes each of its passes; a pause of more than 10 minutes is an absence, and the last 50
+  are remembered. An edition must therefore run housekeeping at least every 10 minutes, or only restarts are recognised.
+- **An outage the scheduler does not see** (web server, certificate, firewall, internet) is recognised by the fleet as a second safety net: when at least half of the
+  computers that were there, and at least three, fell silent together (within 10 minutes with default intervals) and came back together (within 20 minutes), nothing is
+  started on the silence alone. When that many fell silent together but have not come back yet, the start waits up to 20 minutes for the answer. An outage of fewer
+  computers, for example of one site, is left to the backlog rule. A proven restart always counts, so a power cut runs the schedule everywhere.
+- **A small fleet that is switched off and on together with Fast Startup looks like such an outage and is not started.** Kiosks that make up half of all computers are
+  an example. Turn Fast Startup off on them (`powercfg /h off`, or the policy "Require use of fast startup" disabled): each power-on is then a proven restart, which needs
+  none of these rules. This is the recommended setting wherever a start must not be missed.
 - The first check-in after the enrollment is not a start: the computer was on already when the agent was installed. Use "run now" for the first time.
 
 ## What happens then
@@ -53,7 +65,8 @@ schedule, computer in the target and on the right platform, script text hash, ri
 
 - **One job is enough.** When a job of the schedule still waits for the computer (the 05:00 run it missed), or the computer has begun one since it started, the start
   queues nothing. This holds for `overlap: queue` too.
-- **At most one start run every 15 minutes** per schedule and computer, whatever the computer reports. A start that comes sooner waits and runs when the 15 minutes
+- **At most one start run every 15 minutes** per schedule and computer, whatever the computer reports; a start that got no job (for example because the creator has no
+  rights any more) counts too. A start that comes sooner waits and runs when the 15 minutes
   are over, so updates that restart a computer twice do not swallow the run.
 - A job that was running when the computer restarted is waited for until the agent has reported it (with `overlap: skip`).
 - A start that has to wait (maintenance window, load, the 15 minutes) is dropped after `expires_s`, or after 30 minutes when `expires_s` is shorter.
@@ -69,9 +82,10 @@ and hash, never the script text.
 
 A check-in learns from the settings row it reads anyway whether there is an active start schedule. Without one it does nothing more. With one it compares values already in
 memory, keeps `uptime_s` in the device's last metrics, and writes one row only when the computer has started. A scheduler pass costs three small statements more
-(four with an active start schedule); the pass that queues the job of one started computer took 23 in all. `tests/Integration/Rmm/ScheduleAtStartTest.php` pins these counts.
+(four with an active start schedule); the pass that queues the job of one started computer took 23 in all. `tests/Integration/Rmm/ScheduleAtStartTest.php` pins these counts. The fleet question is one statement for all
+computers whose silence began and ended in the same 100 seconds, about 30 ms with 5,000 computers and 1.5 million check-in rows.
 
 ## Not tested
 
-The rules are proven with simulated check-ins and a real database. They have not been tried on a real Windows computer yet: try Restart, Shut down with Fast Startup,
+The rules are proven with a simulation of the agent's loop (sampling, buffer, repeated request, backoff) and with a real database. They have not been tried on a real Windows computer yet: try Restart, Shut down with Fast Startup,
 and sleep on one kiosk before relying on them.

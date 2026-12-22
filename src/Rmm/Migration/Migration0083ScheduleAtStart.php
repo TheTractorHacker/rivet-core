@@ -14,8 +14,8 @@ use RivetCore\Migration\MigrationInterface;
  *  - `rmm_schedule_runs.run_trigger` (default `time`, or `start`), and the unique key of a slot includes it, so a start run never takes the place of a timed
  *    slot of the same second;
  *  - `endpoint_agent_settings.start_schedules` (default 0): a copy of "is there an active start schedule", so a check-in learns it from the row it reads anyway;
- *  - `rmm_device_starts`: starts the scheduler has not worked yet, at most one row per device;
- *  - `rmm_scheduler_watch`: one row, when the scheduler last ran and the last time the server was away.
+ *  - `rmm_device_starts`: starts the scheduler has not worked yet, at most one row per device and kind;
+ *  - `rmm_scheduler_watch`: one row, when the scheduler last ran and when the server was away.
  *
  * Additive and idempotent: columns only when missing, at the end of their table, the new key is added before the old one is dropped. No row is rewritten.
  *
@@ -57,14 +57,13 @@ final class Migration0083ScheduleAtStart implements MigrationInterface
   `silent_until` datetime NOT NULL,
   `gap_min_s` int(11) NOT NULL,
   `checked_at` datetime DEFAULT NULL,
-  PRIMARY KEY (`device_id`),
+  PRIMARY KEY (`device_id`,`kind`),
   KEY `idx_checked` (`checked_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci');
         $database->execute('CREATE TABLE IF NOT EXISTS `rmm_scheduler_watch` (
   `id` tinyint(4) NOT NULL,
   `last_pass_at` datetime DEFAULT NULL,
-  `away_from` datetime DEFAULT NULL,
-  `away_until` datetime DEFAULT NULL,
+  `away_json` text DEFAULT NULL,
   PRIMARY KEY (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci');
         $database->execute('INSERT IGNORE INTO `rmm_scheduler_watch` (id) VALUES (1)');

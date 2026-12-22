@@ -19,7 +19,7 @@ final class DeviceStartTest extends TestCase
      */
     private function detect(int $now, ?int $uptime, ?int $collected = null, array $buffered = [], array $prev = [], int $gapMin = 900): ?array
     {
-        return DeviceStart::detect($prev + ['last_checkin' => self::T0, 'last_collected' => self::T0, 'uptime' => 28800], $now, $collected ?? $now, $uptime, static fn (): array => $buffered, 100, $gapMin);
+        return DeviceStart::detect($prev + ['last_checkin' => self::T0, 'last_collected' => self::T0, 'uptime' => 28800], $now, $collected ?? $now, $uptime, static fn (): array => $buffered, 900, $gapMin);
     }
 
     public function testARunningComputerNeverStarts(): void
@@ -62,8 +62,12 @@ final class DeviceStartTest extends TestCase
         // the connection was lost and the computer was switched off after that
         $s = $this->detect(self::T0 + 40000, 28800 + 40000, buffered: $samples);
         $this->assertSame([self::T0 + 6900, self::T0 + 40000], [$s['silent_from'], $s['silent_until']]);
-        // a loss so long that the list is full: the hole before the oldest sample proves nothing
-        $this->assertNull($this->detect(self::T0 + 20000, 28800 + 20000, buffered: range(self::T0 + 13960, self::T0 + 19900, 60)));
+        // a loss so long that the oldest samples are gone (99 is the most an agent sends), and one whose samples are so large that only 20 fit
+        foreach ([99, 20] as $n) {
+            $this->assertNull($this->detect(self::T0 + 28800, 28800 + 28800, buffered: range(self::T0 + 28800 - 60 * $n, self::T0 + 28740, 60)), "$n samples");
+        }
+        // a computer that started a few minutes ago brings a few
+        $this->assertNotNull($this->detect(self::T0 + 28800, 28800 + 28800, buffered: range(self::T0 + 28800 - 300, self::T0 + 28740, 60)));
     }
 
     public function testAnOldCheckinDeliveredLateDoesNotHideOrInventAStart(): void
@@ -88,5 +92,104 @@ final class DeviceStartTest extends TestCase
     public function testTheFirstCheckinIsNotAStart(): void
     {
         $this->assertNull($this->detect(self::T0, 30, prev: ['last_checkin' => 0, 'last_collected' => 0, 'uptime' => null]));
+    }
+
+    public function testTheLimitOfAFreshBacklog(): void
+    {
+        $this->assertSame([900, 900, 4500, 2250], [DeviceStart::freshMax(300, 60), DeviceStart::freshMax(60, 60), DeviceStart::freshMax(3600, 60), DeviceStart::freshMax(3600, 30)]);
+    }
+
+    /**
+     * The agent's own loop (endpoint-agent internal/agent, internal/buffer, api/backoff.go): a sample every collect interval into a ring that keeps the newest ones on
+     * disk, a check-in with the newest sample and the others as backlog, the SAME request again after a failure (also after a restart), a random backoff up to 15 minutes.
+     *
+     * @param \Closure(int):bool $on is the computer on
+     * @param \Closure(int):bool $online does the server answer
+     * @param \Closure(int):int $uptime
+     * @return list<string> the kind of every start the server saw
+     */
+    private function simulate(int $end, \Closure $on, \Closure $online, \Closure $uptime, int $ring, int $ci, int $collect): array
+    {
+        $kinds = [];
+        $samples = [];
+        $inflight = null;
+        $prev = ['last_checkin' => 0, 'last_collected' => 0, 'uptime' => null];
+        $attempt = $nextSample = $nextCheckin = 0;
+        $was = false;
+        for ($t = 1000000; $t < 1000000 + $end; $t += 5) {
+            $r = $t - 1000000;
+            if (!$on($r)) {
+                $was = false;
+                continue;
+            }
+            if (!$was) {
+                [$was, $attempt, $nextSample, $nextCheckin] = [true, 0, $t, $t];
+            }
+            if ($t >= $nextSample) {
+                $samples[] = [$t, $uptime($r)];
+                $samples = array_slice($samples, -$ring);
+                $nextSample = $t + $collect;
+            }
+            if ($t < $nextCheckin) {
+                continue;
+            }
+            if ($inflight === null && $samples === []) {
+                $samples[] = [$t, $uptime($r)];
+            }
+            $inflight ??= $samples;
+            if (!$online($r)) {
+                $nextCheckin = $t + (int) (mt_rand() / mt_getrandmax() * min(900, 5 * 2 ** min($attempt++, 10)));
+                continue;
+            }
+            [$collected, $up] = $inflight[count($inflight) - 1];
+            $older = array_column(array_slice($inflight, 0, -1), 0);
+            $s = DeviceStart::detect($prev, $t, $collected, $up, static fn (): array => $older, DeviceStart::freshMax($ci, $collect), DeviceStart::gapMin($ci, $collect));
+            if ($s !== null) {
+                $kinds[] = $s['kind'];
+            }
+            $prev = ['last_checkin' => $t, 'last_collected' => $collected, 'uptime' => $up];
+            $samples = array_values(array_filter($samples, static fn (array $x): bool => $x[0] > $collected));
+            $inflight = null;
+            $attempt = 0;
+            $nextCheckin = $t + (int) ($ci * (0.9 + 0.2 * mt_rand() / mt_getrandmax()));
+        }
+
+        return $kinds;
+    }
+
+    public function testWhatRealAgentsSendAfterOutagesAndShutdowns(): void
+    {
+        mt_srand(7);
+        $yes = static fn (int $t): bool => true;
+        $ran = static fn (int $t): int => 90000 + $t;
+        foreach ([[300, 60], [60, 60], [3600, 60], [300, 30], [900, 300]] as [$ci, $collect]) {
+            foreach ([100, 20] as $ring) {
+                if (($ring - 2) * $collect <= DeviceStart::freshMax($ci, $collect)) {
+                    continue;   // what fits is no longer than a fresh start can bring, so it proves nothing: the fleet rule covers it (ScheduleAtStartTest)
+                }
+                $n = "check-in $ci, collect $collect, ring $ring";
+                foreach ([7200, 28800, 259200] as $long) {
+                    $from = 20000;
+                    $until = $from + $long;
+                    $away = static fn (int $t): bool => $t < $from || $t >= $until;
+                    for ($device = 0; $device < 40; ++$device) {
+                        $this->assertSame([], $this->simulate($until + 20000, $yes, $away, $ran, $ring, $ci, $collect), "$n: an outage of $long seconds");
+                    }
+                    $off = $long >= DeviceStart::gapMin($ci, $collect) ? [DeviceStart::GAP] : [];   // two hours are too short for a computer that checks in every hour
+                    // switched off with Fast Startup, with a working connection: one start
+                    $this->assertSame($off, $this->simulate($until + 20000, $away, $yes, $ran, $ring, $ci, $collect), "$n: off for $long seconds");
+                    // the connection went two hours before the shutdown, so the old backlog is sent after the start: still one start
+                    $late = static fn (int $t): bool => $t < $from - 7200 || $t >= $until;
+                    $this->assertSame($off, $this->simulate($until + 20000, $away, $late, $ran, $ring, $ci, $collect), "$n: an old backlog");
+                    // a power cut: everything restarts
+                    $boot = static fn (int $t): int => $t < $from ? 90000 + $t : $t - $until + 30;
+                    $this->assertSame([DeviceStart::BOOT], $this->simulate($until + 20000, $away, $yes, $boot, $ring, $ci, $collect), "$n: a power cut");
+                    // a restart in the middle of an outage
+                    $mid = $from + intdiv($long, 2);
+                    $boot = static fn (int $t): int => $t < $mid ? 90000 + $t : $t - $mid + 30;
+                    $this->assertSame([DeviceStart::BOOT], $this->simulate($until + 20000, $yes, $away, $boot, $ring, $ci, $collect), "$n: a restart during an outage");
+                }
+            }
+        }
     }
 }

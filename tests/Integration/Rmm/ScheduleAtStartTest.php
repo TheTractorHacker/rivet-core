@@ -138,6 +138,13 @@ final class ScheduleAtStartTest extends AutomationTestCase
         $this->assertSame(0, $this->starts());
         $this->hk();
         $this->assertSame([], $this->jobs($this->d1));
+        // eight hours: the agent has only its newest samples left (99 besides the latest one, or fewer when they are large)
+        $up = 8200;
+        foreach ([99, 20] as $left) {
+            $this->pass(28800);
+            $this->ci($this->t1, $up += 28800, range($left * 60, 60, 60));
+            $this->assertSame(0, $this->starts());
+        }
     }
 
     public function testWhenTheServerWasAwayTheFleetHasNotStarted(): void
@@ -309,7 +316,7 @@ final class ScheduleAtStartTest extends AutomationTestCase
         $this->h->q("UPDATE rmm_schedules SET created_by = 1 WHERE schedule_id = $sid");
         $r = $this->h->module->suspensionActions()->suspend($this->admin, ['scope_type' => 'device', 'scope_id' => $this->d1, 'reason' => 'incident']);
         $this->assertTrue($r->ok, $r->message);
-        $this->setClock(240);
+        $this->pass(1200);
         $this->ci($this->t1, 20);
         $this->hk();
         $this->assertNotContains('queued', $this->states($this->d1));
@@ -496,6 +503,166 @@ final class ScheduleAtStartTest extends AutomationTestCase
         $one = $run();
         $this->assertSame(6, $idle, 'the two of a pass before, three to look, one for the noted starts');
         $this->assertLessThanOrEqual(25, $one);
+    }
+
+    public function testStartsWithoutAJobAreLimitedLikeTheOthers(): void
+    {
+        $s = $this->schedule();
+        $sid = (int) $s['schedule_id'];
+        $this->h->q("UPDATE rmm_schedules SET created_by = 12 WHERE schedule_id = $sid");   // may only look
+        $this->ci($this->t1, 90000);
+        for ($i = 0; $i < 60; ++$i) {
+            $this->setClock(60);
+            $this->ci($this->t1, $i % 2 === 0 ? 5 : 90000);
+            $this->hk();
+        }
+        $this->assertSame([], $this->jobs($this->d1));
+        $runs = $this->h->module->schedules()->runs($sid);
+        $this->assertLessThanOrEqual(4, count($runs));
+        $this->assertCount(count($runs), array_filter($this->h->audit->records(), static fn (array $r): bool => $r['action'] === 'Schedule Skipped'));
+    }
+
+    /**
+     * A fleet by its rows: every computer checked in every five minutes until $from, and (unless it stays away) again from $back on. The scheduler never noticed a thing.
+     *
+     * @param list<int|null> $spread seconds after now at which computer n comes back; null = it was there all the time
+     * @return list<int>
+     */
+    private function fleet(array $spread, int $silence, int $drop = 0): array
+    {
+        $now = $this->h->clock->now()->getTimestamp();
+        $sql = static fn (int $t): string => "'" . gmdate('Y-m-d H:i:s', $t) . "'";
+        $ids = [];
+        foreach ($spread as $n => $back) {
+            $this->h->q("INSERT INTO endpoint_agent_devices (install_id, hostname, os, arch, agent_version, asset_id, client_id, link_state, first_seen_at, last_checkin_at)
+                VALUES (UUID(), 'F-$n', 'windows', 'amd64', '1.0.0', " . (9000 + $n) . ", {$this->h->clientA}, 'linked', UTC_TIMESTAMP(), UTC_TIMESTAMP())");
+            $ids[] = $id = (int) $this->h->mysqli->insert_id;
+            $last = $now - $silence - ($n % 5) * 50 - $n * $drop;
+            $rows = [];
+            for ($k = 0; $k < 6; ++$k) {
+                $rows[] = "($id, $k, {$sql($last - $k * 300)})";
+            }
+            for ($t = $last + 300, $k = 10; $back === null && $t < $now + 1500; $t += 300, ++$k) {
+                $rows[] = "($id, $k, {$sql($t)})";
+            }
+            $this->h->q('INSERT INTO endpoint_agent_checkins (device_id, seq, received_at) VALUES ' . implode(',', $rows));
+            if ($back !== null) {
+                $this->fleetBack[$id] = [$now + $back, $last];
+            }
+        }
+
+        return $ids;
+    }
+
+    /** @var array<int,array{0:int,1:int}> */
+    private array $fleetBack = [];
+
+    /** Let $seconds pass with a scheduler pass a minute; the computers of the fleet come back when their time has come. */
+    private function fleetPass(int $seconds, string $kind = 'gap'): void
+    {
+        for ($i = 0; $i < $seconds; $i += 60) {
+            $this->setClock(60);
+            $now = $this->h->clock->now()->getTimestamp();
+            foreach ($this->fleetBack as $id => [$back, $last]) {
+                if ($back <= $now) {
+                    [$at, $from] = [gmdate('Y-m-d H:i:s', $now), gmdate('Y-m-d H:i:s', $last)];
+                    $this->h->q("INSERT INTO endpoint_agent_checkins (device_id, seq, received_at) VALUES ($id, 1000, '$at')");
+                    $this->h->q("INSERT INTO rmm_device_starts (device_id, kind, detected_at, since_at, silent_from, silent_until, gap_min_s) VALUES ($id, '$kind', '$at', '$at', '$from', '$at', 900)");
+                    unset($this->fleetBack[$id]);
+                }
+            }
+            $this->h->module->scheduleRunner()->run();
+        }
+    }
+
+    public function testAnOutageTheSchedulerDoesNotSeeStartsNothingOnTheSilenceAlone(): void
+    {
+        $this->schedule();
+        mt_srand(3);
+        $this->fleetPass(60);
+        foreach ([5, 200] as $n) {
+            foreach ([7200, 28800, 259200] as $silence) {
+                $this->h->q("UPDATE rmm_scheduler_watch SET away_json = '[]'");   // the scheduler ran all the time
+                $this->fleet(array_map(static fn (): int => mt_rand(0, 900), range(1, $n)), $silence);   // no backlog: the worst case
+                $this->fleetPass(3000);
+                $this->assertSame(0, $this->starts(), "$n computers, $silence s");
+                $this->assertSame(0, (int) $this->h->one('SELECT COUNT(*) FROM endpoint_agent_jobs'), "$n computers, $silence s");
+                $this->h->q('DELETE FROM endpoint_agent_checkins');
+            }
+        }
+    }
+
+    public function testAPowerCutRunsOnEveryComputerThatRestarted(): void
+    {
+        $this->schedule();
+        $this->fleetPass(60);
+        $this->h->q("UPDATE rmm_scheduler_watch SET away_json = '[]'");
+        $this->fleet(array_map(static fn (int $i): int => $i * 20, range(0, 39)), 7200);
+        $this->fleetPass(900, 'boot');
+        $this->assertSame(40, (int) $this->h->one('SELECT COUNT(DISTINCT device_id) FROM endpoint_agent_jobs'));
+    }
+
+    public function testAFewComputersOfAFleetAreStartedAtOnceAndAnOrdinaryMorningToo(): void
+    {
+        $this->schedule();
+        $this->fleetPass(60);
+        $this->h->q("UPDATE rmm_scheduler_watch SET away_json = '[]'");
+        // four kiosks are switched on together, eight other computers were there all night
+        $this->fleet([0, 0, 30, 60, ...array_fill(0, 8, null)], 36000);
+        $this->fleetPass(180);
+        $this->assertSame(4, (int) $this->h->one('SELECT COUNT(*) FROM endpoint_agent_jobs'), 'without a delay');
+        // everybody left and came at a different time
+        $this->h->q('DELETE FROM endpoint_agent_checkins');
+        $this->h->q('DELETE FROM endpoint_agent_jobs');
+        $this->fleet(array_map(static fn (int $i): int => $i * 120, range(0, 9)), 36000, 900);
+        $this->fleetPass(1500);
+        $this->assertSame(10, (int) $this->h->one('SELECT COUNT(*) FROM endpoint_agent_jobs'));
+    }
+
+    public function testASmallFleetThatWasSwitchedOffTogetherIsDecidedAfterTwentyMinutes(): void
+    {
+        $this->schedule();
+        $this->fleetPass(60);
+        $this->h->q("UPDATE rmm_scheduler_watch SET away_json = '[]'");
+        // five off at the same time, but only two come back together
+        $this->fleet([0, 60, 9000, 12000, 15000], 36000);
+        $this->fleetPass(900);
+        $this->assertSame([2, 0], [$this->starts(), (int) $this->h->one('SELECT COUNT(*) FROM endpoint_agent_jobs')], 'it could still be an outage');
+        $this->fleetPass(600);
+        $this->assertSame([0, 2], [$this->starts(), (int) $this->h->one('SELECT COUNT(*) FROM endpoint_agent_jobs')]);
+    }
+
+    public function testEveryAbsenceOfTheServerCountsAndAWaitingRestartLendsNothing(): void
+    {
+        $this->schedule();
+        $this->ci($this->t1, 90000);
+        // two hours in which the server is there for five minutes at a time only
+        $this->setClock(300);
+        for ($i = 0; $i < 6; ++$i) {
+            $this->setClock(1200);
+            $this->hk();
+            $this->setClock(120);
+            $this->hk();
+        }
+        $this->ci($this->t1, 90000 + 300 + 7920);
+        $this->assertSame(1, $this->starts());
+        $this->hk();
+        $this->assertSame([], $this->jobs($this->d1));
+        // a restart that waits (the last start run is recent) and then a silence: two rows, each judged by itself
+        $this->setClock(60);
+        $this->ci($this->t1, 10);
+        $this->hk();
+        $this->finish($this->d1);
+        $this->setClock(120);
+        $this->ci($this->t1, 5);
+        $this->hk();
+        $this->assertSame(['boot'], array_column($this->h->rows('SELECT kind FROM rmm_device_starts'), 'kind'));
+        $this->setClock(3600);   // the server is away
+        $this->ci($this->t1, 3605);
+        $this->assertSame(['boot', 'gap'], array_column($this->h->rows('SELECT kind FROM rmm_device_starts ORDER BY kind'), 'kind'));
+        $this->hk();
+        $this->assertSame(0, $this->starts());
+        $this->assertCount(2, $this->jobs($this->d1), 'the restart is served, the silence is not a second start');
     }
 
     public function testTheTimeZoneOfACronSchedule(): void

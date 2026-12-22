@@ -13660,6 +13660,7 @@
         "RivetCore\\Rmm\\Migration\\SuspensionSchema",
         "RivetCore\\Rmm\\Migration\\VulnerabilitySchema",
         "RivetCore\\Rmm\\Scripts\\DeviceStart",
+        "RivetCore\\Rmm\\Scripts\\FleetSilence",
         "RivetCore\\Rmm\\Store\\ClientMoves",
         "RivetCore\\Rmm\\Store\\DeviceNames",
         "RivetCore\\Rmm\\Store\\LazyChangeEventStore",

@@ -32,7 +32,7 @@ use RivetCore\Rmm\Support\Sql;
  *
  * STARTS. A schedule with `on_start` also runs on a computer that has started. The check-in notes the start ({@see DeviceStart}); a pass turns it into a job of the
  * pinned version for that device only, through the same steps as a timed run (approval, target, body hash, gate, overlap, grants, suspension, load shedding).
- * On top of these: a silence that the SERVER's own absence explains is not a start; a job of the schedule that still waits, or that the device has begun since it
+ * On top of these: a silence that the SERVER's own absence or an outage of the fleet ({@see FleetSilence}) explains is not a start; a job of the schedule that still waits, or that the device has begun since it
  * started, covers the start; and two start runs of one schedule on one device are at least {@see START_DISTANCE_S} apart (a later start waits, it is not lost).
  * `jitter_s` is not used: the start itself decides when. docs/rmm/SCRIPT_SCHEDULES.md.
  *
@@ -48,6 +48,8 @@ final class ScheduleRunner
     public const START_DISTANCE_S = 900;
     /** The scheduler runs every few minutes at most: a longer pause between two passes means that the server was away. */
     private const AWAY_AFTER_S = 600;
+    /** Absences of the server that are remembered. */
+    private const AWAY_KEEP = 50;
 
     public function __construct(
         private readonly Sql $sql,
@@ -86,7 +88,7 @@ final class ScheduleRunner
             return $out;
         }
         $now = $this->sql->time();
-        [$startable, $away] = $this->guarded(fn (): array => $this->watch($now), [[], [0, 0]]);
+        [$startable, $away] = $this->guarded(fn (): array => $this->watch($now), [[], []]);
         $due = $this->sql->all('SELECT * FROM rmm_schedules WHERE enabled = 1 AND approved_at IS NOT NULL AND next_run_at IS NOT NULL AND next_run_at <= ? ORDER BY next_run_at, schedule_id LIMIT ' . self::PASS_LIMIT,
             [gmdate('Y-m-d H:i:s', $now)]);
         $out['due'] = count($due);
@@ -144,20 +146,24 @@ final class ScheduleRunner
     /**
      * Note that the scheduler is running (a pause means the server was away) and which schedules run at a start; keeps the check-in's copy of "is there one" right.
      *
-     * @return array{0:list<array<string,mixed>>,1:array{0:int,1:int}} [active start schedules, the last time the server was away]
+     * @return array{0:list<array<string,mixed>>,1:list<array{0:int,1:int}>} [active start schedules, the times the server was away]
      */
     private function watch(int $now): array
     {
         $w = $this->sql->one('SELECT * FROM rmm_scheduler_watch WHERE id = 1');
         $last = Sql::ts($w['last_pass_at'] ?? null);
-        $away = [Sql::ts($w['away_from'] ?? null), Sql::ts($w['away_until'] ?? null)];
-        if ($now - $last > self::AWAY_AFTER_S) {
-            // Two absences with only a short time between them (a server that restarts twice) count as one.
-            $away = [$away[1] > 0 && $last - $away[1] <= self::AWAY_AFTER_S ? $away[0] : max(1, $last), $now];
+        $away = [];
+        $stored = json_decode((string) ($w['away_json'] ?? '[]'), true);
+        foreach (is_array($stored) ? $stored : [] as $a) {
+            if (is_array($a) && is_int($a[0] ?? null) && is_int($a[1] ?? null)) {
+                $away[] = [$a[0], $a[1]];
+            }
         }
-        $at = static fn (int $t): ?string => $t > 0 ? gmdate('Y-m-d H:i:s', $t) : null;
-        $this->sql->run('INSERT INTO rmm_scheduler_watch (id, last_pass_at, away_from, away_until) VALUES (1, ?, ?, ?)
-            ON DUPLICATE KEY UPDATE last_pass_at = VALUES(last_pass_at), away_from = VALUES(away_from), away_until = VALUES(away_until)', [$at($now), $at($away[0]), $at($away[1])]);
+        if ($now - $last > self::AWAY_AFTER_S) {
+            $away = array_slice([...$away, [$last, $now]], -self::AWAY_KEEP);
+        }
+        $this->sql->run('INSERT INTO rmm_scheduler_watch (id, last_pass_at, away_json) VALUES (1, ?, ?) ON DUPLICATE KEY UPDATE last_pass_at = VALUES(last_pass_at), away_json = VALUES(away_json)',
+            [gmdate('Y-m-d H:i:s', $now), json_encode($away)]);
 
         $startable = $this->sql->all('SELECT * FROM rmm_schedules WHERE on_start = 1 AND enabled = 1 AND approved_at IS NOT NULL ORDER BY schedule_id');
         if (($startable !== []) !== $this->settings->startSchedules()) {
@@ -172,41 +178,64 @@ final class ScheduleRunner
      * Turn the noted starts into jobs.
      *
      * @param list<array<string,mixed>> $schedules active schedules with on_start
-     * @param array{0:int,1:int} $away the last time the server was away
+     * @param list<array{0:int,1:int}> $away the times the server was away
      * @return array{starts:int,created:int,skipped:int}
      */
     private function starts(array $schedules, array $away, int $batch, int $now): array
     {
         $out = ['starts' => 0, 'created' => 0, 'skipped' => 0];
-        $starts = [];
-        foreach ($this->sql->all('SELECT * FROM rmm_device_starts ORDER BY checked_at IS NOT NULL, checked_at, device_id LIMIT ' . self::STARTS_LIMIT) as $row) {
-            $starts[(int) $row['device_id']] = $row;
+        $fleet = new FleetSilence($this->sql);
+        $rows = $this->sql->all('SELECT * FROM rmm_device_starts ORDER BY checked_at IS NOT NULL, checked_at, device_id, kind LIMIT ' . self::STARTS_LIMIT);
+        $real = [DeviceStart::BOOT => [], DeviceStart::GAP => []];
+        $waiting = [DeviceStart::BOOT => [], DeviceStart::GAP => []];
+        foreach ($rows as $row) {
+            $id = (int) $row['device_id'];
+            $verdict = $row['kind'] === DeviceStart::BOOT ? FleetSilence::OK : $this->silence($row, $away, $fleet, $now);
+            if ($verdict === FleetSilence::OK) {
+                $real[$row['kind']][$id] = $row;
+            } elseif ($verdict === FleetSilence::WAIT) {
+                $waiting[$row['kind']][$id] = true;
+            }
         }
-        $real = array_filter($starts, static function (array $row) use ($away): bool {
-            [$from, $until] = [Sql::ts((string) $row['silent_from']), Sql::ts((string) $row['silent_until'])];
-
-            // The time the server was away does not count as silence of the device.
-            return $row['kind'] === DeviceStart::BOOT || $until - $from - max(0, min($until, $away[1]) - max($from, $away[0])) >= (int) $row['gap_min_s'];
-        });
-        $out['starts'] = count($real);
-        $waiting = [];
-        foreach ($real === [] ? [] : $schedules as $s) {
-            // A schedule that fails does not hold up the others; its starts are tried again until its window closes.
-            $r = $this->guarded(fn (): array => $this->startRun($s, $real, $batch, $now), ['created' => 0, 'skipped' => 0, 'waiting' => array_fill_keys(array_keys($real), true)]);
-            $out['created'] += $r['created'];
-            $out['skipped'] += $r['skipped'];
-            $waiting += $r['waiting'];
+        // Proven restarts first: their job then covers a silence of the same computer.
+        foreach ($real as $kind => $starts) {
+            $out['starts'] += count($starts);
+            foreach ($starts === [] ? [] : $schedules as $s) {
+                // A schedule that fails does not hold up the others; its starts are tried again until its window closes.
+                $r = $this->guarded(fn (): array => $this->startRun($s, $starts, $batch, $now), ['created' => 0, 'skipped' => 0, 'waiting' => array_fill_keys(array_keys($starts), true)]);
+                $out['created'] += $r['created'];
+                $out['skipped'] += $r['skipped'];
+                $waiting[$kind] += $r['waiting'];
+            }
         }
         // A start is done with when no schedule still wants it. The time in the condition keeps a newer start that arrived meanwhile.
-        foreach ($starts as $id => $row) {
-            if (isset($waiting[$id])) {
-                $this->sql->run('UPDATE rmm_device_starts SET checked_at = ? WHERE device_id = ? AND detected_at = ?', [gmdate('Y-m-d H:i:s', $now), $id, $row['detected_at']]);
+        foreach ($rows as $row) {
+            $key = [(int) $row['device_id'], $row['kind'], $row['detected_at']];
+            if (isset($waiting[$row['kind']][$key[0]])) {
+                $this->sql->run('UPDATE rmm_device_starts SET checked_at = ? WHERE device_id = ? AND kind = ? AND detected_at = ?', [gmdate('Y-m-d H:i:s', $now), ...$key]);
             } else {
-                $this->sql->run('DELETE FROM rmm_device_starts WHERE device_id = ? AND detected_at = ?', [$id, $row['detected_at']]);
+                $this->sql->run('DELETE FROM rmm_device_starts WHERE device_id = ? AND kind = ? AND detected_at = ?', $key);
             }
         }
 
         return $out;
+    }
+
+    /**
+     * Is the silence of a computer explained by something else than being off? The time the server was away does not count, and the whole fleet may have been cut off.
+     *
+     * @param array<string,mixed> $row
+     * @param list<array{0:int,1:int}> $away
+     */
+    private function silence(array $row, array $away, FleetSilence $fleet, int $now): string
+    {
+        [$from, $until, $gapMin] = [Sql::ts((string) $row['silent_from']), Sql::ts((string) $row['silent_until']), (int) $row['gap_min_s']];
+        $silent = $until - $from;
+        foreach ($away as [$a, $b]) {
+            $silent -= max(0, min($until, $b) - max($from, $a));   // absences never overlap each other
+        }
+
+        return $silent < $gapMin ? FleetSilence::OUTAGE : $fleet->verdict($from, Sql::ts((string) $row['detected_at']), $gapMin, $now);
     }
 
     /**
@@ -291,7 +320,7 @@ final class ScheduleRunner
     /** @param array<string,mixed> $row a row of rmm_device_starts */
     private static function startSlot(array $row): string
     {
-        return 'start:' . $row['detected_at'];   // never equal to a timed slot
+        return 'start:' . $row['kind'] . ':' . $row['detected_at'];   // never equal to a timed slot
     }
 
     /**
@@ -303,7 +332,8 @@ final class ScheduleRunner
     private function startState(array $s, int $deviceId, string $since, int $now): string
     {
         $wait = false;
-        $rows = $this->sql->all("SELECT j.state, j.started_at, e.created_at, r.run_trigger FROM rmm_job_extra e JOIN endpoint_agent_jobs j ON j.job_id = e.job_id LEFT JOIN rmm_schedule_runs r ON r.run_id = e.run_id
+        // A start that was looked at and got no job (creator without rights, suspension ...) has no job row; it counts for the distance, so such starts write no more records than others.
+        $rows = $this->sql->all("SELECT j.state, j.started_at, e.created_at, r.run_trigger FROM rmm_job_extra e LEFT JOIN endpoint_agent_jobs j ON j.job_id = e.job_id LEFT JOIN rmm_schedule_runs r ON r.run_id = e.run_id
             WHERE e.schedule_id = ? AND e.device_id = ? AND e.created_at >= ?", [(int) $s['schedule_id'], $deviceId, gmdate('Y-m-d H:i:s', $now - ScheduleService::EXPIRES_MAX_S - 86400)]);
         foreach ($rows as $j) {
             if ($j['state'] === 'queued' || ($j['started_at'] !== null && (string) $j['started_at'] >= $since)) {

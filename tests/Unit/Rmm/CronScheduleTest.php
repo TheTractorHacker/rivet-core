@@ -157,4 +157,52 @@ final class CronScheduleTest extends TestCase
             $this->assertNull(CronSchedule::zone($bad), $bad);
         }
     }
+
+    /** Zones whose clocks change around midnight, among others, compared with a plain minute-by-minute reading of the wall clock. */
+    public function testADailyTimeAroundEveryClockChangeMatchesAPlainCalculation(): void
+    {
+        $changes = 0;
+        foreach (['America/Nuuk', 'America/Scoresbysund', 'Africa/Cairo', 'Asia/Beirut', 'Asia/Gaza', 'America/Havana', 'America/Santiago', 'America/Asuncion', 'Atlantic/Azores', 'Asia/Amman', 'Asia/Tehran', 'America/Sao_Paulo',
+            'America/St_Johns', 'Australia/Lord_Howe', 'Europe/Dublin', 'Africa/Casablanca', 'America/New_York', 'Pacific/Auckland'] as $zone) {
+            $tz = new \DateTimeZone($zone);
+            foreach (array_slice($tz->getTransitions(gmmktime(0, 0, 0, 1, 1, 2008), gmmktime(0, 0, 0, 1, 1, 2032)) ?: [], 1) as $change) {
+                ++$changes;
+                $first = intdiv($change['ts'] + $change['offset'], 86400) - 2;   // local days, counted from 1970
+                // the first instant of each local reading, minute by minute
+                $at = [];
+                for ($t = ($first - 1) * 86400; $t < ($first + 6) * 86400; $t += 60) {
+                    $at[$t + ($t < $change['ts'] ? $tz->getOffset(new \DateTimeImmutable('@' . $t)) : $change['offset'])] ??= $t;
+                }
+                foreach ([[0, 0], [0, 30], [1, 30], [2, 30], [5, 0], [23, 0], [23, 30], [23, 59]] as [$h, $m]) {
+                    $expected = [];
+                    for ($day = $first; $day < $first + 5; ++$day) {
+                        $wall = $day * 86400 + $h * 3600 + $m * 60;
+                        $run = $at[$wall] ?? null;
+                        if ($run === null) {
+                            // jumped over: as many minutes after the jump as it is after the last reading before it, on the same day; else the last minute of the day
+                            $run = $change['ts'] - 60;
+                            for ($back = $wall; !isset($at[$back]); $back -= 60);
+                            $later = $at[$back] + $wall - $back;
+                            $reading = array_search($later, $at, true);
+                            $run = $reading !== false && intdiv($reading, 86400) === $day ? $later : $run;
+                        }
+                        $expected[] = $run;
+                    }
+                    $got = [];
+                    $c = CronSchedule::parse("$m $h * * *");
+                    $t = new \DateTimeImmutable('@' . ($expected[0] - 60));
+                    for ($i = 0; $i < 5; ++$i) {
+                        $t = $c->nextIn($t, $tz);
+                        $got[] = $t?->getTimestamp();
+                    }
+                    if ($got !== $expected) {
+                        $show = static fn (array $l): string => implode(', ', array_map(static fn (?int $x): string => (new \DateTimeImmutable('@' . $x))->setTimezone($tz)->format('m-d H:i'), $l));
+                        $this->fail("$zone {$change['time']} $h:$m: expected " . $show($expected) . '; got ' . $show($got));
+                    }
+                }
+            }
+        }
+        $this->assertGreaterThan(400, $changes);
+        $this->assertSame(['2027-03-27 01:30', '2027-03-28 00:59', '2027-03-29 00:30'], $this->runs('30 23 * * *', 'America/Nuuk', '2027-03-26 12:00', 3));
+    }
 }
