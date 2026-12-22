@@ -461,6 +461,50 @@ func TestWindowsRestoreWithoutARecordedACLInheritsFromTheDirectory(t *testing.T)
 	}
 }
 
+// A record whose ACL cannot be applied is refused: the file stays in the quarantine (private) with its record, and nothing appears at the original path.
+func TestWindowsRestoreWithAnACLThatCannotBeAppliedIsRefused(t *testing.T) {
+	for _, cross := range []bool{false, true} {
+		testForceCrossDevice = false
+		e := qengine(t)
+		if err := e.ensureDir(); err != nil {
+			t.Fatal(err)
+		}
+		q := filepath.Join(e.StateDir, "quarantine")
+		privateDir(t, q)
+		f := filepath.Join(t.TempDir(), "a.exe")
+		os.WriteFile(f, []byte("x"), 0o644)
+		m, out := qjob(t, e, `{"action":"quarantine","path":`+jq(f)+`}`)
+		if m == nil {
+			t.Fatal(out)
+		}
+		id := m["item"].(map[string]any)["id"].(string)
+		side := filepath.Join(q, id+".json")
+		b, err := os.ReadFile(side)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var rec map[string]any
+		json.Unmarshal(b, &rec)
+		rec["acl"] = "D:(A;;GA;;;this-is-not-a-sid)"
+		b, _ = json.Marshal(rec)
+		os.WriteFile(side, b, 0o600)
+		testForceCrossDevice = cross
+		got, out := qjob(t, e, `{"action":"restore","id":"`+id+`"}`)
+		testForceCrossDevice = false
+		if got != nil || out == "" {
+			t.Fatalf("cross=%v: the restore went through: %v", cross, got)
+		}
+		if _, err := os.Stat(f); err == nil {
+			t.Errorf("cross=%v: a file is at the original path", cross)
+		}
+		for _, n := range []string{id + ".json", id + ".bin"} {
+			if _, err := os.Stat(filepath.Join(q, n)); err != nil {
+				t.Errorf("cross=%v: %s is gone: %v", cross, n, err)
+			}
+		}
+	}
+}
+
 // TestJunctionHelperProcess is the attacker of TestWindowsNoFileLandsOutsideWhileADirectoryIsAttacked, run as a second process: until the stop file
 // appears it keeps trying to turn the directory named in the target file into a junction to the victim, in place, as fast as it can.
 func TestJunctionHelperProcess(t *testing.T) {

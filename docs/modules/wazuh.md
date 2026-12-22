@@ -84,6 +84,12 @@ An internal manager (the usual case) needs its network in the connection's own `
 `manager_url`, `api_user`, `api_password` (secret), `indexer_url`, `indexer_user`, `indexer_password` (secret), `dashboard_url`, `dashboard_link_template`,
 `ca_pem`, `allowed_networks`. A connection per client (each MSP client brings its own credentials), or one **company-wide** connection (see below).
 
+### Who may change a connection
+
+Creating, changing, deleting and **testing** a provider connection (the client's own row or the company-wide one) is administrator-only, enforced in Core for every route: `SecurityIntegrationStore::save()`, `delete()` and `withSecrets()` and the REST `POST/PUT/DELETE security_integrations` and `.../test` routes need the `super_admin` role of the edition's `SecurityRoleResolver` (module option `security_roles`; with an access policy and no resolver every write is refused). The refusal is `SecurityIntegrationException` (`ADMIN_REQUIRED`), REST `403 {"code":"admin_required"}`. Reading stays with `security.view`.
+
+When `manager_url`, `indexer_url` or `ca_pem` changes, the stored secrets are never sent to the new address. The store drops them (`save()` with `$secrets === null`; the audit entry says `address_changed` and `secrets_dropped`); the REST update refuses with `422 {"code":"secrets_required","required_secrets":["api_password", ...]}` until every stored secret is sent again in `secrets` (`null` removes one). `SecurityIntegrationStore::addressChanged()` is the comparison (case, a trailing slash and a trailing dot do not count as a change).
+
 ## Company-wide connection
 
 The same settings can be saved once for every client: the row with `client_id` 0 (`SecurityIntegrationStore::GLOBAL_CLIENT_ID`, REST `scope=global`, see
@@ -94,10 +100,97 @@ layer, the highest role; `allowed_networks` stays super-admin-only.
 One manager then serves several clients, which changes three things (resolver implements `WazuhGlobalScope`):
 
 - **Polling.** `WazuhScheduledSync` reads health once and the agent list once per pass (`WazuhManagement::syncGlobalAgents()`), and the health monitor stores that one answer for each served client (`SharedHealthProvider`). Clients with an own Wazuh row keep their own connection and are polled as before. Agent ids are per manager, so only links under the same connection are compared.
-- **Matching.** An agent is linked only when exactly one served client has exactly one matching device (host name, address not contradicting). A name that fits devices of two clients is ambiguous for both and is never linked; each client sees only its own candidate device ids.
+- **Matching.** An agent is linked only when one client is clearly the owner, in this order: (1) the agent's Wazuh group is mapped to a client (`setGroupClient()`), and exactly one device of that client has the agent's host name; (2) the module option `wazuh_auto_match_by_name` is on (the `WazuhManagement` constructor argument `$autoMatchByName`) and exactly one computer in the **whole company** has that host name. The count includes computers of clients that have a connection of their own. By default (option off) a host name alone is only a **suggestion**: it is recorded and shown to an administrator, who confirms or rejects it (see "Suggestions and group mapping"). A name that fits two computers is ambiguous and is never linked. A single-company edition that wants automatic matching turns the option on; a multi-tenant edition leaves it off.
 - **Findings.** Findings are written per client from that client's own links, with the client and device id of the linked device; an unlinked agent produces none.
 
-A client user's `syncAgents()` under a global connection links only that client's devices and hides the names of agents that fit no device; `agents()` lists only agents linked to that client's devices. Not filtered per client: the manager's group list (`groups()`, `createGroup()`, `assignDeviceToGroup()`), which is manager-level and behind `wazuh.manager.edit`.
+A client user's `syncAgents()` under a global connection links only that client's devices and hides the names of agents that fit no device; `agents()` lists only agents linked to that client's devices. `groups()` lists, for a client under the global connection, only the groups of that client's own linked agents with counts over those agents. `syncGlobalAgents()` by a user needs the administrator role (the scheduler passes `SecuritySystemActor`).
+
+A client that uses the company-wide connection never sees the manager's fleet: its health (`WazuhProvider::health()`, the stored snapshot, alerts and the tickets made from them) carries the status and a general sentence, with no agent totals, no server version and no address. The full answer is `WazuhProvider::sharedHealth()` (interface `DetailedSharedHealthProvider`), stored once under client 0 and shown by the administrator's connection test.
+
+### Link identity
+
+A link belongs to the connection that made it: `security_wazuh_link.connection_key` is the row id of the connection and a hash of its normalised manager address (`WazuhConnectionIdentity`). Links of another connection are ignored by the provider, management and sync. They are ended (and the open Wazuh findings of those agents resolved) when a connection is created, removed or moved to another manager address, and links to agents the manager no longer lists are pruned on a complete agent read. The sync-state row of a removed or moved connection is deleted. `WazuhManagement::unlinkDevice($actor, $clientId, $deviceId)` ends one link (REST `POST wazuh/devices/{id}/unlink`).
+
+### Suspended links, binding and what a person decided
+
+- **Suspended, not deleted.** Links that migration 0075 cannot vouch for get `suspended_at`; their findings are hidden (`security_finding.suspended_at`) but keep status, alert and ticket, and are never resolved or counted. A sync that finds the same agent for the same computer restores both. Without auto-match the pair is a pending suggestion; confirming restores it.
+- **Binding.** A link stores the agent's name and registration date; if the manager reuses the id for another machine the link ends (a new agent).
+- **Pruning.** `WazuhManagerClient::agents()` fails on `error`, `failed_items`, a missing or changing total or a short read. An empty list never prunes. A link ends only after 3 complete reads without the agent over at least one day.
+- **Decisions stay.** `unlinkDevice()` records a rejected pair; no sync, mapped group or auto-match links it again until an administrator confirms it (`GET wazuh/suggestions?state=rejected`). Agents sharing a normalised name are ambiguous and never linked by name.
+- **Resolving.** Findings are resolved only when the manager health is `ok` and the read was complete (`WazuhProvider::lastReadWasComplete()`); an Indexer 404 is `WazuhException::NOT_FOUND` and resolves nothing.
+- **Ignored findings** reopen when severity rises; a connection change resolves them.
+- **Shared manager.** A client sees only `scope`, `provider`, `enabled` of an inherited connection and no manager version; only a super admin assigns a group that is mapped to a client; a client's sync returns `unmatched: {}`.
+- **One at a time.** A named lock per connection is shared by the scheduler and "sync now"; a manual run within 60 seconds (`wazuh_sync_cooldown`) or during another run gives `WazuhException::BUSY` (REST 429 `busy`).
+- **Flapping.** `security_provider_health.window_failures` counts failed checks in 6 hours; 5 raise the provider alert, which holds until the window is quiet.
+
+### What is hidden, missing or paused (round 3)
+
+Rule: nothing that is hidden, suspended, missing or not imported is counted as covered or as healthy; it is counted and shown as such, and every state that hides something has a way back.
+
+- **Hidden counts.** `WazuhManagement::hiddenCounts($actor, $clientId)` (and `hidden_links`, `findings_hidden`, `missing_agents` in `syncState()`, the overview `coverage.hidden`, `findings.hidden` and the device page `hidden`) report the links that are suspended, the open findings behind them and the agents that are missing. A client user who sees only one client gets the numbers, never the list. Coverage counts a Wazuh link only when it is active and its agent is present (`suspended_at IS NULL`, `missing_count = 0`).
+- **Way back.** `GET wazuh/hidden_links` (administrator, `?client_id=`), `POST wazuh/hidden_links/{device_id}/restore` and `.../discard` (body `client_id`), for the company-wide and for a client's own connection. Restore brings link and findings back; discard ends the link, keeps the findings visible and stores a rejection so the pair is not linked again without a person.
+- **Agent deleted and computer re-enrolled under a new id.** While an agent is missing, its findings are not resolved and the device is not covered; the device page shows `agent_missing_since`. With auto-match on the new agent is linked to the same device at once (the old link is replaced and audited as `security.wazuh.link_replaced`); with it off the pair is suggested at once. Findings of the old agent are resolved only after the new link is at least one day old and the device is linked to a present agent.
+- **Binding compares instants.** `dateAdd` is compared as a parsed instant (`WazuhLinkStore::instant()`), never as text, so `+00:00`, `Z` and fractional seconds are the same moment. A changed instant suspends the link (hidden, audited as `link_suspended`) instead of purging it. A rename with the same registration only updates the stored name.
+- **Mass change hold.** When at least 3 links and more than 20 % of a connection's active links change in one sync (restored or rebuilt manager), nothing changes: the last state is kept, the connection gets a `hold` (`reason`, `since`, `count`) in `syncState()`, the admin is told once (`security.wazuh.connection_held`), and `POST wazuh/accept_rebuild` (body `client_id`, 0 = company-wide) accepts the new state in one action (`rebuild_accepted`) and answers `{client_id, accepted, adopted, waiting}`. A changed link is taken over only when the agent's normalised name equals the name stored in the link (a link without a stored name is never guessed); for the company-wide connection no other computer of any client may carry that name. Every other changed link is hidden and waits for a person, so ids that a rebuilt manager hands out again to other clients' computers are not taken over by id (a computer with no known address, or automatic matching by name, leaves the name alone to decide: see known limits), and a new date for the whole fleet with the same names is accepted in one click. Every run, also one for a single client of the company-wide connection, judges the whole connection (the changed identities and what "many" is measured against), so a client's `sync_now` after a rebuild holds the connection too and imports nothing of another client's computers. A hold with no remaining changes clears itself.
+- **Per-kind pause.** Findings are read per kind (sca, vulnerability, fim). A missing index or a failed read pauses resolving of that kind only; `syncState().kinds` stores `index_missing`, `read_failed` or `manager_degraded` for each kind, visible to the admin. Resolving also needs a healthy, complete read, an agent that is present with an active link, and the kind read this run.
+- **Audit.** Every end of a link writes `security.wazuh.links_ended` (client, reason, count, the first 50 agent ids, findings resolved) through `WazuhLinkPurger`; also `link_suspended`, `link_replaced`, `link_restored`, `link_discarded`, `connection_held`, `rebuild_accepted`.
+- **Rejections.** A rejected pair is matched by agent id and by normalised name plus device, so re-enrolling does not bypass it. Unlinking a suspended or migration-suspended link stores the rejection too. A company-wide sync deletes only the pending suggestions of its own connection; rejections and other connections' rows are never touched. A rejected pair of a client's own connection can be confirmed again by an administrator.
+- **Saving a connection.** `SecurityIntegrationStore::save()` takes `?int $expectedVersion` (`SecurityIntegration::$version`, column `row_version`); the REST update sends the version it read and answers `409 conflict` if another save came first, so an old address is never stored with a new secret.
+- **Locks.** The sync lock exists per connection and per client; a global run skips a client that is busy and reports it as `skipped`, not as failed.
+
+### The `dateAdd` research (agent identity)
+
+Findings, from the Wazuh 4.9 and 5.0.0 sources (read from source, not from a running 5.0.0 server):
+
+- The API field `dateAdd` is the database column `date_add`, written once when the agent is inserted (`wdb_global_insert_agent` binds it); no update path exists, and restarts, keepalives and version updates do not change it. https://raw.githubusercontent.com/wazuh/wazuh/v4.9.0/src/wazuh_db/wdb_global.c
+- The framework turns it into a UTC-aware datetime (`get_date_from_timestamp`) and the API serialiser writes it with `isoformat(sep='T', timespec='seconds')`, so the text ends in `+00:00`, not `Z`. https://raw.githubusercontent.com/wazuh/wazuh/v4.9.0/framework/wazuh/core/agent.py, https://raw.githubusercontent.com/wazuh/wazuh/v4.9.0/framework/wazuh/core/utils.py, https://raw.githubusercontent.com/wazuh/wazuh/v4.9.0/api/api/util.py
+- A restore from a backup keeps the stored value; a rebuilt manager registers the agents again with a new date. That is why a mass change is held for a person instead of purging. Reference: https://documentation.wazuh.com/current/user-manual/api/reference.html
+
+- **Device transfer.** When a device moves to another client, `DeviceService::moveCarriedRows()` ends its Wazuh link (also a suspended one) and its pending suggestions; findings that are hidden (suspended Wazuh findings) are not moved: they stay with the old client, hidden and counted in its `findings_hidden`, so nothing hidden reaches the new client or disappears uncounted. Shown findings move as before.
+- Wazuh 5.0.0 (same reading, base https://raw.githubusercontent.com/wazuh/wazuh/v5.0.0/): `src/wazuh_db/schemas/schema_global.sql` has `agent.date_add INTEGER NOT NULL`; in `src/wazuh_db/src/wdb.c` (line 41) only the INSERT statement writes `date_add`, the other mentions (lines 65-66) only read it, and no UPDATE writes it; it is bound in `wdb_global_insert_agent` (`src/wazuh_db/src/wdb_global.c`, line 102); `framework/wazuh/core/agent.py` maps `dateAdd` to `date_add` (line 748) and converts it to a timezone-aware UTC datetime (lines 1537-1538). So the value is set once at registration in 5.0.0 too.
+- Not confirmed: the exact text a 5.0.0 server returns. The API specification's example shows `Z`, 4.9 writes `+00:00`. The comparison parses both as instants and tests cover both spellings (`WazuhDoubtTest`, same instant with another offset), so the difference does not matter.
+
+
+### Known limits
+
+- The provider keeps the manager's agent list for 60 seconds. A page or a query inside that window may use an older list; when the check finds a mismatch it re-reads once, but an agent that was replaced inside the window can still be read as the old one until it expires.
+- A held connection imports nothing, including new critical findings; the page must show the hold prominently (`syncState().hold`).
+- Small fleets (1 or 2 links) are never held: the hold needs at least 3 changed links.
+- A slow drift (a few links a day) stays below the limit and is hidden one by one instead.
+- A replaced agent's finding stays open without a link after an unlink; a person closes it.
+- A degraded newer manager pauses resolving (`manager_degraded`) and there is no way out other than a tested manager version.
+- The hidden findings of a moved device stay with the old client with no audit entry and no discard of their own yet.
+- Accepting by name: when the computer has no known address, or automatic matching by name is on, the name alone decides. A computer that has not enrolled again when accept is pressed can then be taken over by another client's computer of the same name that is the only one on the manager.
+- The address an agent reports is not stored with the link, so it is compared with the computer's known addresses at accept time only.
+
+### Readers that go by the linked agent id
+
+`WazuhLinkStore::readable($client, $connectionKey, $agents)` is the one function that says which agents of a client may be read now: its active links minus those whose agent on the manager is not the one the link was made with (read-only; no adopt, no hold, no change). `waiting` counts the rest. Used by:
+
+- `WazuhManagement::agents()` (the client's agent list, REST `GET wazuh/agents`) and `groups()` (`GET wazuh/groups`): the other computer is not listed or counted.
+- `WazuhManagement::assignDeviceToGroup()` (`POST wazuh/groups/{name}/assign`): refused with `REFUSED` while the device's agent waits.
+- `WazuhManagement::syncAgents()` and `syncGlobalAgents()`: `WazuhSyncResult::$waiting` and the `waiting` key of the run result; the held result lists only readable agents.
+- `WazuhProvider::queryEvents()` / `events()` (the Indexer queries for vulnerability, configuration and file-integrity findings), `discover()`, `version()` and `health()` for a device (device pages, `SecurityOverviewService::deviceSecurity()`): `agentFor()` and `queryEvents()` go through `readableLinks()`; `lastWaiting()` names what was skipped.
+- `WazuhScheduledSync::importFindings()`: findings of a waiting agent or computer are neither updated nor resolved, and the read is not complete for that computer.
+- `syncState().waiting_for_full_sync`: how many of the client's computers are not shown for this reason (stored in `security_wazuh_sync_state.waiting_count`, migration 0075).
+
+Accepting a rebuild also requires that the manager lists that name exactly once. With automatic matching by name off, the address the agent reports must be one the computer is known by when the computer has a known address.
+
+### Taking an agent over: one check, and the way out
+
+Accepting a rebuild, restoring a hidden link (`POST wazuh/hidden_links/{device_id}/restore`) and confirming a suggestion (`POST wazuh/suggestions/{id}/confirm`) all use `WazuhManagement::bindProblem()`: the agent's normalised name equals the name that was stored (the link's `agent_name`, the suggestion's `agent_name`; for a suggestion without one the computer's host name; a restore with no stored name is refused), the manager lists that name exactly once, no other computer of the company-wide connection carries that name (two clients can both have a `dc01`), and, with automatic matching by name off, the address the agent reports is one the computer is known by (no known address: not checked). A refusal changes nothing, is audited (`security.wazuh.link_refused`, with `action` and `reason` `no_name`, `name`, `duplicate`, `shared_name` or `address`), answers `409` and says how to go on.
+
+The way out is a person's choice of the agent: `POST wazuh/devices/{device_id}/link` with `client_id` and `agent_id` (`WazuhManagement::linkDevice()`; administrator; audited as `security.wazuh.link_manual`). The agent must be on the manager and not linked to another computer, the computer one of the client's; it clears an earlier rejection of the pair.
+
+`GET wazuh/hidden_links` and `GET wazuh/suggestions` (administrators only) add `current_agent_name`, `current_agent_ip` and `current_agent_state` (`same`, `different`, `gone`, `unknown`) next to the stored values, so a person sees what is there now. A person limited to one client gets `403` on both lists and on every confirm, restore and link; for such a person the pages show only counts, or that an agent is a different computer now. Pending suggestions whose agent changed its name, or whose name the manager lists twice, are dropped on every run and when a rebuild is accepted; a rejected pair is never dropped.
+
+### Suggestions and group mapping
+
+For administrators (`super_admin`): `WazuhManagement::suggestions()`, `confirmSuggestion($actor, $suggestionId)` (links that agent to that device; throws `WazuhException` `REFUSED` for an old or unknown suggestion), `rejectSuggestion($actor, $suggestionId)`, `setGroupClient($actor, $group, $clientId|null)` and `groupClients()`; REST `GET wazuh/suggestions`, `POST wazuh/suggestions/{id}/confirm` and `/reject`, `GET wazuh/group_mappings`, `PUT wazuh/group_mappings/{group}` (`{"client_id": 7}` or `null`). A rejected suggestion is not offered again. A suggestion row is `{id, agent_id, agent_name, client_id, device_id, device_hostname, state, created_at}`.
+
+### Sync this connection now
+
+`WazuhScheduledSync::syncConnection($actor, $clientId)` (client 0 is the company-wide connection) does what the scheduler does for one connection: agents, links, findings. It returns `{agents, matched, findings, resolved, reason?}`; `reason` is `health_down`, `health_unknown` or `indexer_unavailable` when findings were not read. A user needs `security.manage` (and the administrator role for client 0); the scheduler passes `SecuritySystemActor`. `RmmModule::wazuhSync()` builds it; REST `POST wazuh/sync_now` with `client_id` (or `scope=global`).
 
 ## Agent sync and groups
 
@@ -120,6 +213,8 @@ manager, configurable); Core only names the ability.
 vulnerability, check or file record is requested (`size: 0`) or stored. Only the 60 second in-memory cache of the version and agent list exists in Core;
 the finding rows are written by the caller through `SecurityFindingStore::record()`. A kind that drops to zero produces no finding, so the caller resolves
 the stale one. External ids: `agent:<id>:<kind>`.
+
+`WazuhScheduledSync` imports findings when the manager's health is `ok` **or `degraded`** (for example a manager newer than the tested version); it skips the import, and resolves nothing, when the health is `down` or `unknown`, when there is no Indexer, or when a read was incomplete (`WazuhIndexerClient` throws `PROTOCOL` for a timed-out search or one with failed shards).
 
 <!-- skip: needs a database, a key ring and a Wazuh manager -->
 ```php
@@ -147,4 +242,6 @@ refused ability.
 ## Security notes
 
 Credentials are only read through the sealed store and held in `WazuhConnection` (hidden from `var_dump`, not serialisable). The configured URL is vetted
-(SSRF guard, https only) at every call and the connection is pinned to the vetted addresses.
+(SSRF guard, https only) at every call and the connection is pinned to the vetted addresses: `CurlWazuhTransport` requests the vetted host text
+(`WebhookDispatcher::pinnedUrl()`, so a trailing dot cannot send curl to a different name), checks the address curl reached (`CURLINFO_PRIMARY_IP`) and
+never uses `http_proxy`, `https_proxy` or `all_proxy` from the environment.

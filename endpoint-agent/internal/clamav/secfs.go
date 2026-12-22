@@ -24,9 +24,9 @@ var (
 	errNoRelRename = errors.New("relative_rename_unsupported")
 	// Windows: a renamed file did not land in the held directory and could not simply be put back. Its content is kept (put back by copy, or the file
 	// stays where it landed when even that failed); the job fails with this reason so that somebody looks at it.
-	errMisplacedFile = errors.New("misplaced_file")
-	// A restore put the file back but could not give it its permissions (Windows ACL): reported as a warning on a successful restore, not as a failure.
-	errPermsNotRestored = errors.New("permissions_not_restored")
+	errMisplacedFile    = errors.New("misplaced_file")
+	errPermsNotRestored = errors.New("permissions_not_restored") // a restore was refused: the recorded permissions could not be given; file and record stay in the quarantine
+	errRestoreStranded  = errors.New("restore_incomplete")       // the same, and the file could not be moved back: it stays where it is, private
 )
 
 // misplacedError is errMisplacedFile that also says where the file is: put back or copied back failed, so it stays where it landed.

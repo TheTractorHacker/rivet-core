@@ -63,7 +63,7 @@ final class SecurityWiringApiTest extends TestCase
                 };
             }
         };
-        $this->h = new RmmHarness(options: ['security_envelope' => new Envelope(KeyRing::single(random_bytes(32), 'k1')), 'security_roles' => $roles, 'wazuh_transport' => $this->wazuh], policy: $policy);
+        $this->h = new RmmHarness(options: ['security_envelope' => new Envelope(KeyRing::single(random_bytes(32), 'k1')), 'security_roles' => $roles, 'wazuh_transport' => $this->wazuh, 'wazuh_auto_match_by_name' => true], policy: $policy);
         (new MigrationRunner($this->h->db, CoreMigrations::all(), $this->h->clock))->run();
         foreach (['security_integration', 'security_finding', 'security_device_state', 'security_provider_health', 'security_alert_state', 'security_wazuh_link', 'security_job_run', 'clamav_job', 'clamav_quarantine', 'clamav_schedule',
             'security_config_profile', 'security_config_revision', 'security_config_approval', 'security_config_deployment', 'security_config_deployment_device', 'security_config_applied', 'security_config_drift', 'security_config_setting'] as $t) {
@@ -183,25 +183,25 @@ final class SecurityWiringApiTest extends TestCase
     {
         $this->all();
         $body = ['client_id' => $this->a, 'provider' => 'wazuh', 'settings' => ['manager_url' => 'https://wazuh.example.test:55000', 'api_user' => 'wazuh-wui'], 'secrets' => ['api_password' => 'api-pass']];
-        [$s, $j] = $this->call(self::TECH, 'POST', ['security_integrations'], [], $body);
+        [$s, $j] = $this->call(self::SUPER, 'POST', ['security_integrations'], [], $body);
         $this->assertSame(201, $s, json_encode($j));
         $this->assertSame(['api_password'], $j['secret_names']);
         $this->assertStringNotContainsString('api-pass', (string) json_encode($j));
-        $this->assertSame(409, $this->call(self::TECH, 'POST', ['security_integrations'], [], $body)[0], 'create twice');
+        $this->assertSame(409, $this->call(self::SUPER, 'POST', ['security_integrations'], [], $body)[0], 'create twice');
 
         $raw = (string) $this->h->db->fetchOne('SELECT settings_json, secrets_enc FROM security_integration WHERE client_id = ?', [$this->a])['secrets_enc'];
         $this->assertStringNotContainsString('api-pass', $raw);
 
-        [$s, $j] = $this->call(self::TECH, 'GET', ['security_integrations', 'wazuh'], ['client_id' => (string) $this->a]);
+        [$s, $j] = $this->call(self::SUPER, 'GET', ['security_integrations', 'wazuh'], ['client_id' => (string) $this->a]);
         $this->assertSame([200, ['api_password'], 'wazuh'], [$s, $j['secret_names'], $j['provider']]);
         $this->assertStringNotContainsString('api-pass', (string) json_encode($j));
 
         // a secret in "settings", an unknown field and a non-secret in "secrets" are all refused
         foreach ([['settings' => ['api_password' => 'x']], ['settings' => ['nope' => 'x']], ['secrets' => ['manager_url' => 'x']]] as $bad) {
-            $this->assertSame(422, $this->call(self::TECH, 'PUT', ['security_integrations', 'wazuh'], [], ['client_id' => $this->a] + $bad)[0]);
+            $this->assertSame(422, $this->call(self::SUPER, 'PUT', ['security_integrations', 'wazuh'], [], ['client_id' => $this->a] + $bad)[0]);
         }
         // a partial update keeps the other secret; omitted settings are kept
-        [$s, $j] = $this->call(self::TECH, 'PUT', ['security_integrations', 'wazuh'], [], ['client_id' => $this->a, 'secrets' => ['indexer_password' => 'idx-pass']]);
+        [$s, $j] = $this->call(self::SUPER, 'PUT', ['security_integrations', 'wazuh'], [], ['client_id' => $this->a, 'secrets' => ['indexer_password' => 'idx-pass']]);
         $this->assertSame(200, $s, json_encode($j));
         $this->assertSame(['api_password', 'indexer_password'], $j['secret_names']);
         $this->assertSame('wazuh-wui', $j['settings']['api_user']);
@@ -209,22 +209,22 @@ final class SecurityWiringApiTest extends TestCase
         $this->assertCount(1, $list['items']);
 
         // test connection: the fake manager answers, the stored secrets are used and never returned
-        [$s, $j] = $this->call(self::TECH, 'POST', ['security_integrations', 'wazuh', 'test'], [], ['client_id' => $this->a]);
+        [$s, $j] = $this->call(self::SUPER, 'POST', ['security_integrations', 'wazuh', 'test'], [], ['client_id' => $this->a]);
         $this->assertSame(200, $s, json_encode($j));
         $this->assertSame('ok', $j['status']);
         $this->assertStringNotContainsString('api-pass', (string) json_encode($j));
         $this->wazuh->failWith = 'unreachable';
-        $this->assertSame('down', $this->call(self::TECH, 'POST', ['security_integrations', 'wazuh', 'test'], [], ['client_id' => $this->a])[1]['status']);
+        $this->assertSame('down', $this->call(self::SUPER, 'POST', ['security_integrations', 'wazuh', 'test'], [], ['client_id' => $this->a])[1]['status']);
 
-        $this->assertSame(200, $this->call(self::TECH, 'DELETE', ['security_integrations', 'wazuh'], ['client_id' => (string) $this->a])[0]);
-        $this->assertSame(404, $this->call(self::TECH, 'GET', ['security_integrations', 'wazuh'], ['client_id' => (string) $this->a])[0]);
-        $this->assertSame(404, $this->call(self::TECH, 'DELETE', ['security_integrations', 'wazuh'], ['client_id' => (string) $this->a])[0]);
+        $this->assertSame(200, $this->call(self::SUPER, 'DELETE', ['security_integrations', 'wazuh'], ['client_id' => (string) $this->a])[0]);
+        $this->assertSame(404, $this->call(self::SUPER, 'GET', ['security_integrations', 'wazuh'], ['client_id' => (string) $this->a])[0]);
+        $this->assertSame(404, $this->call(self::SUPER, 'DELETE', ['security_integrations', 'wazuh'], ['client_id' => (string) $this->a])[0]);
     }
 
     public function testAProviderWhoseSwitchIsOffCannotBeConfigured(): void
     {
         $this->on(['security_config' => true, 'security_providers' => true]);
-        [$s, $j] = $this->call(self::TECH, 'POST', ['security_integrations'], [], ['client_id' => $this->a, 'provider' => 'wazuh', 'settings' => []]);
+        [$s, $j] = $this->call(self::SUPER, 'POST', ['security_integrations'], [], ['client_id' => $this->a, 'provider' => 'wazuh', 'settings' => []]);
         $this->assertSame([404, 'disabled'], [$s, $j['code']]);
     }
 
@@ -339,7 +339,7 @@ final class SecurityWiringApiTest extends TestCase
         $other = $this->device($this->b, 'web02');
         $this->wazuh->addAgent('001', 'web01', '10.0.0.5')->addAgent('002', 'web02', '10.0.0.9')->addVulnerability('001', 'High')->addVulnerability('001', 'Critical');
         $this->assertSame([502, 'upstream'], [$this->call(self::TECH, 'GET', ['wazuh', 'agents'], ['client_id' => (string) $this->a])[0], 'upstream'], 'no connection yet is an upstream refusal, not a crash');
-        $this->call(self::TECH, 'POST', ['security_integrations'], [], ['client_id' => $this->a, 'provider' => 'wazuh', 'settings' => ['manager_url' => 'https://wazuh.example.test:55000', 'api_user' => 'wazuh-wui', 'indexer_url' => 'https://wazuh.example.test:9200', 'indexer_user' => 'admin'], 'secrets' => ['api_password' => 'api-pass', 'indexer_password' => 'idx-pass']]);
+        $this->call(self::SUPER, 'POST', ['security_integrations'], [], ['client_id' => $this->a, 'provider' => 'wazuh', 'settings' => ['manager_url' => 'https://wazuh.example.test:55000', 'api_user' => 'wazuh-wui', 'indexer_url' => 'https://wazuh.example.test:9200', 'indexer_user' => 'admin'], 'secrets' => ['api_password' => 'api-pass', 'indexer_password' => 'idx-pass']]);
 
         [$s, $j] = $this->call(self::VIEWER, 'GET', ['wazuh', 'agents'], ['client_id' => (string) $this->a]);
         $this->assertSame(200, $s, json_encode($j));
@@ -381,7 +381,7 @@ final class SecurityWiringApiTest extends TestCase
         $upd = ['client_id' => $this->a, 'settings' => ['manager_url' => 'https://10.1.2.3:55000', 'api_user' => 'wazuh-wui', 'allowed_networks' => ['0.0.0.0/0']]];
         $this->assertSame(403, $this->call(self::TECH, 'PUT', ['security_integrations', 'wazuh'], [], $upd)[0]);
         $upd['settings']['allowed_networks'] = ['10.0.0.0/8'];
-        $this->assertSame(200, $this->call(self::TECH, 'PUT', ['security_integrations', 'wazuh'], [], $upd)[0], 'an unchanged list is not a change');
+        $this->assertSame(200, $this->call(self::SUPER, 'PUT', ['security_integrations', 'wazuh'], [], $upd)[0], 'an unchanged list is not a change');
     }
 
     public function testScheduledSyncResolvesNothingWhenTheIndexerFails(): void
@@ -389,7 +389,7 @@ final class SecurityWiringApiTest extends TestCase
         $this->all();
         $this->device($this->a, 'web01');
         $this->wazuh->addAgent('001', 'web01', '10.0.0.5')->addVulnerability('001', 'High');
-        $this->call(self::TECH, 'POST', ['security_integrations'], [], ['client_id' => $this->a, 'provider' => 'wazuh', 'settings' => ['manager_url' => 'https://wazuh.example.test:55000', 'api_user' => 'wazuh-wui', 'indexer_url' => 'https://wazuh.example.test:9200', 'indexer_user' => 'admin'], 'secrets' => ['api_password' => 'api-pass', 'indexer_password' => 'idx-pass']]);
+        $this->call(self::SUPER, 'POST', ['security_integrations'], [], ['client_id' => $this->a, 'provider' => 'wazuh', 'settings' => ['manager_url' => 'https://wazuh.example.test:55000', 'api_user' => 'wazuh-wui', 'indexer_url' => 'https://wazuh.example.test:9200', 'indexer_user' => 'admin'], 'secrets' => ['api_password' => 'api-pass', 'indexer_password' => 'idx-pass']]);
         $this->call(self::TECH, 'POST', ['wazuh', 'sync'], [], ['client_id' => $this->a]);
         $this->h->module->housekeeping()->run();
         $open = fn (): int => (int) $this->h->db->fetchOne("SELECT COUNT(*) c FROM security_finding WHERE provider = 'wazuh' AND client_id = ? AND status IN ('open','acknowledged')", [$this->a])['c'];
@@ -410,9 +410,9 @@ final class SecurityWiringApiTest extends TestCase
         $this->all();
         $dev = $this->device($this->a, 'web01');
         $this->wazuh->addAgent('001', 'web01', '10.0.0.5')->addVulnerability('001', 'High');
-        $this->call(self::TECH, 'POST', ['security_integrations'], [], ['client_id' => $this->a, 'provider' => 'wazuh', 'settings' => ['manager_url' => 'https://wazuh.example.test:55000', 'api_user' => 'wazuh-wui', 'indexer_url' => 'https://wazuh.example.test:9200', 'indexer_user' => 'admin'], 'secrets' => ['api_password' => 'api-pass', 'indexer_password' => 'idx-pass']]);
+        $this->call(self::SUPER, 'POST', ['security_integrations'], [], ['client_id' => $this->a, 'provider' => 'wazuh', 'settings' => ['manager_url' => 'https://wazuh.example.test:55000', 'api_user' => 'wazuh-wui', 'indexer_url' => 'https://wazuh.example.test:9200', 'indexer_user' => 'admin'], 'secrets' => ['api_password' => 'api-pass', 'indexer_password' => 'idx-pass']]);
         $now = gmdate('Y-m-d H:i:s');
-        $this->h->db->execute("INSERT INTO security_finding (provider, client_id, device_id, severity, kind, title, ref_url, first_seen, last_seen, external_id, status) VALUES ('wazuh', ?, ?, 'high', 'vuln', 'CVE-gone', '', ?, ?, 'ext-gone', 'open')", [$this->a, $dev, $now, $now]);
+        $this->h->db->execute("INSERT INTO security_finding (provider, client_id, device_id, severity, kind, title, ref_url, first_seen, last_seen, external_id, status) VALUES ('wazuh', ?, ?, 'high', 'sca', '1 failed SCA check', '', ?, ?, 'agent:001:sca', 'open')", [$this->a, $dev, $now, $now]);
         $id = (int) $this->h->db->fetchOne('SELECT LAST_INSERT_ID() AS id')['id'];
         try {
             $this->h->module->securityFindings()->setStatus(null, $this->a, $id, \RivetCore\Security\FindingStatus::Resolved);

@@ -36,6 +36,7 @@ final class DeviceTransferCompletenessTest extends RmmTestCase
         'security_config_deployment_device' => 'ledger row of a configuration deployment of the client that made it: it keeps that client, like the deployment itself',
         'security_config_drift' => 'drift record against a profile of the client that owns the profile: it keeps that client',
         'security_wazuh_link' => 'the link to an agent of the old client\'s Wazuh: it is deleted by DeviceService::moveCarriedRows() when the device leaves that client, not rewritten',
+        'security_wazuh_suggestion' => 'a name match waiting for an administrator, offered under the old client: it is deleted by DeviceService::moveCarriedRows() when the device leaves that client, not rewritten',
         'security_config_job' => 'ledger of the configuration agent jobs of a deployment or drift check of the client that owns the profile: it keeps that client (its reports are applied to that client\'s deployment), like security_config_deployment_device',
         'clamav_job' => 'ledger of ClamAV jobs: it keeps the client the job was queued for, like the security findings it produced',
         'clamav_quarantine' => 'ClamAV quarantine records (an audit trail of a file held on the device): they keep the client they were recorded for',
@@ -267,5 +268,26 @@ final class DeviceTransferCompletenessTest extends RmmTestCase
         $this->assertSame(1, (int) $this->h->rows("SELECT COUNT(*) c FROM security_finding WHERE client_id = $B AND id = {$ids['open']}")[0]['c'], 'the finding moved');
         $m->query("DELETE FROM security_finding WHERE device_id = {$this->dev}");
         $m->query("DELETE FROM clamav_alert_pending WHERE device_id = {$this->dev}");
+    }
+
+    public function testASuspendedWazuhLinkAndItsHiddenFindingsDoNotReachTheNewClientAndStayCounted(): void
+    {
+        $A = $this->h->clientA;
+        $B = $this->h->clientB;
+        $now = gmdate('Y-m-d H:i:s');
+        $m = $this->h->mysqli;
+        $m->query("INSERT INTO security_wazuh_link (client_id, agent_id, device_id, linked_at, suspended_at, suspended_reason) VALUES ($A, '017', {$this->dev}, '$now', '$now', 'identity')");
+        $m->query("INSERT INTO security_finding (client_id, provider, external_id, device_id, severity, kind, title, first_seen, last_seen, status, suspended_at) VALUES ($A, 'wazuh', 'agent:017:sca:" . $this->dev . "', {$this->dev}, 'high', 'sca', 'hidden', '$now', '$now', 'open', '$now')");
+        $m->query("INSERT INTO security_finding (client_id, provider, external_id, device_id, severity, kind, title, first_seen, last_seen, status) VALUES ($A, 'wazuh', 'agent:018:sca:" . $this->dev . "', {$this->dev}, 'high', 'sca', 'shown', '$now', '$now', 'open')");
+
+        $this->assertTrue($this->svc()->transfer($this->dev, $B, 0, 1));
+
+        $this->assertSame([], $this->h->rows("SELECT * FROM security_wazuh_link WHERE device_id = {$this->dev}"), 'no link reaches the new client');
+        $this->assertSame(0, (int) $this->h->rows("SELECT COUNT(*) c FROM security_finding WHERE client_id = $B AND suspended_at IS NOT NULL AND device_id = {$this->dev}")[0]['c'], 'nothing hidden reaches the new client');
+        $this->assertSame(1, (int) $this->h->rows("SELECT COUNT(*) c FROM security_finding WHERE client_id = $A AND suspended_at IS NOT NULL AND device_id = {$this->dev}")[0]['c'], 'the hidden finding stays with the old client');
+        $this->assertSame(1, \RivetCore\Security\Wazuh\WazuhSyncStateStore::counts(new \RivetCore\Rmm\Support\Sql($this->h->db, $this->h->clock), [$A])['findings_hidden'], 'and is still counted there');
+        $this->assertSame(0, \RivetCore\Security\Wazuh\WazuhSyncStateStore::counts(new \RivetCore\Rmm\Support\Sql($this->h->db, $this->h->clock), [$B])['findings_hidden']);
+        $this->assertSame(1, (int) $this->h->rows("SELECT COUNT(*) c FROM security_finding WHERE client_id = $B AND suspended_at IS NULL AND device_id = {$this->dev}")[0]['c'], 'a shown finding moves as before');
+        $m->query("DELETE FROM security_finding WHERE device_id = {$this->dev}");
     }
 }

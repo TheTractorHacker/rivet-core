@@ -13,7 +13,8 @@ use RivetCore\Rmm\Support\Sql;
  * hold a host or a credential and is never stored). A client whose integration was removed or disabled has its snapshot dropped.
  *
  * A company-wide connection (client_id 0, see {@see SecurityIntegrationStore}) is checked for every client that has no row of its own for the provider: a
- * {@see SharedHealthProvider} is asked once and its answer is stored for each served client; any other provider is asked per client.
+ * {@see SharedHealthProvider} is asked once and its answer is stored for each served client (a {@see DetailedSharedHealthProvider} gives the client a general
+ * answer, and the full one is stored under client id 0, the connection itself); any other provider is asked per client.
  *
  * @api
  */
@@ -65,10 +66,14 @@ final class SecurityHealthMonitor
                 $seen[$c . '|' . $id] = true;
             }
             if ($providers[$id] instanceof SharedHealthProvider) {
-                $health = $this->ask($providers[$id], $served[0], $out);
+                $full = $providers[$id] instanceof DetailedSharedHealthProvider ? $this->askFull($providers[$id], $served[0]) : null;
+                $health = $full === null ? $this->ask($providers[$id], $served[0], $out) : $providers[$id]->clientView($full);
                 foreach ($served as $c) {
-                    $this->store->record($c, $id, $health);
+                    $this->store->record($c, $id, $health);   // what a client may see of the shared connection
                 }
+                // the connection itself (client 0): the full answer, for administrators and for the one shared alert
+                $this->store->record(SecurityIntegrationStore::GLOBAL_CLIENT_ID, $id, $full ?? $health);
+                $seen[SecurityIntegrationStore::GLOBAL_CLIENT_ID . '|' . $id] = true;
                 ++$out['checked'];
                 continue;
             }
@@ -101,6 +106,15 @@ final class SecurityHealthMonitor
             ++$out['failed'];
 
             return new ProviderHealth(HealthStatus::Down, 'The health check failed.');
+        }
+    }
+
+    private function askFull(DetailedSharedHealthProvider $provider, int $client): ?ProviderHealth
+    {
+        try {
+            return $provider->sharedHealth($client);
+        } catch (\Throwable) {
+            return null;
         }
     }
 

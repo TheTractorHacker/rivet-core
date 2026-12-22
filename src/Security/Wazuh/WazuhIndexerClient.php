@@ -99,12 +99,17 @@ final class WazuhIndexerClient
             throw new WazuhException('The Wazuh Indexer refused the credentials.', WazuhException::AUTH);
         }
         if ($r->status === 404) {
-            return []; // the index does not exist yet: no data
+            // a missing index is not "nothing is reported": a newer Wazuh names its indexes differently, and a caller must not resolve anything from that
+            throw new WazuhException('The Wazuh Indexer has no such index (HTTP 404).', WazuhException::NOT_FOUND);
         }
         $d = $r->status === 200 ? $r->json() : null;
         $buckets = $d['aggregations']['by_agent']['buckets'] ?? null;
         if (!is_array($buckets)) {
             throw new WazuhException('The Wazuh Indexer answered unexpectedly (HTTP ' . $r->status . ').', WazuhException::PROTOCOL);
+        }
+        // a search that timed out or lost shards answers 200 with part of the data: that is not "nothing is reported", and must never resolve a finding
+        if (($d['timed_out'] ?? false) === true || (int) ($d['_shards']['failed'] ?? 0) > 0) {
+            throw new WazuhException('The Wazuh Indexer answered with an incomplete result.', WazuhException::PROTOCOL);
         }
         $out = [];
         foreach ($buckets as $b) {

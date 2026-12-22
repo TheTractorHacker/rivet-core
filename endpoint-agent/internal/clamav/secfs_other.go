@@ -12,6 +12,8 @@ func (d *secureDir) Close() {}
 type heldFile struct {
 	f    *os.File
 	meta fileMeta
+	dir  *secureDir
+	name string
 }
 
 func (h *heldFile) Close()                                      {}
