@@ -119,9 +119,7 @@ func longPath(p string) (string, error) {
 	}
 }
 
-// openSecureDir holds the directory for writing into it: its own handle (the last component) lets nobody else open the directory for writing, so
-// an empty directory cannot be turned into a junction or mount point while the job runs. The directories above it are not empty (they hold the next
-// component) and are held for reading only.
+// openSecureDir holds the directory for writing into it (the last component; the directories above it are held for reading only).
 func openSecureDir(path string) (*secureDir, error) { return openSecureDirMode(path, true) }
 
 // openSecureDirRO holds a directory that is only read (a file leaves it through its own handle). It can be held next to a writing handle of the same
@@ -147,7 +145,9 @@ func openSecureDirMode(path string, write bool) (*secureDir, error) {
 		}
 		access, share := uint32(windows.FILE_LIST_DIRECTORY|windows.FILE_READ_ATTRIBUTES|windows.SYNCHRONIZE), uint32(fileShareRW)
 		if write && i == len(parts)-1 {
-			access, share = access|fileAddFile, windows.FILE_SHARE_READ
+			// Adding a file needs write access to this directory. The share mode cannot refuse other writers: the rename into the directory opens it
+			// for writing itself and would fail with a sharing violation. The directory is checked right before and right after instead.
+			access |= fileAddFile
 		}
 		h, err := openNoReparse(cur, access, share, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS)
 		if err != nil {
@@ -205,7 +205,11 @@ type heldFile struct {
 	f    *os.File
 	h    windows.Handle
 	meta fileMeta
+	dir  *secureDir // where the file was found (and where it is put back to when a move goes wrong)
+	name string
 }
+
+var errMisplaced = errors.New("misplaced") // internal: a renamed file is not where it was sent
 
 func (h *heldFile) Close() {
 	if h != nil && h.f != nil {
@@ -228,7 +232,7 @@ func (d *secureDir) openRegular(name string) (*heldFile, error) {
 	}
 	meta := fileMeta{Size: int64(bi.FileSizeHigh)<<32 | int64(bi.FileSizeLow), Perm: 0o600, Links: uint64(bi.NumberOfLinks),
 		Dev: uint64(bi.VolumeSerialNumber), Ino: uint64(bi.FileIndexHigh)<<32 | uint64(bi.FileIndexLow)}
-	return &heldFile{f: os.NewFile(uintptr(h), name), h: h, meta: meta}, nil
+	return &heldFile{f: os.NewFile(uintptr(h), name), h: h, meta: meta, dir: d, name: name}, nil
 }
 
 // renameInfo encodes a FILE_RENAME_INFO (no replacing) whose target is a name inside the directory handle root.
@@ -252,24 +256,32 @@ func renameInfo(root windows.Handle, name string) []byte {
 	return b
 }
 
+// stillPlain reports whether the held directory is still a plain directory (an empty one can be turned into a junction or mount point in place).
+func (d *secureDir) stillPlain() bool {
+	bi, err := handleInfo(d.last())
+	return err == nil && bi.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT == 0 && bi.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY != 0
+}
+
 // renameHandle renames the open file h to name inside the held directory dst, relative to dst's handle (NtSetInformationFile with RootDirectory), so
-// no path is looked up again: whatever happens to the directory's name, the file lands in the directory that is held. Where the system does not accept
-// that, the absolute path of the held directory is used and the result is checked: the renamed file must be exactly dst plus the name.
+// no path is looked up again: whatever happens to the directory's name, the file lands in the directory that is held. The directory is checked to be
+// a plain directory right before, and the file's own final path right after: it must be exactly dst plus the name, or errChanged is returned (the
+// caller puts the file back). Where the system does not accept a relative rename, the absolute path of the held directory is used instead.
 func renameHandle(h windows.Handle, dst *secureDir, name string) error {
+	if !dst.stillPlain() {
+		return errLinkInPath
+	}
 	b := renameInfo(dst.last(), name)
 	var iosb windows.IO_STATUS_BLOCK
 	err := windows.NtSetInformationFile(h, &iosb, &b[0], uint32(len(b)), windows.FileRenameInformation)
 	if err != nil && (errors.Is(err, windows.STATUS_INVALID_PARAMETER) || errors.Is(err, windows.STATUS_NOT_SUPPORTED) || errors.Is(err, windows.STATUS_INVALID_INFO_CLASS)) {
 		b = renameInfo(0, filepath.Join(dst.final, name))
 		err = windows.SetFileInformationByHandle(h, windows.FileRenameInfo, &b[0], uint32(len(b)))
-		if err == nil {
-			if fp, ferr := finalPath(h); ferr != nil || !directlyUnder(fp, dst.final, filepath.Join(dst.path, name), name) {
-				return errChanged
-			}
-		}
 	}
 	switch {
 	case err == nil:
+		if fp, ferr := finalPath(h); ferr != nil || !directlyUnder(fp, dst.final, filepath.Join(dst.path, name), name) {
+			return errMisplaced
+		}
 		return nil
 	case errors.Is(err, errNotSameDevice), errors.Is(err, windows.STATUS_NOT_SAME_DEVICE):
 		return errCrossDevice
@@ -281,7 +293,12 @@ func renameHandle(h windows.Handle, dst *secureDir, name string) error {
 
 // renameHeld renames the file this process created (out) by its handle: a name that was swapped meanwhile is never what moves.
 func (d *secureDir) renameHeld(out *os.File, tmp, name string) error {
-	return renameHandle(windows.Handle(out.Fd()), d, name)
+	err := renameHandle(windows.Handle(out.Fd()), d, name)
+	if errors.Is(err, errMisplaced) {
+		_ = deleteHandle(windows.Handle(out.Fd())) // our own temporary copy, which landed somewhere else: gone
+		return errChanged
+	}
+	return err
 }
 
 // aclString is the file's DACL as SDDL (with the flag that says whether it is protected), "" when it cannot be read.
@@ -318,7 +335,18 @@ func (h *heldFile) moveTo(dst *secureDir, name string) error {
 	if testForceCrossDevice {
 		return errCrossDevice
 	}
-	return renameHandle(h.h, dst, name)
+	err := renameHandle(h.h, dst, name)
+	if errors.Is(err, errMisplaced) {
+		// the file did not land in the held directory: put it back where it came from
+		if h.dir != nil {
+			_ = renameHandle(h.h, h.dir, h.name)
+		}
+		return errChanged
+	}
+	if err == nil {
+		h.dir, h.name = dst, name
+	}
+	return err
 }
 
 func deleteHandle(h windows.Handle) error {
@@ -399,6 +427,9 @@ func (d *secureDir) renameWithin(old, nw string) error {
 	}
 	defer windows.CloseHandle(h)
 	if err := renameHandle(h, d, nw); err != nil {
+		if errors.Is(err, errMisplaced) {
+			return errChanged
+		}
 		return err
 	}
 	return nil
