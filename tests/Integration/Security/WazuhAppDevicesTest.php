@@ -139,4 +139,60 @@ final class WazuhAppDevicesTest extends WazuhHardeningTestCase
         $this->h->module->settings()->set(['features_json' => json_encode(['security_config' => true, 'security_providers' => true, 'wazuh' => false])]);
         $this->assertSame(422, $this->devices(self::SUPER, $this->key('chrome'))[0]);
     }
+
+    public function testSpellingsThatDifferInCaseAccentOrTrailingSpaceAreSeparateRowsAndEveryRowMatchesItsList(): void
+    {
+        $this->setUpFleet();
+        $store = new \RivetCore\Security\Wazuh\Packages\PackageStore($this->h->module->sql());
+        $row = static fn (string $name): array => ['name' => $name, 'type' => 'deb', 'version' => '1', 'cve_count' => 1, 'evaluating_count' => 0, 'unknown_count' => 0, 'cves' => ['CVE-1'], 'cves_cut' => false, 'worst_severity' => 'high', 'top_score' => 7.0, 'fixed_version' => null, 'fix_state' => 'none', 'fix_values' => [], 'detected_at' => null];
+        // the same app spelled four ways on five computers: Chrome x2, chrome x1, "chrome " x1 (a trailing space), Chr\u{00f4}me x1
+        $names = ['a1' => 'Chrome', 'a2' => 'Chrome', 'a3' => 'chrome', 'b1' => "chrome ", 'b2' => "Chr\u{00f4}me"];
+        foreach ($names as $host => $name) {
+            $link = $this->h->db->fetchOne('SELECT client_id, agent_id, connection_key FROM security_wazuh_link WHERE device_id = ?', [$this->dev[$host]]);
+            $this->assertTrue($store->replace((int) $link['client_id'], $this->dev[$host], (string) $link['agent_id'], (string) $link['connection_key'], [$row($name)]));
+        }
+        $apps = $this->call(self::SUPER, 'GET', ['security_apps'], ['limit' => '100'])[1];
+        $byName = [];
+        foreach ($apps['items'] as $r) {
+            $byName[$r['name']] = $r;
+        }
+        $this->assertSame(2, $byName['Chrome']['computers']);
+        $this->assertSame(1, $byName['chrome']['computers']);
+        $this->assertSame(1, $byName["chrome "]['computers'], 'a trailing space is another spelling, not merged');
+        $this->assertSame(1, $byName["Chr\u{00f4}me"]['computers']);
+        $total = 0;
+        foreach (['Chrome', 'chrome', 'chrome ', "Chr\u{00f4}me"] as $name) {
+            $r = $byName[$name];
+            $this->assertSame(PackageText::appKey('deb', $name), $r['key'], 'the key is that of the exact spelling');
+            [$s, $j] = $this->devices(self::SUPER, $r['key']);
+            $this->assertSame(200, $s);
+            $this->assertSame($r['computers'], $j['total'], "number and list agree for '$name'");
+            $this->assertCount($r['computers'], $j['items']);
+            $total += $j['total'];
+            // the CVE list of the row looks at that spelling only
+            $this->assertSame(1, $r['cve_count']);
+        }
+        $this->assertSame(5, $total);
+        // the key does not depend on the order of the rows
+        $again = $this->call(self::SUPER, 'GET', ['security_apps'], ['limit' => '100', 'sort' => 'name', 'dir' => 'desc'])[1];
+        $keys = array_column($again['items'], 'key', 'name');
+        $this->assertSame($byName['Chrome']['key'], $keys['Chrome']);
+        $this->assertSame($byName['chrome']['key'], $keys['chrome']);
+    }
+
+    public function testARetiredComputerReturnsNoCveIdsAndIsNotCountedAsNotShown(): void
+    {
+        $this->setUpFleet();
+        $row = $this->h->db->fetchOne('SELECT name, type, version FROM security_wazuh_package WHERE device_id = ? AND name = ?', [$this->dev['a1'], 'chrome']);
+        $q = ['client_id' => (string) $this->a, 'device_id' => (string) $this->dev['a1'], 'name' => 'chrome', 'type' => 'deb', 'version' => (string) $row['version']];
+        $this->assertSame(200, $this->call(self::SUPER, 'GET', ['security_apps', 'cves'], $q)[0]);
+        $this->h->db->execute("UPDATE endpoint_agent_devices SET retired_at = '2026-12-01 00:00:00' WHERE device_id = ?", [$this->dev['a1']]);
+        $this->assertSame(404, $this->call(self::SUPER, 'GET', ['security_apps', 'cves'], $q)[0], 'a retired computer answers like an unknown one');
+        $this->assertSame(404, $this->call(self::SUPER, 'GET', ['security_apps', 'devices', (string) $this->dev['a1']], ['client_id' => (string) $this->a])[0]);
+        // a suspended link of a retired computer is not "not shown" either
+        $this->h->db->execute('UPDATE security_wazuh_link SET suspended_at = ? WHERE device_id = ?', [gmdate('Y-m-d H:i:s'), $this->dev['a1']]);
+        $this->assertSame(0, $this->call(self::SUPER, 'GET', ['security_apps'], [])[1]['data']['computers_not_shown']);
+        $this->h->db->execute('UPDATE security_wazuh_link SET suspended_at = ? WHERE device_id = ?', [gmdate('Y-m-d H:i:s'), $this->dev['a2']]);
+        $this->assertSame(1, $this->call(self::SUPER, 'GET', ['security_apps'], [])[1]['data']['computers_not_shown'], 'an active computer with a suspended link is');
+    }
 }

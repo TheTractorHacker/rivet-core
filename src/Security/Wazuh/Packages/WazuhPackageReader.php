@@ -64,21 +64,21 @@ final class WazuhPackageReader implements AppsToUpdateSource, AppDeviceSource
             return ['total' => 0, 'items' => [], 'data' => $data];
         }
         [$where, $params] = $this->filter($clients, $query, null);
-        $from = 'FROM security_wazuh_package p ' . self::LIVE . ' WHERE ' . $where . ' GROUP BY p.name, p.type';
+        $from = 'FROM security_wazuh_package p ' . self::LIVE . ' WHERE ' . $where . ' GROUP BY CAST(p.name AS BINARY), CAST(p.type AS BINARY)';  // exactly as written: "Chrome" and "chrome" are two apps, as their key says
         $having = $this->having($query);
         $total = (int) $this->sql->val('SELECT COUNT(*) FROM (SELECT 1 ' . $from . $having[0] . ') t', [...$params, ...$having[1]]);
         $order = match ($query->sort) {
             'computers' => 'computers',
             'cves' => 'cve_max',
             'score' => 'score',
-            'name' => 'p.name',
+            'name' => 'MAX(p.name)',
             default => 'worst_rank',
         };
         $dir = $query->desc ? 'DESC' : 'ASC';
         $rows = $this->sql->all(
-            'SELECT p.name, p.type, COUNT(DISTINCT p.device_id) AS computers, MAX(p.severity_rank) AS worst_rank, MAX(p.top_score) AS score, MAX(p.cve_count) AS cve_max, '
+            'SELECT MAX(p.name) AS name, MAX(p.type) AS type, COUNT(DISTINCT p.device_id) AS computers, MAX(p.severity_rank) AS worst_rank, MAX(p.top_score) AS score, MAX(p.cve_count) AS cve_max, '
             . 'SUM(p.evaluating_count) AS ev, SUM(p.unknown_count) AS unk, SUM(p.fix_state = \'known\') AS kn, SUM(p.fix_state = \'partial\') AS pa, COUNT(*) AS n '
-            . $from . $having[0] . ' ORDER BY ' . $order . ' ' . $dir . ($order === 'p.name' ? '' : ', computers DESC') . ', p.name, p.type LIMIT ' . $query->limit . ' OFFSET ' . $query->offset,
+            . $from . $having[0] . ' ORDER BY ' . $order . ' ' . $dir . ($order === 'MAX(p.name)' ? '' : ', computers DESC') . ', MAX(p.name), MAX(p.type) LIMIT ' . $query->limit . ' OFFSET ' . $query->offset,
             [...$params, ...$having[1]],
         );
         $items = [];
@@ -92,7 +92,8 @@ final class WazuhPackageReader implements AppsToUpdateSource, AppDeviceSource
     public function byDevice(?int $actorUserId, ?array $visibleClientIds, int $clientId, int $deviceId, AppsQuery $query): ?array
     {
         $clients = $this->scope($actorUserId, $visibleClientIds, $clientId);
-        if ($clients === [] || $this->sql->val('SELECT 1 FROM security_wazuh_link WHERE client_id = ? AND device_id = ? AND suspended_at IS NULL AND missing_count = 0', [$clientId, $deviceId]) === null) {
+        [$act, $ap] = ($this->active ?? new ActiveSelection())->rows('device_id', 'client_id');
+        if ($clients === [] || $this->sql->val('SELECT 1 FROM security_wazuh_link WHERE client_id = ? AND device_id = ? AND suspended_at IS NULL AND missing_count = 0 AND ' . $act, [$clientId, $deviceId, ...$ap]) === null) {
             return null;
         }
         $data = $this->data($clients, $deviceId);
@@ -196,9 +197,10 @@ final class WazuhPackageReader implements AppsToUpdateSource, AppDeviceSource
         if ($clients === []) {
             return null;
         }
+        [$act, $ap] = ($this->active ?? new ActiveSelection())->rows('p.device_id', 'p.client_id');   // a retired computer answers like an unknown one
         $r = $this->sql->one(
-            'SELECT p.name, p.type, p.version, p.cve_count, p.cve_json, p.cves_cut FROM security_wazuh_package p ' . self::LIVE . ' WHERE p.client_id = ? AND p.device_id = ? AND p.package_key = ?',
-            [$clientId, $deviceId, sha1(strtolower($type) . '|' . $name . '|' . $version)],
+            'SELECT p.name, p.type, p.version, p.cve_count, p.cve_json, p.cves_cut FROM security_wazuh_package p ' . self::LIVE . ' WHERE p.client_id = ? AND p.device_id = ? AND p.package_key = ? AND ' . $act,
+            [$clientId, $deviceId, sha1(strtolower($type) . '|' . $name . '|' . $version), ...$ap],
         );
         if ($r === null) {
             return null;
@@ -265,7 +267,7 @@ final class WazuhPackageReader implements AppsToUpdateSource, AppDeviceSource
     private function appRow(array $r, array $clients, string $where, array $params): array
     {
         $detail = $this->sql->all(
-            'SELECT p.version, p.fixed_version, p.fix_state, p.fix_values_json, p.cve_json, p.cves_cut FROM security_wazuh_package p ' . self::LIVE . ' WHERE ' . $where . ' AND p.name = ? AND p.type = ? LIMIT ' . ($this->detailRows + 1),
+            'SELECT p.version, p.fixed_version, p.fix_state, p.fix_values_json, p.cve_json, p.cves_cut FROM security_wazuh_package p ' . self::LIVE . ' WHERE ' . $where . ' AND CAST(p.name AS BINARY) = ? AND CAST(p.type AS BINARY) = ? LIMIT ' . ($this->detailRows + 1),
             [...$params, (string) $r['name'], (string) $r['type']],
         );
         $limited = count($detail) > $this->detailRows;   // more rows than are looked at: the CVE list is then not the whole one
@@ -361,7 +363,7 @@ final class WazuhPackageReader implements AppsToUpdateSource, AppDeviceSource
         $out['computers_cut'] = (int) ($r['cut_n'] ?? 0);
         $out['being_read'] = $out['computers_not_read'] > 0;   // the next scheduled sync reads the computers that were never read
         // linked computers of the caller's clients that are not in the list: their link is suspended or their agent is missing from the manager
-        $hidden = $this->sql->one("SELECT COUNT(*) AS n FROM security_wazuh_link l WHERE l.client_id IN ($in) AND (l.suspended_at IS NOT NULL OR l.missing_count > 0)" . $dev, $params);
+        $hidden = $this->sql->one("SELECT COUNT(*) AS n FROM security_wazuh_link l WHERE l.client_id IN ($in) AND (l.suspended_at IS NOT NULL OR l.missing_count > 0) AND $act" . $dev, [...$clients, ...$ap, ...($deviceId !== null ? [$deviceId] : [])]);
         $out['computers_not_shown'] = (int) ($hidden['n'] ?? 0);
         $out['oldest_read_at'] = self::iso($r['oldest'] ?? null);
         $out['newest_read_at'] = self::iso($r['newest'] ?? null);
