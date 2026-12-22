@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace RivetCore\Rmm\Instant;
 
 /**
- * The directory the web application and the always-on process share (for example /run/rivetit-instant): the ticket key, one message socket and one state file per process.
+ * The directory the web application and the always-on process share (for example /run/rivetit-instant): the ticket key, the
+ * socket of the web server, one message socket and one state file per process. Its permissions are the access control: only the service, the web application and the web server
+ * may enter it.
  * Nothing in it needs a backup; a new key only means that agents connect again after their next check-in.
  *
  * @internal
@@ -14,6 +16,12 @@ final class InstantFiles
 {
     public function __construct(public readonly string $dir)
     {
+    }
+
+    /** Where the web server hands over the agents' requests. */
+    public function agents(): string
+    {
+        return $this->dir . '/agents.sock';
     }
 
     public function socket(int $shard): string
@@ -62,7 +70,7 @@ final class InstantFiles
     /** Remove what an earlier start left behind (the key stays). */
     public function clean(): void
     {
-        foreach (glob($this->dir . '/{signal-*.sock,status-*.json,*.tmp}', GLOB_BRACE) ?: [] as $f) {
+        foreach ([...(glob($this->dir . '/*.sock') ?: []), ...(glob($this->dir . '/status-*.json') ?: []), ...(glob($this->dir . '/*.tmp') ?: [])] as $f) {
             @unlink($f);
         }
     }

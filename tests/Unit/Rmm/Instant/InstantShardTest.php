@@ -34,7 +34,7 @@ final class InstantShardTest extends TestCase
 
     private function start(int $max = 10, float $rate = 100.0): void
     {
-        $this->shard = new InstantShard($this->files, '127.0.0.1:0', 0, $max, $rate);
+        $this->shard = new InstantShard($this->files, InstantShard::listen($this->files), 0, $max, $rate);
         $this->shard->open();
     }
 
@@ -53,7 +53,7 @@ final class InstantShardTest extends TestCase
     /** @return resource */
     private function ask(string $ticket, string $query = 'hold=50&after=0', string $path = '/api/v1/agent_instant', string $method = 'GET')
     {
-        $s = stream_socket_client('tcp://' . $this->shard->boundAddress(), $no, $why, 2);
+        $s = stream_socket_client('unix://' . $this->files->agents(), $no, $why, 2);
         self::assertIsResource($s);
         fwrite($s, "$method $path?$query HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer $ticket\r\n\r\n");
         stream_set_blocking($s, false);
@@ -117,10 +117,11 @@ final class InstantShardTest extends TestCase
     {
         $old = $this->ticket(1);
         $s = $this->ask($old);
-        $this->tell(['drop' => [1], 'at' => 1000 * time() + 999]);
+        $at = 1000 * time() + 999;
+        $this->tell(['drop' => [1], 'at' => $at]);
         self::assertSame(true, $this->answer($s)[1]['check_jobs'] ?? null, 'its next job request tells the agent that the credential ended');
         self::assertSame(401, $this->answer($this->ask($old))[0] ?? 0);
-        self::assertNull($this->answer($this->ask($this->ticket(1, time() + 2), 'after=' . (1000 * time() + 5000))), 'a ticket made after a new enrollment works');
+        self::assertNull($this->answer($this->ask($this->ticket(1, time() + 2), "after=$at")), 'a ticket made after a new enrollment works');
         self::assertNull($this->answer($this->ask($this->ticket(2))), 'other devices are untouched');
     }
 
@@ -149,11 +150,50 @@ final class InstantShardTest extends TestCase
             $s[] = $this->ask($this->ticket($i));
         }
         self::assertNull($this->answer($s[2]));
+        $this->ticks(60);   // a full process leaves new connections to the others for a moment
         $a = $this->answer($s[3]);
         self::assertSame([503, 'full'], [$a[0] ?? 0, $a[1]['code'] ?? '']);
         fclose($s[0]);
         $this->ticks();
         self::assertNull($this->answer($this->ask($this->ticket(5))), 'a closed connection frees its place');
+    }
+
+    public function testSilentConnectionsNeverTakeAnAgentsPlace(): void
+    {
+        $this->start(3);
+        $silent = [];
+        for ($i = 0; $i < 200; ++$i) {
+            $c = stream_socket_client('unix://' . $this->files->agents());
+            self::assertIsResource($c);
+            $silent[] = $c;
+            if ($i % 10 === 0) {
+                $this->ticks(1);
+            }
+        }
+        for ($i = 1; $i <= 3; ++$i) {
+            $s[$i] = $this->ask($this->ticket($i));
+            self::assertNull($this->answer($s[$i]), "agent $i has its place");
+        }
+        $late = $this->ask($this->ticket(4));
+        $this->ticks(60);
+        self::assertSame(503, $this->answer($late)[0] ?? 0, 'the limit counts agents');
+        stream_set_blocking($silent[0], false);
+        self::assertSame('', (string) fread($silent[0], 10));
+        self::assertTrue(feof($silent[0]), 'the oldest silent one was closed');
+        $this->tell(['jobs' => [2], 'at' => 1000 * time()]);
+        self::assertSame(true, $this->answer($s[2])[1]['check_jobs'] ?? null);
+    }
+
+    public function testAWrongOrFutureStampDoesNotHideASignal(): void
+    {
+        $now = 1000 * time();
+        $this->tell(['jobs' => [1], 'at' => $now]);
+        self::assertSame(['check_jobs' => true, 'at' => $now], $this->answer($this->ask($this->ticket(1), 'after=999999999999999'))[1] ?? null);
+        // the clock was an hour ahead and is set back: the next signal has a lower stamp
+        $this->tell(['jobs' => [2], 'at' => $now + 3600000]);
+        $this->tell(['jobs' => [2], 'at' => $now]);
+        self::assertSame(['check_jobs' => true, 'at' => $now], $this->answer($this->ask($this->ticket(2), 'after=' . ($now + 3600000)))[1] ?? null);
+        self::assertNull($this->answer($this->ask($this->ticket(2), "after=$now")), 'and only once');
     }
 
     public function testASignalToTheWholeFleetIsPaced(): void
@@ -193,12 +233,12 @@ final class InstantShardTest extends TestCase
             }
         }
         $this->ticks();
-        $s = stream_socket_client('tcp://' . $this->shard->boundAddress());
+        $s = stream_socket_client('unix://' . $this->files->agents());
         self::assertIsResource($s);
         fwrite($s, "\x16\x03\x01rubbish\r\n\r\n");
         $this->ticks();
         self::assertSame(400, $this->answer($s)[0] ?? 0);
-        $big = stream_socket_client('tcp://' . $this->shard->boundAddress());
+        $big = stream_socket_client('unix://' . $this->files->agents());
         self::assertIsResource($big);
         fwrite($big, 'GET /' . str_repeat('a', 8180));
         $this->ticks();

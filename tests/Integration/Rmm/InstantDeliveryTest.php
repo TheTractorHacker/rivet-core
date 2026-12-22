@@ -192,6 +192,25 @@ final class InstantDeliveryTest extends RmmTestCase
         self::assertSame([['drop' => [$this->dev]]], $this->heard());
     }
 
+    /** The other ways a credential ends: a rejected enrollment, and a device that a reinstall replaces. */
+    public function testEnrollmentDecisionsEndTheConnectionToo(): void
+    {
+        $enroll = fn (): array => $this->h->enroll($this->h->token(), $this->h::device(['serial' => 'SER-I1', 'hostname' => 'PC-1']))[2];
+        $second = (int) $enroll()['device_id'];
+        $third = (int) $enroll()['device_id'];
+        self::assertNotSame($this->dev, $second);
+        self::assertNotSame($second, $third);
+        $this->heard();
+        self::assertTrue($this->h->module->deviceService()->reject($third, 1)['ok']);
+        self::assertSame([['drop' => [$third]]], $this->heard());
+        $fourth = (int) $enroll()['device_id'];
+        $asset = (int) $this->h->one("SELECT asset_id FROM endpoint_agent_devices WHERE device_id = {$this->dev}");
+        self::assertTrue($this->h->module->enrollment()->resolvePending($second, 'link', $asset, 1)['ok']);
+        $dropped = array_merge(...array_column($this->heard(), 'drop'));
+        sort($dropped);
+        self::assertSame([$this->dev, $fourth], $dropped, 'the replaced device and the other waiting reinstall');
+    }
+
     public function testTheStatusPageSaysWhetherItWorks(): void
     {
         $state = fn (): string => $this->h->module->instantDelivery()->health()['state'];

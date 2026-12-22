@@ -16,14 +16,14 @@ const FeatureInstant = "instant:jobs"
 // InstantOffer is the "instant" member of a check-in response.
 type InstantOffer struct {
 	Ticket string `json:"ticket"`
-	HoldS  int    `json:"hold_s"`
+	HoldS  int64  `json:"hold_s"`
 }
 
 // InstantAnswer is what the waiting request ended with. The only thing the server can say is "check for jobs now".
 type InstantAnswer struct {
 	CheckJobs bool  `json:"check_jobs"`
 	At        int64 `json:"at"`      // when it was signalled (opaque; sent back as `after`, so a signal is not delivered twice)
-	RetryS    int   `json:"retry_s"` // the service is stopping: come back at a random moment within this many seconds
+	RetryS    int64 `json:"retry_s"` // the service is stopping: come back at a random moment within this many seconds
 }
 
 // instantBodyMax bounds the answer: a few dozen bytes are expected, anything large is not from this service.
@@ -77,6 +77,7 @@ func (c *Client) waitClient() *http.Client {
 			t.ResponseHeaderTimeout = 0
 			t.MaxIdleConns = 1
 			t.MaxConnsPerHost = 1
+			t.IdleConnTimeout = 5 * time.Second // the next request follows at once or not for a while
 			hc.Transport = t
 		}
 		hc.Timeout = 0 // the request context bounds it

@@ -2,14 +2,14 @@
 # REAL-agent proof of instant job delivery (docs/rmm/INSTANT_JOBS.md) on Linux:
 #
 #   the Linux agent (release build, unprivileged, its own state directory)
-#     <--TLS-->  nginx (container, host network, self-signed CA), with docs/rmm/templates/instant/nginx-location.conf
-#        |-- /api/v1/agent_instant --> scripts/rmm-instant-hub.php
+#     <--TLS-->  a private nginx of this user (self-signed CA), with docs/rmm/templates/instant/nginx-location.conf
+#        |-- /api/v1/agent_instant --(Unix socket)--> scripts/rmm-instant-hub.php
 #        `-- everything else --------> `php -S` serving RivetCore\Rmm on a SCRATCH database
 #
 # The check-in interval is 300 s while the times are taken, so a job that starts within seconds was started by the signal. Shows: queue-to-start times of 20 jobs queued
 # through the technician REST API; the fallback with the service stopped (the job runs at the next check-in); the recovery; repeated signals; a revoked device.
 #
-# Nothing here touches a real database: RIVETCORE_TEST_DB_NAME must contain "scratch" and is DROPPED AND RECREATED. Needs docker (nginx only), php (mysqli), curl, openssl.
+# Nothing here touches a real database: RIVETCORE_TEST_DB_NAME must contain "scratch" and is DROPPED AND RECREATED. Needs nginx, php (mysqli), curl, openssl.
 #
 #   RIVETCORE_TEST_DB_HOST/PORT/USER/PASS/NAME=... AGENT_BIN=path e2e/run_instant_proof.sh
 #
@@ -17,9 +17,8 @@
 # shellcheck disable=SC2034  # variables are read inside the eval-ed check strings
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"; ROOT="$(cd "$HERE/.." && pwd)"; CORE="$(cd "$ROOT/.." && pwd)"
-NAME="${PROOF_NAME:-rivetit-instantproof}"
 freeport() { python3 -c "import socket;s=socket.socket();s.bind(('127.0.0.1',0));print(s.getsockname()[1])"; }
-PHPPORT="$(freeport)"; TLSPORT="$(freeport)"; HUBPORT="$(freeport)"
+PHPPORT="$(freeport)"; TLSPORT="$(freeport)"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/rivetit-instantproof.XXXXXX")"
 case "${RIVETCORE_TEST_DB_NAME:-}" in *scratch*) ;; *) echo "Refusing: RIVETCORE_TEST_DB_NAME must name a scratch database"; exit 2;; esac
 [ -x "${AGENT_BIN:-}" ] || { echo "Set AGENT_BIN to a Linux agent build"; exit 2; }
@@ -29,11 +28,10 @@ ok()  { echo "ok: $*"; }
 bad() { echo "FAIL: $*"; fail=1; }
 chk() { if eval "$2"; then ok "$1"; else bad "$1  [$2]"; fi; }
 wait_for() { local t=$1 c=$2 i=0; while ! eval "$c"; do i=$((i+1)); [ $i -ge $((t*10)) ] && return 1; sleep 0.1; done; return 0; }
-PHPPID=""; HUBPID=""; AGENTPID=""
+PHPPID=""; NGINXPID=""; HUBPID=""; AGENTPID=""
 cleanup() {
-  docker rm -f "$NAME-nginx" >/dev/null 2>&1 || true
-  for p in $AGENTPID $HUBPID $PHPPID; do kill "$p" 2>/dev/null || true; done
-  if [ -n "${KEEP:-}" ]; then echo "kept: $WORK"; else rm -rf "$WORK"; fi
+  for p in $AGENTPID $NGINXPID $HUBPID $PHPPID; do kill "$p" 2>/dev/null || true; done
+  if [ -n "${KEEP:-}" ]; then echo "kept: $WORK"; elif [ -n "$WORK" ]; then rm -rf "${WORK:?}"; fi
 }
 trap cleanup EXIT
 
@@ -55,24 +53,30 @@ interval() { dbq "UPDATE endpoint_agent_settings SET check_in_interval_s = $1"; 
 interval 300
 PHP_CLI_SERVER_WORKERS=4 RMM_GOLDEN_STATE="$WORK/state" php -d display_errors=0 -d log_errors=1 -d "error_log=$WORK/php.log" -S "127.0.0.1:$PHPPORT" "$HERE/php_scratch/router.php" >/dev/null 2>&1 &
 PHPPID=$!
-start_hub() { php "$CORE/scripts/rmm-instant-hub.php" --dir="$WORK/run" --listen="127.0.0.1:$HUBPORT" --max-connections=20 2>>"$WORK/hub.log" & HUBPID=$!; wait_for 5 "[ -s $WORK/run/status-0.json ]"; }
+start_hub() { php "$CORE/scripts/rmm-instant-hub.php" --dir="$WORK/run" --max-connections=20 2>>"$WORK/hub.log" & HUBPID=$!; wait_for 5 "[ -s $WORK/run/status-0.json ]"; }
 stop_hub() { kill "$HUBPID" 2>/dev/null; wait "$HUBPID" 2>/dev/null; HUBPID=""; }
+chmod 0750 "$WORK/run"
 start_hub || bad "the service did not start"
-sed "s/127\.0\.0\.1:8471/127.0.0.1:$HUBPORT/" "$CORE/docs/rmm/templates/instant/nginx-location.conf" >"$WORK/instant.conf"
+sed "s#/run/rivetit-instant/#$WORK/run/#" "$CORE/docs/rmm/templates/instant/nginx-location.conf" >"$WORK/instant.conf"
 cat >"$WORK/nginx.conf" <<NG
+pid $WORK/nginx.pid; error_log $WORK/nginx.log; daemon off; worker_processes 1;
 events {}
 http {
+  access_log off;
+  client_body_temp_path $WORK/tmp; proxy_temp_path $WORK/tmp; fastcgi_temp_path $WORK/tmp; uwsgi_temp_path $WORK/tmp; scgi_temp_path $WORK/tmp;
   server {
     listen 127.0.0.1:$TLSPORT ssl;
-    ssl_certificate /tls/ca.pem; ssl_certificate_key /tls/key.pem;
+    ssl_certificate $WORK/tls/ca.pem; ssl_certificate_key $WORK/tls/key.pem;
     client_max_body_size 4m;
-    include /etc/nginx/instant.conf;
+    include $WORK/instant.conf;
     location / { proxy_pass http://127.0.0.1:$PHPPORT; proxy_set_header X-Forwarded-Proto https; proxy_set_header Host \$host; proxy_http_version 1.1; }
   }
 }
 NG
-docker run -d --name "$NAME-nginx" --network host -v "$WORK/tls":/tls:ro -v "$WORK/nginx.conf":/etc/nginx/nginx.conf:ro -v "$WORK/instant.conf":/etc/nginx/instant.conf:ro "${NGINX_IMAGE:-nginx:alpine}" >/dev/null
+mkdir -p "$WORK/tmp"
+"${NGINX_BIN:-nginx}" -p "$WORK" -e "$WORK/nginx.log" -c "$WORK/nginx.conf" & NGINXPID=$!
 wait_for 15 "curl -s --cacert $WORK/tls/ca.pem -o /dev/null https://127.0.0.1:$TLSPORT/api/v1/nothing" || { bad "TLS proxy did not start"; exit 1; }
+chk "the service opened no network port" '! ss -ltnpH 2>/dev/null | grep -q "pid=$HUBPID," && [ "$(stat -c %a $WORK/run/agents.sock)" = 770 ]'
 chk "without a ticket the public address answers 401" '[ "$(curl -s -o /dev/null -w "%{http_code}" --cacert $WORK/tls/ca.pem https://127.0.0.1:$TLSPORT/api/v1/agent_instant)" = 401 ]'
 
 echo "== the agent"

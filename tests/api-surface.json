@@ -5113,6 +5113,7 @@
                 "enroll": "enroll(array $body, string $ip): array",
                 "matchAsset": "matchAsset(array $d, int $clientId): array",
                 "onApproved": "onApproved(Closure $f): void",
+                "onCredentialEnded": "onCredentialEnded(?Closure $listener): void",
                 "onEnrolled": "onEnrolled(Closure $f): void",
                 "resolvePending": "resolvePending(int $deviceId, string $action, ?int $assetId, int $userId): array",
                 "revokeToken": "revokeToken(int $tokenId, int $userId): bool",

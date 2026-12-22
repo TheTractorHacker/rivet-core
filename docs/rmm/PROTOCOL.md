@@ -338,7 +338,7 @@ Full description: [INSTANT_JOBS.md](INSTANT_JOBS.md). Not answered by PHP-FPM bu
 * **Announce and offer.** The agent adds `instant:jobs` to its `capabilities` (withdrawn by the local switches `disable_instant` and `disable_jobs`). Only then, with the `instant_jobs` sub-switch on, the device linked and the service seen within the last 10 minutes, the check-in response lists `"instant:jobs"` in `features` and carries `"instant": {"ticket": "it1....", "hold_s": 50}`. Any later response without it ends the use at once.
 * **Request.** `GET /api/v1/agent_instant?hold=10..55&after=<at of the last signal, else 0>` with `Authorization: Bearer <ticket>`. The device token is never sent here, and the ticket is refused everywhere else.
 * **Answers.** `200 {"check_jobs": true, "at": <number>}` (ask `agent_jobs` now), `200 {"check_jobs": false}` after the hold time (ask again), the same with `"retry_s": n` when the service stops. `401 ticket_invalid`: wait for the ticket of the next check-in; it says nothing about the device credential. `429` and `503 full` carry `Retry-After`. Anything else means the service is not reachable: back off, and rely on the check-ins.
-* **No authority.** The answer never names a job. The agent limits the polls it causes to 20 at once and then one per 2 s.
+* **No authority.** The answer never names a job. `after` is always the `at` of the latest signal, also when that is lower. `retry_s` is bounded by the agent, and two requests never begin less than a second apart. The agent limits the polls it causes to 20 at once and then one per 2 s.
 
 ## 4. Signing
 

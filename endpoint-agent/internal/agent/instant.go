@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"sync"
 	"sync/atomic"
@@ -105,11 +106,12 @@ func (a *Agent) configureInstant(resp *api.CheckinResponse) {
 	a.mu.Lock()
 	off := a.cfg.DisableInstant || a.cfg.DisableJobs
 	a.mu.Unlock()
-	if off || resp.Instant == nil || resp.Instant.Ticket == "" || len(resp.Instant.Ticket) > 512 || !hasFeature(resp.Features, api.FeatureInstant) {
+	var o api.InstantOffer
+	if off || !hasFeature(resp.Features, api.FeatureInstant) || json.Unmarshal(resp.Instant, &o) != nil || o.Ticket == "" || len(o.Ticket) > 512 {
 		a.inst.set("", 0)
 		return
 	}
-	a.inst.set(resp.Instant.Ticket, time.Duration(resp.Instant.HoldS)*time.Second)
+	a.inst.set(o.Ticket, clampSeconds(o.HoldS, instantHoldMax))
 }
 
 // runInstant is the waiting loop; it returns when ctx ends.
@@ -137,67 +139,69 @@ func (a *Agent) runInstant(ctx context.Context) {
 		if holdCap > 0 {
 			hold = min(hold, holdCap)
 		}
-		began := i.wall()
+		began := time.Now()
 		ans, slept, err := a.waitOnce(ctx, c, ticket, after, hold)
 		if ctx.Err() != nil {
 			return
 		}
+		took := time.Since(began)
+		var pause time.Duration
 		if t, _ := i.current(); t == "" {
-			continue // switched off (or revoked) while waiting
-		}
-		took := i.wall().Sub(began)
-		if err == nil {
+			// switched off (or revoked) while waiting
+		} else if err == nil {
 			if !connected {
 				a.log.Info("instant job delivery is active")
 			}
 			failures, cuts, connected = 0, 0, true
 			if ans.CheckJobs {
-				after = max(after, ans.At)
+				after = ans.At // the service's own stamp, also when it is lower than the last one: its clock may have been set back
 				i.wantPoll()
 			}
+			pause = a.within(clampSeconds(ans.RetryS, i.retryMax))
+		} else {
+			var ae *api.APIError
+			errors.As(err, &ae)
+			if connected && !slept {
+				a.log.Info("instant job delivery interrupted; the check-ins deliver jobs meanwhile", "err", err)
+				connected = false
+			}
 			switch {
-			case ans.RetryS > 0:
-				a.instantPause(ctx, time.Duration(a.rand()*float64(min(time.Duration(ans.RetryS)*time.Second, i.retryMax))))
-			case took < i.minGap: // never a busy loop, whatever the service answers
-				a.instantPause(ctx, i.minGap-took)
+			case slept: // the computer was asleep: the old connection is dead, the network is back (or soon will be)
+				failures = 0
+				pause = a.within(i.retryBase / 4)
+			case ae != nil && ae.Status == 401:
+				i.refuse(ticket)
+			case ae != nil && ae.Status >= 300 && ae.Status < 500 && ae.Status != 408 && ae.Status != 429:
+				pause = i.noRoute + a.within(i.noRoute/3)
+			case (ae == nil || ae.Status == 0 || ae.Status == 408 || ae.Status == 504) && took >= i.cutMin && took < hold && hold > instantHoldMin:
+				// It was waiting and something on the way ended it before its time. Once is a restarted web server; twice in a row is a proxy with a shorter limit:
+				// ask for shorter waits instead of counting failures.
+				if cuts++; cuts >= 2 {
+					holdCap = max(instantHoldMin, took*3/4)
+				}
+				pause = a.within(i.retryBase)
+			default:
+				pause = a.within(min(i.retryBase<<min(failures, 10), i.retryMax))
+				if ae != nil && ae.RetryAfter > 0 {
+					pause = max(pause, ae.RetryAfter+a.within(i.retryBase))
+				}
+				failures++
 			}
-			continue
-		}
-		if slept { // the computer was asleep: the old connection is dead, the network is back (or soon will be)
+			// An agent that is not waiting keeps no connection: a fleet above the limit would otherwise use up the web server's connections with idle ones.
 			c.CloseWait()
-			failures = 0
-			a.instantPause(ctx, time.Duration(a.rand()*float64(i.retryBase/4)))
-			continue
+			took = 0
 		}
-		var ae *api.APIError
-		errors.As(err, &ae)
-		if connected {
-			a.log.Info("instant job delivery interrupted; the check-ins deliver jobs meanwhile", "err", err)
-			connected = false
-		}
-		switch {
-		case ae != nil && ae.Status == 401:
-			i.refuse(ticket)
-			continue
-		case ae != nil && ae.Status >= 300 && ae.Status < 500 && ae.Status != 408 && ae.Status != 429:
-			a.instantPause(ctx, i.noRoute+time.Duration(a.rand()*float64(i.noRoute/3)))
-			continue
-		case (ae == nil || ae.Status == 0 || ae.Status == 408 || ae.Status == 504) && took >= i.cutMin && took < hold && hold > instantHoldMin:
-			// It was waiting and something on the way ended it before its time. Once is a restarted web server; twice in a row is a proxy with a shorter limit:
-			// ask for shorter waits instead of counting failures.
-			if cuts++; cuts >= 2 {
-				holdCap = max(instantHoldMin, took*3/4)
-			}
-			a.instantPause(ctx, time.Duration(a.rand()*float64(i.retryBase)))
-			continue
-		}
-		d := time.Duration(a.rand() * float64(min(i.retryBase<<min(failures, 10), i.retryMax)))
-		if ae != nil && ae.RetryAfter > 0 {
-			d = max(d, ae.RetryAfter+time.Duration(a.rand()*float64(i.retryBase)))
-		}
-		failures++
-		a.instantPause(ctx, max(d, i.minGap))
+		// The one place where the loop pauses: whatever was answered, two requests never begin less than minGap apart.
+		a.instantPause(ctx, max(pause, i.minGap-took))
 	}
+}
+
+// within is a random part of d.
+func (a *Agent) within(d time.Duration) time.Duration { return time.Duration(a.rand() * float64(d)) }
+
+// clampSeconds turns a number of seconds from the network into a duration between 0 and limit. It is bounded before the multiplication, which would overflow.
+func clampSeconds(s int64, limit time.Duration) time.Duration {
+	return min(time.Duration(min(max(s, 0), int64(24*time.Hour/time.Second)))*time.Second, limit)
 }
 
 // instantPause waits d or until ctx ends; a new ticket does not shorten it (every check-in brings one).

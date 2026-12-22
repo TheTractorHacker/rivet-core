@@ -3,6 +3,8 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"slices"
 	"strconv"
@@ -79,7 +81,7 @@ func until(t *testing.T, what string, f func() bool) {
 }
 
 func instantOffer(ticket string) *api.CheckinResponse {
-	return &api.CheckinResponse{Features: []string{api.FeatureInstant}, Instant: &api.InstantOffer{Ticket: ticket, HoldS: 50}}
+	return &api.CheckinResponse{Features: []string{api.FeatureInstant}, Instant: json.RawMessage(`{"ticket":"` + ticket + `","hold_s":50}`)}
 }
 
 func TestInstantSignalPollsTheJobPathWithinASecond(t *testing.T) {
@@ -260,22 +262,112 @@ func TestInstantCapabilityAndLocalSwitches(t *testing.T) {
 func TestInstantOfferShapes(t *testing.T) {
 	r := newRig(t)
 	for i, resp := range []*api.CheckinResponse{
-		{Instant: &api.InstantOffer{Ticket: "t"}},
+		{Instant: json.RawMessage(`{"ticket":"t","hold_s":50}`)},
 		{Features: []string{api.FeatureInstant}},
-		{Features: []string{api.FeatureInstant}, Instant: &api.InstantOffer{}},
+		{Features: []string{api.FeatureInstant}, Instant: json.RawMessage(`{}`)},
+		{Features: []string{api.FeatureInstant}, Instant: json.RawMessage(`"x"`)},
+		{Features: []string{api.FeatureInstant}, Instant: json.RawMessage(`{"ticket":"t","hold_s":"soon"}`)},
 	} {
 		r.a.configureInstant(resp)
 		if tk, _ := r.a.inst.current(); tk != "" {
 			t.Errorf("case %d accepted", i)
 		}
 	}
-	for in, want := range map[int]time.Duration{0: instantHoldMin, -5: instantHoldMin, 50: 50 * time.Second, 9999: instantHoldMax} {
-		o := instantOffer("t" + strconv.Itoa(in))
-		o.Instant.HoldS = in
+	for in, want := range map[string]time.Duration{"0": instantHoldMin, "-5": instantHoldMin, "50": 50 * time.Second, "9999": instantHoldMax, "9223372036854775807": instantHoldMax} {
+		o := instantOffer("t" + in)
+		o.Instant = json.RawMessage(`{"ticket":"t` + in + `","hold_s":` + in + `}`)
 		r.a.configureInstant(o)
 		if _, h := r.a.inst.current(); h != want {
-			t.Errorf("hold_s %d -> %v", in, h)
+			t.Errorf("hold_s %s -> %v", in, h)
 		}
+	}
+}
+
+// Whatever retry_s says, requests stay at least the minimum gap apart (a huge value once overflowed into a negative pause).
+func TestInstantOddRetryValuesNeverSpin(t *testing.T) {
+	for _, v := range []string{"-1", "0", "9223372036854775807", "10000000000", "-9223372036854775808", "1e300", `"soon"`, "null", "[]"} {
+		for _, signal := range []string{"false", "true"} {
+			t.Run(v+"/"+signal, func(t *testing.T) {
+				r, ws := instantRig(t)
+				r.a.inst.minGap = 50 * time.Millisecond
+				ws.answer = func(_ int, w http.ResponseWriter, _ *http.Request) {
+					w.Write([]byte(`{"check_jobs":` + signal + `,"at":5,"retry_s":` + v + `}`))
+				}
+				r.startInstant(t)
+				r.a.configureInstant(instantOffer("t"))
+				time.Sleep(400 * time.Millisecond)
+				if n := ws.count(); n < 1 || n > 9 {
+					t.Errorf("%d requests in 400 ms with a minimum gap of 50 ms", n)
+				}
+			})
+		}
+	}
+	for in, want := range map[int64]time.Duration{-1 << 63: 0, -1: 0, 0: 0, 7: 7 * time.Second, 1<<63 - 1: time.Minute} {
+		if got := clampSeconds(in, time.Minute); got != want {
+			t.Errorf("clampSeconds(%d) = %v", in, got)
+		}
+	}
+}
+
+// Every kind of error also keeps the gap, even with no random back-off at all.
+func TestInstantErrorsKeepTheMinimumGap(t *testing.T) {
+	for _, code := range []int{401, 404, 429, 500, 502, 503, 504} {
+		t.Run(strconv.Itoa(code), func(t *testing.T) {
+			r, ws := instantRig(t)
+			r.a.o.Rand = func() float64 { return 0 }
+			r.a.inst.minGap, r.a.inst.noRoute = 50*time.Millisecond, 0
+			ws.answer = func(_ int, w http.ResponseWriter, _ *http.Request) { w.WriteHeader(code) }
+			r.startInstant(t)
+			for i := 0; i < 40; i++ { // a new ticket all the time, so that a 401 is tried again too
+				r.a.configureInstant(instantOffer("t" + strconv.Itoa(i)))
+				time.Sleep(10 * time.Millisecond)
+			}
+			if n := ws.count(); n < 2 || n > 10 {
+				t.Errorf("%d requests in 400 ms", n)
+			}
+		})
+	}
+}
+
+// `after` is what the service said last, also when that is lower: its clock was set back.
+func TestInstantAfterFollowsTheService(t *testing.T) {
+	r, ws := instantRig(t)
+	r.startInstant(t)
+	r.a.configureInstant(instantOffer("t"))
+	ws.fire <- 999999999999999
+	ws.fire <- 1000
+	until(t, "third request", func() bool { return ws.count() == 3 })
+	ws.mu.Lock()
+	defer ws.mu.Unlock()
+	if ws.queries[1] != "hold=50&after=999999999999999" || ws.queries[2] != "hold=50&after=1000" {
+		t.Errorf("queries %v", ws.queries)
+	}
+}
+
+// A refused agent keeps no idle connection at the web server.
+func TestInstantRefusedAgentClosesItsConnection(t *testing.T) {
+	r, ws := instantRig(t)
+	closed := make(chan error, 1)
+	ws.answer = func(_ int, w http.ResponseWriter, _ *http.Request) {
+		c, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			closed <- err
+			return
+		}
+		defer c.Close()
+		// an ordinary keep-alive answer: only the client can end this connection
+		io.WriteString(c, "HTTP/1.1 503 Refused\r\nRetry-After: 300\r\nContent-Length: 2\r\n\r\n{}")
+		c.SetReadDeadline(time.Now().Add(10 * time.Second))
+		_, err = c.Read(make([]byte, 1))
+		closed <- err
+	}
+	r.startInstant(t)
+	r.a.configureInstant(instantOffer("t"))
+	if err := <-closed; !errors.Is(err, io.EOF) {
+		t.Errorf("the connection was kept: %v", err)
+	}
+	if ws.count() != 1 {
+		t.Errorf("%d requests: Retry-After was not honoured", ws.count())
 	}
 }
 

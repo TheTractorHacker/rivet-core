@@ -5,7 +5,7 @@ Goal: a job a person queues (run a script, "run now", a remote action) starts on
 ## 1. How it works
 
 ```
- agent ── one waiting HTTPS request ──> web server ──> instant delivery service (small PHP CLI process, loopback only)
+ agent ── one waiting HTTPS request ──> web server ──> instant delivery service (small PHP CLI process, local sockets only)
    │                                                          ^
    │  "check for jobs now"                                    │ one local datagram: device id and time, after the commit
    │                                                          │
@@ -35,7 +35,9 @@ What is signalled: every job that has a user behind it, in every job type. Jobs 
 
 A message that comes between two requests is not lost: the service remembers it for 10 minutes, and `after` tells it what the agent already has.
 
-**Process: the PHP command line, not a Go binary.** Every server that runs the product has the PHP command line already, in the same version, and `composer`, git or the image already bring the script and its updates. A Go binary would hold more connections per process, but would have to be built for two architectures, published, verified, installed by hand on servers that exist, and updated for every Go security fix, separately from the application. The one limit of PHP matters: `stream_select()` stops at 1,024 descriptors. So the service starts one process per about 600 agents; they share one port (`SO_REUSEPORT`), and the web application sends each signal to all of them. No extension is needed (`pcntl`, when present, makes the stop graceful).
+**Process: the PHP command line, not a Go binary.** Every server that runs the product has the PHP command line already, in the same version, and `composer`, git or the image already bring the script and its updates. A Go binary would hold more connections per process, but would have to be built for two architectures, published, verified, installed by hand on servers that exist, and updated for every Go security fix, separately from the application. The one limit of PHP matters: `stream_select()` stops at 1,024 descriptors. So the service runs one process per about 600 agents; they share one listening socket, and the web application sends each signal to all of them. Several processes need the `pcntl` extension, which the PHP command line of Ubuntu and Debian has. The plain Docker image of PHP has not; there the service is one process for at most 900 agents (`docker-php-ext-install pcntl` lifts that).
+
+**Web server to service: a Unix socket, never a port.** Any user of the server could listen on a local port while the service is down and collect the agents' tickets. The socket `agents.sock` and the signal sockets are in one directory (mode 0750) that only the service, the web application and nginx can enter; the service refuses to start in a directory that is open to everyone. In the Docker image nginx runs in the same container, so it needs no port either; an nginx in another container mounts the directory. There is therefore no TCP option.
 
 **Telling the process: a local Unix datagram.** Not Redis (optional), not a database table (it would have to be polled). Sending is non-blocking; when nobody listens it fails at once and the job waits for the check-in.
 
@@ -48,9 +50,11 @@ A message that comes between two requests is not lost: the service remembers it 
 | Server rebooted | New key: agents are refused once and return after their next check-in |
 | Laptop sleeps | The server side ends by itself within 55 s. After waking the agent notices the jump of the clock and connects again |
 | A run on the whole fleet | The service sends 20 signals a second (`--signals-per-second`), so PHP-FPM is not hit by every agent at once. Devices still waiting get the job at their check-in if that is sooner |
-| No free place | `503` with a `Retry-After`; that agent uses its check-ins. The status page says so |
-| Device revoked, retired or its credential rotated | Its request is answered at once, its next poll gets `401 revoked` and it goes dormant within seconds; its old tickets are refused. If the service misses the message, the ticket still opens nothing and expires (at most 5 hours) |
-| Client without a ticket | Refused as soon as its request head is complete, without a database query. A head must come within 5 s and stay below 8 KB |
+| No free place | `503` with a `Retry-After`; that agent closes its connection and uses its check-ins, so agents above the limit do not fill the web server. The status page says so |
+| Device revoked, retired or its credential rotated | Its request is answered at once, its next poll gets `401 revoked` and it goes dormant within seconds; its old tickets are refused. The same happens for a rejected enrollment and a device replaced by a reinstall |
+| The service misses that message, or restarts and forgets the refused tickets | The old ticket works until it expires: 15 minutes at the default check-in interval (twice the interval plus 5 minutes, at least 15 minutes, at most 5 hours). Until then its holder can keep one waiting request open and learns nothing: no jobs are queued for such a device, and the job path refuses its credential |
+| Clock of the server set back | A stamp in the future is ignored on both sides, so no signal is hidden |
+| Client without a ticket | Refused as soon as its request head is complete, without a database query. A head must come within 3 s and stay below 8 KB. Such connections have their own pool of 50 per process, where a new one pushes out the oldest; only agents with a valid ticket count against the limit |
 | One enrolled device that misbehaves | At most 2 open requests per process and 20 requests, then one every 2 s. A ticket names one device, so it can neither listen to nor wake another one |
 | Tenants | The service knows device ids and nothing about clients. A device hears only about itself, and the message has no content |
 | A long job is running | The agent runs one job at a time by default (`max_concurrent_jobs`). The next one is fetched at once and starts when the first ends |
@@ -75,7 +79,7 @@ Then start the service with `--max-connections=5000` (rule: at most a quarter of
 
 ## 5. What an edition adds
 
-1. **The option** `'instant_dir' => '/run/rivetit-instant'` for `RmmModule`. One directory per installation; two installations on one host need two directories and two ports.
+1. **The option** `'instant_dir' => '/run/rivetit-instant'` for `RmmModule`. One directory per installation; two installations on one host need two directories. nginx's worker user must be able to enter it.
 2. **The service**: [templates/instant/rivet-instant.service](templates/instant/rivet-instant.service) for systemd, [templates/instant/supervisord.conf](templates/instant/supervisord.conf) for the Docker image (create the directory in the entrypoint). It must be restarted after an update of the application.
 3. **The route**: [templates/instant/nginx-location.conf](templates/instant/nginx-location.conf) in the managed web routes.
 4. **The switch** `instant_jobs` in the RMM settings, and the line of `RmmModule::instantDelivery()->health()`: `summary` ("Instant delivery: working" or "Instant delivery: not reachable, using check-ins") and `detail` (what to do). `connected($deviceId)` tells whether one device would get a job at once.
@@ -95,18 +99,18 @@ On a device, `"disable_instant": true` in `config.json` switches it off locally.
 
 On one busy shared host (14 processors), all parts on it. Repeat with `endpoint-agent/e2e/run_instant_proof.sh` (real agent) and `endpoint-agent/e2e/instantload` (many connections).
 
-**Real Linux agent** (release build) through nginx with TLS, the real job path on MariaDB, check-in interval 300 s. Times run from sending the "run" request to the first line of the script.
+**Real Linux agent** (release build) through nginx with TLS, the real job path on MariaDB, the Unix socket between nginx and the service, check-in interval 300 s. Times run from sending the "run" request to the first line of the script.
 
 | | |
 |---|---|
-| Queue to start, 20 jobs one after the other | median 108 ms, longest 120 ms |
+| Queue to start, 20 jobs one after the other | median 115 ms, longest 132 ms |
 | Ten jobs queued at once (the agent runs one at a time) | the last one started after 1.2 s |
 | 300 forged signals in 3 s | no job ran, none ran twice |
-| Service stopped, check-in interval 20 s | the job started at the next check-in, after 18.7 s |
-| Service started again | the agent was back after 5 s (5 to 21 s in several runs) |
+| Service stopped, check-in interval 20 s | the job started at the next check-in, after 18.5 s |
+| Service started again | the agent was back after 5 to 36 s in several runs (the wait is random) |
 | Device revoked | its connection ended and the agent went dormant within 8 s, without a check-in |
 
-**5,000 simulated agents** (the agent's own API client, TLS, one nginx with 4 workers, 10 service processes):
+**5,000 simulated agents**, measured before the service moved from a local port to the Unix socket and not repeated since (the agent's own API client, TLS, one nginx with 4 workers, 10 service processes):
 
 | | |
 |---|---|

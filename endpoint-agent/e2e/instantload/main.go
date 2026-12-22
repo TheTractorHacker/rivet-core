@@ -4,7 +4,7 @@
 // signal to everybody, repeated signals, and the reconnect after the service was killed. A test tool, never a release artifact. The connections use the agent's own API
 // client; the wait after an error follows the agent's rule (random within 20 s, doubling). See docs/rmm/INSTANT_JOBS.md "Measured".
 //
-//	instantload -url https://127.0.0.1:8443 -ca ca.pem -dir /tmp/shared -n 5000 -hub "php scripts/rmm-instant-hub.php --dir=/tmp/shared --listen=127.0.0.1:8471 --max-connections=6000"
+//	instantload -url https://127.0.0.1:8443 -ca ca.pem -dir /tmp/shared -n 5000 -hub "php scripts/rmm-instant-hub.php --dir=/tmp/shared --max-connections=6000"
 package main
 
 import (
@@ -85,7 +85,7 @@ func (a *agent) run(ctx context.Context, start time.Duration) {
 			a.got.Add(1)
 		}
 		if ans.RetryS > 0 {
-			time.Sleep(time.Duration(rand.Float64() * float64(ans.RetryS) * float64(time.Second)))
+			time.Sleep(time.Duration(rand.Float64() * float64(min(ans.RetryS, 60)) * float64(time.Second)))
 		}
 	}
 }

@@ -1211,6 +1211,7 @@ final class RmmModule
                     $this->meshAfterApproval()->plan($dev, $tokenId);
                 }
             });
+            $this->enrollment->onCredentialEnded(fn (int $deviceId) => $this->instantDelivery()->drop($deviceId));
             $this->enrollment->onApproved(function (int $deviceId, int $userId): array {
                 // One approval for the device and its own pending Mesh node (a person's approval only); then the "install after approval" plan moves on.
                 $mesh = $this->meshAgents()->approveWithDevice($deviceId, $userId);

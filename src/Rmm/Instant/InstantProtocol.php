@@ -29,7 +29,9 @@ final class InstantProtocol
 
     /** One request head may be this large and must be complete within HEAD_TIMEOUT_S. */
     public const HEAD_MAX_BYTES = 8192;
-    public const HEAD_TIMEOUT_S = 5;
+    public const HEAD_TIMEOUT_S = 3;
+    /** Connections without a complete request head. They have their own small pool; one more closes the oldest, and none of them takes an agent's place. */
+    public const PENDING_MAX = 50;
     /** A signal is remembered this long, for an agent that was between two requests when it came, or whose turn has not come in a run on the whole fleet. */
     public const MEMORY_S = 600;
     /** Most connections one process may hold: PHP's stream_select() cannot watch a descriptor above 1023. */

@@ -10,8 +10,9 @@ namespace RivetCore\Rmm\Instant;
  * It has no database, no Redis and no access to jobs. The only things it can tell an agent are "check for jobs now" and "nothing yet". One stream_select() loop, no
  * threads and no extension; everything it keeps is bounded (connections, request heads, remembered signals, rate buckets).
  *
- * Several processes share one TCP port (SO_REUSEPORT: the kernel spreads the connections), because stream_select() stops at 1024 descriptors. Each has its own message
- * socket and the web application writes to all of them, so a signal reaches the process that holds the device.
+ * The web server connects through a Unix socket in the shared directory, never through a port: only the users of that directory can listen there or connect. Several
+ * processes accept from the one socket the parent opened, because stream_select() stops at 1024 descriptors; a full process leaves new connections to the others. Each has
+ * its own message socket and the web application writes to all of them, so a signal reaches the process that holds the device.
  *
  * @internal
  */
@@ -36,6 +37,11 @@ final class InstantShard
     /** @var array<int,true> devices whose signal waits for the send rate, in order */
     private array $queue = [];
 
+    /** Connections of agents that showed a valid ticket; only these count against the limit. */
+    private int $held = 0;
+    /** @var array<int,true> connections that did not send a complete request head yet, oldest first */
+    private array $pending = [];
+    private float $nextFullAccept = 0.0;
     private float $tokens;
     private float $tokensAt;
     private float $nextSweep = 0.0;
@@ -48,17 +54,19 @@ final class InstantShard
     private readonly int $startedAt;
 
     /**
+     * @param resource $listen the listening socket ({@see listen()}); shared with the other processes
      * @param float $perSecond signals this process sends per second once its burst (the same number, at least 5) is used: a run on the whole fleet must not bring every agent at once
      * @param resource|null $parent the read end of a pipe the parent holds; its end means "stop"
      */
     public function __construct(
         private readonly InstantFiles $files,
-        private readonly string $address,
+        $listen,
         private readonly int $shard,
         private readonly int $maxConnections,
         private readonly float $perSecond,
         private $parent = null,
     ) {
+        $this->listen = $listen;
         $this->startedAt = time();
         $this->tokens = $this->burst();
         $this->tokensAt = self::clock();
@@ -74,7 +82,28 @@ final class InstantShard
         return max(5.0, $this->perSecond);
     }
 
-    /** Bind the port and the message socket. @throws \RuntimeException with the reason */
+    /**
+     * Open the socket the web server connects to. Its directory decides who may: the file itself is open to the owner and the group only.
+     *
+     * @return resource
+     * @throws \RuntimeException with the reason
+     */
+    public static function listen(InstantFiles $files)
+    {
+        $path = $files->agents();
+        @unlink($path);
+        $old = umask(0007);
+        $listen = @stream_socket_server('unix://' . $path, $no, $why, STREAM_SERVER_BIND | STREAM_SERVER_LISTEN, stream_context_create(['socket' => ['backlog' => 1024]]));
+        umask($old);
+        if ($listen === false) {
+            throw new \RuntimeException("cannot open $path: $why");
+        }
+        stream_set_blocking($listen, false);
+
+        return $listen;
+    }
+
+    /** Open the message socket. @throws \RuntimeException with the reason */
     public function open(): void
     {
         $this->key = $this->files->ensureKey();
@@ -89,21 +118,9 @@ final class InstantShard
         if ($signals === false) {
             throw new \RuntimeException("cannot open $path: $why");
         }
-        $ctx = stream_context_create(['socket' => ['so_reuseport' => true, 'backlog' => 1024]]);
-        $listen = @stream_socket_server('tcp://' . $this->address, $no, $why, STREAM_SERVER_BIND | STREAM_SERVER_LISTEN, $ctx);
-        if ($listen === false) {
-            throw new \RuntimeException("cannot listen on {$this->address}: $why");
-        }
         stream_set_blocking($signals, false);
-        stream_set_blocking($listen, false);
-        [$this->signals, $this->listen] = [$signals, $listen];
+        $this->signals = $signals;
         $this->writeStatus();
-    }
-
-    /** The bound address (tests bind port 0). */
-    public function boundAddress(): string
-    {
-        return $this->listen === null ? '' : (string) stream_socket_get_name($this->listen, false);
     }
 
     public function run(): void
@@ -128,7 +145,13 @@ final class InstantShard
         if ($this->queue !== []) {
             $wait = min($wait, 0.02);
         }
-        $read = ['listen' => $this->listen, 'signals' => $this->signals];
+        $read = ['signals' => $this->signals];
+        if ($this->held < $this->maxConnections) {
+            $read['listen'] = $this->listen;
+        } else {
+            // Full: another process with room takes a new connection at once. What still waits after a moment is accepted here, to be told that there is no place.
+            $wait = min($wait, 0.25);
+        }
         if ($this->parent !== null) {
             $read['parent'] = $this->parent;
         }
@@ -154,8 +177,12 @@ final class InstantShard
                 $this->readConnection($id);
             }
         }
-        $this->sendQueued();
         $now = self::clock();
+        if ($this->held >= $this->maxConnections && $now >= $this->nextFullAccept) {
+            $this->nextFullAccept = $now + 0.25;
+            $this->accept();
+        }
+        $this->sendQueued();
         if ($now >= $this->nextSweep) {
             $this->nextSweep = $now + 1.0;
             $this->sweep($now);
@@ -188,7 +215,8 @@ final class InstantShard
                     }
                     // A revoked device is signalled too: its next request to the job path is what tells the agent that its credential ended.
                     ++$this->count['signals'];
-                    $this->memory[$dev] = max($d['at'], $this->memory[$dev] ?? 0);
+                    $before = $this->memory[$dev] ?? 0;
+                    $this->memory[$dev] = self::ahead($before) ? $d['at'] : max($d['at'], $before);
                     if (isset($this->byDevice[$dev])) {
                         $this->queue[$dev] = true;
                     }
@@ -230,7 +258,7 @@ final class InstantShard
 
     private function accept(): void
     {
-        for ($i = 0; $i < 100 && $this->listen !== null; ++$i) {
+        for ($i = 0; $i < 20 && $this->listen !== null; ++$i) {   // a few per pass, so that several processes share them evenly
             $sock = @stream_socket_accept($this->listen, 0);
             if ($sock === false) {
                 return;
@@ -238,8 +266,10 @@ final class InstantShard
             stream_set_blocking($sock, false);
             $id = (int) $sock;
             $this->conns[$id] = ['sock' => $sock, 'buf' => '', 'until' => self::clock() + InstantProtocol::HEAD_TIMEOUT_S, 'dev' => 0];
-            if (count($this->conns) > $this->maxConnections + 50) {
-                $this->close($id);   // a few more than the limit may ask, so that they can be told; beyond that nothing is read
+            $this->pending[$id] = true;
+            $this->readConnection($id);   // the web server sends the head together with the connection
+            if (count($this->pending) > InstantProtocol::PENDING_MAX) {
+                $this->close((int) array_key_first($this->pending));   // silent connections only push each other out, never an agent
             }
         }
     }
@@ -312,7 +342,7 @@ final class InstantShard
 
             return;
         }
-        if (count($this->conns) > $this->maxConnections) {
+        if ($this->held >= $this->maxConnections) {
             ++$this->count['refused_full'];
             $this->lastFullAt = time();
             $this->answer($id, 503, ['error' => 'No free place; the check-ins deliver the jobs.', 'code' => 'full'], random_int(60, 300));
@@ -321,10 +351,15 @@ final class InstantShard
         }
         parse_str($m[3] ?? '', $q);
         $after = is_string($q['after'] ?? null) && preg_match('/^[0-9]{1,15}$/D', $q['after']) === 1 ? (int) $q['after'] : 0;
+        if (self::ahead($after)) {
+            $after = 0;   // a wrong value, or the clock was set back: it must not hide the next signal
+        }
         $hold = is_string($q['hold'] ?? null) && preg_match('/^[0-9]{1,3}$/D', $q['hold']) === 1 ? (int) $q['hold'] : InstantProtocol::HOLD_DEFAULT_S;
         $hold = max(InstantProtocol::HOLD_MIN_S, min(InstantProtocol::HOLD_MAX_S, $hold));
         ++$this->count['accepted'];
         $this->lastConnectAt = time();
+        unset($this->pending[$id]);
+        ++$this->held;
         $this->conns[$id]['dev'] = $dev;
         $this->byDevice[$dev][] = $id;
         if (($this->memory[$dev] ?? 0) > $after) {
@@ -350,6 +385,12 @@ final class InstantShard
         return $ok;
     }
 
+    /** Stamps come from this host's clock, so one in the future means that the clock was set back (or that the value is wrong). */
+    private static function ahead(int $at): bool
+    {
+        return $at > microtime(true) * 1000 + 1000;
+    }
+
     /** @param array<string,mixed> $body */
     private function answer(int $id, int $status, array $body, int $retryAfter = 0): void
     {
@@ -365,8 +406,9 @@ final class InstantShard
     {
         $dev = $this->conns[$id]['dev'];
         @fclose($this->conns[$id]['sock']);
-        unset($this->conns[$id]);
+        unset($this->conns[$id], $this->pending[$id]);
         if ($dev !== 0) {
+            --$this->held;
             $left = array_values(array_filter($this->byDevice[$dev] ?? [], static fn (int $x): bool => $x !== $id));
             if ($left === []) {
                 unset($this->byDevice[$dev]);
@@ -400,7 +442,7 @@ final class InstantShard
     {
         $this->nextStatus = self::clock() + InstantProtocol::STATUS_EVERY_S;
         $this->files->write($this->files->status($this->shard), (string) json_encode(['at' => time(), 'pid' => getmypid(), 'shard' => $this->shard, 'started_at' => $this->startedAt,
-            'connected' => count($this->byDevice), 'limit' => $this->maxConnections, 'last_connect_at' => $this->lastConnectAt, 'last_full_at' => $this->lastFullAt] + $this->count
+            'connected' => count($this->byDevice), 'limit' => $this->maxConnections, 'pending' => count($this->pending), 'last_connect_at' => $this->lastConnectAt, 'last_full_at' => $this->lastFullAt] + $this->count
             + ['memory_bytes' => memory_get_peak_usage(true), 'devices' => array_keys($this->byDevice)]));
     }
 
