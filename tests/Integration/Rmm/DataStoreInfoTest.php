@@ -49,13 +49,13 @@ final class DataStoreInfoTest extends RmmTestCase
     }
 
     /** @param \Closure(): array{0:?PostgresConnectionInterface,1:?\RivetCore\Rmm\Store\Postgres\PostgresConfig} $target */
-    private function info(\Closure $target, ?RmmCache $cache = null, bool $supplied = false): DataStoreInfo
+    private function info(\Closure $target, ?RmmCache $cache = null, bool $supplied = false, ?int $at = null): DataStoreInfo
     {
         return new DataStoreInfo($this->sw(), $this->h->module->settings(), function () use ($target): array {
             ++$this->targets;
 
             return $target();
-        }, $supplied, $cache, fn (): int => $this->h->clock->now()->getTimestamp());
+        }, $supplied, $cache, fn (): int => $at ?? $this->h->clock->now()->getTimestamp());
     }
 
     private function assertNoSecrets(array $info): void
@@ -68,7 +68,8 @@ final class DataStoreInfoTest extends RmmTestCase
 
     public function testAMariadbInstallNeverReachesPostgres(): void
     {
-        $info = $this->info(static fn (): array => throw new \LogicException('the PostgreSQL connector must not be used'));
+        // a fixed time: two reports a second apart (the clock is the real one) must not differ in `checked_at`
+        $info = $this->info(static fn (): array => throw new \LogicException('the PostgreSQL connector must not be used'), null, false, 1_800_000_000);
         $r = $info->report();
         $this->assertSame(0, $this->targets);
         $this->assertSame('mariadb', $r['store']);
