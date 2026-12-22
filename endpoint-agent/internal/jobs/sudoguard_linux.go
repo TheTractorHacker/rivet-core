@@ -76,6 +76,14 @@ var (
 //   - /etc/passwd or /etc/shadow exists and cannot be read or understood: refused (password_unverifiable). A missing /etc/shadow is the same as
 //     "not in shadow" (a system with the hashes in passwd, which is covered by the first case).
 func emptyPassword(a account) (string, error) {
+	if c, err := emptyPasswordText(a); c != "" {
+		return c, err
+	}
+	return emptyPasswordByHelper(a)
+}
+
+// emptyPasswordText reads the hash fields of passwd and shadow: an empty field is an empty password.
+func emptyPasswordText(a account) (string, error) {
 	pw, err := os.ReadFile(passwdFile)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -109,6 +117,70 @@ func emptyPassword(a account) (string, error) {
 		}
 	}
 	return "", nil // not in shadow: the password is kept elsewhere, which the agent cannot see
+}
+
+// chkpwdPaths are the fixed places of pam_unix's password helper. A hash of the empty string looks like any other hash (yescrypt, sha512 and the rest
+// all have a salt), so the text of shadow cannot show it; the helper can: with a single NUL on its standard input (an empty password) and "nullok" it
+// answers 0 when that password is accepted. It is run as root (the agent is root) with a clean environment and a time limit.
+var (
+	chkpwdPaths    = []string{"/usr/sbin/unix_chkpwd", "/sbin/unix_chkpwd", "/usr/bin/unix_chkpwd", "/usr/lib/unix_chkpwd"}
+	chkpwdTimeout  = sudoTimeout
+	chkpwdTrustAny bool // tests only: take a helper that is not owned by root
+	chkpwdNameRE   = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.@-]{0,63}$`)
+)
+
+// emptyPasswordByHelper decides explicitly for every outcome:
+//   - no helper at any fixed path (Alpine, NixOS, a system without pam_unix): nothing to ask; the text check above stands, no refusal;
+//   - exit 0: the empty password is accepted: empty_password;
+//   - exit 7 (PAM_AUTH_ERR, the normal answer for an account with a password, a locked one or one with no password hash): fine;
+//   - exit 10 (PAM_USER_UNKNOWN): the account is not in the local files (LDAP, SSSD), the same decision as "not in shadow": not judged;
+//   - anything else, a helper that is not owned by root or can be written by others, a name the agent will not pass on, no start, a timeout: password_unverifiable.
+func emptyPasswordByHelper(a account) (string, error) {
+	var bin string
+	for _, p := range chkpwdPaths {
+		if fi, err := os.Stat(p); err == nil && fi.Mode().IsRegular() {
+			bin = p
+			break
+		}
+	}
+	if bin == "" {
+		return "", nil
+	}
+	fi, err := os.Stat(bin)
+	if err != nil {
+		return "password_unverifiable", fmt.Errorf("cannot examine %s: %w", bin, err)
+	}
+	if st, ok := fi.Sys().(*syscall.Stat_t); !chkpwdTrustAny && (!ok || st.Uid != 0 || fi.Mode().Perm()&0o022 != 0) {
+		return "password_unverifiable", fmt.Errorf("%s is not a root-owned file that others cannot write", bin)
+	}
+	if !chkpwdNameRE.MatchString(a.name) {
+		return "password_unverifiable", fmt.Errorf("the account name %q is not one the password check will pass on", a.name)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), chkpwdTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, a.name, "nullok")
+	cmd.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL=C"}
+	cmd.Stdin = bytes.NewReader([]byte{0})
+	cmd.Stdout, cmd.Stderr = nil, nil
+	err = cmd.Run()
+	if ctx.Err() != nil {
+		return "password_unverifiable", fmt.Errorf("%s did not answer in time", bin)
+	}
+	code := 0
+	if err != nil {
+		var ee *exec.ExitError
+		if !errors.As(err, &ee) || ee.ExitCode() < 0 {
+			return "password_unverifiable", fmt.Errorf("%s could not be run: %w", bin, err)
+		}
+		code = ee.ExitCode()
+	}
+	switch code {
+	case 0:
+		return "empty_password", fmt.Errorf("the account %s accepts an empty password (%s)", a.name, bin)
+	case 7, 10:
+		return "", nil
+	}
+	return "password_unverifiable", fmt.Errorf("%s answered with status %d", bin, code)
 }
 
 // ---- finding the tools
@@ -285,6 +357,20 @@ func askSudo(bin, user string, groups []string) (string, error) {
 	case !v.hasRules:
 		return "sudo_unverifiable", fmt.Errorf("%s: sudo -l printed no rules and no refusal", bin)
 	}
+	if v.otherPassword {
+		other := "root"
+		if v.runasDefault != "" {
+			if !chkpwdNameRE.MatchString(v.runasDefault) {
+				return "sudo_unverifiable", fmt.Errorf("%s: runas_default %q is not a name the password check will pass on", bin, v.runasDefault)
+			}
+			other = v.runasDefault
+		}
+		for _, name := range []string{"root", other} {
+			if c, err := emptyPassword(account{name: name}); c != "" {
+				return c, fmt.Errorf("%s: the listing asks for the password of %s: %w", bin, name, err)
+			}
+		}
+	}
 	// A ticket another terminal made must not be usable: sudo-rs has no such setting. Measured with sudo-rs 0.2.16: its tickets belong to the terminal; a ticket made in one terminal was not used from another terminal, by a process without a terminal (also after setsid, or reparented). Not tested: a systemd user service.
 	if !rs {
 		global := v.globalTimestamp
@@ -320,6 +406,8 @@ type sudoVerdict struct {
 	detail          string // the offending rule, setting or line
 	globalTimestamp bool   // the listing says timestamp_type=global (or !tty_tickets)
 	timestampSet    bool   // the listing says the timestamp type (not global)
+	otherPassword   bool   // rootpw, runaspw or targetpw: sudo asks for the password of another account (root unless runas_default says otherwise)
+	runasDefault    string // runas_default, when the listing sets it
 }
 
 var (
@@ -343,7 +431,7 @@ var (
 		closefrom closefrom_override command_timeout compress_io cwd cwd_optional dir_ignore_dot ignore_dot ignore_local_sudoers ignore_unknown_defaults
 		env_check env_delete env_editor env_file env_keep env_reset exec_background fast_glob fdexec fqdn group_plugin ignore_audit_errors ignore_iolog_errors
 		ignore_logfile_errors insults intercept intercept_allow_setid intercept_type intercept_verify iolog_dir iolog_file iolog_flush iolog_group iolog_mode
-		iolog_user lecture lecture_file lecture_status_dir list_pw log_allowed log_denied log_exit_status log_format log_host log_input log_output
+		iolog_user lecture lecture_file lecture_status_dir listpw log_allowed log_denied log_exit_status log_format log_host log_input log_output
 		log_passwords log_server_cabundle log_server_keepalive log_server_peer_cert log_server_peer_key log_server_timeout log_servers log_subcmds
 		log_year logfile logfile_mode loglinelen mail_all_cmnds mail_always mail_badpass mail_no_host mail_no_perms mail_no_user mailerflags mailerpath
 		mailfrom mailsub mailto max_log_size match_group_by_gid maxseq mode_users netgroup_tuple noexec noninteractive_auth nss_other_group_names
@@ -462,6 +550,14 @@ func (v *sudoVerdict) checkDefault(item string, groups []string, fail func(cause
 				fail("sudo_without_password", "the account is in the group of "+item+", which needs no password")
 			}
 		}
+	case "rootpw", "runaspw", "targetpw":
+		// sudo then asks for the password of another account. The rules still need "a password"; whether that password is empty is checked for the
+		// account it belongs to (root, or runas_default). targetpw alone is not a reason to refuse.
+		if !neg {
+			v.otherPassword = true
+		}
+	case "runas_default":
+		v.runasDefault = val
 	case "timestamp_type":
 		switch val {
 		case "global":
@@ -726,6 +822,18 @@ func doasLines(conf string) []string {
 	return out
 }
 
+// sameNumber reports whether s is a decimal number equal to n ("01000" is 1000: doas reads ids as numbers).
+func sameNumber(s string, n int) bool {
+	v, err := strconv.ParseUint(s, 10, 32)
+	return err == nil && int64(v) == int64(n)
+}
+
+func sameNumberStr(a, b string) bool {
+	x, e1 := strconv.ParseUint(a, 10, 32)
+	y, e2 := strconv.ParseUint(b, 10, 32)
+	return e1 == nil && e2 == nil && x == y
+}
+
 // doasJudge reads doas.conf. The text is looked at before it is parsed: a line that holds `nopass` (outside a comment) in any position is refused unless it
 // was read completely and is clearly a rule for somebody else; a word with a backslash, a quote or a brace the parser does not know is not understood and
 // refuses. A rule is for the account when its identity is the name, the numeric uid, ALL, or `:group` / `:gid` of a group of the account.
@@ -735,6 +843,14 @@ func doasJudge(conf string, a account, groups []string) (cause, detail string) {
 		if n, ok := strings.CutPrefix(g, "#"); ok {
 			gids[n] = true
 		}
+	}
+	if strings.Contains(conf, "\\\r") {
+		// a backslash and then a carriage return: whether doas reads that as an escaped line end or an escaped character is not something the agent
+		// decides; the file is not relied on
+		if strings.Contains(squash(conf), "nopass") {
+			return "doas_without_password", "the doas configuration has a backslash before a carriage return and mentions nopass"
+		}
+		return "doas_unverifiable", "the doas configuration has a backslash before a carriage return"
 	}
 	for _, line := range doasLines(conf) {
 		f := strings.Fields(line)
@@ -790,9 +906,13 @@ func doasJudge(conf string, a account, groups []string) (cause, detail string) {
 			}
 			return bad()
 		}
-		match := who == a.name || who == "ALL" || who == strconv.Itoa(a.uid)
+		match := who == a.name || who == "ALL" || sameNumber(who, a.uid)
 		if g, ok := strings.CutPrefix(who, ":"); ok {
-			match = match || gids[g]
+			for id := range gids {
+				if g == id || sameNumberStr(g, id) {
+					match = true
+				}
+			}
 			for _, mine := range groups {
 				if mine == g {
 					match = true

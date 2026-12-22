@@ -73,6 +73,21 @@ func platformIdentityFor(s session.Session) (*Identity, error) {
 	if err != nil {
 		return nil, contextErr(RefuseIdentityFailed, "groups_unresolved", err)
 	}
+	// A group the running session still holds but the group database no longer lists (the account was taken out of it after login) would still be in the
+	// job's reach. The groups of the session leader are read and compared with the database; the extras are judged like any other group, and an extra
+	// group is a refusal of its own.
+	extra := sessionExtraGroups(s, acct, groups)
+	for _, g := range extra {
+		if g == 0 {
+			return nil, contextErr(RefusePolicy, "root_group", nil)
+		}
+	}
+	if len(extra) > 0 {
+		if cause := rootEquivalentGroup(extra); cause == "root_equivalent_group" {
+			return nil, contextErr(RefusePolicy, "root_equivalent_group", nil)
+		}
+		return nil, contextErr(RefusePolicy, "session_groups_differ", fmt.Errorf("the session holds groups %v that the group database does not list for %s", extra, acct.name))
+	}
 	if acct.gid == 0 {
 		return nil, contextErr(RefusePolicy, "root_group", nil)
 	}
@@ -96,6 +111,58 @@ func platformIdentityFor(s session.Session) (*Identity, error) {
 		User: acct.name, UserID: strconv.Itoa(acct.uid), Env: env, Dir: dir,
 		plat: platformIdentity{uid: uint32(acct.uid), gid: uint32(acct.gid), groups: groups},
 	}, nil
+}
+
+// procRoot is where the process tables are (tests point it elsewhere).
+var procRoot = "/proc"
+
+// sessionExtraGroups returns the groups (real, effective, supplementary) of the session leader's process that are not in the account's group list. It
+// knows nothing (nil) when the leader is not known, is not that account's process any more (another uid: a recycled pid) or cannot be read; the check
+// is best effort and says so in the docs.
+func sessionExtraGroups(s session.Session, a account, db []uint32) []uint32 {
+	if s.Leader <= 0 {
+		return nil
+	}
+	b, err := os.ReadFile(filepath.Join(procRoot, strconv.Itoa(s.Leader), "status"))
+	if err != nil {
+		return nil
+	}
+	have := map[uint32]bool{}
+	for _, g := range db {
+		have[g] = true
+	}
+	var held []uint32
+	uidOK := false
+	for _, l := range strings.Split(string(b), "\n") {
+		k, v, ok := strings.Cut(l, ":")
+		if !ok {
+			continue
+		}
+		switch k {
+		case "Uid":
+			if f := strings.Fields(v); len(f) > 0 && f[0] == strconv.Itoa(a.uid) {
+				uidOK = true
+			}
+		case "Gid", "Groups":
+			for _, w := range strings.Fields(v) {
+				if g, err := strconv.ParseUint(w, 10, 32); err == nil {
+					held = append(held, uint32(g))
+				}
+			}
+		}
+	}
+	if !uidOK {
+		return nil
+	}
+	var extra []uint32
+	seen := map[uint32]bool{}
+	for _, g := range held {
+		if !have[g] && !seen[g] {
+			seen[g] = true
+			extra = append(extra, g)
+		}
+	}
+	return extra
 }
 
 // rootEquivalentGroupNames are groups whose members hold root without being root: they drive a root daemon (docker, lxd, incus, libvirt) or read and write the
