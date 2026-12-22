@@ -1002,6 +1002,142 @@ final class CompanyConfigTest extends TestCase
         $svc->retryRolloutDevice($su, $m2['rollout_id'], $a1);
     }
 
+    // ------------------------------------------------------------------ code review round 2: the four lows
+
+    public function testRetryOfADeviceThatIsOfflineInItsOwnDeploymentIsNotBlockedByThatSameDeployment(): void
+    {
+        $co = $this->companyRevision();
+        [$a1, $a2] = [$this->device($this->a, 'a1'), $this->device($this->a, 'a2')];
+        $svc = $this->h->module->configDeployments();
+        $su = $this->actor(self::SUPER);
+        $made = $svc->createRollout($su, $co->id, [$a1, $a2]);
+        $this->go($made['rollout_id']);
+        $dep = (int) $this->h->db->fetchOne('SELECT deployment_id FROM security_config_deployment_device WHERE device_id = ?', [$a1])['deployment_id'];
+        $this->h->db->execute("UPDATE security_config_deployment_device SET state = 'offline' WHERE deployment_id = ? AND device_id = ?", [$dep, $a1]);
+        $svc->retryRolloutDevice($su, $made['rollout_id'], $a1);
+        $this->assertSame('queued', $this->state($dep, $a1), 'the device\'s own unfinished row is the deployment being retried, not another one');
+        // another unfinished deployment of the profile still blocks it
+        $this->agentSucceeds($a1, $co->contentHash);
+        $co2 = $this->newCompanyRevision($co, '{"clamd.MaxThreads": 70}');
+        $other = $svc->createRollout($su, $co2->id, [$a1]);
+        $this->assertCount(1, $other['deployments']);
+        $this->h->db->execute("UPDATE security_config_deployment_device SET state = 'offline' WHERE deployment_id = ? AND device_id = ?", [$dep, $a1]);
+        $this->expectException(ConfigConflict::class);
+        $svc->retryRolloutDevice($su, $made['rollout_id'], $a1);
+    }
+
+    public function testATestDeviceTakenOutWhileTheHostIsSendingItsJobKeepsItsQueuedStateAndTheJob(): void
+    {
+        $co = $this->companyRevision();
+        [$a1, $a2, $b1] = [$this->device($this->a, 'a1'), $this->device($this->a, 'a2'), $this->device($this->b, 'b1')];
+        $svc = $this->h->module->configDeployments();
+        $su = $this->actor(self::SUPER);
+        $made = $svc->createRollout($su, $co->id, [$a1, $a2, $b1], [$a1, $b1]);
+        $ro = $made['rollout_id'];
+        $svc->startRollout($su, $ro);   // queued; the host has not sent anything yet
+        $dep = (int) $this->h->db->fetchOne('SELECT deployment_id FROM security_config_deployment_device WHERE device_id = ?', [$a1])['deployment_id'];
+        $client = (int) $this->h->db->fetchOne('SELECT client_id FROM security_config_deployment_device WHERE device_id = ?', [$a1])['client_id'];
+
+        // the host's connection: it holds the device's row (as the dispatcher does) and has written the job rows, but has not committed yet
+        $host = \RivetCore\Tests\Support\ScratchDb::connect();
+        $this->assertNotNull($host);
+        $host->begin_transaction();
+        $host->query("SELECT state FROM security_config_deployment_device WHERE deployment_id = $dep AND device_id = $a1 FOR UPDATE");
+        $job = \RivetCore\Rmm\Job\JobService::uuid();
+        $host->query("INSERT INTO security_config_job (job_id, batch, client_id, device_id, kind, deployment_id, profile_id, file, requested_by, created_at) VALUES ('$job', '" . \RivetCore\Rmm\Job\JobService::uuid() . "', $client, $a1, 'apply', $dep, 0, 'f', 1, '" . gmdate('Y-m-d H:i:s') . "')");
+
+        // a second process takes the device out of the group; it must wait for the host, then see the job
+        $pipes = [];
+        $ini = php_ini_loaded_file();
+        $p = proc_open(array_merge([PHP_BINARY], $ini === false ? [] : ['-c', $ini], [dirname(__DIR__, 2) . '/Support/company_rollout_child.php', (string) $co->id, (string) $a1, '0', 'remove', (string) $ro, (string) $a1]),
+            [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, null, null);
+        $this->assertIsResource($p);
+        usleep(1500000);   // long enough for a read that does not lock to have finished
+        $this->assertSame('queued', $this->state($dep, $a1));
+        $host->commit();
+        $out = trim((string) stream_get_contents($pipes[1])) . '|' . trim((string) stream_get_contents($pipes[2]));
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+        proc_close($p);
+        $host->close();
+        $this->assertStringStartsWith('removed', $out, $out);
+        $this->assertSame('queued', $this->state($dep, $a1), 'the job was sent: the device stays queued and its report is recorded');
+        $this->assertSame(1, (int) $this->h->db->fetchOne('SELECT COUNT(*) c FROM security_config_job WHERE deployment_id = ? AND device_id = ?', [$dep, $a1])['c']);
+        $this->assertSame('main', $this->h->db->fetchOne('SELECT wave FROM security_config_deployment_device WHERE deployment_id = ? AND device_id = ?', [$dep, $a1])['wave']);
+    }
+
+    public function testWithTheSwitchOffNoCheckIsQueuedForACompanyBaselineAndAPlanOfACompanyBodyNeedsTheCompanyRight(): void
+    {
+        $co = $this->companyRevision();
+        [$a1] = [$this->device($this->a, 'a1')];
+        $svc = $this->h->module->configDeployments();
+        $su = $this->actor(self::SUPER);
+        $made = $svc->createRollout($su, $co->id, [$a1]);
+        $this->go($made['rollout_id']);
+        $this->agentSucceeds($a1, $co->contentHash);
+        $hashJobs = fn (): int => (int) $this->h->db->fetchOne("SELECT COUNT(*) c FROM security_config_job WHERE kind = 'hash'")['c'];
+
+        $this->scope->on = false;
+        $this->assertSame(0, $this->h->module->configAgent()->checkAllDrift(), 'nothing is queued for a company baseline while the switch is off');
+        $this->assertSame(0, $this->h->module->configAgent()->checkDrift($this->a)['queued']);
+        $this->assertSame(0, $hashJobs());
+        $this->scope->on = true;
+        $this->assertGreaterThan(0, $this->h->module->configAgent()->checkAllDrift(), 'and with it on the same baseline is checked');
+        $this->assertGreaterThan(0, $hashJobs());
+
+        // the plan of a company body: only a person with the company right
+        $dep = (int) $this->h->db->fetchOne('SELECT deployment_id FROM security_config_deployment_device WHERE device_id = ?', [$a1])['deployment_id'];
+        foreach ([null, self::LIM_A, self::ZERO] as $who) {
+            try {
+                $svc->plan($this->a, $dep, $a1, $who);
+                $this->fail('the plan of a company body was given to ' . json_encode($who));
+            } catch (AccessDenied) {
+                $this->addToAssertionCount(1);
+            }
+        }
+        $this->assertNotSame([], $svc->plan($this->a, $dep, $a1, self::SUPER));
+        // a department's own body is not the company's
+        $own = $this->deptRevision($this->a, 'Own');
+        $d2 = $svc->create($su, $this->a, $own->id, [$this->device($this->a, 'a9')]);
+        $dev = (int) $this->h->db->fetchOne('SELECT device_id FROM security_config_deployment_device WHERE deployment_id = ?', [$d2])['device_id'];
+        $this->assertNotSame([], $svc->plan($this->a, $d2, $dev));
+    }
+
+    public function testTheDepartmentsDriftListDoesNotShowTheHashProfileOrRevisionOfACompanyRevision(): void
+    {
+        $co = $this->companyRevision();
+        $own = $this->deptRevision($this->a, 'Own');
+        [$a1, $a2] = [$this->device($this->a, 'a1'), $this->device($this->a, 'a2')];
+        $svc = $this->h->module->configDeployments();
+        $su = $this->actor(self::SUPER);
+        $made = $svc->createRollout($su, $co->id, [$a1]);
+        $this->go($made['rollout_id']);
+        $this->agentSucceeds($a1, $co->contentHash);
+        $this->deployDept($this->a, $own, $a2);
+        $this->agentSucceeds($a2, $own->contentHash);
+        $drift = $this->h->module->configDrift();
+        $this->assertNotNull($drift->report($this->a, $a1, $co->profileId, str_repeat('a', 64)));
+        $this->assertNotNull($drift->report($this->a, $a2, $own->profileId, str_repeat('b', 64)));
+        $rows = $drift->list(self::LIM_A, $this->a);
+        $this->assertCount(2, $rows);
+        $byDevice = array_column($rows, null, 'device_id');
+        $c = $byDevice[$a1];
+        $this->assertTrue($c['company']);
+        $this->assertNull($c['expected_hash']);
+        $this->assertNull($c['profile_id']);
+        $this->assertNull($c['revision_id']);
+        $this->assertSame(str_repeat('a', 64), $c['reported_hash'], 'what the device reported is the department\'s own device');
+        $d = $byDevice[$a2];
+        $this->assertFalse($d['company']);
+        $this->assertSame($own->contentHash, $d['expected_hash']);
+        $this->assertSame($own->profileId, (int) $d['profile_id']);
+        $this->assertSame($own->id, (int) $d['revision_id']);
+        [$s, $j] = $this->call('GET', ['security_config', 'drift'], ['client_id' => (string) $this->a, 'status' => 'all'], null, self::LIM_A);
+        $this->assertSame(200, $s);
+        $this->assertStringNotContainsString($co->contentHash, (string) json_encode($j));
+        $this->assertStringNotContainsString('"profile_id":' . $co->profileId . ',', (string) json_encode($j));
+    }
+
     public function testMigration0079UpgradesADatabaseWithTheOlderShapeAndTheTablesAreEmptyAfterwards(): void
     {
         $m = new Migration0079ConfigRollouts();

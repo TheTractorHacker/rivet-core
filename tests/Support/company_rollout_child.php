@@ -6,7 +6,8 @@ declare(strict_types=1);
  * One of the two processes of CompanyConfigTest::testTwoProcessesCreatingTheSameRolloutAtOnceMakeOneRollout: it opens its own connection to the scratch database,
  * waits for the agreed moment and creates the same company-wide rollout. It prints `made <rollout id>` or `conflict <text>` and nothing else.
  *
- * Arguments: the revision id, the device ids (comma separated), the time to start (seconds since the epoch, with decimals).
+ * Arguments: the revision id, the device ids (comma separated), the time to start (seconds since the epoch, with decimals). With a fourth argument `remove` (and the
+ * rollout id and the device id as the fifth and sixth) it takes that test device out of the group instead and prints `removed` or `conflict <text>`.
  */
 
 use RivetCore\Crypto\Envelope;
@@ -96,6 +97,16 @@ $devices = array_map('intval', explode(',', (string) ($argv[2] ?? '')));
 $at = (float) ($argv[3] ?? 0);
 while (microtime(true) < $at) {
     usleep(500);   // both processes leave the line at the same moment
+}
+if (($argv[4] ?? '') === 'remove') {
+    try {
+        $module->configDeployments()->removeTestDevice(new ConfigActor(1, 'super_admin'), (int) $argv[5], (int) $argv[6], 'Taken out by the second connection');
+        echo 'removed';
+    } catch (ConfigConflict $e) {
+        echo 'conflict ' . $e->getMessage();
+    }
+    @rmdir($binaryDir);
+    exit(0);
 }
 try {
     $made = $module->configDeployments()->createRollout(new ConfigActor(1, 'super_admin'), $revision, $devices);

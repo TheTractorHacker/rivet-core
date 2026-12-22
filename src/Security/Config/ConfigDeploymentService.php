@@ -285,7 +285,7 @@ final class ConfigDeploymentService
             if ($this->waitsForRelease($dep, $row)) {
                 throw new ConfigConflict('This device waits for the test wave: it is retried after the rest of the rollout is released.');
             }
-            $this->requireNotBusy($clientId, (int) $dep['revision_id'], $deviceId);
+            $this->requireNotBusy($clientId, (int) $dep['revision_id'], $deviceId, $deploymentId);   // the device's own unfinished row (offline) is this deployment, not another one
             $this->setDevice($clientId, $deploymentId, $deviceId, DeploymentState::Queued, '', $actor->userId);
         });
     }
@@ -497,12 +497,15 @@ final class ConfigDeploymentService
      *
      * @return list<DeployStep>
      */
-    public function plan(int $clientId, int $deploymentId, int $deviceId): array
+    public function plan(int $clientId, int $deploymentId, int $deviceId, ?int $actorUserId = null): array
     {
         $this->gate->require();
         $dep = $this->deployment($clientId, $deploymentId);
         $this->deviceRow($clientId, $deploymentId, $deviceId);
         $rev = $this->profiles->revision($clientId, (int) $dep['revision_id'], true) ?? throw new \LogicException('The deployment\'s revision is missing.');
+        if ($rev->clientId === 0) {
+            $this->access->requireCompany($actorUserId, SecurityAbility::VIEW);   // the body of a company-wide revision is the company's: a department, or no person at all, is refused
+        }
         if (!$rev->intact() || !$this->approvals->isDeployable($clientId, $rev->id)) {
             throw new \LogicException('The revision is not deployable.');
         }
@@ -788,14 +791,14 @@ final class ConfigDeploymentService
      * @param list<int> $devices
      * @return array<int,true>
      */
-    private function busyDevices(int $profileId, array $devices): array
+    private function busyDevices(int $profileId, array $devices, int $exceptDeploymentId = 0): array
     {
         $out = [];
         foreach (array_chunk($devices, 500) as $chunk) {
             $in = implode(',', array_fill(0, count($chunk), '?'));
             foreach ($this->sql->all(
-                "SELECT DISTINCT dd.device_id FROM security_config_deployment_device dd JOIN security_config_deployment d ON d.id = dd.deployment_id JOIN security_config_revision r ON r.id = d.revision_id WHERE r.profile_id = ? AND dd.device_id IN ($in) AND dd.state NOT IN ('successful', 'failed', 'rolled_back', 'canceled')",
-                [$profileId, ...$chunk]
+                "SELECT DISTINCT dd.device_id FROM security_config_deployment_device dd JOIN security_config_deployment d ON d.id = dd.deployment_id JOIN security_config_revision r ON r.id = d.revision_id WHERE r.profile_id = ? AND dd.device_id IN ($in) AND dd.state NOT IN ('successful', 'failed', 'rolled_back', 'canceled') AND d.id <> ?",
+                [$profileId, ...$chunk, $exceptDeploymentId]
             ) as $r) {
                 $out[(int) $r['device_id']] = true;
             }
@@ -974,7 +977,7 @@ final class ConfigDeploymentService
             if ($ro['promoted_at'] !== null) {
                 throw new ConfigConflict('This rollout is already promoted.');
             }
-            $row = $this->sql->one("SELECT dd.client_id, dd.deployment_id, dd.state, d.state AS dep_state FROM security_config_deployment_device dd JOIN security_config_deployment d ON d.id = dd.deployment_id WHERE d.rollout_id = ? AND dd.device_id = ? AND dd.wave = 'test'", [$rolloutId, $deviceId])
+            $row = $this->sql->one("SELECT dd.client_id, dd.deployment_id, dd.state, d.state AS dep_state FROM security_config_deployment_device dd JOIN security_config_deployment d ON d.id = dd.deployment_id WHERE d.rollout_id = ? AND dd.device_id = ? AND dd.wave = 'test' FOR UPDATE", [$rolloutId, $deviceId])
                 ?? throw new \InvalidArgumentException('No such test device in this rollout.');
             $state = DeploymentState::from((string) $row['state']);
             if (DeploymentState::from((string) $row['dep_state']) === DeploymentState::Canceled) {
@@ -990,7 +993,7 @@ final class ConfigDeploymentService
             $dep = (int) $row['deployment_id'];
             $now = $this->sql->utcNow();
             $this->sql->run("UPDATE security_config_deployment_device SET wave = 'main', updated_at = ? WHERE client_id = ? AND deployment_id = ? AND device_id = ? AND wave = 'test'", [$now, $client, $dep, $deviceId]);
-            if ($state === DeploymentState::Queued && !$this->wasSent($client, $dep, $deviceId)) {
+            if ($state === DeploymentState::Queued && !$this->wasSent($client, $dep, $deviceId, true)) {
                 // released to the dispatcher but nothing sent yet: it now waits for the release of the main wave like every other main device
                 $this->sql->run("UPDATE security_config_deployment_device SET state = 'draft', updated_at = ? WHERE client_id = ? AND deployment_id = ? AND device_id = ? AND state = 'queued'", [$now, $client, $dep, $deviceId]);
             }
@@ -1161,16 +1164,16 @@ final class ConfigDeploymentService
     }
 
     /** Whether the host has already sent this device the jobs of the deployment (the ledger row exists), whatever has come back since. */
-    private function wasSent(int $clientId, int $deploymentId, int $deviceId): bool
+    private function wasSent(int $clientId, int $deploymentId, int $deviceId, bool $lock = false): bool
     {
-        return (int) $this->sql->val("SELECT COUNT(*) FROM security_config_job WHERE client_id = ? AND kind = 'apply' AND deployment_id = ? AND device_id = ?", [$clientId, $deploymentId, $deviceId]) > 0;
+        return (int) $this->sql->val("SELECT COUNT(*) FROM security_config_job WHERE client_id = ? AND kind = 'apply' AND deployment_id = ? AND device_id = ?" . ($lock ? ' FOR UPDATE' : ''), [$clientId, $deploymentId, $deviceId]) > 0;
     }
 
     /** A company-wide profile is never put on a device that is in another unfinished deployment of the same profile (a retry or a rollback included). */
-    private function requireNotBusy(int $clientId, int $revisionId, int $deviceId): void
+    private function requireNotBusy(int $clientId, int $revisionId, int $deviceId, int $exceptDeploymentId = 0): void
     {
         $rev = $this->sql->one('SELECT profile_id, client_id FROM security_config_revision WHERE id = ?', [$revisionId]);
-        if ($rev !== null && (int) $rev['client_id'] === 0 && isset($this->busyDevices((int) $rev['profile_id'], [$deviceId])[$deviceId])) {
+        if ($rev !== null && (int) $rev['client_id'] === 0 && isset($this->busyDevices((int) $rev['profile_id'], [$deviceId], $exceptDeploymentId)[$deviceId])) {
             throw new ConfigConflict('The device is still in an unfinished deployment of this profile.');
         }
     }

@@ -138,13 +138,16 @@ final class ConfigDriftDetector
     {
         $this->gate->require();
         $this->access->require($actorUserId, SecurityAbility::VIEW, $clientId);
-        $sql = 'SELECT id, device_id, profile_id, revision_id, expected_hash, reported_hash, status, first_seen, last_seen FROM security_config_drift WHERE client_id = ?';
+        // a department never reads the profile, revision or expected hash of a company-wide profile through its own list (as in the deployment list); `company` says that one applies
+        $sql = 'SELECT d.id, d.device_id, CASE WHEN p.client_id = 0 THEN NULL ELSE d.profile_id END AS profile_id, CASE WHEN p.client_id = 0 THEN NULL ELSE d.revision_id END AS revision_id,
+            CASE WHEN p.client_id = 0 THEN NULL ELSE d.expected_hash END AS expected_hash, d.reported_hash, d.status, d.first_seen, d.last_seen, (p.client_id = 0) AS company
+            FROM security_config_drift d LEFT JOIN security_config_profile p ON p.id = d.profile_id WHERE d.client_id = ?';
         $p = [$clientId];
         if ($status !== null) {
-            $sql .= ' AND status = ?';
+            $sql .= ' AND d.status = ?';
             $p[] = $status;
         }
 
-        return $this->sql->all($sql . ' ORDER BY last_seen DESC, id DESC LIMIT ' . max(1, min(500, $limit)), $p);
+        return array_map(static fn (array $r): array => ['company' => (int) $r['company'] === 1] + $r, $this->sql->all($sql . ' ORDER BY d.last_seen DESC, d.id DESC LIMIT ' . max(1, min(500, $limit)), $p));
     }
 }

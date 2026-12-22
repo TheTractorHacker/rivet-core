@@ -294,6 +294,9 @@ final class ConfigAgentDispatcher
     private function queueHash(int $clientId, int $deviceId, int $profileId, int $revisionId): bool
     {
         $rev = $this->profiles->revision($clientId, $revisionId, true);
+        if ($rev !== null && $rev->clientId === 0 && !$this->deployments->companyEnabled()) {
+            return false;   // the host switched company-wide configuration off: no check is queued for a company baseline (a drift nobody could resolve)
+        }
         $config = $rev !== null && $rev->format === ConfigFormat::Json ? json_decode($rev->body, true) : null;
         $dev = ($this->deviceLookup)($deviceId);
         $os = $dev === null ? '' : (string) ($dev['os'] ?? '');
