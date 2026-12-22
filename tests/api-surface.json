@@ -10972,6 +10972,7 @@
                 "REVISION_PUBLISHED": "security.config.revision_published",
                 "ROLLOUT_CREATED": "security.config.rollout_created",
                 "ROLLOUT_PROMOTED": "security.config.rollout_promoted",
+                "ROLLOUT_TEST_ADDED": "security.config.rollout_test_device_added",
                 "ROLLOUT_TEST_REMOVED": "security.config.rollout_test_device_removed"
             },
             "methods": {
@@ -11003,10 +11004,12 @@
             },
             "methods": {
                 "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Security\\Config\\ConfigProfileStore $profiles, RivetCore\\Security\\Config\\ConfigApprovalService $approvals, RivetCore\\Security\\ProviderRegistry $providers, Closure $deviceScope, ?RivetCore\\Security\\Config\\ConfigGate $gate = NULL, RivetCore\\Security\\SecurityAudit $audit = RivetCore\\Security\\SecurityAudit, ?RivetCore\\Contracts\\AccessPolicyInterface $policy = NULL, ?Closure $deviceContext = NULL, ?RivetCore\\Security\\Config\\ConfigCompanyScope $company = NULL)",
+                "addTestDevice": "addTestDevice(RivetCore\\Security\\Config\\ConfigActor $actor, int $rolloutId, int $deviceId): void",
                 "advance": "advance(int $clientId, int $deploymentId, int $deviceId, RivetCore\\Security\\Config\\DeploymentState $to, string $error = ''): void",
                 "aggregate": "static aggregate(RivetCore\\Security\\Config\\DeploymentState $stored, array $counts): RivetCore\\Security\\Config\\DeploymentState",
                 "cancel": "cancel(RivetCore\\Security\\Config\\ConfigActor $actor, int $clientId, int $deploymentId): void",
                 "cancelRollout": "cancelRollout(RivetCore\\Security\\Config\\ConfigActor $actor, int $rolloutId): void",
+                "companyEnabled": "companyEnabled(): bool",
                 "create": "create(RivetCore\\Security\\Config\\ConfigActor $actor, int $clientId, int $revisionId, array $deviceIds, array $testDeviceIds = [], ?DateTimeImmutable $scheduledAt = NULL): int",
                 "createRollout": "createRollout(RivetCore\\Security\\Config\\ConfigActor $actor, int $revisionId, array $deviceIds, array $testDeviceIds = [], ?DateTimeImmutable $scheduledAt = NULL): array",
                 "devices": "devices(?int $actorUserId, int $clientId, int $deploymentId): array",
@@ -11024,7 +11027,7 @@
                 "retry": "retry(RivetCore\\Security\\Config\\ConfigActor $actor, int $clientId, int $deploymentId, int $deviceId): void",
                 "retryRolloutDevice": "retryRolloutDevice(RivetCore\\Security\\Config\\ConfigActor $actor, int $rolloutId, int $deviceId): void",
                 "rollbackRolloutDevice": "rollbackRolloutDevice(RivetCore\\Security\\Config\\ConfigActor $actor, int $rolloutId, int $deviceId): array",
-                "rolloutStatus": "rolloutStatus(RivetCore\\Security\\Config\\ConfigActor $actor, int $rolloutId): array",
+                "rolloutStatus": "rolloutStatus(RivetCore\\Security\\Config\\ConfigActor $actor, int $rolloutId, bool $evenWhenOff = false): array",
                 "start": "start(RivetCore\\Security\\Config\\ConfigActor $actor, int $clientId, int $deploymentId): RivetCore\\Security\\Config\\DeploymentState",
                 "startRollout": "startRollout(RivetCore\\Security\\Config\\ConfigActor $actor, int $rolloutId): array",
                 "status": "status(?int $actorUserId, int $clientId, int $deploymentId): array",
@@ -11181,7 +11184,7 @@
                 "list": "list(?int $actorUserId, int $clientId, ?string $provider = NULL, int $limit = 100): array",
                 "publish": "publish(RivetCore\\Security\\Config\\ConfigActor $actor, int $clientId, int $id, ?string $expectedHash = NULL): RivetCore\\Security\\Config\\ConfigRevision",
                 "publishOutcome": "publishOutcome(RivetCore\\Security\\Config\\ConfigActor $actor, int $clientId, int $id, bool $withHash = true): string",
-                "requireCompanyRight": "requireCompanyRight(?int $actorUserId, string $ability): void",
+                "requireCompanyRight": "requireCompanyRight(?int $actorUserId, string $ability, bool $evenWhenOff = false): void",
                 "revision": "revision(int $clientId, int $revisionId, bool $withCompany = false): ?RivetCore\\Security\\Config\\ConfigRevision",
                 "revisions": "revisions(?int $actorUserId, int $clientId, int $profileId, int $limit = 50): array",
                 "updateBody": "updateBody(RivetCore\\Security\\Config\\ConfigActor $actor, int $clientId, int $id, string $body): RivetCore\\Security\\Config\\ConfigProfile",

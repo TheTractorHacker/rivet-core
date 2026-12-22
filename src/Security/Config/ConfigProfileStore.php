@@ -369,10 +369,10 @@ final class ConfigProfileStore
     }
 
     /** Whether the person holds `$ability` on the company as a whole (the host switch is on and the policy says yes to the subject `('company', 0)`); throws AccessDenied otherwise. */
-    public function requireCompanyRight(?int $actorUserId, string $ability): void
+    public function requireCompanyRight(?int $actorUserId, string $ability, bool $evenWhenOff = false): void
     {
         $this->gate->require();
-        $this->access->requireCompany($actorUserId, $ability);
+        $this->access->requireCompany($actorUserId, $ability, $evenWhenOff);
     }
 
     /**
@@ -404,13 +404,13 @@ final class ConfigProfileStore
 
     /**
      * One revision, no ability check: for the module's own services (deployment, drift), which check theirs. `$withCompany` also finds a company-wide revision
-     * when the host switch is on (a department's deployment of it); a caller that answers a person must leave it off, so that a department never reads the
-     * company's text through its own routes.
+     * (a department's deployment of it, which keeps working and can be ended while the switch is off); a caller that answers a person must leave it off, so that
+     * a department never reads the company's text, or learns that a revision id is a company one, through its own routes.
      */
     public function revision(int $clientId, int $revisionId, bool $withCompany = false): ?ConfigRevision
     {
         $r = $this->sql->one('SELECT * FROM security_config_revision WHERE client_id = ? AND id = ?', [$clientId, $revisionId]);
-        if ($r === null && $withCompany && $clientId > 0 && $this->company !== null && $this->company->enabled()) {
+        if ($r === null && $withCompany && $clientId > 0 && $this->company !== null) {
             $r = $this->sql->one('SELECT * FROM security_config_revision WHERE client_id = 0 AND id = ?', [$revisionId]);
         }
 

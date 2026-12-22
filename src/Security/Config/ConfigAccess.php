@@ -40,9 +40,13 @@ final class ConfigAccess
         $this->requireCompany($actor, $ability);
     }
 
-    public function requireCompany(int|SecuritySystemActor|null $actor, string $ability): void
+    /**
+     * @param bool $evenWhenOff true only for ending what is already running (cancelling a rollout, rolling a device back): the person still needs the policy's
+     *                          yes and access to all departments, but the host switch being off does not lock them out of undoing it; nothing new starts with it
+     */
+    public function requireCompany(int|SecuritySystemActor|null $actor, string $ability, bool $evenWhenOff = false): void
     {
-        if ($this->company === null || !$this->company->enabled() || $this->policy === null || $actor instanceof SecuritySystemActor) {
+        if ($this->company === null || (!$evenWhenOff && !$this->company->enabled()) || $this->policy === null || $actor instanceof SecuritySystemActor) {
             throw new AccessDenied($ability, 'company', 0);
         }
         if ($actor === null || !$this->company->holdsAllDepartments($actor)) {

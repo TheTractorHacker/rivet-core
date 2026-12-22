@@ -352,12 +352,15 @@ departments (a person limited to departments, to nothing, or to a list of only `
 | `POST company/rollouts` | `config.deploy` | `{"revision_id", "device_ids", "test_device_ids", "scheduled_at"}` | `201 {"rollout_id", "deployments": [{"client_id", "deployment_id", "devices"}], "skipped": [{"device_id", "reason"}], "rollout"}`; `409` when nothing is left to deploy |
 | `GET company/rollouts/{id}` | `security.view` | | `{"id", "deployments": [{"client_id", "deployment_id", "state", "counts"}]}` |
 | `POST company/rollouts/{id}/start\|promote\|cancel` | `config.deploy` | | the rollout; `409` for a promote before the test devices succeeded |
-| `POST company/rollouts/{id}/retry\|rollback\|remove_test` | `config.deploy` | `{"device_id"}`; `remove_test` also `{"reason"}` | the rollout (`rollback`: `201 {"rollback_deployment_id", "rollout"}`) |
+| `POST company/rollouts/{id}/retry\|rollback\|remove_test\|add_test` | `config.deploy` | `{"device_id"}`; `remove_test` also `{"reason"}` (the last test device is refused: add another first or cancel) | the rollout (`rollback`: `201 {"rollback_deployment_id", "rollout"}`) |
 | `GET company/coverage?profile_id=` | `security.view` | | `{"items": [{"device_id", "client_id", "reason"}]}` |
 | `GET\|PUT\|PATCH company/approval_policy` | `security.view`, `security.manage` | | the policy of the company (client 0) |
 | `GET company_applies?client_id=` | `security.view` on the department | | `{"items": [{"profile_id", "name", "provider", "revision", "published_at"}]}`: that a company profile applies to the department, no text |
 
-A department's own `start`, `promote`, `cancel`, `retry` and `rollback` of a deployment that belongs to a company-wide revision answer `409`.
+A department's own `start`, `promote`, `cancel`, `retry` and `rollback` of a deployment that belongs to a company-wide revision answer `409`. A company revision id given to a
+department route (a revision, an approval, a new deployment) answers exactly like an id that does not exist, and the department's list of deployments shows a company-wide one
+without the revision's hash or profile id (`company` is true instead). With the host switch off only `POST company/rollouts/{id}/cancel` and `.../rollback` are answered (for the
+person with the company-wide right); every other company route is `404 disabled`.
 
 
 ## Wazuh hardening, round 2

@@ -251,12 +251,13 @@ final class ConfigApprovalService
 
     /**
      * Who owns a revision as far as a department asking about it is concerned: the department itself, or client 0 when the revision is a company-wide one and the
-     * host switch is on (a department deploys a company-wide revision to its own devices, and its approval is the company's). With the switch off a company
-     * revision is not visible to anybody.
+     * host has a company scope (a department's deployment of a company-wide revision, already made, is checked against the company's approval; it also keeps
+     * working, and can be ended, while the switch is off). This is for the module's own services: every path that answers a person looks the revision up in the
+     * person's own department first.
      */
     public function ownerOf(int $clientId, int $revisionId): int
     {
-        if ($clientId > 0 && $this->company !== null && $this->company->enabled() && $this->sql->one('SELECT id FROM security_config_revision WHERE client_id = 0 AND id = ?', [$revisionId]) !== null) {
+        if ($clientId > 0 && $this->company !== null && $this->sql->one('SELECT id FROM security_config_revision WHERE client_id = 0 AND id = ?', [$revisionId]) !== null) {
             return 0;
         }
 

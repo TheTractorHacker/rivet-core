@@ -324,7 +324,7 @@ final class SecurityConfigApi
         if ($gate !== null) {
             return $gate;
         }
-        if ($this->company === null || !$this->company->enabled()) {
+        if ($this->company === null) {
             return SecurityHttp::json(404, ['error' => 'Company-wide configuration is not enabled.', 'code' => 'disabled']);
         }
         $m = strtoupper($req->method);
@@ -349,7 +349,7 @@ final class SecurityConfigApi
             $route = ['POST' => 'createRollout'];
         } elseif ($n === 2 && $a === 'rollouts' && $id !== null) {
             $route = ['GET' => 'rolloutStatus'];
-        } elseif ($n === 3 && $a === 'rollouts' && $id !== null && in_array($verb, ['start', 'promote', 'cancel', 'retry', 'rollback', 'remove_test'], true)) {
+        } elseif ($n === 3 && $a === 'rollouts' && $id !== null && in_array($verb, ['start', 'promote', 'cancel', 'retry', 'rollback', 'remove_test', 'add_test'], true)) {
             $route = ['POST' => 'rollout_' . $verb];
         } elseif ($n === 1 && $a === 'coverage') {
             $route = ['GET' => 'coverage'];
@@ -362,8 +362,13 @@ final class SecurityConfigApi
         if (!isset($route[$m])) {
             return SecurityHttp::methodNotAllowed();
         }
-        $actor = new ConfigActor($who->userId, $this->role($who->userId, 0));
         $h = $route[$m];
+        // with the host switch off only ending what already runs (cancel a rollout, roll a device back) is answered; everything else is 404, whatever the id
+        $endOnly = in_array($h, ['rollout_cancel', 'rollout_rollback'], true);
+        if (!$this->company->enabled() && !$endOnly) {
+            return SecurityHttp::json(404, ['error' => 'Company-wide configuration is not enabled.', 'code' => 'disabled']);
+        }
+        $actor = new ConfigActor($who->userId, $this->role($who->userId, 0));
         $ability = match (true) {
             in_array($h, ['createProfile', 'updateProfile', 'deleteProfile', 'validateProfile', 'publishProfile', 'publishOutcome'], true) => SecurityAbility::CONFIG_EDIT,
             $h === 'approve' || $h === 'reject' => SecurityAbility::CONFIG_APPROVE,
@@ -372,9 +377,9 @@ final class SecurityConfigApi
             default => SecurityAbility::VIEW,
         };
 
-        return SecurityHttp::guard(function () use ($h, $ability, $req, $actor, $id, $m): RmmResponse {
+        return SecurityHttp::guard(function () use ($h, $ability, $req, $actor, $id, $m, $endOnly): RmmResponse {
             // the company-wide right comes first: before the body is read and before any id is looked up, so a refusal reads the same for an id that exists and one that does not
-            $this->profiles->requireCompanyRight($actor->userId, $ability);
+            $this->profiles->requireCompanyRight($actor->userId, $ability, $endOnly);
             $in = [];
             if ($m !== 'GET' && $m !== 'DELETE') {
                 [$in, $bad] = SecurityHttp::body($req);
@@ -426,19 +431,23 @@ final class SecurityConfigApi
                 return SecurityHttp::json(200, $this->rollout($actor, $id));
             case 'rollout_cancel':
                 $this->deployments->cancelRollout($actor, $id);
-                foreach ($this->deployments->rolloutStatus($actor, $id) as $k) {
+                foreach ($this->deployments->rolloutStatus($actor, $id, true) as $k) {
                     $this->agent?->cancelQueued($k['client_id'], $k['deployment_id'], $uid);
                 }
 
-                return SecurityHttp::json(200, $this->rollout($actor, $id));
+                return SecurityHttp::json(200, $this->rollout($actor, $id, true));
             case 'rollout_retry':
             case 'rollout_rollback':
             case 'rollout_remove_test':
+            case 'rollout_add_test':
                 $device = $in['device_id'] ?? null;
                 if (!is_int($device) || $device <= 0) {
                     return SecurityHttp::json(422, ['error' => 'device_id is required.', 'code' => 'invalid']);
                 }
-                if ($h === 'rollout_remove_test') {
+                if ($h === 'rollout_add_test') {
+                    $this->deployments->addTestDevice($actor, $id, $device);
+                    $this->dispatchRollout($actor, $id);
+                } elseif ($h === 'rollout_remove_test') {
                     if (!is_string($in['reason'] ?? null)) {
                         return SecurityHttp::json(422, ['error' => 'reason is required.', 'code' => 'invalid']);
                     }
@@ -448,9 +457,9 @@ final class SecurityConfigApi
                     $this->dispatchRollout($actor, $id);
                 } else {
                     $new = $this->deployments->rollbackRolloutDevice($actor, $id, $device);
-                    $this->agent?->dispatchDeployment($new['client_id'], $new['deployment_id'], $uid);
+                    $this->agent?->dispatchDeployment($new['client_id'], $new['deployment_id'], $uid);   // a rollback is sent even while the switch is off: it undoes
 
-                    return SecurityHttp::json(201, ['rollback_deployment_id' => $new['deployment_id'], 'rollout' => $this->rollout($actor, $id)]);
+                    return SecurityHttp::json(201, ['rollback_deployment_id' => $new['deployment_id'], 'rollout' => $this->rollout($actor, $id, true)]);
                 }
 
                 return SecurityHttp::json(200, $this->rollout($actor, $id));
@@ -471,9 +480,9 @@ final class SecurityConfigApi
     }
 
     /** @return array<string,mixed> */
-    private function rollout(ConfigActor $actor, int $id): array
+    private function rollout(ConfigActor $actor, int $id, bool $evenWhenOff = false): array
     {
-        return ['id' => $id, 'deployments' => array_map(static fn (array $k): array => ['client_id' => $k['client_id'], 'deployment_id' => $k['deployment_id'], 'state' => $k['state'], 'counts' => (object) $k['counts']], $this->deployments->rolloutStatus($actor, $id))];
+        return ['id' => $id, 'deployments' => array_map(static fn (array $k): array => ['client_id' => $k['client_id'], 'deployment_id' => $k['deployment_id'], 'state' => $k['state'], 'counts' => (object) $k['counts']], $this->deployments->rolloutStatus($actor, $id, $evenWhenOff))];
     }
 
     private function dispatchRollout(ConfigActor $actor, int $id): void

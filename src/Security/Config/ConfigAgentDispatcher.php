@@ -66,13 +66,16 @@ final class ConfigAgentDispatcher
         if (!$this->gate->isOn()) {
             return $out;
         }
-        $dep = $this->sql->one('SELECT revision_id, state FROM security_config_deployment WHERE client_id = ? AND id = ?', [$clientId, $deploymentId]);
+        $dep = $this->sql->one('SELECT revision_id, state, rollback_of FROM security_config_deployment WHERE client_id = ? AND id = ?', [$clientId, $deploymentId]);
         if ($dep === null || $dep['state'] !== DeploymentState::Queued->value) {
             return $out;
         }
         $rev = $this->profiles->revision($clientId, (int) $dep['revision_id'], true);
         if ($rev !== null && $this->sql->one('SELECT id FROM security_config_profile WHERE client_id = ? AND id = ?', [$rev->clientId, $rev->profileId]) === null) {
             return $out;   // the profile was deleted after the deployment started: nothing more is sent from it (cancel the deployment)
+        }
+        if ($rev !== null && $rev->clientId === 0 && $dep['rollback_of'] === null && !$this->deployments->companyEnabled()) {
+            return $out;   // the host switched company-wide configuration off: what is queued stays queued (it can be cancelled); only a rollback, which undoes, is still sent
         }
         $devices = $this->sql->all("SELECT device_id FROM security_config_deployment_device WHERE client_id = ? AND deployment_id = ? AND state = 'queued' ORDER BY device_id LIMIT " . ConfigDeploymentService::MAX_DEVICES, [$clientId, $deploymentId]);
         foreach ($devices as $d) {

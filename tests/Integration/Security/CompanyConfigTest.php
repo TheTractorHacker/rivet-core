@@ -176,6 +176,45 @@ final class CompanyConfigTest extends TestCase
         }
     }
 
+    /** The agent of a device reports every apply job it was sent (once) as failed, with the backup restored (the hash it now runs). */
+    private function agentFails(int $device, string $restoredHash): void
+    {
+        foreach ($this->jobs($device) as $j) {
+            if (isset($this->reported[(string) $j['job_id']])) {
+                continue;
+            }
+            $this->reported[(string) $j['job_id']] = true;
+            $file = (string) json_decode((string) $j['params_json'], true)['file'];
+            $now = gmdate('Y-m-d\TH:i:s\Z');
+            $out = (string) json_encode(['v' => 1, 'ok' => false, 'file' => $file, 'states' => ['downloading', 'validating', 'applying', 'failed', 'rolled_back'], 'restored_hash' => $restoredHash, 'present' => true, 'healthy' => false, 'rolled_back' => true, 'detail' => 'the service did not start']);
+            $this->h->module->jobs()->report((array) $this->h->module->devices()->find($device), ['job_id' => $j['job_id'], 'attempt' => 1, 'state' => 'failed', 'output' => $out, 'exit_code' => 1, 'started_at' => $now, 'finished_at' => $now]);
+        }
+    }
+
+    /** A department deployment of a revision to one device, started and sent. */
+    private function deployDept(int $client, ConfigRevision $rev, int $device): int
+    {
+        $svc = $this->h->module->configDeployments();
+        $dep = $svc->create($this->actor(self::SUPER), $client, $rev->id, [$device]);
+        $svc->start($this->actor(self::SUPER), $client, $dep);
+        $this->h->module->configAgent()->dispatchDeployment($client, $dep);
+
+        return $dep;
+    }
+
+    private function newCompanyRevision(ConfigRevision $of, string $body): ConfigRevision
+    {
+        return $this->newDeptRevision($of, $body);
+    }
+
+    private function newDeptRevision(ConfigRevision $of, string $body): ConfigRevision
+    {
+        $profiles = $this->h->module->configProfiles();
+        $profiles->updateBody($this->actor(self::SUPER), $of->clientId, $of->profileId, $body);
+
+        return $profiles->publish($this->actor(self::SUPER), $of->clientId, $of->profileId);
+    }
+
     /** Starts a rollout and lets the host send the jobs of what is queued. */
     private function go(int $rollout): void
     {
@@ -202,8 +241,7 @@ final class CompanyConfigTest extends TestCase
             }
         }
         $this->assertSame([], $profiles->companyApplies(self::LIM_A, $this->a));
-        $this->assertNull($profiles->revision($this->a, $rev->id, true), 'a department does not see a company revision while it is off');
-        $this->assertFalse($this->h->module->configApprovals()->isDeployable($this->a, $rev->id));
+        $this->assertNull($profiles->revision($this->a, $rev->id), 'a department\'s own lookup never finds a company revision');
         [$s, $j] = $this->call('GET', ['security_config', 'company', 'profiles']);
         $this->assertSame([404, 'disabled'], [$s, $j['code'] ?? null]);
         // a department works as before
@@ -465,12 +503,17 @@ final class CompanyConfigTest extends TestCase
         $svc->promoteRollout($su, $ro);
         $this->assertSame('queued', $this->state((int) $this->h->db->fetchOne('SELECT deployment_id FROM security_config_deployment_device WHERE device_id = ?', [$a2])['deployment_id'], $a2));
 
-        // all test devices out: nothing real succeeded, so no promote
+        // the last test device cannot be taken out (that would turn the test into a full rollout), and nothing real succeeded, so no promote
         $rev2 = $this->companyRevision('Second');
         [$c1, $c2] = [$this->device($this->a, 'c1'), $this->device($this->a, 'c2')];
         $m2 = $svc->createRollout($su, $rev2->id, [$c1, $c2], [$c1]);
         $this->go($m2['rollout_id']);
-        $svc->removeTestDevice($su, $m2['rollout_id'], $c1, 'No answer from this device');
+        try {
+            $svc->removeTestDevice($su, $m2['rollout_id'], $c1, 'No answer from this device');
+            $this->fail('the last test device was taken out');
+        } catch (ConfigConflict) {
+            $this->addToAssertionCount(1);
+        }
         $this->expectException(ConfigConflict::class);
         $svc->promoteRollout($su, $m2['rollout_id']);
     }
@@ -664,6 +707,445 @@ final class CompanyConfigTest extends TestCase
         $this->assertSame([], $svc->uncovered($su, $co->profileId) === [] ? [] : array_diff_key($why($svc->uncovered($su, $co->profileId)), [$a1 => 1, $a2 => 1]));
     }
 
+    // ------------------------------------------------------------------ code review round: more specific wins after a rollback
+
+    public function testAMoreSpecificProfileStillWinsAfterAFailedNewerRevisionWasRestoredAfterARollbackAndNotWhenNothingWasBefore(): void
+    {
+        $co = $this->companyRevision();
+        [$a1, $a2, $a3, $a4] = [$this->device($this->a, 'a1'), $this->device($this->a, 'a2'), $this->device($this->a, 'a3'), $this->device($this->a, 'a4')];
+        $svc = $this->h->module->configDeployments();
+        $su = $this->actor(self::SUPER);
+
+        // A: revision 1 verified on a1, revision 2 fails and the agent restores the backup: the device runs revision 1 again
+        $v1 = $this->deptRevision($this->a, 'Dept A');
+        $this->deployDept($this->a, $v1, $a1);
+        $this->agentSucceeds($a1, $v1->contentHash);
+        $v2 = $this->newDeptRevision($v1, '{"clamd.MaxThreads": 6}');
+        $dep2 = $this->deployDept($this->a, $v2, $a1);
+        $this->agentFails($a1, $v1->contentHash);
+        $this->assertSame('rolled_back', $this->state($dep2, $a1));
+
+        // B: revision 1 and then 2 verified on a2, a person rolls the device back to revision 1
+        $w1 = $this->deptRevision($this->a, 'Dept A B');
+        $this->deployDept($this->a, $w1, $a2);
+        $this->agentSucceeds($a2, $w1->contentHash);
+        $w2 = $this->newDeptRevision($w1, '{"clamd.MaxThreads": 7}');
+        $depW2 = $this->deployDept($this->a, $w2, $a2);
+        $this->agentSucceeds($a2, $w2->contentHash);
+        $back = $svc->requestRollback($su, $this->a, $depW2, $a2);
+        $this->h->module->configAgent()->dispatchDeployment($this->a, $back);
+        $this->agentSucceeds($a2, $w1->contentHash);
+        $this->assertSame('rolled_back', $this->state($depW2, $a2));
+
+        // nothing before: the first revision of a4 fails and is restored (the device has nothing of the profile), and a3's first revision is fine and cannot be rolled back to nothing
+        $x1 = $this->deptRevision($this->a, 'Dept A X');
+        $depX = $this->deployDept($this->a, $x1, $a4);
+        $this->agentFails($a4, \RivetCore\Security\Config\ConfigAgentJobs::ABSENT_HASH);
+        $this->assertSame('rolled_back', $this->state($depX, $a4));
+        $y1 = $this->deptRevision($this->a, 'Dept A Y');
+        $depY = $this->deployDept($this->a, $y1, $a3);
+        $this->agentSucceeds($a3, $y1->contentHash);
+        try {
+            $svc->requestRollback($su, $this->a, $depY, $a3);
+            $this->fail('a device that ran nothing before was rolled back');
+        } catch (\LogicException) {
+            $this->addToAssertionCount(1);
+        }
+
+        $made = $svc->createRollout($su, $co->id, [$a1, $a2, $a3, $a4]);
+        $skipped = array_column($made['skipped'], 'device_id');
+        sort($skipped);
+        $this->assertSame([$a1, $a2, $a3], $skipped, 'the three devices that still run a department profile are left alone');
+        $this->assertSame(1, array_sum(array_column($made['deployments'], 'devices')));
+        $this->assertSame($a4, (int) $this->h->db->fetchOne('SELECT device_id FROM security_config_deployment_device WHERE deployment_id = ?', [$made['deployments'][0]['deployment_id']])['device_id'], 'the device with nothing of the department profile is deployed');
+    }
+
+    // ------------------------------------------------------------------ code review round: the test group
+
+    public function testTheLastTestDeviceStaysAndAnotherCanBeAddedBeforeTheFirstIsTakenOut(): void
+    {
+        $co = $this->companyRevision();
+        [$a1, $a2, $b1] = [$this->device($this->a, 'a1'), $this->device($this->a, 'a2'), $this->device($this->b, 'b1')];
+        $svc = $this->h->module->configDeployments();
+        $su = $this->actor(self::SUPER);
+        $made = $svc->createRollout($su, $co->id, [$a1, $a2, $b1], [$a1, $b1]);
+        $ro = $made['rollout_id'];
+        $this->go($ro);
+        $svc->removeTestDevice($su, $ro, $b1, 'This device is switched off');
+        try {
+            $svc->removeTestDevice($su, $ro, $a1, 'This one is slow too');
+            $this->fail('the last test device was taken out');
+        } catch (ConfigConflict $e) {
+            $this->assertStringContainsString('Add another test device', $e->getMessage());
+        }
+        $this->assertSame(1, (int) $this->h->db->fetchOne("SELECT COUNT(*) c FROM security_config_deployment_device WHERE wave = 'test'")['c']);
+        // a device that waits for the release can be added, and is sent at once
+        $svc->addTestDevice($su, $ro, $a2);
+        $this->h->module->configAgent()->dispatchQueued();
+        $this->assertNotSame([], $this->jobs($a2), 'the added test device was sent its jobs');
+        $svc->removeTestDevice($su, $ro, $a1, 'This one is slow too');
+        $this->agentSucceeds($a2, $co->contentHash);
+        $svc->promoteRollout($su, $ro);   // the one real success is a2
+        $this->assertSame(['test'], array_values(array_unique(array_column($this->h->db->fetchAll("SELECT wave FROM security_config_deployment_device WHERE device_id = $a2"), 'wave'))));
+    }
+
+    public function testATestRolloutNeverTurnsIntoAFullOneWhateverHappensToItsGroup(): void
+    {
+        $co = $this->companyRevision();
+        [$a1, $a2, $b1] = [$this->device($this->a, 'a1'), $this->device($this->a, 'a2'), $this->device($this->b, 'b1')];
+        $svc = $this->h->module->configDeployments();
+        $su = $this->actor(self::SUPER);
+        // started: even with the group emptied behind the service's back, the main wave stays where it is
+        $made = $svc->createRollout($su, $co->id, [$a1, $a2, $b1], [$a1]);
+        $this->h->db->execute("UPDATE security_config_deployment_device SET wave = 'main' WHERE wave = 'test'");
+        $svc->startRollout($su, $made['rollout_id']);
+        $this->h->module->configAgent()->dispatchQueued();
+        $this->assertSame([], $this->jobs(), 'nothing was sent: no test device, no real success');
+        $this->assertSame(['draft'], array_values(array_unique(array_column($this->h->db->fetchAll('SELECT state FROM security_config_deployment_device WHERE deployment_id IN (' . implode(',', array_column($made['deployments'], 'deployment_id')) . ')'), 'state'))));
+        try {
+            $svc->promoteRollout($su, $made['rollout_id']);
+            $this->fail('promoted without a test device');
+        } catch (ConfigConflict) {
+            $this->addToAssertionCount(1);
+        }
+
+        // scheduled: the same through the scheduled release
+        $c1 = $this->device($this->a, 'c1');
+        $c2 = $this->device($this->a, 'c2');
+        $second = $this->companyRevision('Second');
+        $m2 = $svc->createRollout($su, $second->id, [$c1, $c2], [$c1], new \DateTimeImmutable('+1 hour'));
+        $this->h->db->execute("UPDATE security_config_deployment_device SET wave = 'main' WHERE wave = 'test'");
+        $svc->startRollout($su, $m2['rollout_id']);
+        $this->h->db->execute("UPDATE security_config_deployment SET scheduled_at = ? WHERE rollout_id = ?", [gmdate('Y-m-d H:i:s', time() - 5), $m2['rollout_id']]);
+        $this->assertSame(1, $svc->releaseDue($this->a));
+        $this->assertSame(['draft'], array_values(array_unique(array_column($this->h->db->fetchAll('SELECT state FROM security_config_deployment_device WHERE deployment_id = ' . (int) $m2['deployments'][0]['deployment_id']), 'state'))), 'the main wave did not go with the scheduled release');
+    }
+
+    public function testARetryOfADeviceTakenOutOfTheGroupWaitsForTheRelease(): void
+    {
+        $co = $this->companyRevision();
+        [$a1, $a2, $a3] = [$this->device($this->a, 'a1'), $this->device($this->a, 'a2'), $this->device($this->a, 'a3')];
+        $svc = $this->h->module->configDeployments();
+        $su = $this->actor(self::SUPER);
+        $made = $svc->createRollout($su, $co->id, [$a1, $a2, $a3], [$a1, $a2]);
+        $this->go($made['rollout_id']);
+        $svc->removeTestDevice($su, $made['rollout_id'], $a2, 'No answer from this device');
+        $this->agentFails($a2, \RivetCore\Security\Config\ConfigAgentJobs::ABSENT_HASH);
+        $dep = (int) $made['deployments'][0]['deployment_id'];
+        $this->assertSame('rolled_back', $this->state($dep, $a2), 'its report was recorded');
+        // a failed (not restored) device taken out of the group cannot be sent again before the release either
+        $this->h->db->execute("UPDATE security_config_deployment_device SET state = 'failed' WHERE deployment_id = ? AND device_id = ?", [$dep, $a2]);
+        $this->expectException(ConfigConflict::class);
+        $svc->retryRolloutDevice($su, $made['rollout_id'], $a2);
+    }
+
+    public function testATestDeviceTakenOutWhileItsJobIsOnItsWayStillReportsAndTheResultCounts(): void
+    {
+        $co = $this->companyRevision();
+        [$a1, $a2, $b1] = [$this->device($this->a, 'a1'), $this->device($this->a, 'a2'), $this->device($this->b, 'b1')];
+        $svc = $this->h->module->configDeployments();
+        $su = $this->actor(self::SUPER);
+        $made = $svc->createRollout($su, $co->id, [$a1, $a2, $b1], [$a1, $b1]);
+        $ro = $made['rollout_id'];
+        $this->go($ro);   // the jobs of both test devices are sent
+        $svc->removeTestDevice($su, $ro, $b1, 'It is on a slow link; the job is already sent');
+        $this->agentSucceeds($b1, $co->contentHash);   // the report of a job that was sent is always recorded
+        $depB = (int) $this->h->db->fetchOne('SELECT deployment_id FROM security_config_deployment_device WHERE device_id = ?', [$b1])['deployment_id'];
+        $this->assertSame('successful', $this->state($depB, $b1));
+        $this->assertSame($co->id, (int) $this->h->db->fetchOne('SELECT revision_id FROM security_config_applied WHERE device_id = ?', [$b1])['revision_id'], 'and the result counts for that device');
+        // the other test device decides the promote
+        $this->agentSucceeds($a1, $co->contentHash);
+        $svc->promoteRollout($su, $ro);
+
+        // a device that was queued but not sent anything yet goes back to waiting for the release
+        $second = $this->companyRevision('Second');
+        [$c1, $c2, $c3] = [$this->device($this->a, 'c1'), $this->device($this->a, 'c2'), $this->device($this->a, 'c3')];
+        $m2 = $svc->createRollout($su, $second->id, [$c1, $c2, $c3], [$c1, $c2]);
+        $svc->startRollout($su, $m2['rollout_id']);   // queued, but the host has not sent anything yet
+        $svc->removeTestDevice($su, $m2['rollout_id'], $c2, 'Not needed for the test');
+        $this->h->module->configAgent()->dispatchQueued();
+        $this->assertSame([], $this->jobs($c2), 'the device taken out was not sent the configuration before the release');
+        $this->assertNotSame([], $this->jobs($c1));
+        $dep = (int) $m2['deployments'][0]['deployment_id'];
+        $this->assertSame('draft', $this->state($dep, $c2));
+        $this->agentSucceeds($c1, $second->contentHash);
+        $svc->promoteRollout($su, $m2['rollout_id']);
+        $this->h->module->configAgent()->dispatchQueued();
+        $this->assertNotSame([], $this->jobs($c2), 'it is sent with the main wave');
+    }
+
+    // ------------------------------------------------------------------ code review round: the lows
+
+    public function testWithTheSwitchOffARunningRolloutCanStillBeCancelledAndADeviceRolledBackButNothingNewStarts(): void
+    {
+        $co = $this->companyRevision();
+        [$a1, $a2, $b1] = [$this->device($this->a, 'a1'), $this->device($this->a, 'a2'), $this->device($this->b, 'b1')];
+        $svc = $this->h->module->configDeployments();
+        $su = $this->actor(self::SUPER);
+        $m1 = $svc->createRollout($su, $co->id, [$a1]);
+        $this->go($m1['rollout_id']);
+        $this->agentSucceeds($a1, $co->contentHash);
+        $co2 = $this->newCompanyRevision($co, '{"clamd.MaxThreads": 40}');
+        $m2 = $svc->createRollout($su, $co2->id, [$a1, $a2, $b1]);
+        $this->go($m2['rollout_id']);
+        $this->agentSucceeds($a1, $co2->contentHash);
+
+        $sentBefore = count($this->jobs($a2));
+        $this->scope->on = false;
+        // nothing new
+        foreach ([fn () => $svc->createRollout($su, $co2->id, [$a2]), fn () => $svc->startRollout($su, $m2['rollout_id']), fn () => $svc->promoteRollout($su, $m2['rollout_id']), fn () => $svc->rolloutStatus($su, $m2['rollout_id'])] as $call) {
+            try {
+                $call();
+                $this->fail('a company action went through with the switch off');
+            } catch (AccessDenied) {
+                $this->addToAssertionCount(1);
+            }
+        }
+        // a person without the company right still cannot end it
+        foreach ([self::LIM_A, self::ZERO, self::TECH] as $user) {
+            try {
+                $svc->cancelRollout($this->actor($user), $m2['rollout_id']);
+                $this->fail("user $user cancelled a company rollout");
+            } catch (AccessDenied) {
+                $this->addToAssertionCount(1);
+            }
+        }
+        // the rollback of a device is possible and is sent; its result is recorded
+        $back = $svc->rollbackRolloutDevice($su, $m2['rollout_id'], $a1);
+        $this->h->module->configAgent()->dispatchQueued();
+        $this->agentSucceeds($a1, $co->contentHash);
+        $this->assertSame('successful', $this->state($back['deployment_id'], $a1));
+        // the still queued devices were not sent anything while it is off, and the cancel works
+        $this->assertCount($sentBefore, $this->jobs($a2), 'nothing new was sent to the company rollout while the switch is off');
+        $svc->cancelRollout($su, $m2['rollout_id']);
+        $this->assertSame(['canceled'], array_values(array_unique(array_column($this->h->db->fetchAll('SELECT dd.state FROM security_config_deployment_device dd JOIN security_config_deployment d ON d.id = dd.deployment_id WHERE d.rollout_id = ' . (int) $m2['rollout_id'] . ' AND dd.device_id <> ' . $a1), 'state'))));
+
+        // through REST: cancel and rollback answer the person with the right, everything else 404
+        [$s] = $this->call('POST', ['security_config', 'company', 'rollouts', (string) $m1['rollout_id'], 'cancel'], [], [], self::LIM_A);
+        $this->assertSame(403, $s);
+        [$s, $j] = $this->call('POST', ['security_config', 'company', 'rollouts', (string) $m1['rollout_id'], 'start'], [], [], self::SUPER);
+        $this->assertSame([404, 'disabled'], [$s, $j['code'] ?? null]);
+        [$s] = $this->call('POST', ['security_config', 'company', 'rollouts', (string) $m1['rollout_id'], 'cancel'], [], [], self::SUPER);
+        $this->assertSame(200, $s);
+    }
+
+    public function testADepartmentCannotTellACompanyRevisionIdFromOneThatDoesNotExistAndDoesNotSeeItsHashOrProfile(): void
+    {
+        $co = $this->companyRevision();
+        [$a1, $b1] = [$this->device($this->a, 'a1'), $this->device($this->b, 'b1')];
+        $svc = $this->h->module->configDeployments();
+        $su = $this->actor(self::SUPER);
+        $made = $svc->createRollout($su, $co->id, [$a1, $b1]);
+        $this->go($made['rollout_id']);
+        $this->agentSucceeds($a1, $co->contentHash);
+        $real = $co->id;
+        $missing = 987654;
+        $routes = static fn (int $id): array => [
+            ['GET', ['revisions', (string) $id], []],
+            ['POST', ['revisions', (string) $id, 'approve'], []],
+            ['POST', ['revisions', (string) $id, 'reject'], []],
+            ['POST', ['deployments'], ['revision_id' => $id, 'device_ids' => [$a1], 'client_id' => 1]],
+        ];
+        foreach ([self::LIM_A, self::SUPER] as $user) {
+            $x = [];
+            $y = [];
+            foreach ($routes($real) as [$m, $path, $body]) {
+                $x[] = $this->call($m, array_merge(['security_config'], $path), ['client_id' => (string) $this->a], $m === 'GET' ? null : $body + ['client_id' => $this->a], $user);
+            }
+            foreach ($routes($missing) as [$m, $path, $body]) {
+                $y[] = $this->call($m, array_merge(['security_config'], $path), ['client_id' => (string) $this->a], $m === 'GET' ? null : $body + ['client_id' => $this->a], $user);
+            }
+            $this->assertSame($y, $x, "user $user: a company revision id answers differently from one that does not exist");
+        }
+        // the department's own list of deployments: the company deployment is there, without the company revision's hash or profile
+        [$s, $j] = $this->call('GET', ['security_config', 'deployments'], ['client_id' => (string) $this->a], null, self::LIM_A);
+        $this->assertSame(200, $s);
+        $rows = $j['items'] ?? $j['rows'] ?? [];
+        $this->assertNotSame([], $rows);
+        $text = (string) json_encode($j);
+        $this->assertStringNotContainsString($co->contentHash, $text);
+        $this->assertStringNotContainsString('"profile_id":' . $co->profileId, $text);
+        $dep = (int) $made['deployments'][0]['deployment_id'];
+        $own = $made['deployments'][0]['client_id'] === $this->a ? $dep : (int) $made['deployments'][1]['deployment_id'];
+        [$s, $j] = $this->call('GET', ['security_config', 'deployments', (string) $own], ['client_id' => (string) $this->a], null, self::LIM_A);
+        $this->assertSame(200, $s);
+        $this->assertStringNotContainsString($co->contentHash, (string) json_encode($j), 'the hash the device verified is the company revision\'s');
+    }
+
+    public function testRetryAndRollbackOfARolloutDeviceDoTheBusyCheckToo(): void
+    {
+        $co = $this->companyRevision();
+        [$a1] = [$this->device($this->a, 'a1')];
+        $svc = $this->h->module->configDeployments();
+        $su = $this->actor(self::SUPER);
+        $m1 = $svc->createRollout($su, $co->id, [$a1]);
+        $this->go($m1['rollout_id']);
+        $this->agentSucceeds($a1, $co->contentHash);
+        $co2 = $this->newCompanyRevision($co, '{"clamd.MaxThreads": 50}');
+        $m2 = $svc->createRollout($su, $co2->id, [$a1]);
+        $this->go($m2['rollout_id']);
+        $this->agentSucceeds($a1, $co2->contentHash);
+        // a third, unfinished deployment of the profile puts the device in the way
+        $co3 = $this->newCompanyRevision($co, '{"clamd.MaxThreads": 60}');
+        $m3 = $svc->createRollout($su, $co3->id, [$a1]);
+        $this->assertCount(1, $m3['deployments']);
+        try {
+            $svc->rollbackRolloutDevice($su, $m2['rollout_id'], $a1);
+            $this->fail('rolled back a device that is in an unfinished deployment of the profile');
+        } catch (ConfigConflict) {
+            $this->addToAssertionCount(1);
+        }
+        // retry: the same device failed in the first rollout's second deployment while another is open
+        $dep2 = (int) $m2['deployments'][0]['deployment_id'];
+        $this->h->db->execute("UPDATE security_config_deployment_device SET state = 'failed' WHERE deployment_id = ?", [$dep2]);
+        $this->expectException(ConfigConflict::class);
+        $svc->retryRolloutDevice($su, $m2['rollout_id'], $a1);
+    }
+
+    public function testMigration0079UpgradesADatabaseWithTheOlderShapeAndTheTablesAreEmptyAfterwards(): void
+    {
+        $m = new Migration0079ConfigRollouts();
+        $this->h->db->execute('ALTER TABLE security_config_rollout DROP COLUMN canary');
+        $m->up($this->h->db);   // an older shape gets the column, nothing else is touched
+        $m->up($this->h->db);
+        $this->assertSame(1, (int) $this->h->db->fetchOne("SELECT COUNT(*) c FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'security_config_rollout' AND COLUMN_NAME = 'canary'")['c']);
+        $this->assertSame(0, (int) $this->h->db->fetchOne('SELECT COUNT(*) c FROM security_config_rollout')['c']);
+    }
+
+    public function testTwoProcessesCreatingTheSameRolloutAtOnceMakeOneRollout(): void
+    {
+        $co = $this->companyRevision();
+        $devices = [$this->device($this->a, 'a1'), $this->device($this->a, 'a2'), $this->device($this->b, 'b1')];
+        $script = dirname(__DIR__, 2) . '/Support/company_rollout_child.php';
+        $go = microtime(true) + 3.0;
+        $procs = [];
+        for ($i = 0; $i < 2; ++$i) {
+            $pipes = [];
+            $ini = php_ini_loaded_file();
+            $p = proc_open(array_merge([PHP_BINARY], $ini === false ? [] : ['-c', $ini], [$script, (string) $co->id, implode(',', $devices), sprintf('%.3f', $go)]), [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, null, null);
+            $this->assertIsResource($p);
+            $procs[] = [$p, $pipes];
+        }
+        $out = [];
+        foreach ($procs as [$p, $pipes]) {
+            $out[] = trim((string) stream_get_contents($pipes[1])) . '|' . trim((string) stream_get_contents($pipes[2]));
+            fclose($pipes[1]);
+            fclose($pipes[2]);
+            proc_close($p);
+        }
+        $made = array_values(array_filter($out, static fn (string $o): bool => str_starts_with($o, 'made ')));
+        $refused = array_values(array_filter($out, static fn (string $o): bool => str_starts_with($o, 'conflict')));
+        $this->assertCount(1, $made, 'exactly one process made the rollout: ' . json_encode($out));
+        $this->assertCount(1, $refused, 'the other found nothing left to deploy: ' . json_encode($out));
+        $this->assertSame(1, (int) $this->h->db->fetchOne('SELECT COUNT(*) c FROM security_config_rollout')['c']);
+        $this->assertSame(3, (int) $this->h->db->fetchOne('SELECT COUNT(*) c FROM security_config_deployment_device')['c'], 'every device is in exactly one deployment');
+    }
+
+    /** @return list<string> the public methods of the deployment service that take an id (the same test the tenant matrix guard uses) */
+    private static function idBearingMethods(): array
+    {
+        $out = [];
+        foreach ((new \ReflectionClass(\RivetCore\Security\Config\ConfigDeploymentService::class))->getMethods(\ReflectionMethod::IS_PUBLIC) as $m) {
+            if ($m->isConstructor() || $m->getDeclaringClass()->getName() !== \RivetCore\Security\Config\ConfigDeploymentService::class) {
+                continue;
+            }
+            foreach ($m->getParameters() as $p) {
+                if (!in_array($p->getName(), ['userId', 'userIds'], true) && preg_match('/^(id|tid)$|Ids?$|_ids?$/', $p->getName()) === 1) {
+                    $out[] = $m->getName();
+                    break;
+                }
+            }
+        }
+        sort($out);
+
+        return $out;
+    }
+
+    public function testEveryIdBearingMethodOfTheDeploymentServiceRefusesAPersonOfAnotherDepartment(): void
+    {
+        $svc = $this->h->module->configDeployments();
+        $su = $this->actor(self::SUPER);
+        $co = $this->companyRevision();
+        [$a1, $b1] = [$this->device($this->a, 'a1'), $this->device($this->b, 'b1')];
+        $made = $svc->createRollout($su, $co->id, [$a1, $b1], [$a1]);
+        $depA = 0;
+        $depB = 0;
+        foreach ($made['deployments'] as $d) {
+            $d['client_id'] === $this->a ? $depA = $d['deployment_id'] : $depB = $d['deployment_id'];
+        }
+        $ro = $made['rollout_id'];
+        $deptB = $this->deptRevision($this->b, 'Dept B');
+        $ownB = $svc->create($su, $this->b, $deptB->id, [$b1]);
+        $before = $this->h->db->fetchAll('SELECT d.id, d.state, (SELECT GROUP_CONCAT(dd.device_id, dd.state, dd.wave) FROM security_config_deployment_device dd WHERE dd.deployment_id = d.id) devs FROM security_config_deployment d ORDER BY d.id');
+
+        $departmentCalls = [
+            'create' => fn (ConfigActor $x, int $c) => $svc->create($x, $c, $deptB->id, [$b1]),
+            'start' => fn (ConfigActor $x, int $c) => $svc->start($x, $c, $ownB),
+            'promote' => fn (ConfigActor $x, int $c) => $svc->promote($x, $c, $ownB),
+            'cancel' => fn (ConfigActor $x, int $c) => $svc->cancel($x, $c, $ownB),
+            'retry' => fn (ConfigActor $x, int $c) => $svc->retry($x, $c, $ownB, $b1),
+            'requestRollback' => fn (ConfigActor $x, int $c) => $svc->requestRollback($x, $c, $ownB, $b1),
+            'status' => fn (ConfigActor $x, int $c) => $svc->status($x->userId, $c, $ownB),
+            'devices' => fn (ConfigActor $x, int $c) => $svc->devices($x->userId, $c, $ownB),
+            'page' => fn (ConfigActor $x, int $c) => $svc->page($x->userId, $c, null, 10, 0),
+        ];
+        // the person of department A, naming department B: refused. Naming A with B's id: not found, and nothing changes.
+        foreach ($departmentCalls as $name => $call) {
+            try {
+                $call($this->actor(self::LIM_A), $this->b);
+                $this->fail("$name: a person of another department got through");
+            } catch (AccessDenied) {
+                $this->addToAssertionCount(1);
+            }
+            if (in_array($name, ['create', 'page'], true)) {
+                continue;
+            }
+            if ($name === 'devices') {
+                $this->assertSame([], $call($this->actor(self::LIM_A), $this->a), 'the rows of B\'s deployment are not listed under department A');
+                continue;
+            }
+            try {
+                $call($this->actor(self::LIM_A), $this->a);
+                $this->fail("$name: B's deployment answered for department A");
+            } catch (\InvalidArgumentException) {
+                $this->addToAssertionCount(1);
+            }
+        }
+        $companyCalls = [
+            'createRollout' => fn (ConfigActor $x) => $svc->createRollout($x, $co->id, [$a1]),
+            'rolloutStatus' => fn (ConfigActor $x) => $svc->rolloutStatus($x, $ro),
+            'startRollout' => fn (ConfigActor $x) => $svc->startRollout($x, $ro),
+            'promoteRollout' => fn (ConfigActor $x) => $svc->promoteRollout($x, $ro),
+            'removeTestDevice' => fn (ConfigActor $x) => $svc->removeTestDevice($x, $ro, $a1, 'not for you to decide'),
+            'addTestDevice' => fn (ConfigActor $x) => $svc->addTestDevice($x, $ro, $b1),
+            'cancelRollout' => fn (ConfigActor $x) => $svc->cancelRollout($x, $ro),
+            'retryRolloutDevice' => fn (ConfigActor $x) => $svc->retryRolloutDevice($x, $ro, $a1),
+            'rollbackRolloutDevice' => fn (ConfigActor $x) => $svc->rollbackRolloutDevice($x, $ro, $a1),
+            'uncovered' => fn (ConfigActor $x) => $svc->uncovered($x, $co->profileId),
+        ];
+        foreach ($companyCalls as $name => $call) {
+            foreach ([self::LIM_A, self::LIM_B, self::ZERO, self::MINUS, self::NONE, self::TECH] as $user) {
+                if ($user === self::TECH && in_array($name, ['rolloutStatus', 'uncovered'], true)) {
+                    continue;   // the technician role may VIEW (it holds security.view and all departments); every other call needs deploy
+                }
+                try {
+                    $call($this->actor($user));
+                    $this->fail("$name: user $user acted on the company");
+                } catch (AccessDenied) {
+                    $this->addToAssertionCount(1);
+                }
+            }
+        }
+        $this->assertEquals($before, $this->h->db->fetchAll('SELECT d.id, d.state, (SELECT GROUP_CONCAT(dd.device_id, dd.state, dd.wave) FROM security_config_deployment_device dd WHERE dd.deployment_id = d.id) devs FROM security_config_deployment d ORDER BY d.id'), 'nothing changed');
+
+        // the guard of the tenant matrix: every id-bearing public method is one of these, or one of the system calls (never a person's)
+        $system = ['releaseDue', 'advance', 'recordVerification', 'recordRollback', 'recordAgentReports', 'plan', 'unreachedDevices', 'overriddenLayer'];
+        $known = array_merge(array_keys($departmentCalls), array_keys($companyCalls), $system);
+        sort($known);
+        $this->assertSame($known, self::idBearingMethods(), 'a new id-bearing method of the deployment service needs a case here (or a place among the system calls) and an entry in the tenant matrix');
+        unset($depA, $depB);
+    }
+
     public function testEveryCompanyRouteRefusesTheSameWayForAnIdThatExistsAndOneThatDoesNot(): void
     {
         $rev = $this->companyRevision('Routes');
@@ -682,7 +1164,7 @@ final class CompanyConfigTest extends TestCase
                 ['POST', ['profiles', $p, 'validate'], 'edit'], ['POST', ['profiles', $p, 'publish'], 'edit'], ['GET', ['profiles', $p, 'publish_outcome'], 'edit'], ['GET', ['profiles', $p, 'revisions'], 'view'],
                 ['GET', ['revisions'], 'view'], ['GET', ['revisions', $r], 'view'], ['POST', ['revisions', $r, 'approve'], 'approve'], ['POST', ['revisions', $r, 'reject'], 'approve'],
                 ['POST', ['rollouts'], 'deploy'], ['GET', ['rollouts', $o], 'view'], ['POST', ['rollouts', $o, 'start'], 'deploy'], ['POST', ['rollouts', $o, 'promote'], 'deploy'],
-                ['POST', ['rollouts', $o, 'cancel'], 'deploy'], ['POST', ['rollouts', $o, 'retry'], 'deploy'], ['POST', ['rollouts', $o, 'rollback'], 'deploy'], ['POST', ['rollouts', $o, 'remove_test'], 'deploy'],
+                ['POST', ['rollouts', $o, 'cancel'], 'deploy'], ['POST', ['rollouts', $o, 'retry'], 'deploy'], ['POST', ['rollouts', $o, 'rollback'], 'deploy'], ['POST', ['rollouts', $o, 'remove_test'], 'deploy'], ['POST', ['rollouts', $o, 'add_test'], 'deploy'],
                 ['GET', ['coverage'], 'view'], ['GET', ['approval_policy'], 'view'], ['PUT', ['approval_policy'], 'manage'],
             ];
         };
@@ -706,11 +1188,22 @@ final class CompanyConfigTest extends TestCase
                 $this->assertSame($res, $b[$i][2], "user $user $label answers an existing and a missing id differently");
             }
         }
-        // the switch off: the same 404 for everybody, whatever the id
+        // the switch off: the same 404 for everybody, whatever the id; only ending what runs (cancel, rollback) answers a person with the company-wide right
         $this->scope->on = false;
         foreach ([$real, $missing] as $ids) {
             foreach ($run(self::SUPER, $ids) as [$label, , $res]) {
+                if (str_ends_with($label, '/cancel') || str_ends_with($label, '/rollback')) {
+                    $this->assertNotSame('disabled', $res[1]['code'] ?? null, $label);
+                    continue;
+                }
                 $this->assertSame([404, 'disabled'], [$res[0], $res[1]['code'] ?? null], $label);
+            }
+        }
+        foreach ([self::LIM_A, self::ZERO, self::TECH] as $user) {
+            foreach (array_merge($run($user, $real), $run($user, $missing)) as [$label, , $res]) {
+                if (str_ends_with($label, '/cancel') || str_ends_with($label, '/rollback')) {
+                    $this->assertSame(403, $res[0], "user $user $label with the switch off");
+                }
             }
         }
     }

@@ -287,12 +287,20 @@ to their devices (`ConfigProfileStore::companyApplies()`, REST `GET security_con
 department (owned by that department, `rollout_id` set, migration 0079), so every device row, the applied record, drift and the department's own lists keep the device's real
 department and a department sees only its own part. It is one transaction under a lock on the profile: a double click or two people at once find the devices busy and change
 nothing. Test devices are chosen for the whole company; `startRollout()` starts them, a department without one waits, and `promoteRollout()` releases the rest of every department
-once every test device still in the group is successful (and at least one is). A test device that cannot report is taken out with `removeTestDevice()` and a recorded reason; a
-promote with no test device left is refused. Start, promote, cancel, retry and rollback of a department's part by a person who holds the right on that department only are refused
+once every test device still in the group is successful (and at least one is). A test device that cannot report is taken out with `removeTestDevice()` and a recorded reason,
+but never the last one: a rollout that asked for test devices keeps at least one (add another with `addTestDevice()` first, or cancel the rollout), and the rollout remembers that it
+asked (`security_config_rollout.canary`), so the main wave is never released without one real success by any path (start, the scheduled release, promote, retry). A device taken out
+of the group while its job was already sent still reports and the result counts for it; one that was queued but not sent goes back to waiting for the release. Start, promote, cancel, retry and rollback of a department's part by a person who holds the right on that department only are refused
 (`409`, a message without any number or name of other departments). A company-wide rollback is `rollbackRolloutDevice()`.
 
+**While the switch is off.** Nothing new starts (every company route is `404 disabled`, and the dispatcher sends nothing from a company revision), but a person who holds the
+company-wide right can still cancel a running rollout and roll a device back (`POST company/rollouts/{id}/cancel` and `.../rollback`); a rollback is sent. A device's report for a job
+that was already sent is recorded as before.
+
 **The most specific layer wins at deployment too.** A device that already runs, or has a started and not yet verified deployment of, a more specific profile of the same provider
-(client, site, group, OS or device layer) is left out of the rollout and listed in `skipped` with the reason. The dispatcher checks again right before it sends to a device, so a
+(client, site, group, OS or device layer) is left out of the rollout and listed in `skipped` with the reason. What is on the device decides, and that is the applied record: a
+newer department revision that failed and was restored by the agent, or a person's rollback to an older one, leaves the older revision on the device, so the device stays left alone;
+only a device with nothing of the department profile (the first revision failed and was restored) is deployed. The dispatcher checks again right before it sends to a device, so a
 department profile started after the rollout was made is not overwritten. A later deployment of a more specific profile still goes through and overrides the company one, as a
 later client deployment overrides a device's own profile today. A device that was left alone and whose more specific profile is later removed or rolled back shows in
 `uncovered()` with the reason `more_specific_gone`.
