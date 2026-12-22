@@ -73,9 +73,9 @@ func platformIdentityFor(s session.Session) (*Identity, error) {
 	if err != nil {
 		return nil, contextErr(RefuseIdentityFailed, "groups_unresolved", err)
 	}
-	// A group the account's systemd user manager still holds but the group database no longer lists (the account was taken out of it while logged in)
-	// is still in the reach of the user's own services. The Groups line of that one process is compared with the database before every job; an extra
-	// group is a refusal (see sessionExtraGroups).
+	// A group the running session still holds but the group database no longer lists (the account was taken out of it after login) would still be in the
+	// job's reach. The groups of the session leader are read and compared with the database; the extras are judged like any other group, and an extra
+	// group is a refusal of its own.
 	extra := sessionExtraGroups(s, acct, groups)
 	for _, g := range extra {
 		if g == 0 {
@@ -116,82 +116,43 @@ func platformIdentityFor(s session.Session) (*Identity, error) {
 // procRoot is where the process tables are (tests point it elsewhere).
 var procRoot = "/proc"
 
-// cgroupRoot is the cgroup file system (tests point it elsewhere).
-var cgroupRoot = "/sys/fs/cgroup"
-
-// userManagerPID is the pid of the account's systemd user manager (user@<uid>.service), 0 when there is none; tests replace it.
-var userManagerPID = realUserManagerPID
-
-// realUserManagerPID asks systemd for the main pid of user@<uid>.service and, when that does not answer, reads the cgroup of the unit (init.scope on
-// current systemd, the unit's own cgroup on older ones). Only a process named systemd that belongs to the uid counts.
-func realUserManagerPID(uid int) int {
-	unit := fmt.Sprintf("user@%d.service", uid)
-	if out, err := runTool("systemctl", "show", "--property=MainPID", "--value", unit); err == nil {
-		if n, err := strconv.Atoi(strings.TrimSpace(string(out))); err == nil && n > 0 && isUserManager(n, uid) {
-			return n
-		}
+// sessionExtraGroups returns the groups (real, effective, supplementary) of the session leader's process that are not in the account's group list. It
+// knows nothing (nil) when the leader is not known, is not that account's process any more (another uid: a recycled pid) or cannot be read; the check
+// is best effort and says so in the docs.
+func sessionExtraGroups(s session.Session, a account, db []uint32) []uint32 {
+	if s.Leader <= 0 {
+		return nil
 	}
-	base := filepath.Join(cgroupRoot, "user.slice", fmt.Sprintf("user-%d.slice", uid), unit)
-	for _, f := range []string{filepath.Join(base, "init.scope", "cgroup.procs"), filepath.Join(base, "cgroup.procs")} {
-		b, err := os.ReadFile(f)
-		if err != nil {
-			continue
-		}
-		for _, w := range strings.Fields(string(b)) {
-			if n, err := strconv.Atoi(w); err == nil && isUserManager(n, uid) {
-				return n
-			}
-		}
-	}
-	return 0
-}
-
-func isUserManager(pid, uid int) bool {
-	name, uids, _ := readStatus(pid)
-	return name == "systemd" && len(uids) > 0 && uids[0] == strconv.Itoa(uid)
-}
-
-// readStatus reads the Name, the Uid fields and the Groups of /proc/<pid>/status (nothing for a process that cannot be read).
-func readStatus(pid int) (name string, uids []string, groups []uint32) {
-	b, err := os.ReadFile(filepath.Join(procRoot, strconv.Itoa(pid), "status"))
+	b, err := os.ReadFile(filepath.Join(procRoot, strconv.Itoa(s.Leader), "status"))
 	if err != nil {
-		return "", nil, nil
+		return nil
 	}
+	have := map[uint32]bool{}
+	for _, g := range db {
+		have[g] = true
+	}
+	var held []uint32
+	uidOK := false
 	for _, l := range strings.Split(string(b), "\n") {
 		k, v, ok := strings.Cut(l, ":")
 		if !ok {
 			continue
 		}
 		switch k {
-		case "Name":
-			name = strings.TrimSpace(v)
 		case "Uid":
-			uids = strings.Fields(v)
-		case "Groups":
+			if f := strings.Fields(v); len(f) > 0 && f[0] == strconv.Itoa(a.uid) {
+				uidOK = true
+			}
+		case "Gid", "Groups":
 			for _, w := range strings.Fields(v) {
 				if g, err := strconv.ParseUint(w, 10, 32); err == nil {
-					groups = append(groups, uint32(g))
+					held = append(held, uint32(g))
 				}
 			}
 		}
 	}
-	return
-}
-
-// sessionExtraGroups returns the supplementary groups of the account's systemd user manager that are not in the account's group list (db). The
-// manager is the process every service of the user's own manager inherits its groups from, and it keeps the groups it was started with: an account
-// taken out of a group while its manager runs still holds the group there. Only the Groups line of that one process is read (the leader of a logind
-// session is no use: for ssh, login and gdm it is a root process). Nothing is known (nil) when the account has no user manager (no systemd, no
-// user@.service) or its status cannot be read; the check is best effort and says so in the docs.
-func sessionExtraGroups(s session.Session, a account, db []uint32) []uint32 {
-	pid := userManagerPID(a.uid)
-	if pid <= 0 || !isUserManager(pid, a.uid) {
+	if !uidOK {
 		return nil
-	}
-	_, _, held := readStatus(pid)
-	have := map[uint32]bool{}
-	for _, g := range db {
-		have[g] = true
 	}
 	var extra []uint32
 	seen := map[uint32]bool{}
