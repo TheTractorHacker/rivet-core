@@ -101,3 +101,7 @@ $active = $registry->enabled($rmmSettings->features());   // [] unless security_
 
 Bad input (client 0, an id that is not a token, an empty external id) throws `InvalidArgumentException`; a refused ability throws
 `AccessDenied`; a duplicate provider id throws `LogicException`. A ciphertext that does not open reads as "no secrets".
+
+## Wazuh hardening, round 2
+
+See `docs/modules/wazuh.md` ("Suspended links, binding and what a person decided"). In short: links the migration cannot vouch for are suspended with their findings hidden, not deleted; incomplete agent or Indexer answers change nothing; `GET wazuh/suggestions?state=pending|rejected`; `POST wazuh/sync` and `POST wazuh/sync_now` answer `429 {"code":"busy"}` while another run holds the connection or within the 60 second cooldown; an inherited company-wide connection shows only `scope`, `provider` and `enabled` to non-super-admins.

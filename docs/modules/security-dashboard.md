@@ -115,3 +115,7 @@ Not alerted yet: stale signatures, failed deployments, drift and unsupported ver
 ## Fails how
 
 The overview with no client in scope is an empty overview, not an error. A provider that throws during the monitor pass is stored as `down` with a fixed message (the exception text can hold a host or a credential and is never stored). Nothing here logs or returns a secret.
+
+## Alert keys and flapping
+
+A grouped alert key includes the finding's episode, so a new detection after a resolved one opens a new alert (an edition's `openAlert()` that returns the old id for a known key no longer reopens the old one). Findings hidden by `suspended_at` neither open nor resolve alerts. A provider that fails on and off opens its alert after `flapFailures` (constructor argument of `SecurityAlerter`, default 5) failed checks within 6 hours (`window_failures`, `window_started_at`) and holds it until the window is quiet.

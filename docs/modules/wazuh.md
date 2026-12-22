@@ -111,6 +111,18 @@ A client that uses the company-wide connection never sees the manager's fleet: i
 
 A link belongs to the connection that made it: `security_wazuh_link.connection_key` is the row id of the connection and a hash of its normalised manager address (`WazuhConnectionIdentity`). Links of another connection are ignored by the provider, management and sync. They are ended (and the open Wazuh findings of those agents resolved) when a connection is created, removed or moved to another manager address, and links to agents the manager no longer lists are pruned on a complete agent read. The sync-state row of a removed or moved connection is deleted. `WazuhManagement::unlinkDevice($actor, $clientId, $deviceId)` ends one link (REST `POST wazuh/devices/{id}/unlink`).
 
+### Suspended links, binding and what a person decided
+
+- **Suspended, not deleted.** Links that migration 0075 cannot vouch for get `suspended_at`; their findings are hidden (`security_finding.suspended_at`) but keep status, alert and ticket, and are never resolved or counted. A sync that finds the same agent for the same computer restores both. Without auto-match the pair is a pending suggestion; confirming restores it.
+- **Binding.** A link stores the agent's name and registration date; if the manager reuses the id for another machine the link ends (a new agent).
+- **Pruning.** `WazuhManagerClient::agents()` fails on `error`, `failed_items`, a missing or changing total or a short read. An empty list never prunes. A link ends only after 3 complete reads without the agent over at least one day.
+- **Decisions stay.** `unlinkDevice()` records a rejected pair; no sync, mapped group or auto-match links it again until an administrator confirms it (`GET wazuh/suggestions?state=rejected`). Agents sharing a normalised name are ambiguous and never linked by name.
+- **Resolving.** Findings are resolved only when the manager health is `ok` and the read was complete (`WazuhProvider::lastReadWasComplete()`); an Indexer 404 is `WazuhException::NOT_FOUND` and resolves nothing.
+- **Ignored findings** reopen when severity rises; a connection change resolves them.
+- **Shared manager.** A client sees only `scope`, `provider`, `enabled` of an inherited connection and no manager version; only a super admin assigns a group that is mapped to a client; a client's sync returns `unmatched: {}`.
+- **One at a time.** A named lock per connection is shared by the scheduler and "sync now"; a manual run within 60 seconds (`wazuh_sync_cooldown`) or during another run gives `WazuhException::BUSY` (REST 429 `busy`).
+- **Flapping.** `security_provider_health.window_failures` counts failed checks in 6 hours; 5 raise the provider alert, which holds until the window is quiet.
+
 ### Suggestions and group mapping
 
 For administrators (`super_admin`): `WazuhManagement::suggestions()`, `confirmSuggestion($actor, $suggestionId)` (links that agent to that device; throws `WazuhException` `REFUSED` for an old or unknown suggestion), `rejectSuggestion($actor, $suggestionId)`, `setGroupClient($actor, $group, $clientId|null)` and `groupClients()`; REST `GET wazuh/suggestions`, `POST wazuh/suggestions/{id}/confirm` and `/reject`, `GET wazuh/group_mappings`, `PUT wazuh/group_mappings/{group}` (`{"client_id": 7}` or `null`). A rejected suggestion is not offered again. A suggestion row is `{id, agent_id, agent_name, client_id, device_id, device_hostname, state, created_at}`.
