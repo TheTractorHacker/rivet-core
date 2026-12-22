@@ -153,6 +153,7 @@ type Report struct {
 	RolledBack    bool     `json:"rolled_back"`
 	RestoredHash  string   `json:"restored_hash,omitempty"`
 	Backup        string   `json:"backup,omitempty"`
+	Preserved     []string `json:"preserved,omitempty"` // privilege-dropping directives carried over from the replaced file
 	Detail        string   `json:"detail,omitempty"`
 	At            string   `json:"at"`
 }

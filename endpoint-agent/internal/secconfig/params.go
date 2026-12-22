@@ -23,6 +23,9 @@ type ApplyParams struct {
 	Revision string // the server's revision hash, echoed back as the effective hash once the file matches
 	SHA256   string // of Body
 	Body     string
+	// Preserve is the directive to carry over from the file being replaced (`User` for clamd.conf, `DatabaseOwner` for freshclam.conf, Linux only);
+	// "" when the job does not ask (an older server: the agent then keeps the privilege drop by itself).
+	Preserve string
 }
 
 // HashParams are the validated parameters of sec_config_hash.
@@ -111,7 +114,17 @@ func ParseApplyParams(raw json.RawMessage) (ApplyParams, error) {
 		}
 	}
 	// no stray key: the allowed set is exactly the fixed keys plus the n chunks read above
+	if raw, has := m["preserve"]; has {
+		var v string
+		if json.Unmarshal(raw, &v) != nil || p.OS != "linux" || v == "" || v != preserveDirective[p.File] {
+			return p, errParams
+		}
+		p.Preserve = v
+	}
 	want := 6 + n
+	if p.Preserve != "" {
+		want++
+	}
 	if len(m) != want || n == 0 || b.Len() != size {
 		return p, errParams
 	}

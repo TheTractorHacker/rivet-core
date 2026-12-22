@@ -13,30 +13,65 @@ import (
 
 // Finding is one infected file reported by a scan.
 type Finding struct {
-	Path   string `json:"path"`
-	Threat string `json:"threat"`
+	Path       string `json:"path"`
+	Threat     string `json:"threat"`
+	Unverified bool   `json:"unverified,omitempty"` // the line may have been forged by a file name that holds a line break
+	// Verified is true only when the second run reported this file infected and it was still the same file (device, inode, hash). Never set together
+	// with Unverified; the server counts a finding as confirmed only on this exact boolean.
+	Verified bool   `json:"verified,omitempty"`
+	SHA256   string `json:"sha256,omitempty"` // hash of the file read right after the scan; a quarantine job can state it to bind to this file
 }
 
 // ScanOut is the document of clamav_scan.
 type ScanOut struct {
-	V         int       `json:"v"`
-	OK        bool      `json:"ok"`
-	Scanner   string    `json:"scanner"`
-	Version   string    `json:"version,omitempty"`
-	Scanned   int       `json:"scanned_files"`
-	Infected  int       `json:"infected_files"`
-	Errors    int       `json:"error_files"`
-	Truncated bool      `json:"truncated"`
-	StartedAt string    `json:"started_at"`
-	EndedAt   string    `json:"ended_at"`
-	Findings  []Finding `json:"findings"`
+	V         int    `json:"v"`
+	OK        bool   `json:"ok"`
+	Scanner   string `json:"scanner"`
+	Version   string `json:"version,omitempty"`
+	Scanned   int    `json:"scanned_files"`
+	Infected  int    `json:"infected_files"`
+	Errors    int    `json:"error_files"`
+	Truncated bool   `json:"truncated"`
+	Ambiguous bool   `json:"findings_ambiguous,omitempty"` // a file name held a line break: only the count is certain
+	// Verification says how the second run went that confirms the findings: "complete" (every finding was confirmed), "partial" (some were not) or
+	// "failed" (no answer; every finding stays unverified). Empty when there was nothing to confirm.
+	Verification string `json:"verification,omitempty"`
+	// VerificationNote is set when the findings could not be confirmed because the time ran out: a person should raise max_minutes.
+	VerificationNote string    `json:"verification_note,omitempty"`
+	StartedAt        string    `json:"started_at"`
+	EndedAt          string    `json:"ended_at"`
+	Findings         []Finding `json:"findings"`
 }
 
 const scanCap = 4 << 20
 
+const summaryHeader = "----------- SCAN SUMMARY -----------"
+
+// ParsedScan is what ParseScan read from the output of a scan.
+type ParsedScan struct {
+	Findings []Finding
+	Scanned  int
+	Infected int
+	Errors   int
+	// Ambiguous is set when the output cannot be read with certainty: a file name holding a line break can make one finding look like several.
+	// Nothing is dropped then: every result line is listed, and those that cannot be trusted are marked Unverified.
+	Ambiguous bool
+}
+
 // ParseScanOutput reads clamscan/clamdscan output (--infected --stdout): "<path>: <signature> FOUND" lines and the summary counters.
 // A line that does not end in " FOUND" is never a finding. When the capture was cut, the last (possibly partial) line is ignored.
 func ParseScanOutput(out string, cut bool) (findings []Finding, scanned, infected, errs int) {
+	p := ParseScan(out, cut)
+	return p.Findings, p.Scanned, p.Infected, p.Errors
+}
+
+// ParseScan is ParseScanOutput with the ambiguity information. The scanner prints a file name as it is, so a name that contains a line break could end
+// in something that looks like another finding. A detection is never hidden because of that: every result line is reported. What cannot be trusted is
+// marked, not removed: (1) a finding that follows a line that is neither a result nor part of the summary (the start of a split name), (2) every finding
+// when the number of result lines is not the number the scanner's own summary states, (3) a finding whose path is not a clean absolute path (its
+// characters are replaced by spaces). Counters come only from the last summary block. The server decides what to do with an unverified finding; the
+// agent never quarantines one on its own, and a quarantine job still has to name the path (and may state the hash).
+func ParseScan(out string, cut bool) ParsedScan {
 	if cut {
 		if i := strings.LastIndexByte(out, '\n'); i >= 0 {
 			out = out[:i]
@@ -44,30 +79,76 @@ func ParseScanOutput(out string, cut bool) (findings []Finding, scanned, infecte
 			out = ""
 		}
 	}
+	var res ParsedScan
+	summary := -1 // index of the line after the last summary header
+	sawOrphan := -1
+	var lines []string
 	sc := bufio.NewScanner(strings.NewReader(out))
 	sc.Buffer(make([]byte, 64<<10), 1<<20)
 	for sc.Scan() {
-		line := strings.TrimRight(sc.Text(), "\r")
-		switch {
-		case strings.HasSuffix(line, " FOUND"):
-			body := strings.TrimSuffix(line, " FOUND")
-			i := strings.LastIndex(body, ": ")
-			if i <= 0 {
-				continue
-			}
-			findings = append(findings, Finding{Path: clip(body[:i], MaxPathBytes), Threat: clip(body[i+2:], maxThreat)})
-		case strings.HasSuffix(line, " ERROR"):
-			errs++
-		case strings.HasPrefix(line, "Scanned files:"):
-			scanned, _ = strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(line, "Scanned files:")))
-		case strings.HasPrefix(line, "Infected files:"):
-			infected, _ = strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(line, "Infected files:")))
+		lines = append(lines, strings.TrimRight(sc.Text(), "\r"))
+	}
+	for i, line := range lines {
+		if line == summaryHeader {
+			summary = i + 1
 		}
 	}
-	if infected < len(findings) {
-		infected = len(findings)
+	end := len(lines)
+	if summary >= 0 {
+		end = summary - 1
 	}
-	return findings, scanned, infected, errs
+	found := 0
+	for i, line := range lines[:end] {
+		switch {
+		case strings.HasSuffix(line, " FOUND"):
+			found++
+			body := strings.TrimSuffix(line, " FOUND")
+			j := strings.LastIndex(body, ": ")
+			if j <= 0 {
+				res.Ambiguous = true
+				continue
+			}
+			path := body[:j]
+			res.Findings = append(res.Findings, Finding{Path: clip(path, MaxPathBytes), Threat: clip(body[j+2:], maxThreat), Unverified: sawOrphan >= 0 || !absClean(path)})
+		case strings.HasSuffix(line, " ERROR"):
+			res.Errors++
+		case line == "" || strings.HasPrefix(line, "WARNING: "):
+		default:
+			if sawOrphan < 0 {
+				sawOrphan = i
+			}
+		}
+	}
+	stated := -1
+	if summary >= 0 {
+		for _, line := range lines[summary:] {
+			switch {
+			case strings.HasPrefix(line, "Scanned files:"):
+				res.Scanned, _ = strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(line, "Scanned files:")))
+			case strings.HasPrefix(line, "Infected files:"):
+				stated, _ = strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(line, "Infected files:")))
+			}
+		}
+		res.Infected = stated
+	}
+	if stated >= 0 && found != stated {
+		res.Ambiguous = true
+		for i := range res.Findings {
+			res.Findings[i].Unverified = true
+		}
+	}
+	if sawOrphan >= 0 {
+		res.Ambiguous = true
+	}
+	for _, f := range res.Findings {
+		if f.Unverified {
+			res.Ambiguous = true
+		}
+	}
+	if res.Infected < len(res.Findings) && !(res.Ambiguous && stated >= 0) {
+		res.Infected = len(res.Findings)
+	}
+	return res
 }
 
 // Scan is clamav_scan: scan the listed paths, report, change nothing.
@@ -103,7 +184,10 @@ func (e Engine) Scan(ctx context.Context, raw json.RawMessage, maxOut int) remot
 	args = append(args, p.Paths...)
 
 	started := e.now()
-	res, rerr := e.runner().Run(ctx, bin, args, scanCap, time.Duration(p.MaxMinutes)*time.Minute)
+	// The job's time is shared: four fifths for the scan, the rest for the second run that confirms what it found.
+	total := time.Duration(p.MaxMinutes) * time.Minute
+	until := time.Now().Add(total)
+	res, rerr := e.runner().Run(ctx, bin, args, scanCap, total/5*4)
 	if rerr != nil {
 		if ctx.Err() != nil {
 			return remote.Fail("cancelled", nil)
@@ -116,13 +200,18 @@ func (e Engine) Scan(ctx context.Context, raw json.RawMessage, maxOut int) remot
 	if res.ExitCode != 0 && res.ExitCode != 1 {
 		return remote.Fail(DetailScanError, map[string]any{"message": clip(firstLine(string(res.Stderr), string(res.Stdout)), maxDetail), "exit": res.ExitCode})
 	}
-	findings, scanned, infected, errs := ParseScanOutput(string(res.Stdout), res.Truncated)
+	ps := ParseScan(string(res.Stdout), res.Truncated)
+	findings, scanned, infected, errs := ps.Findings, ps.Scanned, ps.Infected, ps.Errors
 	if res.ExitCode == 1 && infected == 0 {
 		infected = 1 // the exit code says something was found even when the output was cut before the line
 	}
-	out := ScanOut{V: 1, OK: true, Scanner: name, Scanned: scanned, Infected: infected, Errors: errs, Truncated: res.Truncated, StartedAt: rfc3339(started), EndedAt: rfc3339(e.now()), Findings: findings}
+	out := ScanOut{V: 1, OK: true, Scanner: name, Scanned: scanned, Infected: infected, Errors: errs, Truncated: res.Truncated, Ambiguous: ps.Ambiguous, StartedAt: rfc3339(started), EndedAt: rfc3339(e.now()), Findings: findings}
 	if len(out.Findings) > p.MaxFindings {
 		out.Findings, out.Truncated = out.Findings[:p.MaxFindings], true
+	}
+	out.Verification = e.verifyFindings(ctx, out.Findings, until)
+	if out.Verification == VerifyTimeRanOut {
+		out.VerificationNote = "not verified, time ran out: raise max_minutes"
 	}
 	if out.Findings == nil {
 		out.Findings = []Finding{}
@@ -149,3 +238,5 @@ func firstLine(parts ...string) string {
 	}
 	return ""
 }
+
+const maxFindingHashBytes = 256 << 20

@@ -1,0 +1,124 @@
+{
+  "about": "What the endpoint agent reports for sec_config_apply and sec_config_hash, written by TestSecconfigAgentReportsMatchTheVectorFile and read by ConfigAgentContractTest.php. Regenerate with RIVET_UPDATE_VECTORS=1.",
+  "capabilities": [
+    "securitycfg:apply",
+    "securitycfg:hash"
+  ],
+  "details": [
+    "invalid_params",
+    "unsupported",
+    "os_mismatch",
+    "provider_mismatch",
+    "hash_mismatch",
+    "invalid_config",
+    "not_installed",
+    "unsafe_path",
+    "no_state_dir",
+    "backup_failed",
+    "write_failed",
+    "reload_failed",
+    "unhealthy_after_apply",
+    "verify_failed",
+    "rollback_failed",
+    "privilege_drop_not_kept",
+    "preserve_unreadable"
+  ],
+  "reports": {
+    "apply_invalid": {
+      "v": 1,
+      "ok": false,
+      "provider": "clamav",
+      "file": "freshclam.conf",
+      "os": "windows",
+      "revision": "abababababababababababababababababababababababababababababababab",
+      "states": [
+        "downloading",
+        "validating",
+        "failed"
+      ],
+      "present": false,
+      "healthy": false,
+      "rolled_back": false,
+      "detail": "invalid_config",
+      "at": "2026-12-16T10:00:00Z"
+    },
+    "apply_rolled_back": {
+      "v": 1,
+      "ok": false,
+      "provider": "clamav",
+      "file": "clamd.conf",
+      "os": "linux",
+      "revision": "abababababababababababababababababababababababababababababababab",
+      "states": [
+        "downloading",
+        "validating",
+        "applying",
+        "verifying",
+        "failed",
+        "rolled_back"
+      ],
+      "effective_hash": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+      "present": true,
+      "healthy": false,
+      "rolled_back": true,
+      "restored_hash": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+      "detail": "unhealthy_after_apply",
+      "at": "2026-12-16T10:00:00Z"
+    },
+    "apply_successful": {
+      "v": 1,
+      "ok": true,
+      "provider": "clamav",
+      "file": "clamd.conf",
+      "os": "linux",
+      "revision": "abababababababababababababababababababababababababababababababab",
+      "states": [
+        "downloading",
+        "validating",
+        "applying",
+        "verifying",
+        "successful"
+      ],
+      "effective_hash": "abababababababababababababababababababababababababababababababab",
+      "file_sha256": "abababababababababababababababababababababababababababababababab",
+      "present": true,
+      "healthy": true,
+      "rolled_back": false,
+      "backup": "clamd.conf.1",
+      "at": "2026-12-16T10:00:00Z"
+    },
+    "hash_absent": {
+      "v": 1,
+      "ok": true,
+      "provider": "clamav",
+      "file": "clamd.conf",
+      "os": "linux",
+      "present": false,
+      "healthy": false,
+      "rolled_back": false,
+      "at": "2026-12-16T10:00:00Z"
+    },
+    "hash_present": {
+      "v": 1,
+      "ok": true,
+      "provider": "clamav",
+      "file": "freshclam.conf",
+      "os": "windows",
+      "effective_hash": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+      "file_sha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+      "present": true,
+      "healthy": true,
+      "rolled_back": false,
+      "at": "2026-12-16T10:00:00Z"
+    }
+  },
+  "states": [
+    "downloading",
+    "validating",
+    "applying",
+    "verifying",
+    "successful",
+    "failed",
+    "rolled_back"
+  ]
+}

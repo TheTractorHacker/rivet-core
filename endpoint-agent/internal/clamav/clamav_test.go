@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -247,11 +248,11 @@ func TestScanFindingCap(t *testing.T) {
 }
 
 func TestQuarantineRoundTrip(t *testing.T) {
-	e := engine(t, &fakeRunner{}, t.TempDir())
+	e := qengine(t)
 	dir := t.TempDir()
 	f := filepath.Join(dir, "bad.exe")
 	os.WriteFile(f, []byte("EICAR"), 0o755)
-	res := e.Quarantine(context.Background(), raw(`{"action":"quarantine","path":"`+f+`","threat":"Eicar"}`), 1<<16)
+	res := e.Quarantine(context.Background(), raw(`{"action":"quarantine","path":`+jq(f)+`,"threat":"Eicar"}`), 1<<16)
 	if !res.OK {
 		t.Fatalf("%+v", res)
 	}
@@ -264,10 +265,10 @@ func TestQuarantineRoundTrip(t *testing.T) {
 		t.Fatal("original still there")
 	}
 	st, err := os.Stat(filepath.Join(e.StateDir, "quarantine", id+".bin"))
-	if err != nil || st.Mode().Perm()&0o177 != 0 {
+	if err != nil || (runtime.GOOS != "windows" && st.Mode().Perm()&0o177 != 0) {
 		t.Fatalf("payload %v %v", st, err)
 	}
-	if dst, _ := os.Stat(filepath.Join(e.StateDir, "quarantine")); dst.Mode().Perm() != 0o700 {
+	if dst, _ := os.Stat(filepath.Join(e.StateDir, "quarantine")); runtime.GOOS != "windows" && dst.Mode().Perm() != 0o700 {
 		t.Fatalf("dir mode %v", dst.Mode())
 	}
 	list := decode(t, e.Quarantine(context.Background(), raw(`{"action":"list"}`), 1<<16))
@@ -281,7 +282,7 @@ func TestQuarantineRoundTrip(t *testing.T) {
 	if err != nil || string(got) != "EICAR" {
 		t.Fatalf("%v %q", err, got)
 	}
-	if st, _ := os.Stat(f); st.Mode().Perm()&0o111 != 0 {
+	if st, _ := os.Stat(f); runtime.GOOS != "windows" && st.Mode().Perm()&0o111 != 0 {
 		t.Fatal("restored file is executable")
 	}
 	if ents, _ := os.ReadDir(filepath.Join(e.StateDir, "quarantine")); len(ents) != 0 {
@@ -290,14 +291,14 @@ func TestQuarantineRoundTrip(t *testing.T) {
 }
 
 func TestQuarantineRefusals(t *testing.T) {
-	e := engine(t, &fakeRunner{}, t.TempDir())
+	e := qengine(t)
 	dir := t.TempDir()
 	target := filepath.Join(dir, "real")
 	os.WriteFile(target, []byte("x"), 0o644)
 	link := filepath.Join(dir, "link")
 	os.Symlink(target, link)
 	for _, p := range []string{link, dir, filepath.Join(dir, "missing")} {
-		if res := e.Quarantine(context.Background(), raw(`{"action":"quarantine","path":"`+p+`"}`), 1<<16); res.OK {
+		if res := e.Quarantine(context.Background(), raw(`{"action":"quarantine","path":`+jq(p)+`}`), 1<<16); res.OK {
 			t.Errorf("quarantined %s", p)
 		}
 	}
@@ -307,17 +308,17 @@ func TestQuarantineRefusals(t *testing.T) {
 	inside := filepath.Join(e.StateDir, "quarantine", "x")
 	os.MkdirAll(filepath.Dir(inside), 0o700)
 	os.WriteFile(inside, []byte("x"), 0o600)
-	if res := e.Quarantine(context.Background(), raw(`{"action":"quarantine","path":"`+inside+`"}`), 1<<16); res.OK {
+	if res := e.Quarantine(context.Background(), raw(`{"action":"quarantine","path":`+jq(inside)+`}`), 1<<16); res.OK {
 		t.Error("quarantined from inside the quarantine")
 	}
 }
 
 func TestRestoreRefusesOverwriteTamperAndMissingParent(t *testing.T) {
-	e := engine(t, &fakeRunner{}, t.TempDir())
+	e := qengine(t)
 	dir := t.TempDir()
 	f := filepath.Join(dir, "a")
 	os.WriteFile(f, []byte("one"), 0o644)
-	id := decode(t, e.Quarantine(context.Background(), raw(`{"action":"quarantine","path":"`+f+`"}`), 1<<16))["item"].(map[string]any)["id"].(string)
+	id := decode(t, e.Quarantine(context.Background(), raw(`{"action":"quarantine","path":`+jq(f)+`}`), 1<<16))["item"].(map[string]any)["id"].(string)
 	os.WriteFile(f, []byte("new file"), 0o644)
 	if res := e.Quarantine(context.Background(), raw(`{"action":"restore","id":"`+id+`"}`), 1<<16); res.OK || !strings.Contains(res.Output, "destination_exists") {
 		t.Fatalf("overwrote: %+v", res)

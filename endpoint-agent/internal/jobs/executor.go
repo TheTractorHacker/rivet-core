@@ -426,7 +426,7 @@ func (e *Executor) runRemote(ctx context.Context, j api.Job, timeout time.Durati
 	rctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	res := h(rctx, j.Params, maxOut)
-	out := RedactJSONStrings(res.Output, e.secrets()...)
+	out := RedactJSONStringsExcept(res.Output, unredactedMembers(j.Type), e.secrets()...)
 	if len(out) > maxOut {
 		out = `{"v":1,"ok":false,"detail":"output_too_large"}`
 	}
@@ -716,4 +716,13 @@ func (e *Executor) Flush(ctx context.Context) {
 		}
 		e.reportRecord(ctx, r, r.Attempt)
 	}
+}
+
+// unredactedMembers are the result members that hold a file path or a hash and are therefore kept as they are (see RedactJSONStringsExcept): the
+// ClamAV results name files, and a quarantine job has to be able to name the same file again.
+func unredactedMembers(jobType string) map[string]bool {
+	if strings.HasPrefix(jobType, "clamav_") {
+		return map[string]bool{"path": true, "original_path": true, "sha256": true}
+	}
+	return nil
 }

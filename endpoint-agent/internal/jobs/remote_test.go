@@ -208,3 +208,31 @@ func TestPatchJobsFollowTheirOwnLocalSwitch(t *testing.T) {
 		t.Error("a signed patch job with a script must be rejected by the verifier")
 	}
 }
+
+// A file path is not a credential: the members that hold a path or a hash keep what looks like one, everything else is still redacted, and the
+// agent's own token is removed everywhere.
+func TestRedactJSONStringsExceptKeepsPaths(t *testing.T) {
+	doc := `{"findings":[{"path":"/home/u/password=1.exe","threat":"password=hunter2","sha256":"ab"},{"path":"/srv/Basic Projects/a.exe","threat":"x"}],"item":{"original_path":"C:\\Users\\token=abc123\\b.exe","message":"token=zzz999 literal-secret"}}`
+	members := map[string]bool{"path": true, "original_path": true, "sha256": true}
+	out := RedactJSONStringsExcept(doc, members, "literal-secret")
+	for _, keep := range []string{`/home/u/password=1.exe`, `/srv/Basic Projects/a.exe`, `C:\\Users\\token=abc123\\b.exe`} {
+		if !strings.Contains(out, keep) {
+			t.Errorf("%q was redacted: %s", keep, out)
+		}
+	}
+	for _, gone := range []string{"hunter2", "zzz999", "literal-secret"} {
+		if strings.Contains(out, gone) {
+			t.Errorf("%q was kept: %s", gone, out)
+		}
+	}
+	if !json.Valid([]byte(out)) {
+		t.Fatalf("not JSON: %s", out)
+	}
+	// a path that holds the agent's own token still loses it
+	if got := RedactJSONStringsExcept(`{"path":"/x/literal-secret/y"}`, members, "literal-secret"); strings.Contains(got, "literal-secret") {
+		t.Fatalf("%s", got)
+	}
+	if unredactedMembers("clamav_scan") == nil || unredactedMembers("service_list") != nil {
+		t.Fatal("the exemption is for the ClamAV jobs only")
+	}
+}

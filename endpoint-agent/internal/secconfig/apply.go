@@ -52,13 +52,33 @@ func (e Engine) Apply(ctx context.Context, raw json.RawMessage, maxOut int) remo
 		return fail(DetailReloadFailed) // no allowed service to restart or to check: a change that cannot be verified is not made
 	}
 
+	// The body replaces the whole file. A directive that makes the daemon drop its privileges (clamd's `User`, freshclam's `DatabaseOwner`) is not on
+	// the list a job may set, so a plain replacement would silently remove it and leave the program running as root. It is carried over from the file
+	// that is replaced, or the change is refused.
+	var final string
+	var kept []string
+	if p.Preserve != "" {
+		// the job asks for it (Core's `preserve` parameter): the exact line, or the job fails here with preserve_unreadable and nothing changes
+		var ok bool
+		if final, kept, ok = preserveRequested(p.Preserve, p.Body, string(t.Data)); !ok {
+			return fail(DetailPreserveBad)
+		}
+	} else {
+		var ok bool
+		if final, kept, ok = preservePrivilegeDrop(p.File, p.Body, string(t.Data)); !ok {
+			return fail(DetailPrivilegeDrop)
+		}
+	}
+	want := SumHex([]byte(final))
+	rep.Preserved = kept
+
 	rep.state(StApplying)
 	backupName, err := e.backup(p.File, t.Data)
 	if err != nil {
 		return fail(DetailBackupFailed)
 	}
 	rep.Backup = backupName
-	if err := writeAtomic(t.Path, []byte(p.Body), t.Info.Mode().Perm(), t.Info); err != nil {
+	if err := writeAtomic(t.Path, []byte(final), t.Info.Mode().Perm(), t.Info); err != nil {
 		// the rename did not happen, so the old file is intact; a half-written temp file was removed
 		return fail(DetailWriteFailed)
 	}
@@ -68,19 +88,19 @@ func (e Engine) Apply(ctx context.Context, raw json.RawMessage, maxOut int) remo
 
 	rep.state(StVerifying)
 	cur, rerr := e.reread(t.Path)
-	if rerr != nil || SumHex(cur) != p.SHA256 {
+	if rerr != nil || SumHex(cur) != want {
 		return e.rollback(ctx, rep, t, svc, DetailVerifyFailed, maxOut)
 	}
 	rep.Healthy = e.healthy(ctx, svc)
 	if !rep.Healthy {
 		return e.rollback(ctx, rep, t, svc, DetailUnhealthy, maxOut)
 	}
-	if err := e.saveApplied(p.File, appliedEntry{Revision: p.Revision, SHA256: p.SHA256, At: e.now().Format("2006-01-02T15:04:05Z")}); err != nil {
+	if err := e.saveApplied(p.File, appliedEntry{Revision: p.Revision, SHA256: want, At: e.now().Format("2006-01-02T15:04:05Z")}); err != nil {
 		return e.rollback(ctx, rep, t, svc, DetailVerifyFailed, maxOut)
 	}
 	rep.state(StSuccessful)
-	rep.OK, rep.Present, rep.FileSHA256 = true, true, p.SHA256
-	rep.EffectiveHash, _ = e.effective(p.File, p.SHA256)
+	rep.OK, rep.Present, rep.FileSHA256 = true, true, want
+	rep.EffectiveHash, _ = e.effective(p.File, want)
 	return e.result(rep, maxOut)
 }
 

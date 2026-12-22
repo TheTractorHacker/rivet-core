@@ -22,6 +22,8 @@ const (
 const (
 	CapApply = "securitycfg:apply"
 	CapHash  = "securitycfg:hash"
+	// CapPreserve: the agent accepts the job parameter `preserve` (Linux only). It does not announce securitycfg:set.
+	CapPreserve = "securitycfg:preserve"
 )
 
 // Providers and files.
@@ -69,4 +71,6 @@ const (
 	DetailUnhealthy     = "unhealthy_after_apply"
 	DetailVerifyFailed  = "verify_failed"
 	DetailRollbackFail  = "rollback_failed"
+	DetailPrivilegeDrop = "privilege_drop_not_kept"
+	DetailPreserveBad   = "preserve_unreadable"
 )

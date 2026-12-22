@@ -92,11 +92,11 @@ func TestUnderRootAndChainBelow(t *testing.T) {
 		`C:\Program Files\Mesh Agent\MeshAgent.exe`:       true,
 		`c:/program files/mesh agent/meshagent.exe`:       true,
 		`C:\Program Files (x86)\Mesh Agent\MeshAgent.exe`: true,
-		`C:\Program Files`:                                false, // the root itself is not a file below it
-		`C:\Program Files Evil\meshagent.exe`:             false, // prefix without a separator
-		`C:\Users\Public\meshagent.exe`:                   false,
-		`C:\ProgramData\RivetIT\Agent\meshagent.exe`:      false,
-		`D:\Program Files\meshagent.exe`:                  false,
+		`C:\Program Files`:                           false, // the root itself is not a file below it
+		`C:\Program Files Evil\meshagent.exe`:        false, // prefix without a separator
+		`C:\Users\Public\meshagent.exe`:              false,
+		`C:\ProgramData\RivetIT\Agent\meshagent.exe`: false,
+		`D:\Program Files\meshagent.exe`:             false,
 	} {
 		if _, got := UnderRoot(path, roots); got != ok {
 			t.Errorf("UnderRoot(%q) = %v, want %v", path, got, ok)
