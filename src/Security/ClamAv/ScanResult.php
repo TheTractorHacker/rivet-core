@@ -54,11 +54,14 @@ final class ScanResult
             return 'unreadable';
         }
         $findings = [];
+        $skipped = false;   // an entry that could not be read (no path, no threat, empty after cleaning): the scan cannot be called clean
         foreach ($list as $f) {
             if (count($findings) >= ClamAvProtocol::FINDINGS_MAX) {
                 break;
             }
             if (!is_array($f) || !is_string($f['path'] ?? null) || !is_string($f['threat'] ?? null)) {
+                $skipped = true;
+
                 continue;
             }
             $unverified = self::flag($f['unverified'] ?? null);
@@ -76,6 +79,8 @@ final class ScanResult
                     $entry['sha256'] = $sum;
                 }
                 $findings[] = $entry;
+            } else {
+                $skipped = true;
             }
         }
         // A count that is present but not a whole number from 0 to 2,000,000,000 (negative, huge, a string, a float) cannot be trusted: it reads as 0 and the scan is
@@ -97,7 +102,7 @@ final class ScanResult
         $infected = $int($raw['infected_files'] ?? null);
         $errors = $int($raw['error_files'] ?? null);
 
-        return new self($scanner, $scanned, max($infected, count($findings)), $errors, ($raw['truncated'] ?? false) === true, $findings, self::time($raw['started_at'] ?? null), self::time($raw['ended_at'] ?? null), self::flag($raw['findings_ambiguous'] ?? null) || $bad);
+        return new self($scanner, $scanned, max($infected, count($findings)), $errors, ($raw['truncated'] ?? false) === true, $findings, self::time($raw['started_at'] ?? null), self::time($raw['ended_at'] ?? null), self::flag($raw['findings_ambiguous'] ?? null) || $bad || $skipped);
     }
 
     /** `infected` when the scan counts a detection or says its list is ambiguous; `clean` only when neither. */

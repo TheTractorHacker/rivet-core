@@ -10651,7 +10651,7 @@
         "RivetCore\\Security\\ClamAv\\FindingDetail": {
             "kind": "final class",
             "methods": {
-                "__construct": "__construct(int $clientId, int $findingId, string $sha256, bool $unverified, string $outcome, string $reason, ?int $linksRemaining, ?string $outcomeJobId, ?DateTimeImmutable $outcomeAt)"
+                "__construct": "__construct(int $clientId, int $findingId, string $sha256, bool $unverified, string $outcome, string $reason, ?int $linksRemaining, ?string $outcomeJobId, ?DateTimeImmutable $outcomeAt, string $path = '')"
             },
             "properties": {
                 "clientId": "readonly int",
@@ -10660,6 +10660,7 @@
                 "outcome": "readonly string",
                 "outcomeAt": "readonly ?DateTimeImmutable",
                 "outcomeJobId": "readonly ?string",
+                "path": "readonly string",
                 "reason": "readonly string",
                 "sha256": "readonly string",
                 "unverified": "readonly bool"
@@ -10671,8 +10672,10 @@
                 "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, ?RivetCore\\Contracts\\AccessPolicyInterface $policy = NULL)",
                 "clearHashes": "clearHashes(int $clientId, array $findingIds): void",
                 "clearOutcome": "clearOutcome(int $clientId, int $findingId): void",
+                "exactPathOf": "exactPathOf(int $clientId, int $findingId): string",
                 "get": "get(?int $actorUserId, int $clientId, int $findingId): ?RivetCore\\Security\\ClamAv\\FindingDetail",
                 "hashOf": "hashOf(int $clientId, int $findingId): ?string",
+                "notePath": "notePath(int $clientId, int $findingId, string $path): void",
                 "noteScan": "noteScan(int $clientId, int $findingId, string $sha256, bool $unverified): void",
                 "read": "read(int $clientId, int $findingId): ?RivetCore\\Security\\ClamAv\\FindingDetail",
                 "recordOutcome": "recordOutcome(int $clientId, int $findingId, string $outcome, string $reason, ?int $linksRemaining, ?string $jobId): void"

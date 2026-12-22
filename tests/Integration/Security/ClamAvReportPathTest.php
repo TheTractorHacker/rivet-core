@@ -116,9 +116,12 @@ final class ClamAvReportPathTest extends TestCase
         $f = $this->findings();
         $this->assertCount(3, $f, 'every detection of the one-line report is kept');
         $titles = array_map(static fn ($x): string => $x->title, $f);
-        foreach ($paths as $p) {
-            $this->assertNotEmpty(array_filter($titles, static fn (string $t): bool => str_ends_with($t, ' in ' . $p)), $p . ' is stored exactly');
+        // the title is what leaves the application (alerts, tickets, webhooks): it shows the path redacted; the exact one is kept for the quarantine
+        foreach ($titles as $t) {
+            $this->assertStringNotContainsString('password=1', $t);
+            $this->assertStringNotContainsString('ghp_abcdefghijklmnopqrstuvwxyz', $t);
         }
+        $this->assertNotEmpty(array_filter($titles, static fn (string $t): bool => str_starts_with($t, 'T1 in /tmp/password=[REDACTED]')));
         $this->assertNotEmpty(array_filter($titles, static fn (string $t): bool => str_contains($t, '[REDACTED]') && !str_contains($t, 'hunter2')), 'the threat text is still redacted, on its own');
         $withHash = array_values(array_filter($f, fn ($x): bool => str_starts_with($x->title, 'T1')));
         $this->assertSame(self::HASH, (new FindingDetailStore($this->sqlx()))->hashOf($this->client, (int) $withHash[0]->id), 'the hash is not masked');
@@ -293,7 +296,66 @@ final class ClamAvReportPathTest extends TestCase
         $this->assertSame(self::HASH, $d->get(self::TECH, $new, (int) $f->id)?->sha256, 'the detail follows its finding');
         $this->assertNull($d->get(self::TECH, $this->client, (int) $f->id), 'and the old client no longer sees it');
 
-        $this->h->module->housekeeping()->run();
+        $this->h->module->clamAv()->applyPending(10, fn (int $id): ?array => $this->devRow($id));   // the housekeeping pass of the service (the scheduler throttles its own run)
         $this->assertSame(0, (int) $this->h->db->fetchOne("SELECT COUNT(*) c FROM security_alert_state WHERE provider = 'clamav' AND resolved_at IS NULL")['c'], 'the alerts of the old client are closed');
+    }
+
+    // ---------------------------------------------------------------- second review round
+
+    public function testTheRealReportAfterTheJobWasGivenUpAsLostIsStillApplied(): void
+    {
+        $r = $this->h->module->clamAv()->requestScan($this->devRow(), new ScanRequest(['/data']), self::TECH);
+        $job = $r['job_id'];
+        $this->h->db->execute("UPDATE endpoint_agent_jobs SET state = 'failed', reason = 'result_lost', finished_at = ? WHERE job_id = ?", [gmdate('Y-m-d H:i:s', time() - 7200), $job]);
+        $n = $this->h->module->clamAv()->applyPending(10, fn (int $id): ?array => $this->devRow($id));
+        $this->assertSame(1, $n, 'the housekeeping pass applied the job without a report');
+        $this->assertSame([], $this->findings());
+        $this->assertSame('no_report', (string) $this->h->db->fetchOne('SELECT result FROM clamav_job WHERE job_id = ?', [$job])['result']);
+        $this->report($job, 'succeeded', (string) json_encode(['v' => 1, 'ok' => true, 'scanner' => 'clamscan', 'scanned_files' => 5, 'infected_files' => 1, 'findings' => [['path' => '/late/bad', 'threat' => 'T', 'verified' => true]]]));
+        $this->assertCount(1, $this->byExt('ca:'), 'the real report that came later gives its finding');
+        $this->assertSame('infected', (string) $this->h->db->fetchOne('SELECT result FROM clamav_job WHERE job_id = ?', [$job])['result']);
+        $this->assertSame(0, $this->h->module->clamAv()->applyPending(10, fn (int $id): ?array => $this->devRow($id)));
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('tooBig')]
+    public function testAReportTheAgentCouldNotSendWholeLeavesTheCouldNotBeListedFinding(string $detail): void
+    {
+        $this->scan(['ok' => false, 'detail' => $detail]);
+        $this->assertCount(1, $this->byExt('cl:'));
+    }
+
+    /** @return array<string,array{string}> */
+    public static function tooBig(): array
+    {
+        return ['too large' => ['output_too_large'], 'cap too small' => ['output_cap_too_small']];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('skippedEntries')]
+    public function testASkippedEntryNeverReadsAsClean(string $entry): void
+    {
+        $job = $this->scan('{"v":1,"ok":true,"scanner":"clamscan","scanned_files":5,"infected_files":0,"findings":[' . $entry . ']}');
+        $this->assertSame('infected', (string) $this->h->db->fetchOne('SELECT result FROM clamav_job WHERE job_id = ?', [$job])['result']);
+        $this->assertCount(1, $this->byExt('cl:'));
+    }
+
+    /** @return array<string,array{string}> */
+    public static function skippedEntries(): array
+    {
+        return ['null path' => ['{"path":null,"threat":"T"}'], 'empty threat' => ['{"path":"/a","threat":""}'], 'not an object' => ['"x"'], 'no threat' => ['{"path":"/a"}']];
+    }
+
+    public function testASecretNamedKeyIsMaskedWhateverItsValueAndTheExemptFieldsStay(): void
+    {
+        $job = $this->scan('{"v":1,"ok":true,"scanner":"clamscan","scanned_files":5,"infected_files":1,"password":"x","token":12345,"api_key":["a","b"],"secret":{"k":"v"},"AKIAABCDEFGHIJKLMNOP":1,"findings":[{"path":"/tmp/password=a","threat":"T","sha256":"' . self::HASH . '","verified":true}]}');
+        $out = (string) $this->h->db->fetchOne('SELECT output FROM endpoint_agent_jobs WHERE job_id = ?', [$job])['output'];
+        $doc = json_decode($out, true);
+        $this->assertSame('[REDACTED]', $doc['password']);
+        $this->assertSame('[REDACTED]', $doc['token']);
+        $this->assertSame('[REDACTED]', $doc['api_key']);
+        $this->assertSame('[REDACTED]', $doc['secret']);
+        $this->assertStringNotContainsString('AKIAABCDEFGHIJKLMNOP', $out);
+        $this->assertSame('/tmp/password=a', $doc['findings'][0]['path']);
+        $this->assertSame(self::HASH, $doc['findings'][0]['sha256']);
+        $this->assertSame(1, $doc['infected_files']);
     }
 }

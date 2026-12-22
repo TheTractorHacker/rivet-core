@@ -6,6 +6,7 @@ namespace RivetCore\Security\ClamAv;
 
 use RivetCore\Contracts\AccessPolicyInterface;
 use RivetCore\Rmm\Contracts\RmmBridgeInterface;
+use RivetCore\Rmm\Crypto\Redactor;
 use RivetCore\Rmm\Job\JobService;
 use RivetCore\Rmm\Settings\RmmSettings;
 use RivetCore\Rmm\Support\RmmEventPublisher;
@@ -42,6 +43,9 @@ use RivetCore\Security\Severity;
  */
 final class ClamAvService
 {
+    /** `clamav_job.result` of a scan applied without a report: the real report is applied when it arrives. */
+    private const NO_REPORT = 'no_report';
+
     private readonly SecurityAccess $access;
     private readonly FindingDetailStore $details;
     private readonly ?ClamAvActionAlerts $alerts;
@@ -142,7 +146,7 @@ final class ClamAvService
             if (($block = $this->quarantineBlock($f, (int) $dev['device_id'])) !== null) {
                 return ['ok' => false, 'error' => $block, 'code' => 'invalid'];
             }
-            if ($sha256 === null && (self::pathOfFinding($f)[0] ?? null) === $path) {
+            if ($sha256 === null && ($this->exactPathOfFinding($client, $f)[0] ?? null) === $path) {
                 $sha256 = $this->details->hashOf($client, $findingId);
             }
         }
@@ -210,7 +214,7 @@ final class ClamAvService
         if (($block = $this->quarantineBlock($f, (int) $dev['device_id'])) !== null) {
             return ['ok' => false, 'error' => $block, 'code' => 'invalid'];
         }
-        $found = self::pathOfFinding($f);
+        $found = $this->exactPathOfFinding((int) $dev['client_id'], $f);
         if ($found === null) {
             return ['ok' => false, 'error' => 'The finding does not hold a file path that can be quarantined.', 'code' => 'invalid'];
         }
@@ -243,6 +247,29 @@ final class ClamAvService
         }
 
         return null;
+    }
+
+    /**
+     * {@see pathOfFinding()}, and for a finding whose title shows the path redacted (the title leaves the application in alerts, tickets and webhooks) the exact path
+     * kept in its detail row, accepted only when it hashes to the finding's external id.
+     *
+     * @return array{0:string,1:string}|null [path, threat]
+     */
+    private function exactPathOfFinding(int $client, SecurityFinding $f): ?array
+    {
+        $exact = $f->id === null ? '' : $this->details->exactPathOf($client, $f->id);
+        if ($exact === '' || $f->provider !== ClamAvProtocol::PROVIDER || $f->deviceId === null || !ClamAvProtocol::isCleanAbsolutePath($exact)) {
+            return self::pathOfFinding($f);
+        }
+        $title = str_starts_with($f->title, ClamAvProtocol::UNVERIFIED_PREFIX) ? substr($f->title, strlen(ClamAvProtocol::UNVERIFIED_PREFIX)) : $f->title;
+        for ($at = strpos($title, ' in '); $at !== false; $at = strpos($title, ' in ', $at + 1)) {
+            $threat = substr($title, 0, $at);
+            if ($threat !== '' && hash_equals($f->externalId, 'ca:' . sha1($f->deviceId . '|' . $exact . '|' . $threat))) {
+                return [$exact, $threat];
+            }
+        }
+
+        return self::pathOfFinding($f);
     }
 
     /**
@@ -392,10 +419,16 @@ final class ClamAvService
     public function applyJob(array $dev, array $job): bool
     {
         $led = $this->sql->one('SELECT * FROM clamav_job WHERE job_id = ? AND device_id = ?', [(string) $job['job_id'], (int) $dev['device_id']]);
-        if ($led === null || $led['applied_at'] !== null) {
+        if ($led === null) {
             return false;
         }
-        if ($this->sql->run('UPDATE clamav_job SET applied_at = ? WHERE job_id = ? AND applied_at IS NULL', [$this->sql->utcNow(), (string) $job['job_id']]) !== 1) {
+        if ($led['applied_at'] !== null) {
+            // A scan applied without a report (a job given up as lost, then the real report came) is applied again, once, when the report is here.
+            if ((string) $led['type'] !== ClamAvProtocol::JOB_SCAN || (string) $led['result'] !== self::NO_REPORT || (string) ($job['output'] ?? '') === ''
+                || $this->sql->run('UPDATE clamav_job SET result = NULL WHERE job_id = ? AND result = ?', [(string) $job['job_id'], self::NO_REPORT]) !== 1) {
+                return false;
+            }
+        } elseif ($this->sql->run('UPDATE clamav_job SET applied_at = ? WHERE job_id = ? AND applied_at IS NULL', [$this->sql->utcNow(), (string) $job['job_id']]) !== 1) {
             return false;
         }
         $failed = (string) $job['state'] !== 'succeeded';
@@ -480,13 +513,13 @@ final class ClamAvService
         $scanned = $infected = null;
         $r = $out === '' ? null : ScanResult::fromReport($out);
         if ($r === null) {
-            $result = $state === 'cancelled' ? 'cancelled' : 'error';
+            $result = $state === 'cancelled' ? 'cancelled' : self::NO_REPORT;
             if ($state === 'succeeded') {
                 $this->recordUnlisted($client, $device, $seen, ['the scan finished but sent no report']);
             }
         } elseif (is_string($r)) {
             $result = $r === 'cancelled' ? 'cancelled' : 'error';
-            if ($r === 'unreadable' && in_array($state, ['succeeded', 'failed', 'timed_out'], true)) {
+            if (in_array($r, ['unreadable', 'output_too_large', 'output_cap_too_small'], true) && in_array($state, ['succeeded', 'failed', 'timed_out'], true)) {
                 $this->recordUnlisted($client, $device, $seen, ['the scan report could not be read']);
             }
         } else {
@@ -499,8 +532,11 @@ final class ClamAvService
                 // not verify this file); `ca:` without it: the agent says a separate scan of exactly that file confirmed it.
                 $flagged = isset($f['unverified']);
                 $unverified = $flagged || !isset($f['verified']);
+                // The title leaves the application (alerts, tickets, webhooks): it shows the path redacted. The exact path stays in the detail row, for the quarantine.
+                $shown = Redactor::redact($f['path']);
                 $id = $this->findings->record(new SecurityFinding(ClamAvProtocol::PROVIDER, $client, $device, Severity::High, 'malware',
-                    mb_substr(($unverified ? ClamAvProtocol::UNVERIFIED_PREFIX : '') . $f['threat'] . ' in ' . $f['path'], 0, 300), '', $seen, $seen, ($flagged ? 'cu:' : 'ca:') . sha1($device . '|' . $f['path'] . '|' . $f['threat'])));
+                    mb_substr(($unverified ? ClamAvProtocol::UNVERIFIED_PREFIX : '') . $f['threat'] . ' in ' . $shown, 0, 300), '', $seen, $seen, ($flagged ? 'cu:' : 'ca:') . sha1($device . '|' . $f['path'] . '|' . $f['threat'])));
+                $this->details->notePath($client, $id, $shown === $f['path'] ? '' : $f['path']);
                 if (isset($f['sha256']) || $unverified) {
                     $this->details->noteScan($client, $id, $f['sha256'] ?? '', $unverified);
                 } else {

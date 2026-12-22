@@ -23,6 +23,8 @@ final class FindingDetail
         public readonly ?int $linksRemaining,
         public readonly ?string $outcomeJobId,
         public readonly ?\DateTimeImmutable $outcomeAt,
+        /** The exact path, kept only when the finding's title shows it redacted (it can hold a secret: show it only to people who may see findings); '' otherwise. Untrusted text. */
+        public readonly string $path = '',
     ) {
     }
 }

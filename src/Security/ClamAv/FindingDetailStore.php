@@ -50,6 +50,7 @@ final class FindingDetailStore
             $r['links_remaining'] === null ? null : (int) $r['links_remaining'],
             $r['outcome_job_id'] === null ? null : (string) $r['outcome_job_id'],
             $r['outcome_at'] === null ? null : new \DateTimeImmutable((string) $r['outcome_at'], new \DateTimeZone('UTC')),
+            (string) ($r['path'] ?? ''),
         );
     }
 
@@ -75,6 +76,23 @@ final class FindingDetailStore
         }
         $this->sql->run('INSERT INTO clamav_finding_detail (finding_id, sha256, unverified) SELECT id, ?, ? FROM security_finding WHERE client_id = ? AND id = ? ON DUPLICATE KEY UPDATE sha256 = VALUES(sha256), unverified = VALUES(unverified)',
             [$sha256, $unverified ? 1 : 0, $clientId, $findingId]);
+    }
+
+    /** The exact path of a finding whose title shows it redacted ('' when the title is exact). */
+    public function exactPathOf(int $clientId, int $findingId): string
+    {
+        return (string) ($this->sql->val('SELECT d.path FROM clamav_finding_detail d JOIN security_finding f ON f.id = d.finding_id WHERE f.client_id = ? AND d.finding_id = ?', [$clientId, $findingId]) ?? '');
+    }
+
+    /** Keeps (or, with '', drops) the exact path of a finding whose title shows the path redacted. */
+    public function notePath(int $clientId, int $findingId, string $path): void
+    {
+        if ($path === '') {
+            $this->sql->run("UPDATE clamav_finding_detail d JOIN security_finding f ON f.id = d.finding_id SET d.path = NULL WHERE f.client_id = ? AND d.finding_id = ? AND d.path IS NOT NULL", [$clientId, $findingId]);
+
+            return;
+        }
+        $this->sql->run('INSERT INTO clamav_finding_detail (finding_id, path) SELECT id, ? FROM security_finding WHERE client_id = ? AND id = ? ON DUPLICATE KEY UPDATE path = VALUES(path)', [$path, $clientId, $findingId]);
     }
 
     /**

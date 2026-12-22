@@ -871,14 +871,27 @@ final class JobService
         if (!is_array($doc) || $doc === []) {
             return self::sanitizeOutput($out, $cap, $maskBareHex);
         }
-        $walk = static function (mixed $v, bool $exempt) use (&$walk, $maskBareHex, $exemptKeys): mixed {
+        // A value under a secret-looking key name is masked whatever its type (string, number, list, object); a key that is itself a secret is masked too. The exempt
+        // fields are the one exception and only for a string value: they are checked first.
+        $mask = Redactor::MASK;
+        $named = static fn (string $k): bool => $k !== '' && Redactor::redact($k . '=x', true, false) !== $k . '=x';
+        $walk = static function (mixed $v, bool $exempt) use (&$walk, $maskBareHex, $exemptKeys, $mask, $named): mixed {
             if (is_string($v)) {
                 return $exempt ? $v : Redactor::redact($v, true, $maskBareHex);
             }
             if (is_array($v)) {
                 $o = [];
                 foreach ($v as $k => $x) {
-                    $o[$k] = $walk($x, is_string($x) && in_array($k, $exemptKeys, true));
+                    $ks = (string) $k;
+                    $isExempt = is_string($x) && is_string($k) && in_array($k, $exemptKeys, true);
+                    $nk = is_string($k) ? Redactor::redact($k, true, $maskBareHex) : $k;
+                    if (is_string($nk) && $nk !== $k) {
+                        $nk = $mask;
+                    }
+                    while (is_string($nk) && array_key_exists($nk, $o)) {
+                        $nk .= '_';
+                    }
+                    $o[$nk] = !$isExempt && is_string($k) && $named($ks) ? $mask : $walk($x, $isExempt);
                 }
 
                 return $o;
