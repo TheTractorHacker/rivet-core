@@ -86,6 +86,10 @@ abstract class WazuhHardeningTestCase extends TestCase
 
     protected function tearDown(): void
     {
+        try {
+            $this->h->db->execute('DELETE FROM security_wazuh_link');   // links of a test are not another test's
+        } catch (\Throwable) {
+        }
         RmmHarness::closeAll();
     }
 

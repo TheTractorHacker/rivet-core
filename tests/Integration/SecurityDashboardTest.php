@@ -124,6 +124,7 @@ final class SecurityDashboardTest extends TestCase
         $this->state(1, $d1, 'wazuh', 100, 200);
         $this->state(1, $d2, 'wazuh', 4 * 86400, 8 * 86400);
         $this->state(2, $d9, 'wazuh', 1);
+        $this->db->execute('DELETE FROM security_wazuh_link');   // other tests of the same database may have left links behind
         foreach ([[1, '001', $d1], [1, '002', $d2], [2, '001', $d9]] as [$c, $agent, $dev]) {
             $this->db->execute('INSERT INTO security_wazuh_link (client_id, agent_id, device_id, linked_at) VALUES (?, ?, ?, ?)', [$c, $agent, $dev, gmdate('Y-m-d H:i:s')]);   // a device is covered by Wazuh when it is linked to an agent
         }
