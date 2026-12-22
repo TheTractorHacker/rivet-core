@@ -19,6 +19,8 @@ func init() {
 	sudoDirs, doasDirs, doasConfs, doasConfDirs, searchPath = nil, nil, nil, nil, false
 	passwdFile, shadowFile = "/nonexistent/passwd", "/nonexistent/shadow"
 	chkpwdPaths = nil // the real password helper is never run by a test
+	mainPID = func(string) int { return 0 }
+	userManagerPID = func(int) int { return 0 } // no test reads the real user manager of the machine
 }
 
 const listDefaults = "Matching Defaults entries for alice on host:\n    env_reset, mail_badpass, secure_path=/usr/bin\n\n"

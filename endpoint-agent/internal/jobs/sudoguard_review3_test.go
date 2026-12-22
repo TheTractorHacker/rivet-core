@@ -181,28 +181,37 @@ func TestSessionExtraGroups(t *testing.T) {
 	s := session.Session{UID: 1000}
 	pid = 11
 	status("11", "systemd", "1000", "1000 27")
-	if e := sessionExtraGroups(s, a, db); len(e) != 0 {
+	if e, err := sessionExtraGroups(s, a, db); len(e) != 0 || err != nil {
 		t.Errorf("same groups: %v", e)
 	}
 	status("11", "systemd", "1000", "1000 27 0")
-	if e := sessionExtraGroups(s, a, db); len(e) != 1 || e[0] != 0 {
+	if e, _ := sessionExtraGroups(s, a, db); len(e) != 1 || e[0] != 0 {
 		t.Errorf("an extra group 0: %v", e)
 	}
 	status("11", "systemd", "1000", "27 998")
-	if e := sessionExtraGroups(s, a, db); len(e) != 1 || e[0] != 998 {
+	if e, _ := sessionExtraGroups(s, a, db); len(e) != 1 || e[0] != 998 {
 		t.Errorf("an extra group: %v", e)
 	}
 	status("11", "systemd", "1000", "27")
-	if e := sessionExtraGroups(s, a, []uint32{1000}); len(e) != 1 || e[0] != 27 {
+	if e, _ := sessionExtraGroups(s, a, []uint32{1000}); len(e) != 1 || e[0] != 27 {
 		t.Errorf("a group the database does not list: %v", e)
 	}
-	// a pid that is not that account's systemd, or no manager at all, or an unreadable status, proves nothing
-	status("12", "systemd", "1001", "0")
-	status("13", "bash", "1000", "0")
-	for _, p := range []int{12, 13, 0, 99} {
+	// no user manager at all: nothing to compare, no error
+	pid = 0
+	if e, err := sessionExtraGroups(s, a, db); e != nil || err != nil {
+		t.Errorf("no manager: %v %v", e, err)
+	}
+	// a manager that exists but cannot be looked at or understood is not "nothing": refused with an error
+	status("12", "systemd", "1001", "0") // another account's process
+	status("13", "bash", "1000", "0")    // not a systemd
+	os.MkdirAll(filepath.Join(root, "14"), 0o755)
+	os.WriteFile(filepath.Join(root, "14", "status"), []byte("Name:\tsystemd\nUid:\t1000\t1000\t1000\t1000\n"), 0o644) // no Groups line
+	os.MkdirAll(filepath.Join(root, "15"), 0o755)
+	os.WriteFile(filepath.Join(root, "15", "status"), []byte("Name:\tsystemd\nUid:\t1000\t1000\t1000\t1000\nGroups:\t27 abc\n"), 0o644) // not a number
+	for _, p := range []int{12, 13, 14, 15, 99, -1} {
 		pid = p
-		if e := sessionExtraGroups(s, a, db); e != nil {
-			t.Errorf("pid %d: %v", p, e)
+		if e, err := sessionExtraGroups(s, a, db); err == nil || e != nil {
+			t.Errorf("pid %d: %v %v", p, e, err)
 		}
 	}
 }
@@ -227,6 +236,18 @@ func TestUserManagerFoundThroughTheCgroup(t *testing.T) {
 	os.WriteFile(filepath.Join(unit, "cgroup.procs"), []byte("22\n"), 0o644)
 	if got := realUserManagerPID(1000); got != 22 {
 		t.Errorf("the unit's own cgroup: %d", got)
+	}
+	// processes in the unit's cgroup of which none is the manager: a manager exists but is not identified (-1); an empty or missing cgroup: none (0)
+	os.WriteFile(filepath.Join(unit, "cgroup.procs"), []byte("21\n"), 0o644)
+	if got := realUserManagerPID(1000); got != -1 {
+		t.Errorf("not identified: %d", got)
+	}
+	os.WriteFile(filepath.Join(unit, "cgroup.procs"), nil, 0o644)
+	if got := realUserManagerPID(1000); got != 0 {
+		t.Errorf("empty: %d", got)
+	}
+	if got := realUserManagerPID(1001); got != 0 {
+		t.Errorf("no unit: %d", got)
 	}
 }
 
@@ -261,6 +282,9 @@ func TestRealUserManagerGroups(t *testing.T) {
 		t.Fatal(err)
 	}
 	uid, _ := strconv.Atoi(u.Uid)
+	oldM, oldU := mainPID, userManagerPID // the other tests switch the real lookups off; this one needs them
+	mainPID, userManagerPID = realMainPID, realUserManagerPID
+	t.Cleanup(func() { mainPID, userManagerPID = oldM, oldU })
 	_, err = platformIdentityFor(session.Session{User: name, UID: uid, Leader: os.Getpid()})
 	var ce *ContextError
 	switch {

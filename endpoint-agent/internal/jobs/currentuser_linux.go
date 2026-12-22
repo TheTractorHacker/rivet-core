@@ -76,7 +76,10 @@ func platformIdentityFor(s session.Session) (*Identity, error) {
 	// A group the account's systemd user manager still holds but the group database no longer lists (the account was taken out of it while logged in)
 	// is still in the reach of the user's own services. The Groups line of that one process is compared with the database before every job; an extra
 	// group is a refusal (see sessionExtraGroups).
-	extra := sessionExtraGroups(s, acct, groups)
+	extra, gerr := sessionExtraGroups(s, acct, groups)
+	if gerr != nil {
+		return nil, contextErr(RefusePolicy, "session_groups_unverifiable", gerr)
+	}
 	for _, g := range extra {
 		if g == 0 {
 			return nil, contextErr(RefusePolicy, "root_group", nil)
@@ -119,43 +122,70 @@ var procRoot = "/proc"
 // cgroupRoot is the cgroup file system (tests point it elsewhere).
 var cgroupRoot = "/sys/fs/cgroup"
 
-// userManagerPID is the pid of the account's systemd user manager (user@<uid>.service), 0 when there is none; tests replace it.
+// userManagerPID is the pid of the account's systemd user manager (user@<uid>.service): 0 when there is none (nothing to compare), -1 when a manager
+// exists but could not be identified (not the same as none); tests replace it.
 var userManagerPID = realUserManagerPID
 
 // realUserManagerPID asks systemd for the main pid of user@<uid>.service and, when that does not answer, reads the cgroup of the unit (init.scope on
-// current systemd, the unit's own cgroup on older ones). Only a process named systemd that belongs to the uid counts.
+// current systemd, the unit's own cgroup on older ones). A pid systemd names is returned as it is (the caller reads and checks it); in the cgroup only a
+// process named systemd that belongs to the uid counts, and a cgroup that holds processes of which none is it gives -1.
 func realUserManagerPID(uid int) int {
 	unit := fmt.Sprintf("user@%d.service", uid)
-	if out, err := runTool("systemctl", "show", "--property=MainPID", "--value", unit); err == nil {
-		if n, err := strconv.Atoi(strings.TrimSpace(string(out))); err == nil && n > 0 && isUserManager(n, uid) {
-			return n
-		}
+	if n := mainPID(unit); n > 0 {
+		return n
 	}
 	base := filepath.Join(cgroupRoot, "user.slice", fmt.Sprintf("user-%d.slice", uid), unit)
+	seen := false
 	for _, f := range []string{filepath.Join(base, "init.scope", "cgroup.procs"), filepath.Join(base, "cgroup.procs")} {
 		b, err := os.ReadFile(f)
 		if err != nil {
 			continue
 		}
 		for _, w := range strings.Fields(string(b)) {
-			if n, err := strconv.Atoi(w); err == nil && isUserManager(n, uid) {
-				return n
+			if n, err := strconv.Atoi(w); err == nil {
+				seen = true
+				if isUserManager(n, uid) {
+					return n
+				}
 			}
 		}
+	}
+	if seen {
+		return -1
 	}
 	return 0
 }
 
-func isUserManager(pid, uid int) bool {
-	name, uids, _ := readStatus(pid)
-	return name == "systemd" && len(uids) > 0 && uids[0] == strconv.Itoa(uid)
+// mainPID asks systemd for the main pid of a unit (0 when it does not say); tests replace it so that no test asks the real systemd.
+var mainPID = realMainPID
+
+func realMainPID(unit string) int {
+	out, err := runTool("systemctl", "show", "--property=MainPID", "--value", unit)
+	if err != nil {
+		return 0
+	}
+	n, _ := strconv.Atoi(strings.TrimSpace(string(out)))
+	return n
 }
 
-// readStatus reads the Name, the Uid fields and the Groups of /proc/<pid>/status (nothing for a process that cannot be read).
-func readStatus(pid int) (name string, uids []string, groups []uint32) {
+func isUserManager(pid, uid int) bool {
+	st, ok := readStatus(pid)
+	return ok && st.name == "systemd" && len(st.uids) > 0 && st.uids[0] == strconv.Itoa(uid)
+}
+
+type procStatus struct {
+	name      string
+	uids      []string
+	groups    []uint32
+	hasGroups bool
+}
+
+// readStatus reads the Name, the Uid fields and the Groups of /proc/<pid>/status (ok is false for a process that cannot be read).
+func readStatus(pid int) (procStatus, bool) {
+	var st procStatus
 	b, err := os.ReadFile(filepath.Join(procRoot, strconv.Itoa(pid), "status"))
 	if err != nil {
-		return "", nil, nil
+		return st, false
 	}
 	for _, l := range strings.Split(string(b), "\n") {
 		k, v, ok := strings.Cut(l, ":")
@@ -164,44 +194,56 @@ func readStatus(pid int) (name string, uids []string, groups []uint32) {
 		}
 		switch k {
 		case "Name":
-			name = strings.TrimSpace(v)
+			st.name = strings.TrimSpace(v)
 		case "Uid":
-			uids = strings.Fields(v)
+			st.uids = strings.Fields(v)
 		case "Groups":
+			st.hasGroups = true
 			for _, w := range strings.Fields(v) {
-				if g, err := strconv.ParseUint(w, 10, 32); err == nil {
-					groups = append(groups, uint32(g))
+				g, err := strconv.ParseUint(w, 10, 32)
+				if err != nil {
+					return st, false // a group id that is not a number: not understood
 				}
+				st.groups = append(st.groups, uint32(g))
 			}
 		}
 	}
-	return
+	return st, true
 }
 
 // sessionExtraGroups returns the supplementary groups of the account's systemd user manager that are not in the account's group list (db). The
 // manager is the process every service of the user's own manager inherits its groups from, and it keeps the groups it was started with: an account
 // taken out of a group while its manager runs still holds the group there. Only the Groups line of that one process is read (the leader of a logind
-// session is no use: for ssh, login and gdm it is a root process). Nothing is known (nil) when the account has no user manager (no systemd, no
-// user@.service) or its status cannot be read; the check is best effort and says so in the docs.
-func sessionExtraGroups(s session.Session, a account, db []uint32) []uint32 {
+// session is no use: for ssh, login and gdm it is a root process).
+//
+// "Nothing to compare" and "could not look" are different: with no user manager at all (no systemd, no user@.service running) it returns nil and no
+// error; with a user manager that exists but cannot be identified or whose status cannot be read or understood it returns an error, and the job is
+// refused with a reason of its own.
+func sessionExtraGroups(s session.Session, a account, db []uint32) ([]uint32, error) {
 	pid := userManagerPID(a.uid)
-	if pid <= 0 || !isUserManager(pid, a.uid) {
-		return nil
+	if pid == 0 {
+		return nil, nil
 	}
-	_, _, held := readStatus(pid)
+	if pid < 0 {
+		return nil, fmt.Errorf("the user manager of %s exists but could not be identified", a.name)
+	}
+	st, ok := readStatus(pid)
+	if !ok || st.name != "systemd" || len(st.uids) == 0 || st.uids[0] != strconv.Itoa(a.uid) || !st.hasGroups {
+		return nil, fmt.Errorf("the status of the user manager (pid %d) of %s could not be read or understood", pid, a.name)
+	}
 	have := map[uint32]bool{}
 	for _, g := range db {
 		have[g] = true
 	}
 	var extra []uint32
 	seen := map[uint32]bool{}
-	for _, g := range held {
+	for _, g := range st.groups {
 		if !have[g] && !seen[g] {
 			seen[g] = true
 			extra = append(extra, g)
 		}
 	}
-	return extra
+	return extra, nil
 }
 
 // rootEquivalentGroupNames are groups whose members hold root without being root: they drive a root daemon (docker, lxd, incus, libvirt) or read and write the
