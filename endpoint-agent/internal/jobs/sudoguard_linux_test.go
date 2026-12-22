@@ -448,3 +448,32 @@ func TestPlatformIdentityRefusesPasswordlessSudo(t *testing.T) {
 		t.Fatalf("an account with no sudo rights was refused: %v", err)
 	}
 }
+
+// A run against the real doas (opendoas) in a throwaway root container. It reads the configuration path out of the installed binary.
+func TestRealDoasInAThrowawayContainer(t *testing.T) {
+	if os.Getenv("RIVETIT_DOAS_CONTAINER_TEST") != "1" || os.Geteuid() != 0 {
+		t.Skip("only in a throwaway root container with RIVETIT_DOAS_CONTAINER_TEST=1")
+	}
+	oldD, oldS, oldC := doasDirs, searchPath, doasConfs
+	doasDirs = []string{"/usr/bin", "/bin", "/usr/sbin", "/usr/local/bin"}
+	doasConfs = []string{"/etc/doas.conf", "/usr/local/etc/doas.conf"}
+	t.Cleanup(func() { doasDirs, searchPath, doasConfs = oldD, oldS, oldC })
+	a := account{name: "alice", uid: 1000}
+	os.Remove("/etc/doas.conf")
+	if got, err := doasRoute(a, nil); got != "" {
+		t.Fatalf("no configuration where the binary looks: %q %v", got, err)
+	}
+	for conf, want := range map[string]string{
+		"permit persist alice as root\n":   "",
+		"permit nopass alice as root\n":    "doas_without_password",
+		"permit nopass :wheel\n":           "",
+		"permit nopass keepenv :alice\n":   "",
+		"permit nopass ALL\n":              "doas_without_password",
+		"include x\npermit nopass alice\n": "doas_unverifiable",
+	} {
+		os.WriteFile("/etc/doas.conf", []byte(conf), 0o600)
+		if got, err := doasRoute(a, nil); got != want {
+			t.Errorf("%q: %q (%v), want %q", conf, got, err, want)
+		}
+	}
+}
