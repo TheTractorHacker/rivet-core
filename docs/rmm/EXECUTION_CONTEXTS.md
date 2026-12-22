@@ -360,7 +360,17 @@ no exit code, no start time) and nothing runs. It is never run as root / SYSTEM 
   * **An account with no password** is refused as `empty_password`: where PAM allows an empty password (`nullok`, the default on Debian and Ubuntu) sudo for such an account is satisfied by an empty line, so no rule can be relied on. The agent runs as root and reads the hash field of the account: an empty field in `/etc/passwd`, or in `/etc/shadow`, refuses. What it cannot see: **an account that is not in `/etc/shadow`** (its password is kept in LDAP, SSSD, a directory service) is not judged and not refused, because every such account would be refused otherwise; the sudo rules are still read, and an empty password in the directory is not found. A missing `/etc/shadow` counts the same way. `/etc/passwd` or `/etc/shadow` that exists and cannot be read is `password_unverifiable`.
   * Belonging to the sudo, wheel or admin group is not a reason to refuse: with a password required, the job cannot become root. Measured with the real packages of the usual installs (a user in the `sudo` group on Debian and Ubuntu, in `wheel` on Fedora and Rocky, with the distribution's own `/etc/sudoers`, and a user with no rights):
 
-TABLE_HERE
+Measured with the real packages of each distribution (one throwaway container each; `admin1` is in the `sudo` or `wheel` group with a password, `plain1` has no rights, `ubuntu` has the cloud-init rule `NOPASSWD:ALL`):
+
+| Image | sudo | admin1 | plain1 | ubuntu (cloud rule) |
+|---|---|---|---|---|
+| Ubuntu 24.04 | sudo 1.9.15p5 | allowed | allowed | refused (`sudo_without_password`) |
+| Ubuntu 26.04 | sudo-rs 0.2.13 as `sudo`, plus classic `sudo.ws` | allowed | allowed | refused (names `/usr/bin/sudo.ws`) |
+| Debian stable | sudo 1.9.16p2 | allowed | allowed | refused |
+| Fedora latest | sudo 1.9.17p2 (wheel) | allowed | allowed | refused |
+| Rocky 9 | sudo 1.9.17p2 (wheel) | allowed | allowed | refused |
+
+No normal desktop install is refused; only accounts with a passwordless rule are.
 
   * **Where an administrator finds the rule.** The server and the report carry only the fixed cause word. The agent's own log has one line per refusal, `refused job (not executed)` (level WARN, with `job`, `context`, `reason=policy`, `cause=...` and `err=...`), and `err` names the sudo or doas that was asked and the rule, setting or line that caused it, for example `err="sudo_without_password (policy): /usr/bin/sudo: the rule (root) CWD=/tmp NOPASSWD: ALL needs no password"`. On Linux read it with `journalctl -u <the agent's unit>`, or in the agent's log file. To allow the account, require a password on every rule (or remove the rule) and make sure no setting or line the agent does not know is in the listing.
   * Tested against: the listing formats of sudo 1.9.17p2 and sudo-rs 0.2.8 and 0.2.16 (captured in throwaway containers and kept as test data), a run of the real sudo and the real sudo-rs, and the real doas (opendoas 6.8.2) in containers, none of them against an account on a production machine. The raw check, the doas parser and the empty-password check have a mutation test each: one `NOPASSWD` (or `!authenticate`, `exempt_group`, `permit nopass`) with random quotes, backslashes, commas, line wraps, options, tags and unicode around it, 30000 variants, none may be allowed. **Not covered: polkit.** A polkit rule that allows an action without a password (and whether a process in the user's service manager counts as an active polkit session) was not tested; the agent does not look at polkit. Not covered either: a PAM configuration that lets sudo skip the password (the listing cannot show it), `su`, and the account's own later actions (below).
