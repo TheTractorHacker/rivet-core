@@ -204,3 +204,7 @@ paths = ['''(^|/)tests/Unit/Security/.*/[^/]*\.php$''']
 [[allowlists]]
 description = "Security module store tests: fake values such as hunter2-SECRET are synthetic secrets used to prove they are sealed and never returned. They are not credentials and exist only in unit tests with an in-memory database."
 paths = ['''(^|/)tests/Unit/Security/[^/]*\.php$''']
+
+[[allowlists]]
+description = "ClamAV report redaction test: a made-up GitHub-token-shaped directory name and the made-up AWS-style key id AKIA plus sixteen letters, used to prove that secret-shaped names in a job report are masked. They authenticate nothing."
+paths = ['''(^|/)tests/Integration/Security/ClamAvReportPathTest\.php$''']

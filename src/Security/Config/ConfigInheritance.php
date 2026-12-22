@@ -68,8 +68,13 @@ final class ConfigInheritance
             'sources' => $sources, 'overridden' => $overridden, 'layers' => array_map(static fn (ConfigRevision $r): array => self::src($r), $use), 'ignored' => $ignored];
     }
 
-    /** @param array{device_id:int,site_id?:int,group_ids?:list<int>,os?:string} $d */
-    private static function reaches(ConfigRevision $r, array $d): bool
+    /**
+     * Whether a revision's layer reaches a device: `client` every device, `site` the device's site, `group` a group it is in, `os` its operating system,
+     * `device` that device. A device the facts of which are missing is not reached by a layer that needs them.
+     *
+     * @param array{device_id:int,site_id?:int,group_ids?:list<int>,os?:string} $d
+     */
+    public static function reaches(ConfigRevision $r, array $d): bool
     {
         return match ($r->layer) {
             ConfigLayer::CLIENT => true,

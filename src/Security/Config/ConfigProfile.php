@@ -27,4 +27,13 @@ final class ConfigProfile
         public readonly string $updatedAt,
     ) {
     }
+
+    /**
+     * The hash of this draft body as {@see ConfigProfileStore::publish()} will publish it ({@see ConfigRevision::hashOf()}). A person reviews a draft, the
+     * edition shows or keeps this hash, and publish refuses when the body is no longer the one it names.
+     */
+    public function contentHash(): string
+    {
+        return ConfigRevision::hashOf($this->provider, $this->schemaVersion, $this->format, $this->body);
+    }
 }

@@ -193,7 +193,7 @@ final class ConfigManagementTest extends TestCase
             $this->approvals->approve($this->tech, 5, $t->id);
             $this->fail('the author approved their own revision');
         } catch (\LogicException $e) {
-            $this->assertStringContainsString('own', $e->getMessage());
+            $this->assertStringContainsString('they wrote', $e->getMessage());
         }
         $other = new ConfigActor(14, 'technician');   // has the ability, not an approving role
         try {

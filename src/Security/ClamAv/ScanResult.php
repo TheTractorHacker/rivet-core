@@ -54,6 +54,8 @@ final class ScanResult
             return 'unreadable';
         }
         $findings = [];
+        // The job service leaves this marker when it had to drop entries of an oversized report: the report is not complete.
+        $dropped = array_key_exists('_redaction_dropped', $raw);
         $cut = false;
         $skipped = false;   // an entry that could not be read (no path, no threat, empty after cleaning): the scan cannot be called clean
         foreach ($list as $f) {
@@ -108,7 +110,7 @@ final class ScanResult
         $infected = $int($raw['infected_files'] ?? null);
         $errors = $int($raw['error_files'] ?? null);
 
-        return new self($scanner, $scanned, max($infected, count($findings)), $errors, ($raw['truncated'] ?? false) === true, $findings, self::time($raw['started_at'] ?? null), self::time($raw['ended_at'] ?? null), self::flag($raw['findings_ambiguous'] ?? null) || $bad || $skipped);
+        return new self($scanner, $scanned, max($infected, count($findings)), $errors, ($raw['truncated'] ?? false) === true, $findings, self::time($raw['started_at'] ?? null), self::time($raw['ended_at'] ?? null), self::flag($raw['findings_ambiguous'] ?? null) || $bad || $skipped || $dropped);
     }
 
     /** `infected` when the scan counts a detection or says its list is ambiguous; `clean` only when neither. */

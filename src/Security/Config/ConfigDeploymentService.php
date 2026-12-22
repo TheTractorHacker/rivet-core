@@ -36,6 +36,9 @@ final class ConfigDeploymentService
 
     /**
      * @param \Closure(int,list<int>):list<int> $deviceScope given a client and device ids, returns those ids that belong to the client (Core has no device table)
+     * @param (\Closure(int,list<int>):array<int,array{site_id?:int,group_ids?:list<int>,os?:string}>)|null $deviceContext given a client and device ids, returns per device id the
+     *        facts a `site`, `group` or `os` layer is matched against ({@see ConfigInheritance::reaches()}). Without it a revision of those layers can not be deployed
+     *        (Core can not tell which devices it reaches, so it refuses); `client` and `device` layers need none
      */
     public function __construct(
         private readonly Sql $sql,
@@ -46,6 +49,7 @@ final class ConfigDeploymentService
         ?ConfigGate $gate = null,
         private readonly SecurityAudit $audit = new SecurityAudit(),
         ?AccessPolicyInterface $policy = null,
+        private readonly ?\Closure $deviceContext = null,
     ) {
         $this->gate = $gate ?? ConfigGate::closed();
         $this->access = new SecurityAccess($policy);
@@ -65,6 +69,9 @@ final class ConfigDeploymentService
         if (!$rev->intact()) {
             throw new \LogicException('The revision does not match its hash; it will not be deployed.');
         }
+        if (!$this->approvals->profileExists($clientId, $revisionId)) {
+            throw new \LogicException('The profile of this revision was deleted; the revision will not be deployed.');
+        }
         $devices = self::ids($deviceIds);
         $tests = self::ids($testDeviceIds);
         if ($devices === [] || count($devices) > self::MAX_DEVICES) {
@@ -77,6 +84,7 @@ final class ConfigDeploymentService
         if (array_diff($devices, $owned) !== []) {
             throw new \InvalidArgumentException('A device does not belong to this client.');
         }
+        $this->requireReached($rev, $clientId, $devices);
         $at = null;
         if ($scheduledAt !== null) {
             if ($scheduledAt->getTimestamp() <= $this->sql->time()) {
@@ -105,6 +113,41 @@ final class ConfigDeploymentService
     }
 
     /**
+     * A revision is deployed only to devices its layer reaches: a `device` revision to that device, a `site`, `group` or `os` revision to the devices of that
+     * site, group or operating system, a `client` revision to any device of the client. Otherwise a revision approved for one narrow layer (where a policy may
+     * be looser than for the whole client) would be sent to every device. Checked when a deployment is created and again by the dispatcher right before a
+     * device is sent anything (a device may have moved since).
+     *
+     * @param list<int> $devices
+     * @return list<int> the devices the layer does not reach (empty: all are reached)
+     * @throws \LogicException when the layer needs facts about the devices and no device context is wired
+     */
+    public function unreachedDevices(ConfigRevision $rev, int $clientId, array $devices): array
+    {
+        if ($rev->layer === ConfigLayer::CLIENT) {
+            return [];
+        }
+        $facts = [];
+        if ($rev->layer !== ConfigLayer::DEVICE) {
+            if ($this->deviceContext === null) {
+                throw new \LogicException('This revision is for the ' . $rev->layer . ' layer and no device context is wired to tell which devices it reaches; it will not be deployed.');
+            }
+            $facts = ($this->deviceContext)($clientId, $devices);
+        }
+
+        return array_values(array_filter($devices, static fn (int $d): bool => !ConfigInheritance::reaches($rev, ['device_id' => $d] + (array) ($facts[$d] ?? []))));
+    }
+
+    /** @param list<int> $devices */
+    private function requireReached(ConfigRevision $rev, int $clientId, array $devices): void
+    {
+        $missed = $this->unreachedDevices($rev, $clientId, $devices);
+        if ($missed !== []) {
+            throw new \InvalidArgumentException('The ' . $rev->layer . ' layer of this revision does not reach device ' . implode(', ', array_slice($missed, 0, 10)) . (count($missed) > 10 ? ' and ' . (count($missed) - 10) . ' more' : '') . '.');
+        }
+    }
+
+    /**
      * Sends a draft deployment on its way: to `awaiting_approval` while the revision is not approved, otherwise to `scheduled` (a future time) or `queued`.
      * Call it again after the approval is decided. With a test wave only the test devices move; the rest wait for {@see promote()}.
      */
@@ -120,6 +163,9 @@ final class ConfigDeploymentService
                 throw new \LogicException('Only a draft or a deployment awaiting approval can be started (it is ' . $from->value . ').');
             }
             $revisionId = (int) $dep['revision_id'];
+            if (!$this->approvals->profileExists($clientId, $revisionId)) {
+                throw new \LogicException('The profile of this revision was deleted; the deployment cannot be started.');
+            }
             $rec = $this->approvals->record($clientId, $revisionId);
             if ($rec !== null && $rec['status'] === ConfigApprovalService::REJECTED) {
                 throw new \LogicException('The revision was rejected; it cannot be deployed.');

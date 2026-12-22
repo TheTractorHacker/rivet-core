@@ -154,4 +154,12 @@ final class ScanResultTest extends TestCase
         $this->assertFalse($r->findingsAmbiguous, 'a count is there: the number beyond the list is known');
         $this->assertSame(1, $r->unlistedCount());
     }
+
+    public function testAReportThatCarriesTheRedactionDroppedMarkerIsAmbiguous(): void
+    {
+        $r = ScanResult::fromReport(json_encode(['ok' => true, 'scanned_files' => 5, 'infected_files' => 0, 'findings' => [], '_redaction_dropped' => 7]));
+        $this->assertInstanceOf(ScanResult::class, $r);
+        $this->assertTrue($r->findingsAmbiguous);
+        $this->assertSame('infected', $r->state());
+    }
 }
