@@ -88,8 +88,17 @@ final class SoftwareUnitTest extends TestCase
         $this->assertNull(DeviceState::cleanCapabilities('software_inventory'));
         $this->assertNull(DeviceState::cleanCapabilities(['a' => 'b']));
         $this->assertSame(['ok'], DeviceState::cleanCapabilities(['ok', 5, '', 'bad cap', str_repeat('x', 65), ['x'], null]));
-        $many = array_map(static fn (int $i): string => 'cap' . $i, range(1, 100));
-        $this->assertCount(64, DeviceState::cleanCapabilities($many));
+        $many = array_map(static fn (int $i): string => 'cap' . $i, range(1, 200));
+        $kept = DeviceState::cleanCapabilities(array_slice($many, 0, 70));
+        $this->assertCount(70, $kept); // an agent may announce more than 64 names: all of them survive
+        $this->assertCount(128, DeviceState::cleanCapabilities(array_slice($many, 0, 128)));
+        $all = DeviceState::cleanCapabilities($many);
+        $this->assertCount(128, $all); // the 129th and later are dropped
+        $this->assertNotContains('cap129', $all);
+        $this->assertContains('cap128', $all);
+        // the longest list that is kept fits the text column (65535 bytes) with room to spare
+        $long = array_map(static fn (int $i): string => str_pad((string) $i, 64, 'x', STR_PAD_LEFT), range(1, 200));
+        $this->assertLessThan(10000, strlen((string) json_encode(DeviceState::cleanCapabilities($long))));
         $this->assertTrue(DeviceState::announces(['capabilities_json' => '["software_inventory"]'], 'software_inventory'));
         $this->assertFalse(DeviceState::announces(['capabilities_json' => null], 'software_inventory'));
         $this->assertFalse(DeviceState::announces(null, 'software_inventory'));
