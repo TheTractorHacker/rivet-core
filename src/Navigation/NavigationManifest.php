@@ -55,7 +55,7 @@ final class NavigationManifest
                 $t('escalations', 'Escalation policies', 40, 'alerting'),
                 $t('log_rules', 'Log rules', 50, 'logs', 'alert.manage'),
             ], pages: ['alerts', 'rmm_alerts', 'rmm_agent_alerts', 'rmm_maintenance', 'rmm_escalations', 'rmm_log_rules'], redirects: [
-                'rmm_alerts' => ['alerts', 'agent_alerts'], 'rmm_agent_alerts' => ['alerts', 'agent_alerts'],
+                'rmm_alerts' => ['alerts', 'open'], 'rmm_agent_alerts' => ['alerts', 'agent_alerts'],
                 'rmm_maintenance' => ['alerts', 'maintenance'], 'rmm_escalations' => ['alerts', 'escalations'], 'rmm_log_rules' => ['alerts', 'log_rules'],
             ]),
             new NavEntry('assets', self::HUB_INFRASTRUCTURE, 'Assets', 'server', 10, tabs: [
@@ -93,14 +93,14 @@ final class NavigationManifest
                 $t('starter_pack', 'Starter pack', 80, 'scripts', null, 'admin'),
             ], pages: ['rmm_scripts', 'rmm_script_library', 'rmm_script_run', 'rmm_schedules', 'rmm_approvals', 'rmm_exec_control', 'rmm_exec_audit', 'rmm_policies', 'rmm_checks', 'rmm_starter_pack']),
             new NavEntry('patching_software', self::HUB_ENDPOINTS, 'Patching and software', 'package', 40, tabs: [
-                $t('patch_compliance', 'Compliance', 10, 'patching'),
-                $t('patch_approvals', 'Patch approvals', 20, 'patching'),
-                $t('patch_policies', 'Patch policies', 30, 'patching'),
-                $t('catalog', 'Software catalog', 40, 'software_deploy'),
-                $t('assignments', 'Assignments', 50, 'software_deploy'),
-                $t('software_report', 'Software report', 60, 'inventory_software'),
+                $t('patch_compliance', 'Compliance', 10, 'patching', 'patch.view'),
+                $t('patch_approvals', 'Patch approvals', 20, 'patching', 'patch.view'),
+                $t('patch_policies', 'Patch policies', 30, 'patching', 'patch.view'),
+                $t('catalog', 'Software catalog', 40, 'software_deploy', 'software.view'),
+                $t('assignments', 'Assignments', 50, 'software_deploy', 'software.view'),
+                $t('software_report', 'Software report', 60, 'inventory_software', 'software.view'),
             ], pages: ['rmm_patches', 'rmm_patch_policies', 'rmm_software', 'rmm_software_assignments', 'rmm_software_report']),
-            new NavEntry('logs', self::HUB_ENDPOINTS, 'Logs', 'file-text', 50, 'logs', pages: ['rmm_logs']),
+            new NavEntry('logs', self::HUB_ENDPOINTS, 'Logs', 'file-text', 50, 'logs', 'job.run_saved', pages: ['rmm_logs']),
             new NavEntry('security', self::HUB_SECURITY, 'Security', 'shield', 10, 'security_config', tabs: [
                 $t('overview', 'Overview', 10, 'security_providers'),
                 $t('endpoints', 'Endpoint security', 20, 'security_providers'),

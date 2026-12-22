@@ -21,4 +21,21 @@ $dups = Navigation::labelClashes($ctx);     // must be []
 - Assets Active/Trash is one entry with two tabs (Trash behind gate `assets.level3`). Source lists (`AssetSources`) are a filter, not nav items.
 - Editions add their own sections outside the manifest and list those labels as `reservedLabels`.
 
-Edition tests extend `RivetCore\Testing\NavigationConformanceTestCase`.
+## Abilities an edition must answer
+
+The ability callable is asked for short names. A name it does not know must be answered `false`, so an edition maps every one of these before it takes a new Core: `alert.manage`, `audit.read`, `patch.view` (patch compliance, approvals, policies), `software.view` (software catalog, assignments, report), `job.run_saved` (Logs), and the security module's `config.edit`, `config.approve`, `config.deploy`, `security.view`.
+
+## Old alert pages
+
+`rmm_alerts`, the older list of every alert source, redirects to the Alerts entry's `open` tab, which each edition maps to its own all-sources list. `rmm_agent_alerts`, the endpoint agent's alerts, redirects to `agent_alerts`.
+
+## Checking an edition
+
+Edition tests extend `RivetCore\Testing\NavigationConformanceTestCase`. An edition without PHPUnit calls the same checks directly:
+
+<!-- skip: illustrative, needs an edition context -->
+```php
+$failures = \RivetCore\Testing\NavigationChecks::run($fullContext, fn (string $entryId): ?string => $urls[$entryId] ?? null);
+```
+
+`$fullContext` has every switch on, every ability and gate true, and the edition's own labels as reserved labels. An empty list is a pass.
