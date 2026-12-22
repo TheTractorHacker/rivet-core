@@ -153,9 +153,10 @@ final class LoadShedderTest extends RmmTestCase
         $first = $s->tick();
         $this->assertNotNull($first, 'the first tick evaluates');
         $this->assertNull($s->tick(), 'a second tick inside 10 s does nothing');
-        $this->clock->advance(9);
+        // The test clock is the real time plus an offset, so a slow runner adds real seconds between two ticks: stay well inside 10 s here.
+        $this->clock->advance(4);
         $this->assertNull($s->tick());
-        $this->clock->advance(2);
+        $this->clock->advance(7);
         $this->assertNotNull($s->tick());
         // a request that cannot take the lock does not evaluate (another request is already doing it)
         $this->clock->advance(11);
