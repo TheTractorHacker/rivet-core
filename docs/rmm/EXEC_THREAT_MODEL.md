@@ -203,3 +203,9 @@ past one it could not write; the trail is never pruned before the job and approv
 12. **A current_user job can leave user-manager units behind.** It receives the user's session bus, so `systemd-run --user` starts a process outside the job's
     cgroup that the timeout and the end of the session do not kill. It runs as that user with that user's rights only; the "whole tree is killed" statements
     cover the job's own cgroup (red team 2026-12-06, accepted).
+13. **The sudo and doas check is a point-in-time answer with known gaps.** It covers: every sudo found on the machine (`sudo -l` for the session account, with the raw text searched first for `NOPASSWD`, `!authenticate` and `exempt_group`), doas's configuration (comments, continuation lines, names, numeric ids, groups, `ALL`; anything with `nopass` that is not read completely is refused), and an empty password field in passwd or shadow. A false refusal with a clear reason is accepted; a wrong permission is not. It does **not** cover:
+    * **polkit** (pkexec and rules that let an active session act as root): not examined;
+    * **accounts outside shadow** (LDAP, SSSD): the account's password state is not judged, so such an account is not refused for an empty password (sudo's own answer still applies);
+    * **a later change of the rules**: the check runs before each job, but a rule or password changed while a job runs, or by the job itself, is not seen until the next job;
+    * **a systemd user service with sudo-rs**: sudo-rs tickets were measured to be tied to the tty (no reuse from another tty, a no-tty process, a background child or a reparented process), but a systemd user service is not tested.
+    Tests: `TestFuzzNopasswdIsNeverAllowed`, `TestDoasFuzzNopassIsNeverAllowed`, `TestEmptyPasswordIsRefused`, and the opt-in real-doas and real-sudo container tests; the distribution table is in [EXECUTION_CONTEXTS.md](EXECUTION_CONTEXTS.md).
