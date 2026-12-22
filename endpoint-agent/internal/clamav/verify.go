@@ -176,12 +176,13 @@ const infectedCount = "Infected files: "
 // parseConfirm reads the output of the second run. It is strict on purpose: every line before the summary must be a FOUND line for a listed path or
 // the tool's own message about a listed path that could not be read. Any other line (the path of a file the scanner found by itself, such as when a
 // listed file was swapped for a directory, or the text of a name with a line break) fails the whole run, so nothing from it is believed. The count in
-// the summary must match the lines that were taken. When every bad line starts with a listed path and a separator (a listed file that became a
-// directory), those listed paths are returned too, so that the caller can leave them out and ask again.
+// the summary must match the lines that were taken. When a bad line starts with a listed path and a separator (a listed file that became a directory),
+// that listed path is returned too, so that the caller can leave it out and ask again. Lines that cannot be traced are no reason not to ask again (a
+// file name with a line break in the walked directory prints some of its text on a line of its own): nothing of this run is believed either way, and
+// the second run is read as strictly as the first.
 func parseConfirm(out string, want map[string]bool) (confirmResult, []string, error) {
 	r := confirmResult{Found: map[string]string{}, Unreadable: map[string]bool{}}
 	var culprits []string
-	unattributed := false
 	bad := func(line string) {
 		for p := range want {
 			if strings.HasPrefix(line, p+"/") {
@@ -189,7 +190,6 @@ func parseConfirm(out string, want map[string]bool) (confirmResult, []string, er
 				return
 			}
 		}
-		unattributed = true
 	}
 	failed := false
 	inSummary, count := false, -1
@@ -199,7 +199,7 @@ func parseConfirm(out string, want map[string]bool) (confirmResult, []string, er
 			if rest, ok := strings.CutPrefix(line, infectedCount); ok {
 				n, err := strconv.Atoi(strings.TrimSpace(rest))
 				if err != nil || count >= 0 {
-					failed, unattributed = true, true
+					failed = true
 				}
 				count = n
 			}
@@ -216,7 +216,7 @@ func parseConfirm(out string, want map[string]bool) (confirmResult, []string, er
 			for i := len(body) - 2; i > 0; i-- {
 				if body[i] == ':' && body[i+1] == ' ' && want[body[:i]] {
 					if _, dup := r.Found[body[:i]]; dup {
-						failed, unattributed = true, true
+						failed = true
 					}
 					r.Found[body[:i]], ok = clip(body[i+2:], maxThreat), true
 					break
@@ -236,7 +236,7 @@ func parseConfirm(out string, want map[string]bool) (confirmResult, []string, er
 		}
 	}
 	if failed || !inSummary || count != len(r.Found) {
-		if failed && !unattributed && len(culprits) > 0 {
+		if failed && len(culprits) > 0 {
 			return confirmResult{Found: map[string]string{}, Unreadable: map[string]bool{}}, culprits, errVerifyFailure
 		}
 		return confirmResult{Found: map[string]string{}, Unreadable: map[string]bool{}}, nil, errVerifyFailure

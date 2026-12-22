@@ -279,8 +279,12 @@ func TestParseConfirmIsStrict(t *testing.T) {
 	if err == nil || len(cul) != 1 || cul[0] != "/r/sub" {
 		t.Errorf("culprit: %v %v", cul, err)
 	}
-	if _, cul, err = parseConfirm("/r/bad.com: Sig FOUND\n/r/sub/in.com: Sig FOUND\n/etc/shadow: X FOUND\n"+sum(3), want); err == nil || len(cul) != 0 {
-		t.Errorf("an untraceable line: %v %v", cul, err)
+	// the walked directory had a file whose name holds a line break: its second half is a line of its own; the entry is still named
+	if _, cul, err = parseConfirm("/r/bad.com: Sig FOUND\n/r/sub/x: Evil FOUND\ny: Sig FOUND\n"+sum(3), want); err == nil || len(cul) != 1 || cul[0] != "/r/sub" {
+		t.Errorf("a name with a line break: %v %v", cul, err)
+	}
+	if _, cul, err = parseConfirm("/r/bad.com: Sig FOUND\n/etc/shadow: X FOUND\n"+sum(2), want); err == nil || len(cul) != 0 {
+		t.Errorf("a line that names no listed path: %v %v", cul, err)
 	}
 }
 
