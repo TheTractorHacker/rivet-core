@@ -268,23 +268,15 @@ func TestParseConfirmIsStrict(t *testing.T) {
 		{"a second count line", "/r/bad.com: Sig FOUND\n" + sum(1) + "Infected files: 5\n", false, 0},
 	}
 	for _, c := range cases {
-		got, cul, err := parseConfirm(c.out, want)
-		if (err == nil) != c.ok || (c.ok && len(got.Found) != c.n) || (!c.ok && len(cul) != 0) {
-			t.Errorf("%s: %v %v %v", c.name, got, cul, err)
+		got, err := parseConfirm(c.out, want)
+		if (err == nil) != c.ok || (c.ok && len(got.Found) != c.n) {
+			t.Errorf("%s: %v %v", c.name, got, err)
 		}
 	}
-	// a listed file that became a directory is named, so that it can be left out; a line that cannot be traced to a listed path names nobody
+	// text that names a listed path is never a reason to leave that path out: the parser does not name entries at all
 	want["/r/sub"] = true
-	_, cul, err := parseConfirm("/r/bad.com: Sig FOUND\n/r/sub/in.com: Sig FOUND\n"+sum(2), want)
-	if err == nil || len(cul) != 1 || cul[0] != "/r/sub" {
-		t.Errorf("culprit: %v %v", cul, err)
-	}
-	// the walked directory had a file whose name holds a line break: its second half is a line of its own; the entry is still named
-	if _, cul, err = parseConfirm("/r/bad.com: Sig FOUND\n/r/sub/x: Evil FOUND\ny: Sig FOUND\n"+sum(3), want); err == nil || len(cul) != 1 || cul[0] != "/r/sub" {
-		t.Errorf("a name with a line break: %v %v", cul, err)
-	}
-	if _, cul, err = parseConfirm("/r/bad.com: Sig FOUND\n/etc/shadow: X FOUND\n"+sum(2), want); err == nil || len(cul) != 0 {
-		t.Errorf("a line that names no listed path: %v %v", cul, err)
+	if _, err := parseConfirm("/r/bad.com: Sig FOUND\n/r/sub/x: Evil FOUND\ny: Sig FOUND\n"+sum(3), want); err == nil {
+		t.Error("a name with a line break was believed")
 	}
 }
 
@@ -341,6 +333,10 @@ func TestScanSecondRunLeavesOutASwappedEntryAndAsksOnce(t *testing.T) {
 			return r.first, "", 1, nil
 		}
 		rounds++
+		if rounds == 1 { // the decoy is swapped for a directory while the second run starts
+			os.Remove(decoy)
+			os.Mkdir(decoy, 0o755)
+		}
 		b, _ := os.ReadFile(lf)
 		if strings.Contains(string(b), decoy) {
 			return good + ": T FOUND\n" + decoy + "/in.exe: T FOUND\n" + summaryFor(2), "", 1, nil
@@ -361,6 +357,8 @@ func TestScanSecondRunLeavesOutASwappedEntryAndAsksOnce(t *testing.T) {
 		t.Fatalf("rounds %d %v", rounds, m["verification"])
 	}
 	// and when the second round fails too, everything stays unverified
+	os.Remove(decoy)
+	os.WriteFile(decoy, []byte("y"), 0o644)
 	r2 := newReportRunner(good+": A FOUND\n"+decoy+": A FOUND\n"+summaryFor(2), nil)
 	rounds = 0
 	r2.fn = func(name string, args []string) (string, string, int, error) {
@@ -369,10 +367,52 @@ func TestScanSecondRunLeavesOutASwappedEntryAndAsksOnce(t *testing.T) {
 			return r2.first, "", 1, nil
 		}
 		rounds++
+		if rounds == 1 {
+			os.Remove(decoy)
+			os.Mkdir(decoy, 0o755)
+		}
 		return good + ": T FOUND\n" + decoy + "/in.exe: T FOUND\n" + summaryFor(2), "", 1, nil
 	}
 	m = scanWith(t, r2)
 	if rounds != 2 || m["verification"] != "failed" {
+		t.Fatalf("rounds %d %v", rounds, m["verification"])
+	}
+}
+
+// The walked directory holds a file whose name carries a line break, so that a line of the scanner's text starts with the path of ANOTHER listed file.
+// The text is not what decides which entry changed: the disk is. The real detection stays verified.
+func TestScanSecondRunDoesNotDropARealDetectionBecauseOfAFileName(t *testing.T) {
+	root := t.TempDir()
+	good, decoy := filepath.Join(root, "bad.exe"), filepath.Join(root, "decoy")
+	os.WriteFile(good, []byte("x"), 0o644)
+	os.WriteFile(decoy, []byte("y"), 0o644)
+	r := newReportRunner(good+": A FOUND\n"+decoy+": A FOUND\n"+summaryFor(2), nil)
+	rounds := 0
+	r.fn = func(name string, args []string) (string, string, int, error) {
+		lf := listArg(args)
+		if lf == "" {
+			return r.first, "", 1, nil
+		}
+		rounds++
+		if rounds == 1 {
+			os.Remove(decoy)
+			os.Mkdir(decoy, 0o755)
+		}
+		b, _ := os.ReadFile(lf)
+		if strings.Contains(string(b), decoy) {
+			// a file in the directory is named "n<line break><good>/z", so a line of its own starts with the good file's path and a separator
+			return good + ": T FOUND\n" + decoy + "/n\n" + good + "/z: T FOUND\n" + summaryFor(2), "", 1, nil
+		}
+		return good + ": T FOUND\n" + summaryFor(1), "", 1, nil
+	}
+	m := scanWith(t, r)
+	for _, f := range m["findings"].([]any) {
+		f := f.(map[string]any)
+		if (f["path"] == good) != (f["verified"] == true) {
+			t.Errorf("%v", f)
+		}
+	}
+	if rounds != 2 || m["verification"] != "partial" {
 		t.Fatalf("rounds %d %v", rounds, m["verification"])
 	}
 }

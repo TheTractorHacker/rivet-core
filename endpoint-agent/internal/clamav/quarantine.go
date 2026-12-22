@@ -33,14 +33,12 @@ type Record struct {
 }
 
 type quarantineOut struct {
-	// Warning is a fixed code (permissions_not_restored): the action went through and something it should also have done did not.
-	Warning string   `json:"warning,omitempty"`
-	V       int      `json:"v"`
-	OK      bool     `json:"ok"`
-	Action  string   `json:"action"`
-	Item    *Record  `json:"item,omitempty"`
-	Items   []Record `json:"items,omitempty"`
-	More    bool     `json:"truncated,omitempty"`
+	V      int      `json:"v"`
+	OK     bool     `json:"ok"`
+	Action string   `json:"action"`
+	Item   *Record  `json:"item,omitempty"`
+	Items  []Record `json:"items,omitempty"`
+	More   bool     `json:"truncated,omitempty"`
 }
 
 var (
@@ -66,7 +64,7 @@ func errMessage(err error) string {
 		return "the scanner does not report this file as infected now; a path that the scanner is set to exclude (clamd ExcludePath) looks the same, so check its settings"
 	case errors.Is(err, errNoRelRename):
 		return "this Windows does not rename a file relative to a directory handle; the move is refused rather than done unsafely"
-	case errors.Is(err, errMisplacedFile):
+	case errors.Is(err, errMisplacedFile), errors.Is(err, errPermsNotRestored), errors.Is(err, errRestoreStranded):
 		var m *misplacedError
 		if errors.As(err, &m) {
 			return "the moved file did not arrive in the directory that was held and could not be put back; it is at " + m.Where
@@ -114,9 +112,7 @@ func (e Engine) Quarantine(ctx context.Context, raw json.RawMessage, maxOut int)
 		out.Item = &rec
 	case ActRestore:
 		rec, err := e.restore(p.ID)
-		if errors.Is(err, errPermsNotRestored) {
-			out.Warning = errPermsNotRestored.Error() // the file is back; its permissions could not be restored
-		} else if err != nil {
+		if err != nil {
 			return remote.Fail(errCode(err), map[string]any{"message": clip(errMessage(err), maxDetail)})
 		}
 		out.Item = &rec
@@ -134,7 +130,7 @@ func (e Engine) Quarantine(ctx context.Context, raw json.RawMessage, maxOut int)
 
 func errCode(err error) string {
 	switch {
-	case errors.Is(err, errNotRegular), errors.Is(err, errExists), errors.Is(err, errTampered), errors.Is(err, errNoParent), errors.Is(err, errInside), errors.Is(err, errLinkInPath), errors.Is(err, errHardLinked), errors.Is(err, errHashMismatch), errors.Is(err, errChanged), errors.Is(err, errNotInfected), errors.Is(err, errScanUnavail), errors.Is(err, errPathNotClean), errors.Is(err, errVerifyFailure), errors.Is(err, errNoRelRename), errors.Is(err, errMisplacedFile):
+	case errors.Is(err, errNotRegular), errors.Is(err, errExists), errors.Is(err, errTampered), errors.Is(err, errNoParent), errors.Is(err, errInside), errors.Is(err, errLinkInPath), errors.Is(err, errHardLinked), errors.Is(err, errHashMismatch), errors.Is(err, errChanged), errors.Is(err, errNotInfected), errors.Is(err, errScanUnavail), errors.Is(err, errPathNotClean), errors.Is(err, errVerifyFailure), errors.Is(err, errNoRelRename), errors.Is(err, errMisplacedFile), errors.Is(err, errPermsNotRestored), errors.Is(err, errRestoreStranded):
 		return err.Error()
 	case errors.Is(err, os.ErrNotExist):
 		return "not_found"
@@ -199,7 +195,7 @@ var testPostRestoreProtectFails bool
 // is removed afterwards. Whatever fails, nothing is left behind in dst. post (best effort, after a rename) gives the moved file its final permissions.
 func moveHeld(h *heldFile, dst *secureDir, name string, pre, post finalize, sum string, forceCopy bool) error {
 	err := moveHeldTo(h, dst, name, pre, post, sum, forceCopy)
-	if err != nil && !forceCopy && !errors.Is(err, errPermsNotRestored) {
+	if err != nil && !forceCopy && !errors.Is(err, errPermsNotRestored) && !errors.Is(err, errRestoreStranded) {
 		h.reprotect(pre) // pre was put on the held file before the move; a move that failed must not leave the file with it
 	}
 	return err
@@ -215,14 +211,21 @@ func moveHeldTo(h *heldFile, dst *secureDir, name string, pre, post finalize, su
 		if err := early.apply(h.f); err != nil {
 			return err
 		}
+		srcDir, srcName := h.dir, h.name
 		err := h.moveTo(dst, name)
 		if err == nil {
 			_ = h.protect(post)
 			// A restore (it has Inherit, with or without a recorded ACL) takes its permissions after the rename: inside the private quarantine
 			// folder an inheriting ACL would be completed from that folder and the file would end up readable for SYSTEM and Administrators only.
 			if (pre.ACL != "" || pre.Inherit) && !pre.Skip {
-				if perr := h.protect(finalize{ACL: pre.ACL, Inherit: true}); perr != nil || testPostRestoreProtectFails {
-					return errPermsNotRestored // the file is back, its permissions are not
+				perr := h.protect(finalize{ACL: pre.ACL, Inherit: true})
+				if perr == nil && testPostRestoreProtectFails {
+					perr = errPermsNotRestored
+				}
+				if perr != nil {
+					// The recorded permissions could not be given. The file must not stay with wider access than it had: it goes back into the
+					// quarantine (private again) and the restore is refused; the record stays.
+					return h.sendBack(srcDir, srcName, pre)
 				}
 			}
 			return nil
@@ -278,6 +281,16 @@ func moveHeldTo(h *heldFile, dst *secureDir, name string, pre, post finalize, su
 		return err
 	}
 	return nil
+}
+
+// sendBack undoes a restore whose permissions could not be given: the file is made private again and moved back to where it was held. When it cannot be
+// moved back it stays private where it is, and the error says so.
+func (h *heldFile) sendBack(srcDir *secureDir, srcName string, pre finalize) error {
+	h.reprotect(pre)
+	if srcDir == nil || h.moveTo(srcDir, srcName) != nil {
+		return errRestoreStranded
+	}
+	return errPermsNotRestored
 }
 
 // reprotect covers the case of a restore that failed after the recorded owner, mode and ACL were put on the payload: the file that is still held
@@ -478,13 +491,10 @@ func (e Engine) restore(id string) (Record, error) {
 	// restored without any execute bit, with the recorded owner and group, set on the open file before it gets its final name
 	pre := finalize{Perm: os.FileMode(rec.Mode) & 0o666, SetPerm: true, Owner: rec.Owner, Inherit: true, ACL: rec.ACL}
 	err = moveHeld(h, pd, filepath.Base(rec.OriginalPath), pre, finalize{}, sum, h.meta.Links > 1)
-	if err != nil && !errors.Is(err, errPermsNotRestored) {
+	if err != nil {
 		return Record{}, err
 	}
 	_ = qd.removeName(id + ".json")
-	if err != nil {
-		return rec, err // the file is back; the caller reports it with the record, whose ACL stays in the report
-	}
 	return rec, nil
 }
 
