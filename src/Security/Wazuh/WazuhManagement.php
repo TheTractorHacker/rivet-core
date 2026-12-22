@@ -665,7 +665,7 @@ final class WazuhManagement
                     } catch (\Throwable $e) {
                         $code = $e instanceof WazuhException ? $e->getCode() : 0;
                         $error = $e instanceof WazuhException ? $e->getMessage() : 'The Wazuh manager did not answer.';
-                        if ($key !== '' && $code !== WazuhException::SKIPPED) {
+                        if ($key !== '' && $code !== WazuhException::SKIPPED && !($e instanceof WazuhException && !$e->fullShare)) {
                             // not asked again for a while: a refused sign-in is not tried again and again (the manager may block our address)
                             $secs = $code === WazuhException::AUTH ? self::AUTH_PAUSE_SECONDS : self::FAILED_PAUSE_SECONDS;
                             $this->slow?->mark('live:' . $key, $secs, $code === WazuhException::AUTH ? 'auth' : 'failed');
@@ -1140,11 +1140,12 @@ final class WazuhManagement
         // a link that is in force and whose agent is still on the manager is ended by a person first; one whose agent is gone from the manager (the computer enrolled
         // again) or that waits for a person is what this action replaces, without resolving anything
         $theirs = array_search($deviceId, $this->readableOf($clientId, $conn, $all)['links'], true);
+        $replaced = null;
         if ($theirs !== false && (string) $theirs !== $agentId) {
             if (isset($byId[(string) $theirs])) {
                 throw new WazuhException('That computer is linked to another agent already. Unlink it first.', WazuhException::REFUSED);
             }
-            $this->links->purgeAgent($clientId, (string) $theirs);
+            $replaced = (string) $theirs;
         }
         $clients = $this->usesGlobal($clientId) ? ($this->globalScope()?->servedClients() ?? [$clientId]) : [$clientId];
         foreach ($clients as $c) {
@@ -1153,8 +1154,15 @@ final class WazuhManagement
                 throw new WazuhException('That agent is linked to another computer.', WazuhException::REFUSED);
             }
         }
-        $this->putLink($clientId, $deviceId, $agentId, $conn, $agent);
-        $links->consume($conn->identity, $agentId);
+        // every check is done: ending the old link and making the new one is one step, so a refusal never leaves a computer without its link
+        $make = function () use ($clientId, $deviceId, $agentId, $conn, $agent, $links, $replaced): void {
+            if ($replaced !== null) {
+                $this->links?->purgeAgent($clientId, $replaced);
+            }
+            $this->putLink($clientId, $deviceId, $agentId, $conn, $agent);
+            $links->consume($conn->identity, $agentId);
+        };
+        $this->links !== null ? $this->links->atomically($make) : $make();
         $this->audit->record(self::AUDIT_LINK_MANUAL, $actorUserId, 'client', $clientId, 'Wazuh agent linked to a computer by a person', ['client_id' => $clientId, 'device_id' => $deviceId, 'agent_id' => $agentId]);
     }
 

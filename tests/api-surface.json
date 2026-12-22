@@ -11881,7 +11881,10 @@
                 "TLS": 2,
                 "UNREACHABLE": 1
             },
-            "methods": []
+            "methods": [],
+            "properties": {
+                "fullShare": "bool"
+            }
         },
         "RivetCore\\Security\\Wazuh\\WazuhFindingsSummary": {
             "kind": "final class",
@@ -11949,6 +11952,7 @@
                 "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, ?RivetCore\\Security\\SecurityAudit $audit = NULL)",
                 "activeCount": "activeCount(array $clients, string $connectionKey): int",
                 "adopt": "adopt(int $clientId, RivetCore\\Security\\Wazuh\\WazuhAgent $a): void",
+                "atomically": "atomically(callable $steps): void",
                 "bindingChanges": "bindingChanges(array $clients, string $connectionKey, array $agents): array",
                 "consume": "consume(string $connectionKey, string $agentId): void",
                 "deviceClients": "deviceClients(): array",

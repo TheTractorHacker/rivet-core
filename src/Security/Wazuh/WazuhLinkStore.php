@@ -244,6 +244,12 @@ final class WazuhLinkStore
         return ['links' => $links, 'waiting' => $waiting];
     }
 
+    /** Runs the steps as one database transaction. */
+    public function atomically(callable $steps): void
+    {
+        $this->sql->transaction($steps);
+    }
+
     /** The link of an agent that is gone from the manager is replaced by a person's choice: ended, nothing resolved, no rejection stored. */
     public function purgeAgent(int $clientId, string $agentId): void
     {
