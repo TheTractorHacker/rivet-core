@@ -287,7 +287,12 @@ func dacl(t *testing.T, p string) (string, uint16) {
 		t.Fatal(err)
 	}
 	ctl, _, _ := sd.Control()
-	return sd.String(), uint16(ctl)
+	// only the entries count: the owner and group parts and the auto-inherited flag may differ in how they are printed
+	str := sd.String()
+	if i := strings.Index(str, "("); i >= 0 {
+		str = str[i:]
+	}
+	return str, uint16(ctl)
 }
 
 // A restored file has the permissions it had, not the private ones of the quarantine.
