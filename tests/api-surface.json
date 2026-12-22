@@ -10629,8 +10629,16 @@
         "RivetCore\\Security\\ClamAv\\ClamAvService": {
             "kind": "final class",
             "constants": {
+                "APPLY_DELAYS": [
+                    60,
+                    300,
+                    900,
+                    3600,
+                    21600
+                ],
                 "HISTORY_MAX": 200,
-                "MAX_APPLY_ATTEMPTS": 5,
+                "KIND_RESULT_LOST": "scan_result_lost",
+                "MAX_APPLY_ATTEMPTS": 6,
                 "OFF": "The ClamAV integration is switched off on this server.",
                 "STALE_APPLY_SECONDS": 900
             },
@@ -13710,6 +13718,7 @@
         "RivetCore\\Security\\ClamAv\\Migration\\Migration0068ClamAv",
         "RivetCore\\Security\\ClamAv\\Migration\\Migration0076ClamAvFindingDetail",
         "RivetCore\\Security\\ClamAv\\Migration\\Migration0077ClamAvApplyAttempts",
+        "RivetCore\\Security\\ClamAv\\Migration\\Migration0078ClamAvApplyClaims",
         "RivetCore\\Security\\Config\\ConfigEditorSchema",
         "RivetCore\\Security\\Config\\ConfigSchema",
         "RivetCore\\Security\\Config\\Migration0069ConfigManagement",
@@ -13827,7 +13836,8 @@
         "0074_config_editors",
         "0075_wazuh_connection_hardening",
         "0076_clamav_finding_detail",
-        "0077_clamav_apply_attempts"
+        "0077_clamav_apply_attempts",
+        "0078_clamav_apply_claims"
     ],
     "tables": {
         "audit_chain_checkpoint": {
