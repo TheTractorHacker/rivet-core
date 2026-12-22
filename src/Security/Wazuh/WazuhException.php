@@ -21,4 +21,6 @@ final class WazuhException extends \RuntimeException
     public const BUSY = 6;
     /** The Indexer has no index of that name (404): not an outage, but not "nothing is reported" either. */
     public const NOT_FOUND = 7;
+    /** The manager or Indexer did not answer within the time a page request may wait ({@see BudgetedWazuhTransport}). */
+    public const TIMEOUT = 8;
 }
