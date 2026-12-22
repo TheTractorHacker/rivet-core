@@ -93,8 +93,13 @@ final class ClamAvResultsTest extends TestCase
     }
 
     /** @param array<string,mixed> $report */
-    private function scan(array $report): string
+    private function scan(array $report, bool $proof = true): string
     {
+        if ($proof) {   // an agent that proves its findings (a separate scan of exactly that file) marks them `verified`
+            foreach ($report['findings'] ?? [] as $i => $f) {
+                $report['findings'][$i] += isset($f['unverified']) ? [] : ['verified' => true];
+            }
+        }
         $r = $this->svc->requestScan($this->dev(), new ScanRequest(['/home']), 5);
         $this->assertTrue($r['ok'], json_encode($r));
         $this->svc->applyJob($this->dev(), $this->finish($r['job_id'], 'succeeded', (string) json_encode(['v' => 1, 'ok' => true, 'scanner' => 'clamscan', 'scanned_files' => 10, 'error_files' => 0] + $report)));
@@ -142,34 +147,45 @@ final class ClamAvResultsTest extends TestCase
 
     // ---------------------------------------------------------------- the scan report
 
-    public function testRc90StyleAgentWorksExactlyAsBefore(): void
+    public function testRc90StyleAgentFindingsAreShownAsUnverifiedAndQuarantineNeedsTheNewCapability(): void
     {
-        $this->scan(['infected_files' => 1, 'truncated' => false, 'findings' => [['path' => '/home/u/eicar.com', 'threat' => 'Eicar-Test-Signature']]]);
+        // an agent from before `verified`: the report has no proof, so the finding is not confirmed
+        $this->scan(['infected_files' => 1, 'truncated' => false, 'findings' => [['path' => '/home/u/eicar.com', 'threat' => 'Eicar-Test-Signature']]], false);
         $f = $this->onlyFinding();
         $this->assertSame('malware', $f->kind);
-        $this->assertStringStartsWith('ca:', $f->externalId);
-        $this->assertSame('Eicar-Test-Signature in /home/u/eicar.com', $f->title);
+        $this->assertStringStartsWith('ca:', $f->externalId, 'the same identity as before: no second finding after the server is updated');
+        $this->assertSame('Unverified detection: Eicar-Test-Signature in /home/u/eicar.com', $f->title);
         $this->assertSame(FindingStatus::Open, $f->status);
-        $this->assertSame(0, (int) $this->db->fetchOne('SELECT COUNT(*) c FROM clamav_finding_detail')['c'], 'nothing extra is stored for a report without the new fields');
+        $this->assertSame('unverified', FindingOutcome::markOf($f));
+        $this->assertTrue($this->details->get(null, 3, (int) $f->id)?->unverified);
         $this->assertSame('infected', (string) $this->db->fetchOne('SELECT result FROM clamav_job WHERE type = ?', ['clamav_scan'])['result']);
 
-        // a clean scan of an old agent stays clean, with no finding of any kind
-        $this->db->execute('DELETE FROM security_finding');
-        $job = $this->scan(['infected_files' => 0, 'findings' => []]);
-        $this->assertSame([], $this->findings->list(null, 3));
-        $this->assertSame('clean', (string) $this->db->fetchOne('SELECT result FROM clamav_job WHERE job_id = ?', [$job])['result']);
+        $this->announce('clamav:status', 'clamav:scan', 'clamav:quarantine', 'clamav:sha256');
+        $q = $this->svc->requestQuarantineOfFinding($this->dev(), 5, (int) $f->id);
+        $this->assertFalse($q['ok'], 'an agent that does not scan again before it moves the file is not asked to move an unproven finding');
+        $this->assertStringContainsString('clamav:verified', (string) $q['error']);
+        $this->assertSame(0, (int) $this->db->fetchOne('SELECT COUNT(*) c FROM endpoint_agent_jobs')['c'] - 1, 'only the scan job exists');
 
-        // an old agent quarantines with no sha256 and resolves the finding as before
-        $this->scan(['infected_files' => 1, 'findings' => [['path' => '/home/u/bad', 'threat' => 'T']]]);
-        $f = $this->onlyFinding();
-        $this->announce('clamav:status', 'clamav:scan', 'clamav:quarantine');
+        // an agent that announces clamav:verified checks the file again before it moves it: the quarantine goes ahead
+        $this->announce('clamav:status', 'clamav:scan', 'clamav:quarantine', 'clamav:verified');
         $q = $this->svc->requestQuarantineOfFinding($this->dev(), 5, (int) $f->id);
         $this->assertTrue($q['ok'], json_encode($q));
-        $this->assertSame(['action' => 'quarantine', 'path' => '/home/u/bad', 'threat' => 'T'], $this->paramsOf($q['job_id']));
-        $this->svc->applyJob($this->dev(), $this->finish($q['job_id'], 'succeeded', (string) json_encode(['v' => 1, 'ok' => true, 'action' => 'quarantine', 'item' => ['id' => str_repeat('1', 32), 'original_path' => '/home/u/bad', 'sha256' => self::HASH, 'size' => 3, 'threat' => 'T']])));
+        $this->svc->applyJob($this->dev(), $this->finish($q['job_id'], 'succeeded', (string) json_encode(['v' => 1, 'ok' => true, 'action' => 'quarantine', 'item' => ['id' => str_repeat('1', 32), 'original_path' => '/home/u/eicar.com', 'sha256' => self::HASH, 'size' => 3, 'threat' => 'T']])));
         $this->assertSame(FindingStatus::Resolved, $this->findings->get(null, 3, (int) $f->id)?->status);
-        $this->assertSame(0, (int) $this->db->fetchOne("SELECT COUNT(*) c FROM clamav_finding_detail WHERE outcome <> '' AND outcome <> 'quarantined'")['c']);
-        $this->assertSame([], $this->bus->of(RmmEvent::SECURITY_ALERT_OPENED));
+    }
+
+    public function testAProvenFindingIsConfirmedAndTheNextScanOfTheSameFileKeepsItsIdentity(): void
+    {
+        $this->scan(['infected_files' => 1, 'findings' => [['path' => '/home/u/x', 'threat' => 'T']]], false);
+        $id = (int) $this->onlyFinding()->id;
+        $this->scan(['infected_files' => 1, 'findings' => [['path' => '/home/u/x', 'threat' => 'T', 'verified' => true]]], false);
+        $f = $this->onlyFinding();
+        $this->assertSame($id, (int) $f->id);
+        $this->assertSame('T in /home/u/x', $f->title);
+        $this->assertSame('confirmed', FindingOutcome::markOf($f));
+        $this->assertFalse((bool) $this->details->get(null, 3, $id)?->unverified, 'a proven finding with no hash leaves no unverified mark behind');
+        $this->announce('clamav:quarantine');
+        $this->assertTrue($this->svc->requestQuarantineOfFinding($this->dev(), 5, $id)['ok'], 'a confirmed finding needs no capability beyond clamav:quarantine');
     }
 
     public function testUnverifiedFindingIsStoredMarkedAndNeverQuarantinable(): void
@@ -329,11 +345,11 @@ final class ClamAvResultsTest extends TestCase
     public function testFailedQuarantineWithoutAFindingIsStillAudited(): void
     {
         $r = $this->svc->requestQuarantine($this->dev(), 5, '/home/u/bad', 'T');
-        $this->svc->applyJob($this->dev(), $this->finish($r['job_id'], 'failed', '{"ok":false,"detail":"not_found"}'));
+        $this->svc->applyJob($this->dev(), $this->finish($r['job_id'], 'failed', '{"ok":false,"detail":"io_error"}'));
         $a = $this->audits('clamav.quarantine.failed');
         $this->assertCount(1, $a);
         $this->assertNull($a[0]['meta']['finding_id']);
-        $this->assertSame('not_found', $a[0]['meta']['reason']);
+        $this->assertSame('io_error', $a[0]['meta']['reason']);
         $this->assertCount(1, $this->bus->of(RmmEvent::SECURITY_ALERT_OPENED));
     }
 

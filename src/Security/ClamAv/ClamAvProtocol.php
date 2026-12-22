@@ -26,6 +26,11 @@ final class ClamAvProtocol
     public const CAP_QUARANTINE = 'clamav:quarantine';
     /** Announced by an agent that checks the hash before it quarantines: it then accepts `sha256` on the quarantine job and answers `sha256_mismatch` for a file that changed. */
     public const CAP_SHA256 = 'clamav:sha256';
+    /**
+     * Announced by an agent that marks a scan finding `verified` only after a separate scan of exactly that file confirmed it, and that scans the file again before it
+     * moves it into quarantine. Without it a finding is unproven (shown as unverified) and a quarantine of it is refused.
+     */
+    public const CAP_VERIFIED = 'clamav:verified';
 
     // ---- limits (the agent enforces the same ones)
     public const PATHS_MAX = 20;
@@ -37,6 +42,8 @@ final class ClamAvProtocol
 
     public const ACTIONS = ['quarantine', 'restore', 'delete', 'list'];
     public const ITEM_ID_RE = '/^[0-9a-f]{32}$/D';
+    /** Title prefix of a finding that is not confirmed (flagged `unverified` by the agent, or without the agent's proof). */
+    public const UNVERIFIED_PREFIX = 'Unverified detection: ';
     public const SHA256_RE = '/^[0-9a-f]{64}$/D';
 
     /** Signatures older than this are reported as stale. */

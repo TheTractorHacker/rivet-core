@@ -11,8 +11,11 @@ namespace RivetCore\Security\ClamAv;
  * Two things an agent can say about how far the list can be trusted, both optional (an older agent sends neither):
  *  - `findings_ambiguous` on the scan: the scanner's output could not be read with certainty (a file name with a line break can make one detection look like
  *    several), so the list may be wrong and only the count is a hint. Anything but `false` is read as true.
+ *  - `verified` on one finding (true only): the agent's proof that a separate scan of exactly that file confirmed it. A finding without it, and without `unverified`,
+ *    is unproven ({@see unprovenFindings()}).
  *  - `unverified` on one finding: that entry may not be a real file or threat. Anything but `false` is read as true. It is kept and marked, never dropped and
  *    never treated as confirmed ({@see confirmedFindings()}, {@see unverifiedFindings()}).
+ * A count that is present but not a whole number from 0 to 2,000,000,000 is treated like an unreadable report: it reads as 0 and flags the scan ambiguous.
  * A finding may carry the `sha256` the agent read from the file after the scan (64 lower-case hex; anything else is dropped).
  * {@see unlistedDetections()} says that the device has detections the list does not show; such a scan never reads as clean ({@see state()}).
  *
@@ -20,7 +23,7 @@ namespace RivetCore\Security\ClamAv;
  */
 final class ScanResult
 {
-    /** @param list<array{path:string,threat:string,unverified?:bool,sha256?:string}> $findings */
+    /** @param list<array{path:string,threat:string,unverified?:bool,verified?:bool,sha256?:string}> $findings */
     public function __construct(
         public readonly string $scanner,
         public readonly int $scannedFiles,
@@ -65,6 +68,8 @@ final class ScanResult
                 $entry = ['path' => $path, 'threat' => $threat];
                 if ($unverified) {
                     $entry['unverified'] = true;
+                } elseif (($f['verified'] ?? null) === true) {
+                    $entry['verified'] = true;   // the agent's proof: a separate scan of exactly this file confirmed the detection
                 }
                 $sum = is_string($f['sha256'] ?? null) ? strtolower($f['sha256']) : '';
                 if (preg_match('/^[0-9a-f]{64}$/D', $sum) === 1) {
@@ -73,10 +78,26 @@ final class ScanResult
                 $findings[] = $entry;
             }
         }
-        $int = static fn (mixed $v): int => is_int($v) && $v >= 0 && $v <= 2_000_000_000 ? $v : 0;
-        $scanner = in_array($raw['scanner'] ?? null, ['clamscan', 'clamdscan'], true) ? (string) $raw['scanner'] : 'clamscan';
+        // A count that is present but not a whole number from 0 to 2,000,000,000 (negative, huge, a string, a float) cannot be trusted: it reads as 0 and the scan is
+        // flagged ambiguous, so it can never read as clean (the device then has "detections that could not be listed").
+        $bad = false;
+        $int = static function (mixed $v) use (&$bad): int {
+            if ($v === null) {
+                return 0;
+            }
+            if (is_int($v) && $v >= 0 && $v <= 2_000_000_000) {
+                return $v;
+            }
+            $bad = true;
 
-        return new self($scanner, $int($raw['scanned_files'] ?? 0), max($int($raw['infected_files'] ?? 0), count($findings)), $int($raw['error_files'] ?? 0), ($raw['truncated'] ?? false) === true, $findings, self::time($raw['started_at'] ?? null), self::time($raw['ended_at'] ?? null), self::flag($raw['findings_ambiguous'] ?? null));
+            return 0;
+        };
+        $scanner = in_array($raw['scanner'] ?? null, ['clamscan', 'clamdscan'], true) ? (string) $raw['scanner'] : 'clamscan';
+        $scanned = $int($raw['scanned_files'] ?? null);
+        $infected = $int($raw['infected_files'] ?? null);
+        $errors = $int($raw['error_files'] ?? null);
+
+        return new self($scanner, $scanned, max($infected, count($findings)), $errors, ($raw['truncated'] ?? false) === true, $findings, self::time($raw['started_at'] ?? null), self::time($raw['ended_at'] ?? null), self::flag($raw['findings_ambiguous'] ?? null) || $bad);
     }
 
     /** `infected` when the scan counts a detection or says its list is ambiguous; `clean` only when neither. */
@@ -86,19 +107,31 @@ final class ScanResult
     }
 
     /**
-     * The findings the agent stands behind (not flagged `unverified`).
+     * The findings the agent proves: `verified` is true (a separate scan of exactly that file confirmed it) and `unverified` is not set. An agent from before the
+     * proof sends no `verified`, so none of its findings is confirmed.
      *
-     * @return list<array{path:string,threat:string,unverified?:bool,sha256?:string}>
+     * @return list<array{path:string,threat:string,unverified?:bool,verified?:bool,sha256?:string}>
      */
     public function confirmedFindings(): array
     {
-        return array_values(array_filter($this->findings, static fn (array $f): bool => !isset($f['unverified'])));
+        return array_values(array_filter($this->findings, static fn (array $f): bool => isset($f['verified']) && !isset($f['unverified'])));
+    }
+
+    /**
+     * The findings that carry neither the agent's proof nor the flag `unverified` (every finding of an agent from before the proof): kept, shown as unverified;
+     * a quarantine is allowed for them only when the agent announces `clamav:verified` (it checks the file again before it moves it).
+     *
+     * @return list<array{path:string,threat:string,unverified?:bool,verified?:bool,sha256?:string}>
+     */
+    public function unprovenFindings(): array
+    {
+        return array_values(array_filter($this->findings, static fn (array $f): bool => !isset($f['verified']) && !isset($f['unverified'])));
     }
 
     /**
      * The findings flagged `unverified`: kept, never to be shown as confirmed.
      *
-     * @return list<array{path:string,threat:string,unverified?:bool,sha256?:string}>
+     * @return list<array{path:string,threat:string,unverified?:bool,verified?:bool,sha256?:string}>
      */
     public function unverifiedFindings(): array
     {

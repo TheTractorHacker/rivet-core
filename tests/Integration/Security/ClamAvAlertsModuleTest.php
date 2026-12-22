@@ -72,7 +72,7 @@ final class ClamAvAlertsModuleTest extends TestCase
     {
         $r = $this->h->module->clamAv()->requestScan($this->devRow(), new \RivetCore\Security\ClamAv\ScanRequest(['/data']), self::TECH);
         $this->assertTrue($r['ok'], json_encode($r));
-        $this->report($r['job_id'], 'succeeded', (string) json_encode(['v' => 1, 'ok' => true, 'scanner' => 'clamscan', 'scanned_files' => 2, 'infected_files' => 1, 'findings' => [['path' => $path, 'threat' => 'Eicar', 'sha256' => self::HASH]]]));
+        $this->report($r['job_id'], 'succeeded', (string) json_encode(['v' => 1, 'ok' => true, 'scanner' => 'clamscan', 'scanned_files' => 2, 'infected_files' => 1, 'findings' => [['path' => $path, 'threat' => 'Eicar', 'sha256' => self::HASH, 'verified' => true]]]));
 
         return (int) $this->h->db->fetchOne("SELECT id FROM security_finding WHERE client_id = ? AND external_id LIKE 'ca:%' ORDER BY id DESC LIMIT 1", [$this->client])['id'];
     }
@@ -140,7 +140,7 @@ final class ClamAvAlertsModuleTest extends TestCase
     {
         for ($i = 0; $i < 2; ++$i) {
             $q = $this->h->module->clamAv()->requestQuarantine($this->devRow(), self::TECH, '/data/x.bin', 'T');
-            $this->report($q['job_id'], 'failed', '{"v":1,"ok":false,"detail":"not_found"}');
+            $this->report($q['job_id'], 'failed', '{"v":1,"ok":false,"detail":"io_error"}');
         }
         $this->assertCount(1, $this->alertRows());
         $this->assertCount(1, $this->events->of(RmmEvent::SECURITY_ALERT_OPENED));

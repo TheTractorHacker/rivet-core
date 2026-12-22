@@ -666,7 +666,17 @@ final class JobService
                     $output = $this->extras->scrub($j, $output);
                     $this->extras->wipe($jobId);
                 }
-                [$text, $truncated] = self::sanitizeOutput($output, min((int) $j['max_output_bytes'], (int) $cfg['job_output_max_bytes']), !\RivetCore\Security\Config\ConfigAgentJobs::isConfigJob((string) $j['type']));
+                $outCap = min((int) $j['max_output_bytes'], (int) $cfg['job_output_max_bytes']);
+                if (\RivetCore\Security\ClamAv\ClamAvProtocol::isClamAvJob((string) $j['type'])) {
+                    // A ClamAV report is a JSON document whose strings are file names: each string is redacted on its own (a name like `password=a` must not swallow the
+                    // rest of the line, and with it every detection in the report). The three fields that NAME a file or HASH it (`path`, `original_path`, `sha256`) pass
+                    // unchanged: a redacted path is a different file and could never be quarantined. They stay untrusted text for display and logs.
+                    [$text, $truncated] = self::sanitizeJsonOutput($output, $outCap, true, ['path', 'original_path', 'sha256']);
+                } elseif (\RivetCore\Security\Config\ConfigAgentJobs::isConfigJob((string) $j['type'])) {
+                    [$text, $truncated] = self::sanitizeJsonOutput($output, $outCap, false, []);
+                } else {
+                    [$text, $truncated] = self::sanitizeOutput($output, $outCap, true);
+                }
                 $def = $this->registry->get((string) $j['type']);
                 if ($def !== null && !$def->keepOutput) {
                     $text = '';
@@ -843,6 +853,52 @@ final class JobService
     }
 
     // ------------------------------------------------------------------ output handling
+
+    /**
+     * {@see sanitizeOutput()} for a report that is one JSON document: the document is decoded first and every string VALUE is redacted on its own, so a rule can
+     * never reach across a field border. Keys are kept. A string value under a key of `$exemptKeys` is kept exactly as it came (the caller names the fields whose
+     * value IS the data, such as a file path or a file hash); `$maskBareHex` false keeps bare 64-digit hex everywhere. Output that is not a JSON object or array (cut,
+     * or not JSON at all) is sanitized as text, as before.
+     *
+     * @param list<string> $exemptKeys
+     * @return array{0:string,1:bool} [redacted, size-capped text, truncated?]
+     */
+    public static function sanitizeJsonOutput(string $out, int $cap, bool $maskBareHex, array $exemptKeys): array
+    {
+        $cap = max(1024, $cap);
+        $text = str_replace("\0", '', self::dropInvalidUtf8(substr($out, 0, $cap * 4)));
+        $doc = json_decode($text, true, 32);
+        if (!is_array($doc) || $doc === []) {
+            return self::sanitizeOutput($out, $cap, $maskBareHex);
+        }
+        $walk = static function (mixed $v, bool $exempt) use (&$walk, $maskBareHex, $exemptKeys): mixed {
+            if (is_string($v)) {
+                return $exempt ? $v : Redactor::redact($v, true, $maskBareHex);
+            }
+            if (is_array($v)) {
+                $o = [];
+                foreach ($v as $k => $x) {
+                    $o[$k] = $walk($x, is_string($x) && in_array($k, $exemptKeys, true));
+                }
+
+                return $o;
+            }
+
+            return $v;
+        };
+        $enc = json_encode($walk($doc, false), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PARTIAL_OUTPUT_ON_ERROR);
+        $out = is_string($enc) ? $enc : '';
+        $truncated = false;
+        if (strlen($out) > $cap) {
+            $out = substr($out, 0, $cap);
+            while ($out !== '' && !mb_check_encoding($out, 'UTF-8')) {
+                $out = substr($out, 0, -1);
+            }
+            $truncated = true;
+        }
+
+        return [$out, $truncated];
+    }
 
     /**
      * Bound the work, then redact, then cut: redacting after cutting could leave half a secret behind.

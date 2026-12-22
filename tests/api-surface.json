@@ -6047,6 +6047,7 @@
                 "pendingCount": "pendingCount(int $deviceId): int",
                 "registry": "registry(): RivetCore\\Rmm\\Job\\JobTypeRegistry",
                 "report": "report(array $dev, array $b): void",
+                "sanitizeJsonOutput": "static sanitizeJsonOutput(string $out, int $cap, bool $maskBareHex, array $exemptKeys): array",
                 "sanitizeOutput": "static sanitizeOutput(string $out, int $cap, bool $maskBareHex = true): array",
                 "setAudit": "setAudit(?RivetCore\\Rmm\\Contracts\\RmmAuditInterface $audit): void",
                 "setExecOutcomes": "setExecOutcomes(?RivetCore\\Rmm\\Exec\\ExecOutcomes $outcomes): void",
@@ -10557,6 +10558,7 @@
                 "CAP_SCAN": "clamav:scan",
                 "CAP_SHA256": "clamav:sha256",
                 "CAP_STATUS": "clamav:status",
+                "CAP_VERIFIED": "clamav:verified",
                 "FEATURE": "clamav",
                 "FINDINGS_DEFAULT": 200,
                 "FINDINGS_MAX": 500,
@@ -10575,7 +10577,8 @@
                 "PATHS_MAX_CHARS": 1024,
                 "PROVIDER": "clamav",
                 "SHA256_RE": "/^[0-9a-f]{64}$/D",
-                "SIGNATURES_STALE_AFTER_S": 259200
+                "SIGNATURES_STALE_AFTER_S": 259200,
+                "UNVERIFIED_PREFIX": "Unverified detection: "
             },
             "methods": {
                 "isClamAvJob": "static isClamAvJob(string $type): bool",
@@ -10777,6 +10780,7 @@
                 "state": "state(): string",
                 "unlistedCount": "unlistedCount(): int",
                 "unlistedDetections": "unlistedDetections(): bool",
+                "unprovenFindings": "unprovenFindings(): array",
                 "unverifiedFindings": "unverifiedFindings(): array"
             },
             "properties": {

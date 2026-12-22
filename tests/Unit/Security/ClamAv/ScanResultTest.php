@@ -46,6 +46,8 @@ final class ScanResultTest extends TestCase
         $this->assertSame(0, $r->scannedFiles);
         $this->assertSame(0, $r->infectedFiles);
         $this->assertNull($r->startedAt);
+        $this->assertTrue($r->findingsAmbiguous, 'a count that cannot be read is never read as clean');
+        $this->assertSame('infected', $r->state());
     }
 
     private const H = 'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90';
@@ -58,20 +60,21 @@ final class ScanResultTest extends TestCase
         $this->assertFalse($r->findingsAmbiguous);
         $this->assertFalse($r->unlistedDetections());
         $this->assertSame(0, $r->unlistedCount());
-        $this->assertCount(1, $r->confirmedFindings());
+        $this->assertSame([], $r->confirmedFindings(), 'an agent from before the proof confirms nothing');
+        $this->assertCount(1, $r->unprovenFindings());
         $this->assertSame([], $r->unverifiedFindings());
     }
 
     public function testUnverifiedFindingIsKeptAndMarkedNeverConfirmed(): void
     {
         $r = ScanResult::fromReport(json_encode(['ok' => true, 'scanned_files' => 3, 'infected_files' => 2, 'findings' => [
-            ['path' => '/h/ok', 'threat' => 'A', 'sha256' => strtoupper(self::H)],
+            ['path' => '/h/ok', 'threat' => 'A', 'sha256' => strtoupper(self::H), 'verified' => true],
             ['path' => "/h/x\ny", 'threat' => 'B', 'unverified' => true, 'sha256' => 'nothex'],
             ['path' => '/h/z', 'threat' => 'C', 'unverified' => 'yes'],
         ]]));
         $this->assertInstanceOf(ScanResult::class, $r);
         $this->assertCount(3, $r->findings, 'an unverified finding is never dropped');
-        $this->assertSame([['path' => '/h/ok', 'threat' => 'A', 'sha256' => self::H]], $r->confirmedFindings());
+        $this->assertSame([['path' => '/h/ok', 'threat' => 'A', 'verified' => true, 'sha256' => self::H]], $r->confirmedFindings());
         $u = $r->unverifiedFindings();
         $this->assertCount(2, $u);
         $this->assertSame('/h/x y', $u[0]['path']);
@@ -108,5 +111,33 @@ final class ScanResultTest extends TestCase
         $this->assertSame('/h/agnp.exe', $r->findings[0]['path']);
         $this->assertSame('Tx', $r->findings[0]['threat']);
         $this->assertSame("/h/b\u{202E}c", $r->findings[1]['path'], 'an entry of the old shape is cleaned exactly as before');
+    }
+
+    /** @return array<string,array{mixed}> */
+    public static function badCounts(): array
+    {
+        return ['negative' => [-1], 'huge' => [99999999999999999999], 'over limit' => [2000000001], 'string' => ['3'], 'float' => [1.5], 'bool' => [true], 'array' => [[1]]];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('badCounts')]
+    public function testACountThatIsNotAWholeNumberNeverReadsAsClean(mixed $bad): void
+    {
+        foreach (['scanned_files', 'infected_files', 'error_files'] as $k) {
+            $r = ScanResult::fromReport(json_encode(['ok' => true, $k => $bad, 'findings' => []]));
+            $this->assertInstanceOf(ScanResult::class, $r);
+            $this->assertTrue($r->unlistedDetections(), $k);
+            $this->assertSame('infected', $r->state(), $k);
+        }
+    }
+
+    public function testTheProofOfAnAgentIsKeptOnlyWhenTrueAndNeverWithTheUnverifiedFlag(): void
+    {
+        $r = ScanResult::fromReport(json_encode(['ok' => true, 'infected_files' => 4, 'findings' => [
+            ['path' => '/a', 'threat' => 'T', 'verified' => true], ['path' => '/b', 'threat' => 'T', 'verified' => 'yes'],
+            ['path' => '/c', 'threat' => 'T', 'verified' => true, 'unverified' => true], ['path' => '/d', 'threat' => 'T'],
+        ]]));
+        $this->assertSame(['/a'], array_column($r->confirmedFindings(), 'path'));
+        $this->assertSame(['/b', '/d'], array_column($r->unprovenFindings(), 'path'));
+        $this->assertSame(['/c'], array_column($r->unverifiedFindings(), 'path'));
     }
 }

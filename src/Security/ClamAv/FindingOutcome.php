@@ -54,6 +54,7 @@ final class FindingOutcome
         'cancelled' => 'the job was cancelled before it ran',
         'refused' => 'the agent refused to run the job',
         'failed' => 'the job failed without a reason',
+        'action_mismatch' => 'the device answered a different request than the one made',
         'unrecognised' => 'the device sent an answer that could not be read',
     ];
 
@@ -88,9 +89,10 @@ final class FindingOutcome
     }
 
     /**
-     * What a ClamAV finding stands for, read from its external id: `confirmed` (`ca:`, a detection the agent stands behind), `unverified` (`cu:`, the agent could
-     * not read the scanner's output for this entry with certainty), `unlisted` (`cl:`, the device has detections the scan could not list; the finding holds no
-     * file) or `''` (not a ClamAV finding). Only a confirmed finding is ever offered for quarantine.
+     * What a ClamAV finding stands for, read from its external id: `confirmed` (`ca:`, a detection a separate scan of that file confirmed), `unverified` (`cu:`: the agent could
+     * not read the scanner's output for this entry with certainty; or `ca:` with the title prefix "Unverified detection: ": the agent sent no proof, as every agent from
+     * before `verified` does), `unlisted` (`cl:`, the device has detections the scan could not list; the finding holds no
+     * file) or `''` (not a ClamAV finding). A `cu:` or `cl:` finding is never quarantined; an unverified `ca:` finding only for a device whose agent announced `clamav:verified`.
      */
     public static function markOf(SecurityFinding $f): string
     {
@@ -99,7 +101,7 @@ final class FindingOutcome
         }
 
         return match (substr($f->externalId, 0, 3)) {
-            'ca:' => self::MARK_CONFIRMED,
+            'ca:' => str_starts_with($f->title, ClamAvProtocol::UNVERIFIED_PREFIX) ? self::MARK_UNVERIFIED : self::MARK_CONFIRMED,
             'cu:' => self::MARK_UNVERIFIED,
             'cl:' => self::MARK_UNLISTED,
             default => '',

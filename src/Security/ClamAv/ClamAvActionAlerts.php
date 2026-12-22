@@ -16,7 +16,7 @@ use RivetCore\Rmm\Support\Sql;
  * edition's alert list, notifications and ticket rules apply), then `rmm.security.alert_opened` is published with the real alert id. Behind the `security_providers`
  * switch, like every Security alert.
  *
- * One alert per subject, not per attempt: the key is `clamav:finding:<id>` for a finding, `clamav:record:<id>` for a held item and `clamav:path:<sha1>` for a
+ * One alert per subject, not per attempt: the key is `clamav:finding:<id>` for a finding, `clamav:record:<id>` for a held item and `clamav:path:<device>:<sha1 of the path>` for a
  * file without a finding. While an alert of that key is open a failed retry opens nothing. The row has kind `clamav_action`, which the Security alerter leaves
  * alone (so it neither closes it nor takes it for its own alert on the finding: the finding keeps its detection alert). The alert closes ({@see close()}) when a
  * later quarantine, restore or delete of the same subject succeeds, and ({@see closeResolved()}, from `ClamAvService::applyPending()` in the housekeeping pass) when
@@ -48,7 +48,7 @@ final class ClamAvActionAlerts
 
     public static function pathKey(int $deviceId, string $path): string
     {
-        return 'clamav:path:' . sha1($deviceId . '|' . $path);
+        return 'clamav:path:' . $deviceId . ':' . sha1($path);
     }
 
     /**
@@ -90,11 +90,20 @@ final class ClamAvActionAlerts
         return true;
     }
 
-    /** Closes the open alerts whose finding was resolved or ignored (the housekeeping pass). @return int how many were closed */
+    /**
+     * The housekeeping pass: closes the open alerts whose finding was resolved or ignored (or is no longer that client's: a device that moved to another client takes
+     * its findings along), and the alerts of a held item or a file whose device now belongs to another client. Returns how many were closed.
+     */
     public function closeResolved(int $limit = 100): int
     {
-        $rows = $this->sql->all("SELECT s.client_id, s.dedupe_key FROM security_alert_state s JOIN security_finding f ON f.client_id = s.client_id AND f.id = s.finding_id
-            WHERE s.kind = ? AND s.provider = ? AND s.resolved_at IS NULL AND s.alert_id > 0 AND f.status IN ('resolved','ignored') ORDER BY s.id LIMIT " . max(1, min(500, $limit)), [self::KIND_ACTION, ClamAvProtocol::PROVIDER]);
+        $limit = max(1, min(500, $limit));
+        $rows = $this->sql->all("SELECT s.client_id, s.dedupe_key FROM security_alert_state s LEFT JOIN security_finding f ON f.client_id = s.client_id AND f.id = s.finding_id
+            WHERE s.kind = ? AND s.provider = ? AND s.resolved_at IS NULL AND s.alert_id > 0 AND s.finding_id IS NOT NULL AND (f.id IS NULL OR f.status IN ('resolved','ignored')) ORDER BY s.id LIMIT " . $limit, [self::KIND_ACTION, ClamAvProtocol::PROVIDER]);
+        $rows = array_merge($rows, $this->sql->all("SELECT s.client_id, s.dedupe_key FROM security_alert_state s JOIN clamav_quarantine q ON q.id = CAST(SUBSTRING(s.dedupe_key, 16) AS UNSIGNED)
+            JOIN endpoint_agent_devices d ON d.device_id = q.device_id
+            WHERE s.kind = ? AND s.provider = ? AND s.resolved_at IS NULL AND s.alert_id > 0 AND s.dedupe_key LIKE 'clamav:record:%' AND d.client_id <> s.client_id ORDER BY s.id LIMIT " . $limit, [self::KIND_ACTION, ClamAvProtocol::PROVIDER]));
+        $rows = array_merge($rows, $this->sql->all("SELECT s.client_id, s.dedupe_key FROM security_alert_state s JOIN endpoint_agent_devices d ON d.device_id = CAST(SUBSTRING_INDEX(SUBSTRING_INDEX(s.dedupe_key, ':', 3), ':', -1) AS UNSIGNED)
+            WHERE s.kind = ? AND s.provider = ? AND s.resolved_at IS NULL AND s.alert_id > 0 AND s.dedupe_key LIKE 'clamav:path:%' AND d.client_id <> s.client_id ORDER BY s.id LIMIT " . $limit, [self::KIND_ACTION, ClamAvProtocol::PROVIDER]));
         $n = 0;
         foreach ($rows as $r) {
             $n += $this->close((int) $r['client_id'], (string) $r['dedupe_key']) ? 1 : 0;
