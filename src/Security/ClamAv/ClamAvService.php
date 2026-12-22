@@ -45,6 +45,10 @@ final class ClamAvService
 {
     /** `clamav_job.result` of a scan applied without a report: the real report is applied when it arrives. */
     private const NO_REPORT = 'no_report';
+    /** An apply that threw, or was taken back as stale, is tried again until this many attempts failed. */
+    public const MAX_APPLY_ATTEMPTS = 5;
+    /** A claim older than this with no end is taken back by the housekeeping pass. */
+    public const STALE_APPLY_SECONDS = 900;
 
     private readonly SecurityAccess $access;
     private readonly FindingDetailStore $details;
@@ -134,6 +138,10 @@ final class ClamAvService
         if ($sha256 !== null && preg_match(ClamAvProtocol::SHA256_RE, $sha256) !== 1) {
             return ['ok' => false, 'error' => 'The hash must be 64 lower-case hex characters.', 'code' => 'invalid'];
         }
+        if (!$this->announced((int) $dev['device_id'], ClamAvProtocol::CAP_VERIFIED)) {
+            // never sent to an agent that does not scan a file again before it moves it (the same rule as canQuarantine(), for a request that names no finding too)
+            return ['ok' => false, 'error' => FindingOutcome::blockText(FindingOutcome::BLOCK_AGENT_UPDATE), 'code' => 'agent_update_required'];
+        }
         $params = ['action' => 'quarantine', 'path' => $path];
         if ($threat !== '') {
             $params['threat'] = mb_substr($threat, 0, 120);
@@ -143,8 +151,8 @@ final class ClamAvService
             if ($f === null || $f->provider !== ClamAvProtocol::PROVIDER || $f->deviceId !== (int) $dev['device_id']) {
                 return ['ok' => false, 'error' => 'That finding is not a ClamAV finding of this device.', 'code' => 'invalid'];
             }
-            if (($block = $this->quarantineBlock($f, (int) $dev['device_id'])) !== null) {
-                return ['ok' => false, 'error' => $block, 'code' => 'invalid'];
+            if (($block = $this->canQuarantine($dev, $f)) !== null) {
+                return ['ok' => false, 'error' => FindingOutcome::blockText($block), 'code' => $block === FindingOutcome::BLOCK_AGENT_UPDATE ? 'agent_update_required' : 'invalid'];
             }
             if ($sha256 === null && ($this->exactPathOfFinding($client, $f)[0] ?? null) === $path) {
                 $sha256 = $this->details->hashOf($client, $findingId);
@@ -160,23 +168,39 @@ final class ClamAvService
     }
 
     /**
-     * Why a finding cannot be quarantined, or null. A finding that records detections without a file (`cl:`) or that the agent flagged `unverified` (`cu:`) never can.
-     * A finding without the agent's proof (`ca:` with the "Unverified detection" title) can only when the device's agent announced `clamav:verified`: it scans the file
-     * again before it moves it, so a finding forged by a file name cannot take another file away.
+     * Why a quarantine cannot be offered for a finding on a device, as a reason code of {@see FindingOutcome} (`BLOCK_*`; {@see FindingOutcome::blockText()} is the sentence
+     * to show), or null when it can. One rule for every caller:
+     *  - not a ClamAV finding of this device: `not_clamav_finding`;
+     *  - `cl:` (detections that could not be listed, no file): `unlisted`; `cu:` (an entry the agent could not read with certainty): `unverified_entry`; both never;
+     *  - a device whose agent did not announce `clamav:verified` (it does not scan a file again before it moves it, so a finding forged by a file name could take another
+     *    file away): `agent_update_required`, whatever the mark of the finding. Every ordinary `ca:` finding is allowed on a device that announced it.
+     *
+     * @param array<string,mixed> $dev the device row
      */
-    private function quarantineBlock(SecurityFinding $f, int $deviceId): ?string
+    public function canQuarantine(array $dev, SecurityFinding $f): ?string
     {
+        if ($f->provider !== ClamAvProtocol::PROVIDER || $f->deviceId !== (int) $dev['device_id'] || $f->clientId !== (int) $dev['client_id']) {
+            return FindingOutcome::BLOCK_NOT_CLAMAV;
+        }
         if (str_starts_with($f->externalId, 'cl:')) {
-            return 'That finding records detections that could not be listed; it names no file.';
+            return FindingOutcome::BLOCK_UNLISTED;
         }
         if (str_starts_with($f->externalId, 'cu:')) {
-            return 'The scanner\'s output for that detection could not be read with certainty, so no file can be named. Scan again, or check the device.';
+            return FindingOutcome::BLOCK_UNREADABLE_ENTRY;
         }
-        if (FindingOutcome::markOf($f) === FindingOutcome::MARK_UNVERIFIED && !$this->announced($deviceId, ClamAvProtocol::CAP_VERIFIED)) {
-            return 'The agent did not confirm that detection with a separate scan of the file, and this device\'s agent does not scan a file again before it moves it (it did not announce ' . ClamAvProtocol::CAP_VERIFIED . '). Update the agent first.';
+        if (!$this->announced((int) $dev['device_id'], ClamAvProtocol::CAP_VERIFIED)) {
+            return FindingOutcome::BLOCK_AGENT_UPDATE;
         }
 
         return null;
+    }
+
+    /** The mark of a finding ({@see FindingOutcome::markOf()}), with the detail record read: `confirmed` only when the agent proved it. No ability check (the caller has the finding). */
+    public function findingMark(SecurityFinding $f): string
+    {
+        $detail = $f->id === null ? null : $this->details->read($f->clientId, $f->id);
+
+        return FindingOutcome::markOf($f, $detail);
     }
 
     /** Whether the device's agent announced a capability (read from its stored check-in state; false when nothing is stored). */
@@ -211,8 +235,8 @@ final class ClamAvService
         if ($f->status === FindingStatus::Resolved) {
             return ['ok' => false, 'error' => 'That finding is already resolved.', 'code' => 'conflict'];
         }
-        if (($block = $this->quarantineBlock($f, (int) $dev['device_id'])) !== null) {
-            return ['ok' => false, 'error' => $block, 'code' => 'invalid'];
+        if (($block = $this->canQuarantine($dev, $f)) !== null) {
+            return ['ok' => false, 'error' => FindingOutcome::blockText($block), 'code' => $block === FindingOutcome::BLOCK_AGENT_UPDATE ? 'agent_update_required' : 'invalid'];
         }
         $found = $this->exactPathOfFinding((int) $dev['client_id'], $f);
         if ($found === null) {
@@ -425,7 +449,7 @@ final class ClamAvService
         if ($led['applied_at'] !== null) {
             // A scan applied without a report (a job given up as lost, then the real report came) is applied again, once, when the report is here.
             if ((string) $led['type'] !== ClamAvProtocol::JOB_SCAN || (string) $led['result'] !== self::NO_REPORT || (string) ($job['output'] ?? '') === ''
-                || $this->sql->run('UPDATE clamav_job SET result = NULL WHERE job_id = ? AND result = ?', [(string) $job['job_id'], self::NO_REPORT]) !== 1) {
+                || $this->sql->run('UPDATE clamav_job SET result = NULL, applied_at = ?, apply_done_at = NULL WHERE job_id = ? AND result = ?', [$this->sql->utcNow(), (string) $job['job_id'], self::NO_REPORT]) !== 1) {
                 return false;
             }
         } elseif ($this->sql->run('UPDATE clamav_job SET applied_at = ? WHERE job_id = ? AND applied_at IS NULL', [$this->sql->utcNow(), (string) $job['job_id']]) !== 1) {
@@ -433,21 +457,72 @@ final class ClamAvService
         }
         $failed = (string) $job['state'] !== 'succeeded';
         $out = (string) ($job['output'] ?? '');
-        switch ((string) $led['type']) {
-            case ClamAvProtocol::JOB_STATUS:
-                if (!$failed) {
-                    $this->applyStatus($dev, $out);
-                }
-                break;
-            case ClamAvProtocol::JOB_SCAN:
-                $this->applyScan($dev, $led, $out, (string) $job['state']);
-                break;
-            case ClamAvProtocol::JOB_QUARANTINE:
-                $this->applyQuarantine($dev, $led, $out, (string) $job['state']);
-                break;
+        try {
+            switch ((string) $led['type']) {
+                case ClamAvProtocol::JOB_STATUS:
+                    if (!$failed) {
+                        $this->applyStatus($dev, $out);
+                    }
+                    break;
+                case ClamAvProtocol::JOB_SCAN:
+                    $this->applyScan($dev, $led, $out, (string) $job['state']);
+                    break;
+                case ClamAvProtocol::JOB_QUARANTINE:
+                    $this->applyQuarantine($dev, $led, $out, (string) $job['state']);
+                    break;
+            }
+        } catch (\Throwable $e) {
+            // The claim is given back so the housekeeping pass tries again (at most MAX_APPLY_ATTEMPTS times); applying is repeatable, see giveBack().
+            error_log('clamav apply failed: ' . get_class($e));
+            $this->giveBack($led);
+
+            return false;
         }
+        $this->sql->run('UPDATE clamav_job SET apply_done_at = ? WHERE job_id = ?', [$this->sql->utcNow(), (string) $job['job_id']]);
 
         return true;
+    }
+
+    /**
+     * An apply that threw: the claim is given back (`applied_at` NULL, one more attempt counted) while fewer than {@see MAX_APPLY_ATTEMPTS} attempts failed; the
+     * attempt that reaches the limit ends the job as `apply_failed` (one audit entry, never retried). Repeating an apply is safe: findings, details and ledger rows are
+     * upserts keyed on the finding or the job, and an alert is keyed on its subject (see {@see ClamAvActionAlerts::open()}).
+     *
+     * @param array<string,mixed> $led
+     */
+    private function giveBack(array $led): void
+    {
+        $id = (string) $led['job_id'];
+        if ($this->sql->run('UPDATE clamav_job SET applied_at = NULL, apply_attempts = apply_attempts + 1 WHERE job_id = ? AND apply_done_at IS NULL AND apply_attempts + 1 < ?', [$id, self::MAX_APPLY_ATTEMPTS]) === 1) {
+            return;
+        }
+        $this->giveUp($led);
+    }
+
+    /** @param array<string,mixed> $led */
+    private function giveUp(array $led, string $extra = ''): void
+    {
+        $id = (string) $led['job_id'];
+        if ($this->sql->run("UPDATE clamav_job SET apply_done_at = ?, result = 'apply_failed', apply_attempts = apply_attempts + 1 WHERE job_id = ? AND apply_done_at IS NULL" . $extra, [$this->sql->utcNow(), $id]) === 1) {
+            $this->audit->record('clamav.job.apply_failed', null, 'endpoint_agent_device', (int) $led['device_id'], 'A ClamAV job result could not be applied; it is not tried again',
+                ['client_id' => (int) $led['client_id'], 'device_id' => (int) $led['device_id'], 'job_id' => $id, 'type' => (string) $led['type'], 'attempts' => self::MAX_APPLY_ATTEMPTS]);
+        }
+    }
+
+    /**
+     * Takes back the jobs whose apply was claimed more than {@see STALE_APPLY_SECONDS} ago and never finished (the PHP process was killed or ran out of memory between
+     * the claim and its end): one conditional UPDATE, so two housekeeping runs cannot both take the same row; each take-back counts as an attempt. A row that has used
+     * its attempts ends as `apply_failed`.
+     */
+    private function recoverStale(): void
+    {
+        $cut = $this->sql->utcAt(-self::STALE_APPLY_SECONDS);
+        $last = self::MAX_APPLY_ATTEMPTS - 1;
+        $exhausted = $this->sql->all('SELECT job_id, client_id, device_id, type FROM clamav_job WHERE applied_at IS NOT NULL AND applied_at < ? AND apply_done_at IS NULL AND apply_attempts >= ? LIMIT 100', [$cut, $last]);
+        foreach ($exhausted as $led) {
+            $this->giveUp($led, ' AND applied_at IS NOT NULL AND applied_at < ' . "'" . $cut . "'" . ' AND apply_attempts >= ' . $last);
+        }
+        $this->sql->run('UPDATE clamav_job SET applied_at = NULL, apply_attempts = apply_attempts + 1 WHERE applied_at IS NOT NULL AND applied_at < ? AND apply_done_at IS NULL AND apply_attempts < ?', [$cut, $last]);
     }
 
     /**
@@ -457,6 +532,7 @@ final class ClamAvService
      */
     public function applyPending(int $limit, callable $deviceLookup): int
     {
+        $this->recoverStale();
         $rows = $this->sql->all("SELECT j.* FROM clamav_job c JOIN endpoint_agent_jobs j ON j.job_id = c.job_id
             WHERE (c.applied_at IS NULL OR (c.type = '" . ClamAvProtocol::JOB_SCAN . "' AND c.result = '" . self::NO_REPORT . "' AND j.output IS NOT NULL AND j.output <> '')) AND j.state IN ('succeeded','failed','timed_out','cancelled','expired','refused')
               AND NOT (COALESCE(j.reason, '') IN ('result_lost','no_result_by_deadline','never_started') AND j.finished_at > ?) ORDER BY c.created_at LIMIT " . max(1, min(500, $limit)), [$this->sql->utcAt(-3600)]);
@@ -526,7 +602,7 @@ final class ClamAvService
             $result = $r->state();
             $scanned = $r->scannedFiles;
             $infected = $r->infectedFiles;
-            $noHash = [];
+            $detailError = null;
             foreach ($r->findings as $f) {
                 // `cu:` the agent flags the entry itself (its line may be forged); `ca:` with the title prefix: no proof (an agent from before `verified`, or one that did
                 // not verify this file); `ca:` without it: the agent says a separate scan of exactly that file confirmed it.
@@ -536,14 +612,18 @@ final class ClamAvService
                 $shown = Redactor::redact($f['path'], true, false);   // a 64-digit hex file name is a name, not a secret
                 $id = $this->findings->record(new SecurityFinding(ClamAvProtocol::PROVIDER, $client, $device, Severity::High, 'malware',
                     mb_substr(($unverified ? ClamAvProtocol::UNVERIFIED_PREFIX : '') . $f['threat'] . ' in ' . $shown, 0, 300), '', $seen, $seen, ($flagged ? 'cu:' : 'ca:') . sha1($device . '|' . $f['path'] . '|' . $f['threat'])));
-                $this->details->notePath($client, $id, $shown === $f['path'] ? '' : $f['path']);
-                if (isset($f['sha256']) || $unverified) {
-                    $this->details->noteScan($client, $id, $f['sha256'] ?? '', $unverified);
-                } else {
-                    $noHash[] = $id;
+                // The detail rows (exact path, hash, the proof) are extra: if they cannot be written the finding and the rest of the scan are saved all the same, with one
+                // log entry. A finding without its record reads as unverified, the safe side.
+                try {
+                    $this->details->notePath($client, $id, $shown === $f['path'] ? '' : $f['path']);
+                    $this->details->noteScan($client, $id, $f['sha256'] ?? '', $unverified, isset($f['verified']));
+                } catch (\Throwable $e) {
+                    $detailError = get_class($e);
                 }
             }
-            $this->details->clearHashes($client, $noHash);   // a hash an earlier scan recorded is not kept for a file this scan reported without one
+            if ($detailError !== null) {
+                error_log('clamav: finding details could not be written: ' . $detailError);
+            }
             if ($r->unlistedDetections()) {
                 $why = [];
                 if ($r->findingsAmbiguous) {
@@ -762,6 +842,8 @@ final class ClamAvService
             $this->alerts->open($dev, $key, $alertFinding, $severity, 'ClamAV: ' . FindingOutcome::describe($outcome, $reason, $links), ['finding_id' => $findingId, 'action' => $action, 'reason' => $reason]);
         } catch (\Throwable $e) {
             error_log('clamav: alert failed: ' . get_class($e));
+
+            throw $e;   // the apply is given back and tried again (see giveBack()); the alert is idempotent per subject
         }
     }
 }

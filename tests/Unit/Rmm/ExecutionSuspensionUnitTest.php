@@ -79,7 +79,7 @@ final class ExecutionSuspensionUnitTest extends TestCase
         $this->assertDoesNotMatchRegularExpression('/\b(ALTER|DROP|UPDATE|DELETE|TRUNCATE)\b/i', $first[0]);
         $this->assertStringContainsString('UNIQUE KEY `uniq_active_scope` (`active_scope`)', $first[0], 'one active suspension per scope');
         $ids = array_map(static fn ($x): string => $x->id(), CoreMigrations::all());
-        $this->assertSame(['0057_rmm_exec_suspensions', '0058_rmm_client_remote_provider', '0059_audit_chain_start', '0060_rmm_storage_scan', '0061_reporting_feed_tokens', '0062_document_templates', '0063_todo_items', '0064_vulnerability_scanning', '0065_todo_board', '0066_security_foundation', '0068_clamav', '0069_config_management', '0070_security_dashboard', '0071_security_wiring', '0072_security_config_jobs', '0073_wazuh_sync_state', '0074_config_editors', '0076_clamav_finding_detail'], array_slice($ids, -18));   // 0058 (the remote access provider) and 0060 (the storage scan) follow it
+        $this->assertSame(['0057_rmm_exec_suspensions', '0058_rmm_client_remote_provider', '0059_audit_chain_start', '0060_rmm_storage_scan', '0061_reporting_feed_tokens', '0062_document_templates', '0063_todo_items', '0064_vulnerability_scanning', '0065_todo_board', '0066_security_foundation', '0068_clamav', '0069_config_management', '0070_security_dashboard', '0071_security_wiring', '0072_security_config_jobs', '0073_wazuh_sync_state', '0074_config_editors', '0076_clamav_finding_detail', '0077_clamav_apply_attempts'], array_slice($ids, -19));   // 0058 (the remote access provider) and 0060 (the storage scan) follow it
         $this->assertCount(1, array_keys($ids, '0057_rmm_exec_suspensions', true));
     }
 
