@@ -286,6 +286,86 @@ final class PayloadFormatterTest extends TestCase
         self::assertSame('application/x-www-form-urlencoded', $f->contentType);
     }
 
+    private const HOSTILE = '<!channel> <url|label> <@U123> @everyone @here @all @bob [x](http://evil.example) *b*';
+
+    /** @return array<string,mixed> */
+    private static function templated(string $markup, string $template, string $enc = 'json', array $data = []): array
+    {
+        $data += ['ticket_subject' => self::HOSTILE];
+        $p = PayloadFormatter::format('template', self::event('ticket.created', $data), ['template' => $template, 'template_encoding' => $enc, 'template_markup' => $markup]);
+
+        return $enc === 'json' ? json_decode($p->body, true, 512, JSON_THROW_ON_ERROR) : ['body' => $p->body];
+    }
+
+    public function testASlackTemplateEscapesValuesButNotItsOwnText(): void
+    {
+        $j = self::templated('slack', '{"text":"<!here> *new*: {{data.ticket_subject}}"}');
+        self::assertStringStartsWith('<!here> *new*: ', $j['text'], 'the template\'s own markup is the administrator\'s');
+        $value = substr($j['text'], strlen('<!here> *new*: '));
+        self::assertStringNotContainsString('<', $value);
+        self::assertStringContainsString('&lt;!channel&gt;', $value);
+        self::assertStringContainsString('&lt;url|label&gt;', $value);
+        self::assertStringContainsString("@\u{200B}everyone", $value);
+        self::assertStringContainsString("@\u{200B}bob", $value);
+    }
+
+    public function testADiscordAndAMattermostTemplateEscapeValuesForMarkdown(): void
+    {
+        foreach (['discord', 'mattermost', 'rocketchat'] as $chat) {
+            $j = self::templated('markdown', '{"content":"**new** {{data.ticket_subject}}"}');
+            self::assertStringStartsWith('**new** ', $j['content'], $chat);
+            $value = substr($j['content'], strlen('**new** '));
+            self::assertStringNotContainsString('<', $value, $chat);
+            self::assertDoesNotMatchRegularExpression('/(?<!\\\\)\[x\]\(/', $value, $chat, 'no live link');
+            self::assertStringNotContainsString('@everyone', $value, $chat);
+            self::assertStringNotContainsString('@bob', $value, $chat);
+            self::assertStringContainsString("@\u{200B}bob", $value, $chat);
+        }
+    }
+
+    public function testATeamsTemplateEscapesValuesForMarkdown(): void
+    {
+        $j = self::templated('teams', '{"text":"{{data.ticket_subject}} &"}');
+        self::assertStringNotContainsString('<', $j['text']);
+        self::assertStringNotContainsString('@all', $j['text']);
+        self::assertStringEndsWith(' &', $j['text'], 'the template\'s own & is kept');
+    }
+
+    public function testALinkBuiltFromAValueStillWorks(): void
+    {
+        $url = 'https://tickets.example.test/ticket.php?id=12&tab=notes_a';
+        self::assertSame(['text' => '<' . str_replace('&', '&amp;', $url) . '|Open ticket>'], self::templated('slack', '{"text":"<{{data.url}}|Open ticket>"}', 'json', ['url' => $url]), 'Slack entity-escapes the address, as it expects');
+        $j = self::templated('markdown', '{"content":"[Open ticket]({{data.url}})"}', 'json', ['url' => 'https://tickets.example.test/t_1(a).php?id=12&x=*']);
+        self::assertSame('[Open ticket](https://tickets.example.test/t%5F1%28a%29.php?id=12&x=%2A)', $j['content']);
+        $j = self::templated('markdown', '{"content":"[Open]({{data.url}})"}', 'json', ['url' => 'https://x.example.test/) @everyone']);
+        self::assertStringNotContainsString(') @everyone', $j['content'], 'an address that is not one plain address is escaped like any text');
+    }
+
+    public function testTheLiteralOfDefaultAndRawJsonAreHandled(): void
+    {
+        $t = self::templated('slack', 'x={{data.nothing|default:"<!channel> n/a"}} y={{data.ticket_subject|truncate:12}}', 'text');
+        self::assertStringStartsWith('x=<!channel> n/a y=', $t['body'], 'the default is the administrator\'s own text');
+        self::assertStringNotContainsString('<', substr($t['body'], strlen('x=<!channel> n/a y=')), 'a filter on a value does not make it the administrator\'s');
+        $j = [];
+        $j = self::templated('slack', '{"items":{{data.list|json}}}', 'json', ['list' => ['<!channel>', 7]]);
+        self::assertSame(['&lt;!channel&gt;', 7], $j['items'], 'strings inside a JSON literal are escaped, numbers kept');
+    }
+
+    public function testWithoutAMarkupOnlyTheEncodingEscapes(): void
+    {
+        $p = PayloadFormatter::format('template', self::event('ticket.created', ['ticket_subject' => '<!channel> @everyone']), ['template' => '{"text":"{{data.ticket_subject}}"}']);
+        self::assertSame(['text' => '<!channel> @everyone'], json_decode($p->body, true));
+        $this->expectException(\InvalidArgumentException::class);
+        PayloadFormatter::format('template', self::event('x.y'), ['template' => 'a', 'template_markup' => 'nope']);
+    }
+
+    public function testASingleUsernameMentionIsBrokenInTheBuiltInFormatsToo(): void
+    {
+        self::assertSame("hi @\u{200B}bob and a@b.example", PayloadFormatter::markdownEscape('hi @bob and a@b.example'));
+        self::assertSame("@\u{200B}channel @\u{200B}here @\u{200B}all", PayloadFormatter::markdownEscape('@channel @here @all'));
+        self::assertSame("@\u{200B}bob", PayloadFormatter::slackEscape('@bob'));
+    }
+
     public function testTemplateFormatRequiresValidTemplate(): void
     {
         foreach ([[], ['template' => '{{ system("id") }}'], ['template' => '{{x']] as $o) {

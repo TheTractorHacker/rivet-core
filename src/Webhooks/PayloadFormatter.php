@@ -21,12 +21,14 @@ namespace RivetCore\Webhooks;
  *   matrix             m.room.message content for the Matrix client API
  *   matrix_hookshot    {text, html, username} for a matrix-hookshot generic webhook
  *   apprise            {title, body, type, format} for Apprise API
- *   template           an admin-written PayloadTemplate (options template, template_encoding)
+ *   template           an admin-written PayloadTemplate (options template, template_encoding, template_markup)
  *
  * User text (subjects, client names, audit summaries) is untrusted: it is escaped for each platform so it can neither
  * mention people nor inject markup or links, truncated to the platform's limits, and secret-looking keys are never
- * copied. Options: app_name, test (bool), link_url, link_label, chat_id, username, content, ntfy_priority (1-5),
- * ntfy_tags, gotify_priority (0-10), apprise_tag, template, template_encoding.
+ * copied. In the `template` format the same escaping is applied to the VALUES put into the template, when the option
+ * `template_markup` names the chat platform (`slack`, `markdown` for Discord, Mattermost and Rocket.Chat, `teams`); the
+ * template's own text is never touched. Without `template_markup` (a generic endpoint) only the encoding's escaping applies. Options: app_name, test (bool), link_url, link_label, chat_id, username, content, ntfy_priority (1-5),
+ * ntfy_tags, gotify_priority (0-10), apprise_tag, template, template_encoding, template_markup.
  *
  * @api
  */
@@ -111,7 +113,7 @@ final class PayloadFormatter
         $text = EventSummary::clean($text);
         $text = str_replace(['&', '<', '>'], ['&amp;', '&lt;', '&gt;'], $text);
 
-        return (string) preg_replace('/@(channel|here|everyone)\b/i', "@\u{200B}$1", $text);
+        return self::breakMentions($text);
     }
 
     /**
@@ -124,7 +126,13 @@ final class PayloadFormatter
         $text = (string) preg_replace('/([\\\\`*_{}\[\]()#+!|~>-])/', '\\\\$1', $text);
         $text = str_replace(['<', '&'], ["\u{FF1C}", $teams ? "\u{FF06}" : '&'], $text);
 
-        return (string) preg_replace('/@(channel|here|everyone|all)\b/i', "@\u{200B}$1", $text);
+        return self::breakMentions($text);
+    }
+
+    /** Every "@name" that starts a word (so @channel, @here, @all and a single @username alike) gets a zero-width space after the @: it is no longer a mention. An e-mail address is left as it is. */
+    private static function breakMentions(string $text): string
+    {
+        return (string) preg_replace('/(?<![\p{L}\p{N}_])@(?=[\p{L}\p{N}_])/u', "@\u{200B}", $text);
     }
 
     // ----- chat formats -----------------------------------------------------------------------------------------
@@ -432,7 +440,8 @@ final class PayloadFormatter
         if (trim($template) === '') {
             throw new \InvalidArgumentException('The custom template format needs a template.');
         }
-        $body = PayloadTemplate::render($template, ['event' => $type, 'timestamp' => $timestamp, 'data' => self::redact($data), 'summary' => $s], $enc);
+        $markup = $options['template_markup'] ?? null;
+        $body = PayloadTemplate::render($template, ['event' => $type, 'timestamp' => $timestamp, 'data' => self::redact($data), 'summary' => $s], $enc, is_string($markup) && $markup !== '' ? $markup : null);
 
         return new FormattedPayload($body, match ($enc) {
             'json' => self::JSON_CT, 'form' => 'application/x-www-form-urlencoded', default => 'text/plain; charset=utf-8',

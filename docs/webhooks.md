@@ -67,6 +67,14 @@ provides it.
 - Filters: `default:"x"`, `upper`, `lower`, `trim`, `truncate:N`, `json` (the value as a JSON literal; must be last).
 - In a JSON template a plain `{{x}}` is escaped for the inside of a string, so put it between quotes; use `|json`
   (without quotes) for numbers, booleans, lists and objects. In `text` it is inserted as is; in `form` it is percent-encoded.
+- **Chat platforms.** Event text can hold names that come from computers or users, so for a chat destination set the option
+  `template_markup` (`slack`; `markdown` for Discord, Mattermost and Rocket.Chat; `teams`). Every VALUE put into the template is then
+  also escaped for that platform (`<!channel>`, `<url|label>`, `<@U1>`, `@everyone` and a single `@name` stay inert; the `|json` filter
+  escapes the strings inside the literal), after the filters ran. The template's own text, including `default:"..."`, is yours and is
+  never touched, so write the markup you want there. A value that is one plain http(s) address keeps working inside a link you build
+  (`<{{data.url}}|Open>` on Slack, `[Open]({{data.url}})` elsewhere; for markdown the characters `( ) [ ] * _` of the address are
+  percent-encoded). Without `template_markup` (a generic endpoint) only the encoding's escaping applies, as before. There is no raw
+  value filter.
 - Available names: `event`, `timestamp`, `data.*` and `summary.*` (`title`, `summary`, `url`, `severity`, `actor`, `client`, `fields`).
 - No loops, conditions or function calls; `{{ system("id") }}` is rejected as an invalid placeholder. Limits: template 8 KB,
   output 64 KB, 100 placeholders. `PayloadTemplate::validate()` returns readable errors and renders a sample first.

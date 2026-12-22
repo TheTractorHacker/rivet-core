@@ -20,6 +20,12 @@ namespace RivetCore\Webhooks;
  *   text  inserted as is (NUL bytes removed)
  *   form  percent-encoded for application/x-www-form-urlencoded
  *
+ * Markup: when render() is given a `$markup` (the chat platform the body goes to), every VALUE is also escaped for that
+ * platform before the encoding is applied, so event text such as <!channel>, <url|label> or @everyone stays inert; a
+ * value that is one plain http(s) address keeps working as a link. The template's own text, and the literal of
+ * `default:"..."`, are the administrator's and are never escaped. Without a markup (a generic endpoint) only the
+ * encoding applies.
+ *
  * Limits: template 8 KB, rendered output 64 KB, 100 placeholders.
  *
  * @api
@@ -31,18 +37,24 @@ final class PayloadTemplate
     public const MAX_PLACEHOLDERS = 100;
     public const ENCODINGS = ['json', 'text', 'form'];
     public const FILTERS = ['default', 'json', 'upper', 'lower', 'trim', 'truncate'];
+    /** The chat platforms whose markup a value can be escaped for (`slack`; `markdown` for Discord, Mattermost and Rocket.Chat; `teams`). */
+    public const MARKUPS = ['slack', 'markdown', 'teams'];
 
     private const PATH_RE = '/^[A-Za-z_][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*$/D';
     private const JSON_FLAGS = JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE;
 
     /**
      * @param array<string,mixed> $context
+     * @param string|null $markup one of {@see MARKUPS}: escape the values for that chat platform too; null leaves them to the encoding
      * @throws \InvalidArgumentException when the template is invalid or the output would exceed the limits
      */
-    public static function render(string $template, array $context, string $encoding = 'json'): string
+    public static function render(string $template, array $context, string $encoding = 'json', ?string $markup = null): string
     {
         if (!in_array($encoding, self::ENCODINGS, true)) {
             throw new \InvalidArgumentException('Unknown encoding "' . $encoding . '".');
+        }
+        if ($markup !== null && !in_array($markup, self::MARKUPS, true)) {
+            throw new \InvalidArgumentException('Unknown markup "' . $markup . '".');
         }
         [$parts, $errors] = self::parse($template);
         if ($errors !== []) {
@@ -50,7 +62,7 @@ final class PayloadTemplate
         }
         $out = '';
         foreach ($parts as $part) {
-            $out .= is_string($part) ? $part : self::evaluate($part, $context, $encoding);
+            $out .= is_string($part) ? $part : self::evaluate($part, $context, $encoding, $markup);
             if (strlen($out) > self::MAX_RENDERED_BYTES) {
                 throw new \InvalidArgumentException('The rendered body is larger than ' . (self::MAX_RENDERED_BYTES / 1024) . ' KB.');
             }
@@ -261,15 +273,17 @@ final class PayloadTemplate
      * @param array{path:string,filters:list<array{0:string,1:mixed}>} $expr
      * @param array<string,mixed> $context
      */
-    private static function evaluate(array $expr, array $context, string $encoding): string
+    private static function evaluate(array $expr, array $context, string $encoding, ?string $markup = null): string
     {
         $value = self::lookup($context, $expr['path']);
         $raw = false;
+        $literal = false;   // the value is the administrator's own text (the default filter's argument), not event data
         foreach ($expr['filters'] as [$name, $arg]) {
             switch ($name) {
                 case 'default':
                     if ($value === null || $value === '' || $value === []) {
                         $value = $arg;
+                        $literal = true;
                     }
                     break;
                 case 'upper':
@@ -287,6 +301,9 @@ final class PayloadTemplate
                     $value = mb_strlen($s) > $n ? mb_substr($s, 0, max(0, $n - 1)) . "\u{2026}" : $s;
                     break;
                 case 'json':
+                    if ($markup !== null && !$literal && (is_string($value) || is_array($value))) {
+                        $value = self::escapeValue($value, $markup);
+                    }
                     $json = json_encode($value, self::JSON_FLAGS);
                     $value = $json === false ? 'null' : $json;
                     $raw = true;
@@ -294,6 +311,9 @@ final class PayloadTemplate
             }
         }
         $s = self::stringify($value);
+        if ($markup !== null && !$raw && !$literal) {
+            $s = self::escapeText($s, $markup);
+        }
         if (strlen($s) > self::MAX_RENDERED_BYTES) {
             throw new \InvalidArgumentException('The rendered body is larger than ' . (self::MAX_RENDERED_BYTES / 1024) . ' KB.');
         }
@@ -306,6 +326,36 @@ final class PayloadTemplate
             'form' => rawurlencode($s),
             default => str_replace("\0", '', $s),
         };
+    }
+
+    /** Strings inside a list or object are escaped one by one (the JSON literal keeps its structure). */
+    private static function escapeValue(mixed $v, string $markup): mixed
+    {
+        if (is_string($v)) {
+            return self::escapeText($v, $markup);
+        }
+        if (is_array($v)) {
+            return array_map(static fn (mixed $x): mixed => self::escapeValue($x, $markup), $v);
+        }
+
+        return $v;
+    }
+
+    /** One value for a chat platform. One plain http(s) address stays a working link: only the characters that would end or open markup are percent-encoded. */
+    private static function escapeText(string $s, string $markup): string
+    {
+        if ($s === '') {
+            return $s;
+        }
+        $isUrl = EventSummary::isSafeUrl($s);
+        if ($markup === 'slack') {
+            return PayloadFormatter::slackEscape($s);
+        }
+        if ($isUrl) {
+            return strtr($s, ['(' => '%28', ')' => '%29', '[' => '%5B', ']' => '%5D', '{' => '%7B', '}' => '%7D', '*' => '%2A', '_' => '%5F', '`' => '%60', '~' => '%7E']);
+        }
+
+        return PayloadFormatter::markdownEscape($s, $markup === 'teams');
     }
 
     /** @param array<string,mixed> $context */
