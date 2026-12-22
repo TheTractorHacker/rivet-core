@@ -51,6 +51,7 @@ final class FindingDetailStore
             $r['outcome_job_id'] === null ? null : (string) $r['outcome_job_id'],
             $r['outcome_at'] === null ? null : new \DateTimeImmutable((string) $r['outcome_at'], new \DateTimeZone('UTC')),
             (string) ($r['path'] ?? ''),
+            (int) ($r['verified'] ?? 0) === 1,
         );
     }
 
@@ -66,16 +67,17 @@ final class FindingDetailStore
      * What a scan report says about a finding it listed: its hash (a valid one, or '' for none) and whether it is unverified. A finding with neither gets no row; an
      * existing row has its hash and mark replaced by what the latest scan said (a scan without a hash clears the old one: the file may have changed).
      */
-    public function noteScan(int $clientId, int $findingId, string $sha256, bool $unverified): void
+    public function noteScan(int $clientId, int $findingId, string $sha256, bool $unverified, bool $verified = false): void
     {
         $sha256 = preg_match(ClamAvProtocol::SHA256_RE, $sha256) === 1 ? $sha256 : '';
-        if ($sha256 === '' && !$unverified) {
-            $this->sql->run('UPDATE clamav_finding_detail d JOIN security_finding f ON f.id = d.finding_id SET d.sha256 = ?, d.unverified = 0 WHERE f.client_id = ? AND d.finding_id = ?', ['', $clientId, $findingId]);
+        $verified = $verified && !$unverified;
+        if ($sha256 === '' && !$unverified && !$verified) {
+            $this->sql->run('UPDATE clamav_finding_detail d JOIN security_finding f ON f.id = d.finding_id SET d.sha256 = ?, d.unverified = 0, d.verified = 0 WHERE f.client_id = ? AND d.finding_id = ?', ['', $clientId, $findingId]);
 
             return;
         }
-        $this->sql->run('INSERT INTO clamav_finding_detail (finding_id, sha256, unverified) SELECT id, ?, ? FROM security_finding WHERE client_id = ? AND id = ? ON DUPLICATE KEY UPDATE sha256 = VALUES(sha256), unverified = VALUES(unverified)',
-            [$sha256, $unverified ? 1 : 0, $clientId, $findingId]);
+        $this->sql->run('INSERT INTO clamav_finding_detail (finding_id, sha256, unverified, verified) SELECT id, ?, ?, ? FROM security_finding WHERE client_id = ? AND id = ? ON DUPLICATE KEY UPDATE sha256 = VALUES(sha256), unverified = VALUES(unverified), verified = VALUES(verified)',
+            [$sha256, $unverified ? 1 : 0, $verified ? 1 : 0, $clientId, $findingId]);
     }
 
     /** The exact path of a finding whose title shows it redacted ('' when the title is exact). */
@@ -103,7 +105,7 @@ final class FindingDetailStore
     public function clearHashes(int $clientId, array $findingIds): void
     {
         foreach (array_chunk($findingIds, 200) as $chunk) {
-            $this->sql->run("UPDATE clamav_finding_detail d JOIN security_finding f ON f.id = d.finding_id SET d.sha256 = '', d.unverified = 0 WHERE f.client_id = ? AND (d.sha256 <> '' OR d.unverified = 1) AND d.finding_id IN (" . implode(',', array_fill(0, count($chunk), '?')) . ')', [$clientId, ...$chunk]);
+            $this->sql->run("UPDATE clamav_finding_detail d JOIN security_finding f ON f.id = d.finding_id SET d.sha256 = '', d.unverified = 0, d.verified = 0 WHERE f.client_id = ? AND (d.sha256 <> '' OR d.unverified = 1 OR d.verified = 1) AND d.finding_id IN (" . implode(',', array_fill(0, count($chunk), '?')) . ')', [$clientId, ...$chunk]);
         }
     }
 
