@@ -212,6 +212,21 @@ type heldFile struct {
 
 var errMisplaced = errors.New("misplaced") // internal: a renamed file is not where it was sent
 
+// Test hooks (nil/false in production): the final-path check after a rename can be made to report another place, and the first way of putting a
+// misplaced file back (a rename) can be switched off so that the copy is the way back.
+var (
+	testFinalPath         func(h windows.Handle) (string, error)
+	testSkipPutBackRename bool
+)
+
+// renamedPath is the final path of a file that was just renamed.
+func renamedPath(h windows.Handle) (string, error) {
+	if testFinalPath != nil {
+		return testFinalPath(h)
+	}
+	return finalPath(h)
+}
+
 func (h *heldFile) Close() {
 	if h != nil && h.f != nil {
 		h.f.Close()
@@ -283,7 +298,7 @@ func renameHandle(h windows.Handle, dst *secureDir, name string) error {
 	err = windows.NtSetInformationFile(h, &iosb, &b[0], uint32(len(b)), windows.FileRenameInformation)
 	switch {
 	case err == nil:
-		if fp, ferr := finalPath(h); ferr != nil || !directlyUnder(fp, dst.final, filepath.Join(dst.path, name), name) {
+		if fp, ferr := renamedPath(h); ferr != nil || !directlyUnder(fp, dst.final, filepath.Join(dst.path, name), name) {
 			return errMisplaced
 		}
 		return nil
@@ -304,8 +319,10 @@ func (h *heldFile) putBack() error {
 	if h.dir == nil {
 		return errMisplacedFile
 	}
-	if err := renameHandle(h.h, h.dir, h.name); err == nil {
-		return nil
+	if !testSkipPutBackRename {
+		if err := renameHandle(h.h, h.dir, h.name); err == nil {
+			return nil
+		}
 	}
 	out, err := h.dir.createExcl(h.name, 0o600)
 	if err != nil {

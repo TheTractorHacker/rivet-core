@@ -407,3 +407,74 @@ func TestWindowsNoFileLandsOutsideWhileADirectoryIsAttacked(t *testing.T) {
 	}
 	t.Logf("300 restores while the directory was attacked: %d restored, %d refused, %d directories ended as junctions", restored, refused, junctioned)
 }
+
+// A restore whose renamed file is reported to be somewhere else (the final-path check is made to say so once): the file is renamed back into the
+// quarantine, nothing is left in the destination, and the job fails with its own reason.
+func TestWindowsMisplacedFileIsPutBackByRename(t *testing.T) {
+	e := qengine(t)
+	dir := t.TempDir()
+	f := filepath.Join(dir, "bad.exe")
+	os.WriteFile(f, []byte("payload"), 0o644)
+	m, out := qjob(t, e, `{"action":"quarantine","path":`+jq(f)+`}`)
+	if m == nil {
+		t.Fatal(out)
+	}
+	id := m["item"].(map[string]any)["id"].(string)
+	calls := 0
+	testFinalPath = func(h windows.Handle) (string, error) {
+		calls++
+		if calls == 1 {
+			return filepath.Join(os.TempDir(), "somewhere-else", "bad.exe"), nil
+		}
+		return finalPath(h)
+	}
+	defer func() { testFinalPath = nil }()
+	_, rout := qjob(t, e, `{"action":"restore","id":"`+id+`"}`)
+	testFinalPath = nil
+	if !strings.Contains(rout, "misplaced_file") {
+		t.Fatalf("restore said %q", rout)
+	}
+	if _, err := os.Stat(f); err == nil {
+		t.Fatal("a file was left in the destination")
+	}
+	if b, err := os.ReadFile(filepath.Join(e.StateDir, "quarantine", id+".bin")); err != nil || string(b) != "payload" {
+		t.Fatalf("the payload is not back in the quarantine: %v %q", err, b)
+	}
+	if _, err := os.Stat(filepath.Join(e.StateDir, "quarantine", id+".json")); err != nil {
+		t.Fatal("the record is gone")
+	}
+}
+
+// The same, with the rename back switched off: the content is copied back into the quarantine and the misplaced file is deleted through its handle.
+func TestWindowsMisplacedFileIsCopiedBackWhenARenameFails(t *testing.T) {
+	e := qengine(t)
+	dir := t.TempDir()
+	f := filepath.Join(dir, "bad.exe")
+	os.WriteFile(f, []byte("payload"), 0o644)
+	m, out := qjob(t, e, `{"action":"quarantine","path":`+jq(f)+`}`)
+	if m == nil {
+		t.Fatal(out)
+	}
+	id := m["item"].(map[string]any)["id"].(string)
+	calls := 0
+	testFinalPath = func(h windows.Handle) (string, error) {
+		calls++
+		if calls == 1 {
+			return filepath.Join(os.TempDir(), "somewhere-else", "bad.exe"), nil
+		}
+		return finalPath(h)
+	}
+	testSkipPutBackRename = true
+	defer func() { testFinalPath, testSkipPutBackRename = nil, false }()
+	_, rout := qjob(t, e, `{"action":"restore","id":"`+id+`"}`)
+	testFinalPath, testSkipPutBackRename = nil, false
+	if !strings.Contains(rout, "misplaced_file") {
+		t.Fatalf("restore said %q", rout)
+	}
+	if _, err := os.Stat(f); err == nil {
+		t.Fatal("the misplaced file was not deleted")
+	}
+	if b, err := os.ReadFile(filepath.Join(e.StateDir, "quarantine", id+".bin")); err != nil || string(b) != "payload" {
+		t.Fatalf("the payload was not copied back: %v %q", err, b)
+	}
+}
