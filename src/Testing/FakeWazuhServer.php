@@ -47,6 +47,9 @@ final class FakeWazuhServer implements WazuhTransport
     /** Milliseconds every package search takes (a slow Indexer), 0 = none. */
     public int $packageDelayMs = 0;
 
+    /** Called after every package search was answered, with the agent id (a test changes the manager between the read and the store). */
+    public ?\Closure $afterPackageSearch = null;
+
     public function __construct(
         public string $managerBase = 'https://wazuh.example.test:55000',
         public string $indexerBase = 'https://wazuh.example.test:9200',
@@ -270,6 +273,9 @@ final class FakeWazuhServer implements WazuhTransport
                 usleep($this->packageDelayMs * 1000);
             }
             $one = $this->packages($b, $shardFailure);
+            if ($this->afterPackageSearch !== null) {
+                ($this->afterPackageSearch)((string) ($b['query']['bool']['filter'][0]['term']['wazuh.agent.id'] ?? ''));
+            }
 
             return $one;
         }

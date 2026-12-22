@@ -532,4 +532,26 @@ final class WazuhPackagesTest extends WazuhHardeningTestCase
         $this->assertSame(['security_integrations', 'security_findings', 'security_state', 'clamav', 'wazuh'], \RivetCore\Rmm\Http\SecurityIntegrationApi::FLEET);
         $this->assertSame(['security_apps'], \RivetCore\Rmm\Http\SecurityIntegrationApi::APPS);
     }
+
+    public function testAnAgentIdHandedOutAgainBetweenTheReadAndTheStoreStoresNothing(): void
+    {
+        $this->fleet(1, 2, 1, 'Fixed in 9.9.9', true);
+        $this->sync();
+        $this->assertSame(2, $this->rows('SELECT COUNT(*) c FROM security_wazuh_package WHERE device_id = ?', [$this->dev['a1']]));
+        $this->h->db->execute('UPDATE security_wazuh_package_state SET read_at = ?', [gmdate('Y-m-d H:i:s', time() - 7200)]);
+        // while the Indexer is read the manager is rebuilt: id 001 is another computer now (the agent list was read once, a minute ago at most)
+        $this->wazuh->afterPackageSearch = function (string $agent): void {
+            if ($agent === '001') {
+                $this->wazuh->afterPackageSearch = null;
+                $this->wazuh->removeAgent('001');
+                $this->wazuh->addAgent('001', 'someone-else', '10.9.9.9', registeredAt: '2026-12-21T00:00:00Z');
+                $this->wazuh->clearFindings();
+                $this->wazuh->addVulnerabilityDoc('001', 'CVE-2026-7', 'Critical', 9.9, 'otherpkg', '1', 'deb', 'Fixed in 2');
+            }
+        };
+        $this->h->module->wazuhProvider();   // the same module serves the sync below
+        $this->sync();
+        $this->assertSame(0, $this->rows("SELECT COUNT(*) c FROM security_wazuh_package WHERE name = 'otherpkg'"), 'another computer\'s apps are not stored under this one');
+        $this->assertSame(1, $this->rows("SELECT COUNT(*) c FROM security_wazuh_package_state WHERE device_id = ? AND cut_reason = 'identity'", [$this->dev['a1']]));
+    }
 }

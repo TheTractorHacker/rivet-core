@@ -12163,7 +12163,7 @@
                 "lastKindStatus": "lastKindStatus(): array",
                 "lastReadWasComplete": "lastReadWasComplete(): bool",
                 "lastWaiting": "lastWaiting(): array",
-                "packageSource": "packageSource(int $clientId): ?array",
+                "packageSource": "packageSource(int $clientId, bool $fresh = false): ?array",
                 "queryEvents": "queryEvents(int $clientId, DateTimeImmutable $since): ?array",
                 "render": "render(array $config, string $os): string",
                 "sharedHealth": "sharedHealth(int $clientId): RivetCore\\Security\\ProviderHealth",
@@ -12564,6 +12564,7 @@
                 "send": "send(RivetCore\\Security\\Wazuh\\WazuhRequest $request): RivetCore\\Security\\Wazuh\\WazuhResponse"
             },
             "properties": {
+                "afterPackageSearch": "?Closure",
                 "apiVersion": "string",
                 "failSearchNumber": "?int",
                 "failWith": "?string",

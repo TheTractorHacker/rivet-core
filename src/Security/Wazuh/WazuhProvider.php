@@ -279,18 +279,18 @@ final class WazuhProvider implements SecurityProvider, DetailedSharedHealthProvi
     /**
      * What the package sync of {@see \RivetCore\Security\Wazuh\Packages\PackageSync} needs for one client: its connection, an Indexer client and the agents
      * that may be read now (the links in force of this connection, minus the ones that wait for a person, which are listed apart). Null when the client has no
-     * connection or Indexer or the manager's agents cannot be read.
+     * connection or Indexer or the manager's agents cannot be read. `$fresh` skips the short cache of the agent list (the check right before rows are replaced).
      *
      * @return array{conn:WazuhConnection,indexer:WazuhIndexerClient,links:array<string,int>,waiting:list<array{agent_id:string,device_id:int}>}|null
      */
-    public function packageSource(int $clientId): ?array
+    public function packageSource(int $clientId, bool $fresh = false): ?array
     {
         $conn = $this->safeResolve($clientId);
         if ($conn === null || !$conn->hasIndexer() || $this->directory === null || $conn->identity === '') {
             return null;
         }
         try {
-            $r = $this->readableLinks($clientId, $conn);
+            $r = $this->readableLinks($clientId, $conn, $fresh);
         } catch (\Throwable) {
             return null;
         }

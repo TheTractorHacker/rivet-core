@@ -373,16 +373,12 @@ final class WazuhScheduledSync
             if ($sources === []) {
                 return;
             }
-            $fresh = [];
-            // is the agent still the computer the link was made with? asked again right before rows are replaced (at most every 10 seconds per client)
-            $still = function (int $client, string $agentId, int $deviceId) use (&$fresh): bool {
-                $now = hrtime(true);
-                if (!isset($fresh[$client]) || ($now - $fresh[$client][0]) / 1e9 > 10) {
-                    $src = $this->provider->packageSource($client);
-                    $fresh[$client] = [$now, $src === null ? [] : $src['links']];
-                }
+            // is the agent still the computer the link was made with? asked right before rows are replaced, from a fresh read of the manager's agent list
+            // (never the short cache: an id that was handed out again after the first read must not store another computer's apps)
+            $still = function (int $client, string $agentId, int $deviceId): bool {
+                $src = $this->provider->packageSource($client, true);
 
-                return ($fresh[$client][1][$agentId] ?? null) === $deviceId;
+                return $src !== null && ($src['links'][$agentId] ?? null) === $deviceId;
             };
             $this->packageRuns = $this->packages->runAll($sources, hrtime(true) + $this->packageBudgetSeconds * 1_000_000_000, $still) + $this->packageRuns;
         } catch (\Throwable $e) {
