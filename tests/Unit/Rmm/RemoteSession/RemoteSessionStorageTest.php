@@ -102,7 +102,7 @@ final class RemoteSessionStorageTest extends TestCase
                 '0073_wazuh_sync_state',
                 '0074_config_editors',
             ],
-            array_slice($ids, -20),
+            array_slice($ids, -21),
             'update this when a later migration is added',
         );
         $this->assertSame($ids, array_values(array_unique($ids)));
