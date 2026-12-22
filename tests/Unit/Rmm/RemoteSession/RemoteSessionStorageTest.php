@@ -81,7 +81,6 @@ final class RemoteSessionStorageTest extends TestCase
         $ids = array_map(static fn ($m): string => $m->id(), CoreMigrations::all());
         $this->assertSame(
             [
-                '0053_rmm_mesh_token_exact',
                 '0054_rmm_signed_contracts',
                 '0055_rmm_hardening_repair',
                 '0056_rmm_execution_context',
