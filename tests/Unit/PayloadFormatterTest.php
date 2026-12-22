@@ -304,7 +304,7 @@ final class PayloadFormatterTest extends TestCase
         $value = substr($j['text'], strlen('<!here> *new*: '));
         self::assertStringNotContainsString('<', $value);
         self::assertStringContainsString('&lt;!channel&gt;', $value);
-        self::assertStringContainsString('&lt;url|label&gt;', $value);
+        self::assertStringContainsString("&lt;url\u{FF5C}label&gt;", $value, 'a | would set the label of a link');
         self::assertStringContainsString("@\u{200B}everyone", $value);
         self::assertStringContainsString("@\u{200B}bob", $value);
     }
@@ -336,7 +336,7 @@ final class PayloadFormatterTest extends TestCase
         $url = 'https://tickets.example.test/ticket.php?id=12&tab=notes_a';
         self::assertSame(['text' => '<' . str_replace('&', '&amp;', $url) . '|Open ticket>'], self::templated('slack', '{"text":"<{{data.url}}|Open ticket>"}', 'json', ['url' => $url]), 'Slack entity-escapes the address, as it expects');
         $j = self::templated('markdown', '{"content":"[Open ticket]({{data.url}})"}', 'json', ['url' => 'https://tickets.example.test/t_1(a).php?id=12&x=*']);
-        self::assertSame('[Open ticket](https://tickets.example.test/t%5F1%28a%29.php?id=12&x=%2A)', $j['content']);
+        self::assertSame('[Open ticket](https://tickets.example.test/t_1%28a%29.php?id=12&x=*)', $j['content']);
         $j = self::templated('markdown', '{"content":"[Open]({{data.url}})"}', 'json', ['url' => 'https://x.example.test/) @everyone']);
         self::assertStringNotContainsString(') @everyone', $j['content'], 'an address that is not one plain address is escaped like any text');
     }
@@ -440,6 +440,85 @@ final class PayloadFormatterTest extends TestCase
         self::assertSame('{"content":"hi"}', $other->body, 'only discord gets the key');
         $built = json_decode(PayloadFormatter::format('discord', self::event('x.y', ['v' => '@everyone']))->body, true);
         self::assertSame(['parse' => []], $built['allowed_mentions'], 'the built-in format already carries it');
+    }
+
+    private static function body(string $markup, string $tpl, array $data, string $enc = 'json'): string
+    {
+        return PayloadFormatter::format('template', self::event('x.y', $data), ['template' => $tpl, 'template_encoding' => $enc, 'template_markup' => $markup])->body;
+    }
+
+    public function testAMentionSplitOverTwoValuesOrCutByTruncateIsBroken(): void
+    {
+        foreach (['slack', 'discord', 'markdown', 'teams'] as $m) {
+            foreach (['everyone', 'channel', 'here', 'all', 'room'] as $word) {
+                $t = json_decode(self::body($m, '{"t":"{{data.a}}{{data.b}}"}', ['a' => '@', 'b' => $word]), true)['t'];
+                self::assertDoesNotMatchRegularExpression('/@(channel|here|everyone|all|room)\b/i', $t, "$m: two values, $word");
+                $t = json_decode(self::body($m, '{"t":"x {{data.a}}"}', ['a' => 'say @']), true)['t'] . $word;
+                self::assertDoesNotMatchRegularExpression('/@(channel|here|everyone|all|room)\b/i', $t, "$m: trailing @ then $word");
+                // the template's own @ followed by a value that starts with a group word
+                $t = json_decode(self::body($m, '{"t":"@{{data.b}}"}', ['b' => $word . ' now']), true)['t'];
+                self::assertDoesNotMatchRegularExpression('/@(channel|here|everyone|all|room)\b/i', $t, "$m: own @ then value $word");
+            }
+        }
+        // the template's own text stays as written
+        self::assertSame('{"t":"@channel hi"}', self::body('slack', '{"t":"@channel hi"}', []));
+        $t = json_decode(self::body('markdown', '{"t":"{{data.a|truncate:2}}"}', ['a' => '@everyone']), true)['t'];
+        self::assertDoesNotMatchRegularExpression('/@(channel|here|everyone|all|room)\b/i', $t);
+    }
+
+    public function testOrdinaryDataIsLeftAsItIsAndNothingOutsideMessageTextIsChanged(): void
+    {
+        $data = ['n' => -5, 'f' => 2.5, 'host' => 'DESKTOP-AB_1', 'tck' => 'TCK-1042', 'ver' => '1.2.3', 'url' => 'https://t.example.test/a_b/@x?q=a&r=(1)', 'img_url' => 'https://t.example.test/i_(1).png', 'name' => 'Ann Lee-Smith'];
+        foreach (['slack', 'discord', 'markdown', 'teams'] as $m) {
+            $j = json_decode(self::body($m, '{"ts":"{{timestamp}}","n":{{data.n}},"f":{{data.f}},"h":"{{data.host}} {{data.tck}} {{data.ver}}","d":"{{data.url}}","img_url":"{{data.img_url}}","link":{{data.url|json}}}', $data), true);
+            self::assertNotNull($j, "$m: valid JSON");
+            self::assertSame('2026-01-02T03:04:05Z', $j['ts'], $m);
+            self::assertSame([-5, 2.5], [$j['n'], $j['f']], $m);
+            self::assertSame('DESKTOP-AB_1 TCK-1042 1.2.3', $j['h'], $m);
+            self::assertSame('https://t.example.test/i_(1).png', $j['img_url'], "$m: a value in an address field is left as it is");
+        }
+        // and a plain message text with a hyphenated word is not littered with backslashes
+        self::assertSame('{"t":"fix PC-12 now"}', self::body('markdown', '{"t":"fix {{data.id}} now"}', ['id' => 'PC-12']));
+    }
+
+    public function testWhatTheOptionPreventsIsExactlyMentionsAndMarkupInMessageText(): void
+    {
+        $j = json_decode(self::body('markdown', '{"t":"{{data.v}}"}', ['v' => 'see https://evil.example/x now']), true);
+        self::assertStringContainsString('https://evil.example/x', $j['t'], 'a bare address in text is not removed (the chat program may link it)');
+        $j = json_decode(self::body('slack', '{"t":"<x|{{data.v}}>"}', ['v' => "a|b\u{202E}c"]), true);
+        self::assertSame("<x|a\u{FF5C}b c>", $j['t'], 'a | cannot set the label and a bidi control is cleaned');
+    }
+
+    public function testAnAddressValueIsCleanedToo(): void
+    {
+        $j = json_decode(self::body('markdown', '{"t":"{{data.u}}"}', ['u' => "https://x.example/a\u{202E}b"]), true);
+        self::assertStringNotContainsString("\u{202E}", $j['t']);
+    }
+
+    public function testJsonFilterEscapesTheKeysOfAnObject(): void
+    {
+        $j = json_decode(self::body('slack', '{"o":{{data.o|json}}}', ['o' => ['<!channel>' => 'x', 'ok_key' => '<!here>']]), true);
+        self::assertSame(['&lt;!channel&gt;', 'ok_key'], array_keys($j['o']));
+        self::assertSame('&lt;!here&gt;', $j['o']['ok_key']);
+    }
+
+    public function testAMarkupThatIsNotAKnownNameIsAnError(): void
+    {
+        foreach ([true, ['slack'], 'Slack ', 7, 'html'] as $bad) {
+            try {
+                PayloadFormatter::format('template', self::event('x.y'), ['template' => 'a', 'template_markup' => $bad]);
+                self::fail('expected an error for ' . json_encode($bad));
+            } catch (\InvalidArgumentException) {
+                self::addToAssertionCount(1);
+            }
+        }
+        self::assertSame('a', PayloadFormatter::format('template', self::event('x.y'), ['template' => 'a', 'template_encoding' => 'text', 'template_markup' => ''])->body, 'empty means none');
+    }
+
+    public function testAMatrixRoomMentionIsBroken(): void
+    {
+        self::assertSame("hi @\u{200B}room", PayloadFormatter::markdownEscape('hi @room'));
+        self::assertSame("x@\u{200B}room", PayloadFormatter::slackEscape('x@room'));
     }
 
     public function testTemplateFormatRequiresValidTemplate(): void

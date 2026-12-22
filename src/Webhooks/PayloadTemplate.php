@@ -62,7 +62,7 @@ final class PayloadTemplate
         }
         $out = '';
         foreach ($parts as $part) {
-            $out .= is_string($part) ? $part : self::evaluate($part, $context, $encoding, $markup);
+            $out .= is_string($part) ? $part : self::evaluate($part, $context, $encoding, $markup, $out);
             if (strlen($out) > self::MAX_RENDERED_BYTES) {
                 throw new \InvalidArgumentException('The rendered body is larger than ' . (self::MAX_RENDERED_BYTES / 1024) . ' KB.');
             }
@@ -273,7 +273,7 @@ final class PayloadTemplate
      * @param array{path:string,filters:list<array{0:string,1:mixed}>} $expr
      * @param array<string,mixed> $context
      */
-    private static function evaluate(array $expr, array $context, string $encoding, ?string $markup = null): string
+    private static function evaluate(array $expr, array $context, string $encoding, ?string $markup = null, string $before = ''): string
     {
         $value = self::lookup($context, $expr['path']);
         $raw = false;
@@ -311,8 +311,14 @@ final class PayloadTemplate
             }
         }
         $s = self::stringify($value);
-        if ($markup !== null && !$raw && !$literal) {
-            $s = self::escapeText($s, $markup);
+        if ($markup !== null && !$literal && ($raw || self::isMessageText($before, $encoding))) {
+            if (!$raw) {
+                $s = self::escapeText($s, $markup);
+            }
+            // a mention cut in two: the text or value before ends in "@" and this value starts with a group word
+            if (str_ends_with($before, '@') && preg_match('/^(?:channel|here|everyone|all|room)\b/i', $s) === 1) {
+                $s = "\u{200B}" . $s;
+            }
         }
         if (strlen($s) > self::MAX_RENDERED_BYTES) {
             throw new \InvalidArgumentException('The rendered body is larger than ' . (self::MAX_RENDERED_BYTES / 1024) . ' KB.');
@@ -328,26 +334,66 @@ final class PayloadTemplate
         };
     }
 
-    /** Strings inside a list or object are escaped one by one (the JSON literal keeps its structure). */
+    /** Strings inside a list or object, and the keys of an object, are escaped one by one (the JSON literal keeps its structure). */
     private static function escapeValue(mixed $v, string $markup): mixed
     {
         if (is_string($v)) {
             return self::escapeText($v, $markup);
         }
         if (is_array($v)) {
-            return array_map(static fn (mixed $x): mixed => self::escapeValue($x, $markup), $v);
+            $out = [];
+            foreach ($v as $k => $x) {
+                $out[is_string($k) ? self::escapeText($k, $markup) : $k] = self::escapeValue($x, $markup);
+            }
+
+            return $out;
         }
 
         return $v;
     }
 
     /**
-     * One value for a chat platform. One plain http(s) address (no user part) stays a working link: an @ in its path, query or fragment becomes %40 (the same address, and no
-     * mention), and for markdown the characters that would end or open markup are percent-encoded too.
+     * Whether the placeholder stands in message text: not in a JSON number or other bare position, and not in the field of an address (a key ending in url, uri,
+     * link, href, address, email, mail, webhook, image, icon or thumbnail). Those values stay as they are.
+     */
+    private static function isMessageText(string $before, string $encoding): bool
+    {
+        if ($encoding === 'json') {
+            $in = false;
+            for ($i = 0, $n = strlen($before); $i < $n; $i++) {
+                if ($before[$i] === '\\' && $in) {
+                    $i++;
+                } elseif ($before[$i] === '"') {
+                    $in = !$in;
+                }
+            }
+            if (!$in) {
+                return false;
+            }
+            $key = preg_match('/"((?:[^"\\\\]|\\\\.)*)"\s*:\s*"(?:[^"\\\\]|\\\\.)*\z/', $before, $m) === 1 ? $m[1] : '';
+        } elseif ($encoding === 'form') {
+            $key = preg_match('/([^&=]+)=[^&]*\z/', $before, $m) === 1 ? rawurldecode($m[1]) : '';
+        } else {
+            $key = '';
+        }
+
+        return preg_match('/(?:url|uri|link|href|address|email|mail|webhook|image|icon|thumbnail)$/i', $key) !== 1;
+    }
+
+    /**
+     * One value for a chat platform. Readable text comes first: a number, an ISO date or time and a simple identifier (letters and digits with "-", "." and
+     * "_" between them, such as 2026-01-02, -5, TCK-1042 or DESKTOP-AB_1) cannot start markup and stay as they are. One plain http(s) address (no user part)
+     * stays a working link: an @ in its path, query or fragment becomes %40 (the same address, and no mention), and for markdown the characters that would
+     * end or open markup are percent-encoded. Any other text is escaped like the built-in formats do, and a trailing "@" gets a zero-width space so that the
+     * next value or text cannot complete a mention.
      */
     private static function escapeText(string $s, string $markup): string
     {
+        $s = EventSummary::clean($s);
         if ($s === '') {
+            return $s;
+        }
+        if (preg_match('/^-?\d+(?:[.,]\d+)?\z|^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:[.,]\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?\z|^[\p{L}\p{N}](?:[\p{L}\p{N}-]|[_.](?=[\p{L}\p{N}]))*(?<![-])\z/u', $s) === 1) {
             return $s;
         }
         if (strlen($s) <= 1000 && preg_match('#^(https?://[^\s<>"\'|\\\\@/?\#]+)([/?\#][^\s<>"\'|\\\\]*)?\z#iD', $s, $m) === 1 && parse_url($s, PHP_URL_HOST) !== null) {
@@ -356,13 +402,16 @@ final class PayloadTemplate
                 return str_replace('&', '&amp;', $m[1] . $rest);
             }
 
-            return strtr($m[1] . $rest, ['(' => '%28', ')' => '%29', '[' => '%5B', ']' => '%5D', '{' => '%7B', '}' => '%7D', '*' => '%2A', '_' => '%5F', '`' => '%60', '~' => '%7E']);
+            return strtr($m[1] . $rest, ['(' => '%28', ')' => '%29', '[' => '%5B', ']' => '%5D', '{' => '%7B', '}' => '%7D', '`' => '%60']);
         }
         if ($markup === 'slack') {
-            return PayloadFormatter::slackEscape($s);
+            // a "|" would set the label of a <url|label> link
+            $s = str_replace('|', "\u{FF5C}", PayloadFormatter::slackEscape($s));
+        } else {
+            $s = PayloadFormatter::markdownEscape($s, $markup === 'teams');
         }
 
-        return PayloadFormatter::markdownEscape($s, $markup === 'teams');
+        return str_ends_with($s, '@') ? $s . "\u{200B}" : $s;
     }
 
     /** @param array<string,mixed> $context */

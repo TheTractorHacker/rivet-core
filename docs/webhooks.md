@@ -67,14 +67,22 @@ provides it.
 - Filters: `default:"x"`, `upper`, `lower`, `trim`, `truncate:N`, `json` (the value as a JSON literal; must be last).
 - In a JSON template a plain `{{x}}` is escaped for the inside of a string, so put it between quotes; use `|json`
   (without quotes) for numbers, booleans, lists and objects. In `text` it is inserted as is; in `form` it is percent-encoded.
-- **Chat platforms.** Event text can hold names that come from computers or users, so for a chat destination set the option
-  `template_markup` (`slack`, `discord`, `markdown` for Mattermost and Rocket.Chat, `teams`). Every VALUE put into the template is then
-  also escaped for that platform (`<!channel>`, `<!subteam^...>`, `<url|label>`, `<@U1>`, `<@&role>`, `<at>`, `@everyone` wherever it stands and a single `@name` stay inert; an e-mail address stays readable; the `|json` filter
-  escapes the strings inside the literal), after the filters ran. The template's own text, including `default:"..."`, is yours and is
-  never touched, so write the markup you want there. `discord` also adds `"allowed_mentions":{"parse":[]}` to a JSON object body unless your template sets `allowed_mentions` itself (the built-in Discord format always carries it). A value that is one plain http(s) address keeps working inside a link you build; an `@` in its path, query or fragment becomes `%40` (the same address, no mention; an address with a user part is escaped as text)
-  (`<{{data.url}}|Open>` on Slack, `[Open]({{data.url}})` elsewhere; for markdown the characters `( ) [ ] * _` of the address are
-  percent-encoded). Without `template_markup` (a generic endpoint) only the encoding's escaping applies, as before. There is no raw
-  value filter.
+- **Chat platforms (message text).** Event text can hold names that come from computers or users. For a chat destination set the option
+  `template_markup` (`slack`, `discord`, `markdown` for Mattermost and Rocket.Chat, `teams`). It is meant for **message text**: a value that
+  stands in a JSON string is then also escaped for that platform, after the filters ran. What it prevents: mentions (`@channel`, `@here`,
+  `@everyone`, `@all`, `@room` wherever they stand, also when split over two values, and a single `@name` at a word start; an e-mail
+  address stays readable), the angle-bracket forms (`<!channel>`, `<!subteam^...>`, `<@U1>`, `<@&role>`, `<url|label>`, `<at>`) and markdown or
+  HTML injected through a value. What it does not prevent: a bare address in the text (`https://...`) can still be turned into a link by the
+  chat program, and nothing is done to the template's own text, including `default:"..."`, which is yours. Numbers, ISO dates and times and simple
+  identifiers (`TCK-1042`, `DESKTOP-AB_1`) are left as they are, and so is any value outside message text: a bare position such as
+  `{"n":{{data.n}}}` and a field whose key ends in `url`, `uri`, `link`, `href`, `address`, `email`, `mail`, `webhook`, `image`, `icon` or
+  `thumbnail`. `|json` escapes the strings and the keys inside the literal. A value that is one plain http(s) address keeps working in a link you
+  build (`<{{data.url}}|Open>` on Slack, `[Open]({{data.url}})` elsewhere): an `@` in its path, query or fragment becomes `%40` (the same
+  address) and for markdown `( ) [ ] { }` are percent-encoded; an address with a user part is escaped as text. On Slack a `|` in a value
+  becomes a full-width bar so that it cannot set a link label. `discord` also adds `"allowed_mentions":{"parse":[]}` to a JSON object body
+  unless your template sets `allowed_mentions` itself (the built-in Discord format always carries it). Any other value of the option
+  (`true`, a list, an unknown name) is an error. Without `template_markup` (a generic endpoint) only the encoding's escaping applies, as
+  before. There is no raw-value filter.
 - Available names: `event`, `timestamp`, `data.*` and `summary.*` (`title`, `summary`, `url`, `severity`, `actor`, `client`, `fields`).
 - No loops, conditions or function calls; `{{ system("id") }}` is rejected as an invalid placeholder. Limits: template 8 KB,
   output 64 KB, 100 placeholders. `PayloadTemplate::validate()` returns readable errors and renders a sample first.

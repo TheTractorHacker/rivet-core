@@ -25,8 +25,8 @@ namespace RivetCore\Webhooks;
  *
  * User text (subjects, client names, audit summaries) is untrusted: it is escaped for each platform so it can neither
  * mention people nor inject markup or links, truncated to the platform's limits, and secret-looking keys are never
- * copied. In the `template` format the same escaping is applied to the VALUES put into the template, when the option
- * `template_markup` names the chat platform (`slack`, `discord`, `markdown` for Mattermost and Rocket.Chat, `teams`); `discord` also adds allowed_mentions with an empty parse list unless the template sets it; the
+ * copied. In the `template` format the same escaping is applied to the VALUES in message text (not to numbers, dates, simple identifiers, bare positions and address fields), when the option
+ * `template_markup` names the chat platform (`slack`, `discord`, `markdown` for Mattermost and Rocket.Chat, `teams`); `discord` also adds allowed_mentions with an empty parse list unless the template sets it; any other value is an error; the
  * template's own text is never touched. Without `template_markup` (a generic endpoint) only the encoding's escaping applies. Options: app_name, test (bool), link_url, link_label, chat_id, username, content, ntfy_priority (1-5),
  * ntfy_tags, gotify_priority (0-10), apprise_tag, template, template_encoding, template_markup.
  *
@@ -136,7 +136,7 @@ final class PayloadFormatter
      */
     private static function breakMentions(string $text): string
     {
-        $text = (string) preg_replace('/@(channel|here|everyone|all)\b/i', "@\u{200B}$1", $text);
+        $text = (string) preg_replace('/@(channel|here|everyone|all|room)\b/i', "@\u{200B}$1", $text);
 
         return (string) preg_replace('/(?<![\p{L}\p{N}])@(?=[\p{L}\p{N}_])/u', "@\u{200B}", $text);
     }
@@ -447,7 +447,10 @@ final class PayloadFormatter
             throw new \InvalidArgumentException('The custom template format needs a template.');
         }
         $markup = $options['template_markup'] ?? null;
-        $body = PayloadTemplate::render($template, ['event' => $type, 'timestamp' => $timestamp, 'data' => self::redact($data), 'summary' => $s], $enc, is_string($markup) && $markup !== '' ? $markup : null);
+        if ($markup !== null && $markup !== '' && (!is_string($markup) || !in_array($markup, PayloadTemplate::MARKUPS, true))) {
+            throw new \InvalidArgumentException('template_markup must be one of ' . implode(', ', PayloadTemplate::MARKUPS) . ' (or empty for none).');
+        }
+        $body = PayloadTemplate::render($template, ['event' => $type, 'timestamp' => $timestamp, 'data' => self::redact($data), 'summary' => $s], $enc, $markup === '' ? null : $markup);
 
         if ($markup === 'discord' && $enc === 'json') {
             $body = self::withoutMentions($body);
