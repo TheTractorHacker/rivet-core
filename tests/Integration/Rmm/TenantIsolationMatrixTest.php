@@ -108,6 +108,8 @@ final class TenantIsolationMatrixTest extends TestCase
         'scans', 'findings',
         // wazuh/suggestions/{id}/confirm and /reject: company-wide decisions of an administrator (role super_admin, checked in WazuhManagement::requireCompanyAdmin), not a client's data. Behaviour: tests/Integration/Security/WazuhNameMatchTest
         'suggestions', 'confirm', 'hidden_links', 'accept_rebuild', 'restore', 'discard', 'link',
+        // Company-wide configuration (off unless the host switches it on): every company route needs the company-wide right (the switch, the edition policy and access to ALL departments, checked first and with the same refusal for an id that exists and one that does not); company_applies names its department and needs VIEW on it. CompanyConfigTest holds the refusal matrix.
+        'rollout_start', 'rollout_promote', 'rollout_cancel', 'rollout_retry', 'rollout_rollback', 'rollout_remove_test', 'coverage', 'company', 'company_applies', 'rollouts',
         // 1.0.0: the execution-context approval policy; a client named in the BODY is checked by ExecPolicySettingsService (ExecutionApprovalChainTest)
         'exec_policy',
     ];
