@@ -21,6 +21,7 @@ final class UpdateDevicesTest extends VulnTestCase
     private int $a2 = 0;
     private int $b1 = 0;
     private ?AppDeviceSource $wazuh = null;
+    private string $installTag = '';
 
     protected function makeHarness(): RmmHarness
     {
@@ -47,6 +48,19 @@ final class UpdateDevicesTest extends VulnTestCase
         return new RmmHarness(null, null, ['allow_linux' => true, 'app_device_sources' => ['wazuh' => $wazuh]], false, null, new AllowUsersPolicy([1 => true, 10 => $abilities, 12 => [RmmAbility::DEVICE_VIEW], 16 => $abilities]));
     }
 
+    protected function tearDown(): void
+    {
+        if ($this->installTag !== '') {
+            // the 5000 computers of the size test and everything that points at them
+            $ids = "SELECT device_id FROM endpoint_agent_devices WHERE install_id LIKE '{$this->installTag}%'";
+            $this->h->q("DELETE FROM rmm_patch_available WHERE device_id IN ($ids)");
+            $this->h->q("DELETE FROM rmm_vuln_finding WHERE device_id IN ($ids)");
+            $this->h->q("DELETE FROM endpoint_agent_devices WHERE install_id LIKE '{$this->installTag}%'");
+            $this->installTag = '';
+        }
+        parent::tearDown();
+    }
+
     protected function setUp(): void
     {
         parent::setUp();
@@ -56,15 +70,9 @@ final class UpdateDevicesTest extends VulnTestCase
         $this->b1 = $this->device('charlie', $this->h->clientB);
     }
 
-    /** The Security tables and the three switches the wazuh kind needs. */
+    /** The three switches the wazuh kind needs. */
     private function securityOn(): void
     {
-        foreach ([new \RivetCore\Security\Migration\Migration0066SecurityFoundation(), new \RivetCore\Security\Migration\Migration0070SecurityDashboard(), new \RivetCore\Security\Migration\Migration0071SecurityWiring()] as $m) {
-            $m->up($this->h->db);
-        }
-        foreach (['security_integration', 'security_finding', 'security_device_state', 'security_provider_health'] as $t) {
-            $this->h->q("DELETE FROM $t");   // the database is shared with other tests: the clients that hold Security data are the ones this test makes
-        }
         $this->switchOn(['security_config', 'security_providers', 'wazuh']);
     }
 
@@ -333,6 +341,23 @@ final class UpdateDevicesTest extends VulnTestCase
         $this->assertSame([1, 3, 2], [$r['approved'], $r['requested'], $r['dropped']]);
     }
 
+    public function testAnUpdateInstalledInBetweenIsCountedAsDroppedAtConfirmationAndAtApplying(): void
+    {
+        $id = '22222222-0000-4000-8000-00000000a006';
+        foreach ([$this->a1, $this->a2, $this->b1] as $d) {
+            $this->patch($d, $d === $this->b1 ? $this->h->clientB : $this->h->clientA, $id, 'available');
+        }
+        $approvals = $this->h->module->patchApprovals();
+        $a = $approvals->requestSecond($approvals->select(['update_ids' => [$id]], null), 10);
+        $request = $this->h->module->approvals()->requestOf($a['approval_id']);
+        $this->h->q("UPDATE rmm_patch_available SET status = 'installed' WHERE device_id = {$this->a2} AND update_id = '$id'");
+        $c = $approvals->confirmation($request);
+        $this->assertSame([2, 1], [$c['devices'], $c['dropped']]);
+        $r = $approvals->applyApproved($request, $a['approval_id'], 1);
+        $this->assertSame([2, 3, 1], [$r['approved'], $r['requested'], $r['dropped']], 'the same numbers as the confirmation showed');
+        $this->assertSame('installed', $this->h->module->sql()->val("SELECT status FROM rmm_patch_available WHERE device_id = {$this->a2} AND update_id = '$id'"));
+    }
+
     public function testTheKindsAreChosenByTheCallerAndAnUnknownOrUnavailableOneIs422(): void
     {
         foreach ([['kind' => 'nope', 'key' => 'x'], ['key' => 'x'], ['kind' => 'update', 'key' => ''], ['kind' => 'update'], ['kind' => 'update', 'key' => 'x', 'client_id' => 'abc']] as $q) {
@@ -367,7 +392,8 @@ final class UpdateDevicesTest extends VulnTestCase
         [$c] = $this->get(['app_devices'], new RmmPrincipal(99, 'nobody'), ['kind' => 'wazuh', 'key' => 'curl']);
         $this->assertSame(403, $c);
         [$c] = $this->get(['app_devices'], $this->admin, ['kind' => 'wazuh', 'key' => 'curl']);
-        $this->assertSame(404, $c, 'a caller who sees every client is given the clients that hold Security data and the right on them: none here, so nothing to ask');
+        $this->assertSame(200, $c, 'a caller who sees every client is not limited to the clients that have rows in the Security tables');
+        $this->assertSame([$this->h->clientA, $this->h->clientB], $this->wazuh->calls[count($this->wazuh->calls) - 1]['visible'], 'the source is asked for every client that has computers');
         [$c, $j] = $this->get(['app_devices'], $this->admin, ['kind' => 'wazuh', 'key' => 'curl', 'state' => 'nope']);
         $this->assertSame(422, $c, 'the states are the source\'s');
     }
@@ -401,25 +427,33 @@ final class UpdateDevicesTest extends VulnTestCase
     {
         $db = $this->h->module->sql();
         $now = '2026-12-01 00:00:00';
+        // independent of what other tests (or an earlier run) left in the database: every key and install id of this test carries a run-specific tag, and its rows are removed at the end
+        $run = bin2hex(random_bytes(3));
+        $install = '00000000-0000-4000-9000-' . $run;
+        $this->installTag = $install;
+        $big = "KB-BIG-$run";
+        $bigApp = "BigApp-$run";
+        $rare = "KB-RARE-$run";
+        $rareApp = "RareApp-$run";
         $this->h->q('SET autocommit = 0');
         for ($i = 0; $i < 5000; $i += 500) {
             $v = [];
             for ($j = $i; $j < $i + 500; ++$j) {
-                $v[] = sprintf("('00000000-0000-4000-9000-%012d', 'host-%05d', 'linux', %d, 'linked', '%s')", $j, $j, $j % 2 === 0 ? $this->h->clientA : $this->h->clientB, $now);
+                $v[] = sprintf("('%s%06d', 'host-%05d', 'linux', %d, 'linked', '%s')", $install, $j, $j, $j % 2 === 0 ? $this->h->clientA : $this->h->clientB, $now);
             }
             $this->h->q('INSERT INTO endpoint_agent_devices (install_id, hostname, os, client_id, link_state, first_seen_at) VALUES ' . implode(',', $v));
         }
         $this->h->q('COMMIT');
         $this->h->q('SET autocommit = 1');
-        $ids = array_map('intval', array_column($db->all("SELECT device_id FROM endpoint_agent_devices WHERE install_id LIKE '00000000-0000-4000-9000-%' ORDER BY device_id"), 'device_id'));
+        $ids = array_map('intval', array_column($db->all("SELECT device_id FROM endpoint_agent_devices WHERE install_id LIKE '$install%' ORDER BY device_id"), 'device_id'));
         $this->assertCount(5000, $ids);
         foreach (array_chunk($ids, 500) as $chunk) {
             $p = [];
             $f = [];
             foreach ($chunk as $d) {
                 $client = $d % 2 === 0 ? $this->h->clientA : $this->h->clientB;
-                $p[] = "($d, $client, 'KB-BIG', 'T', 'security', 'available', '$now', '$now')";
-                $f[] = "($d, 'k$d', 'ADV-BIG', 'BigApp', '1.0', '1.1', 'high', 'open', '$now', '$now')";
+                $p[] = "($d, $client, '$big', 'T', 'security', 'available', '$now', '$now')";
+                $f[] = "($d, 'k$d', 'ADV-BIG', '$bigApp', '1.0', '1.1', 'high', 'open', '$now', '$now')";
                 for ($o = 1; $o <= 7; ++$o) {   // a real fleet has many other updates and applications on every device
                     $p[] = "($d, $client, 'KB-OTHER-$o', 'T', 'security', 'available', '$now', '$now')";
                     $f[] = "($d, 'k$d-$o', 'ADV-$o', 'Other$o', '1.0', '1.1', 'high', 'open', '$now', '$now')";
@@ -433,14 +467,14 @@ final class UpdateDevicesTest extends VulnTestCase
         $rareF = [];
         foreach (array_slice($ids, 0, 10) as $d) {
             $client = $d % 2 === 0 ? $this->h->clientA : $this->h->clientB;
-            $rareP[] = "($d, $client, 'KB-RARE', 'T', 'security', 'available', '$now', '$now')";
-            $rareF[] = "($d, 'kr$d', 'ADV-RARE', 'RareApp', '1.0', '1.1', 'high', 'open', '$now', '$now')";
+            $rareP[] = "($d, $client, '$rare', 'T', 'security', 'available', '$now', '$now')";
+            $rareF[] = "($d, 'kr$d', 'ADV-RARE', '$rareApp', '1.0', '1.1', 'high', 'open', '$now', '$now')";
         }
         $this->h->q('INSERT INTO rmm_patch_available (device_id, client_id, update_id, title, kind, status, first_seen_at, last_seen_at) VALUES ' . implode(',', $rareP));
         $this->h->q('INSERT INTO rmm_vuln_finding (device_id, software_key, advisory_id, software_name, installed_version, fixed_version, severity, status, first_seen_at, last_seen_at) VALUES ' . implode(',', $rareF));
         $this->h->q('ANALYZE TABLE rmm_patch_available, rmm_vuln_finding, endpoint_agent_devices');
 
-        foreach ([['app_devices', null, ['kind' => 'update', 'key' => 'KB-BIG']], ['app_devices', null, ['kind' => 'vulnerability', 'key' => 'BigApp']]] as [$a, $b, $q]) {
+        foreach ([['app_devices', null, ['kind' => 'update', 'key' => $big]], ['app_devices', null, ['kind' => 'vulnerability', 'key' => $bigApp]]] as [$a, $b, $q]) {
             $t = microtime(true);
             [$c, $j] = $this->get([$a], $this->admin, $q + ['limit' => '50', 'sort' => 'last_seen_at', 'dir' => 'desc']);
             $took = microtime(true) - $t;
@@ -460,7 +494,7 @@ final class UpdateDevicesTest extends VulnTestCase
 
             return $n;
         };
-        foreach ([['update', 'KB-RARE'], ['vulnerability', 'RareApp']] as [$kind, $key]) {
+        foreach ([['update', $rare], ['vulnerability', $rareApp]] as [$kind, $key]) {
             $this->get(['app_devices'], $this->admin, ['kind' => $kind, 'key' => $key]);   // the first call warms what is cached (settings, schema)
             $r0 = $reads($db);
             $t = microtime(true);
