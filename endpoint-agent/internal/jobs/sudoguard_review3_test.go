@@ -3,6 +3,7 @@
 package jobs
 
 import (
+	"errors"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -245,32 +246,27 @@ func TestRealChkpwdInAThrowawayContainer(t *testing.T) {
 	}
 }
 
-// Against a real systemd user manager, in a systemd container only: RIVET_GROUPS_USER is an account whose user manager is running (lingering), and
-// RIVET_GROUPS_EXTRA the gid the account was removed from while that manager ran ("none" when it was not). The groups are read from the real /proc.
+// Against a real systemd user manager, on a throwaway machine only (the CI job "linux-session-groups" of the Endpoint agent workflow, a fresh VM with
+// real systemd): RIVET_GROUPS_USER is an account whose user manager runs (lingering), and RIVET_GROUPS_EXTRA is the gid the account was removed from
+// while that manager ran ("none" when it was not). The whole identity check runs on the real /proc: with an extra group it must refuse
+// (`session_groups_differ`), without one it must not refuse for that. The session's leader is given as a root process (the agent itself), as the leader
+// of an ssh, login or gdm session is.
 func TestRealUserManagerGroups(t *testing.T) {
 	name, want := os.Getenv("RIVET_GROUPS_USER"), os.Getenv("RIVET_GROUPS_EXTRA")
 	if name == "" || os.Geteuid() != 0 {
-		t.Skip("only in a systemd container as root with RIVET_GROUPS_USER and RIVET_GROUPS_EXTRA")
+		t.Skip("only on a throwaway machine as root with RIVET_GROUPS_USER and RIVET_GROUPS_EXTRA")
 	}
-	a, err := lookupAccount(func() int { u, _ := user.Lookup(name); n, _ := strconv.Atoi(u.Uid); return n }())
+	u, err := user.Lookup(name)
 	if err != nil {
 		t.Fatal(err)
 	}
-	db, err := lookupGroups(a)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pid := userManagerPID(a.uid)
-	t.Logf("user manager pid %d, database groups %v", pid, db)
-	if pid <= 0 {
-		t.Fatal("no user manager found")
-	}
-	extra := sessionExtraGroups(session.Session{UID: a.uid}, a, db)
-	got := "none"
-	if len(extra) > 0 {
-		got = strconv.FormatUint(uint64(extra[0]), 10)
-	}
-	if got != want || len(extra) > 1 {
-		t.Errorf("extra groups %v, want %s", extra, want)
+	uid, _ := strconv.Atoi(u.Uid)
+	_, err = platformIdentityFor(session.Session{User: name, UID: uid, Leader: os.Getpid()})
+	var ce *ContextError
+	switch {
+	case want == "none" && err != nil:
+		t.Errorf("refused although no group differs: %v", err)
+	case want != "none" && (!errors.As(err, &ce) || ce.Cause != "session_groups_differ"):
+		t.Errorf("the account was removed from group %s while its manager runs, want session_groups_differ: %v", want, err)
 	}
 }
