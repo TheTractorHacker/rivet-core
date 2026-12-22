@@ -543,7 +543,7 @@ func TestRestoreThatCannotGivePermissionsIsRefusedAndKeepsTheFile(t *testing.T) 
 	if got != nil || !strings.Contains(out, "permissions_not_restored") {
 		t.Fatalf("%v %q", got, out)
 	}
-	if !strings.Contains(out, "quarantine at "+e.StateDir[:20]) || !strings.Contains(out, "restore again") {
+	if !strings.Contains(out, "stays in the quarantine at") || !strings.Contains(out, "restore again") {
 		t.Errorf("the text does not say where the file is and what to do: %q", out)
 	}
 	if _, err := os.Stat(f); err == nil {
@@ -625,7 +625,7 @@ func strand(t *testing.T) (e Engine, id, f string) {
 	testPostRestoreProtectFails, testSendBackFails = true, true
 	got, out := qjob(t, e, `{"action":"restore","id":"`+id+`"}`)
 	testPostRestoreProtectFails, testSendBackFails = false, false
-	if got != nil || !strings.Contains(out, "restore_incomplete") || !strings.Contains(out, f) || !strings.Contains(out, "restore again") {
+	if got != nil || !strings.Contains(out, "restore_incomplete") || !strings.Contains(out, "is at") || !strings.Contains(out, "restore again") {
 		t.Fatalf("%v %q", got, out)
 	}
 	return
@@ -684,5 +684,16 @@ func TestStrandedDeleteRemovesTheFileToo(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(e.StateDir, "quarantine", n)); err == nil {
 			t.Errorf("%s is still there", n)
 		}
+	}
+}
+
+// The message names the path (checked on the message itself: the wire text is cut at 200 bytes, and a Windows path is long).
+func TestRestoreMessagesNameThePath(t *testing.T) {
+	p := filepath.Join(string(filepath.Separator), "x", "y")
+	if m := errMessage(&pathError{errPermsNotRestored, p}); !strings.Contains(m, p) || !strings.Contains(m, "restore again") {
+		t.Error(m)
+	}
+	if m := errMessage(&pathError{errRestoreStranded, p}); !strings.Contains(m, p) || !strings.Contains(m, "restore again") {
+		t.Error(m)
 	}
 }
