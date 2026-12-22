@@ -47,7 +47,7 @@ final class ClamAvAlertsModuleTest extends TestCase
         $this->client = $this->h->clientA;
         $this->h->db->execute("INSERT INTO endpoint_agent_devices (install_id, hostname, os, client_id, link_state, last_ip, first_seen_at) VALUES ('00000000-0000-4000-8000-000000009001', 'pc9', 'linux', ?, 'linked', '10.0.0.5', ?)", [$this->client, gmdate('Y-m-d H:i:s')]);
         $this->dev = (int) $this->h->db->fetchOne('SELECT LAST_INSERT_ID() AS id')['id'];
-        $this->h->db->execute('INSERT INTO rmm_device_state (device_id, platform, capabilities_json) VALUES (?, ?, ?)', [$this->dev, 'linux', json_encode(['clamav:status', 'clamav:scan', 'clamav:quarantine', 'clamav:sha256'])]);
+        $this->h->db->execute('INSERT INTO rmm_device_state (device_id, platform, capabilities_json) VALUES (?, ?, ?)', [$this->dev, 'linux', json_encode(['clamav:status', 'clamav:scan', 'clamav:quarantine', 'clamav:verified', 'clamav:sha256'])]);
     }
 
     protected function tearDown(): void
@@ -202,5 +202,30 @@ final class ClamAvAlertsModuleTest extends TestCase
         $this->h->module->housekeeping()->run();
         $this->assertSame('resolved', $this->bridgeAlert($alertId)['status']);
         $this->assertNotNull($this->alertRows()[0]['resolved_at']);
+    }
+
+    public function testRecordAlertsAreMatchedToTheirOwnQuarantineRowForIdsOfDifferentLength(): void
+    {
+        $other = $this->h->clientB;
+        $this->h->db->execute("INSERT INTO endpoint_agent_devices (install_id, hostname, os, client_id, link_state, last_ip, first_seen_at) VALUES ('00000000-0000-4000-8000-000000009002', 'pc10', 'linux', ?, 'linked', '10.0.0.6', ?)", [$other, gmdate('Y-m-d H:i:s')]);
+        $devB = (int) $this->h->db->fetchOne('SELECT LAST_INSERT_ID() AS id')['id'];
+        // quarantine rows 7, 23 and 123: 123 is held on this client's device, 7 and 23 on the other client's
+        foreach ([[7, $devB, $other], [23, $devB, $other], [123, $this->dev, $this->client]] as [$id, $dev, $client]) {
+            $this->h->db->execute("INSERT INTO clamav_quarantine (id, client_id, device_id, item_id, original_path, sha256, size_bytes, threat, status, quarantined_at) VALUES (?, ?, ?, ?, '/x', ?, 1, 'T', 'held', ?)", [$id, $client, $dev, str_pad((string) $id, 32, '0'), self::HASH, gmdate('Y-m-d H:i:s')]);
+        }
+        // an open alert of client A for record 123 (the old code joined it to row 23) and of the other client for record 7
+        $now = gmdate('Y-m-d H:i:s');
+        foreach ([[$this->client, 'clamav:record:123', 501], [$other, 'clamav:record:7', 502], [$other, 'clamav:record:23', 503]] as [$c, $key, $alert]) {
+            $this->h->db->execute("INSERT INTO security_alert_state (client_id, dedupe_key, episode, kind, provider, severity, alert_id, opened_at) VALUES (?, ?, 1, 'clamav_action', 'clamav', 'error', ?, ?)", [$c, $key, $alert, $now]);
+        }
+        $this->h->module->clamAv()->applyPending(10, fn (int $id): ?array => (array) $this->h->module->devices()->find($id));
+        $open = array_column($this->h->db->fetchAll("SELECT dedupe_key FROM security_alert_state WHERE provider = 'clamav' AND resolved_at IS NULL ORDER BY dedupe_key"), 'dedupe_key');
+        $this->assertSame(['clamav:record:123', 'clamav:record:23', 'clamav:record:7'], $open, 'every item is still held on the client of its alert: nothing is closed (123 was once joined to row 23)');
+
+        // the device of item 123 really moves to the other client: its alert closes, the others stay open
+        $this->h->db->execute('UPDATE endpoint_agent_devices SET client_id = ? WHERE device_id = ?', [$other, $this->dev]);
+        $this->h->module->clamAv()->applyPending(10, fn (int $id): ?array => (array) $this->h->module->devices()->find($id));
+        $open = array_column($this->h->db->fetchAll("SELECT dedupe_key FROM security_alert_state WHERE provider = 'clamav' AND resolved_at IS NULL ORDER BY dedupe_key"), 'dedupe_key');
+        $this->assertSame(['clamav:record:23', 'clamav:record:7'], $open, 'the alert of 123 closes with its device leaving client A; those of 7 and 23 stay');
     }
 }

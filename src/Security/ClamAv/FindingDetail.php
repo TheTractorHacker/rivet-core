@@ -25,6 +25,8 @@ final class FindingDetail
         public readonly ?\DateTimeImmutable $outcomeAt,
         /** The exact path, kept only when the finding's title shows it redacted (it can hold a secret: show it only to people who may see findings); '' otherwise. Untrusted text. */
         public readonly string $path = '',
+        /** True only when the agent proved the detection with a separate scan of exactly that file (the record behind the mark "confirmed"). */
+        public readonly bool $verified = false,
     ) {
     }
 }

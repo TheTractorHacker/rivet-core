@@ -99,7 +99,7 @@ final class ClamAvActionAlerts
         $limit = max(1, min(500, $limit));
         $rows = $this->sql->all("SELECT s.client_id, s.dedupe_key FROM security_alert_state s LEFT JOIN security_finding f ON f.client_id = s.client_id AND f.id = s.finding_id
             WHERE s.kind = ? AND s.provider = ? AND s.resolved_at IS NULL AND s.alert_id > 0 AND s.finding_id IS NOT NULL AND (f.id IS NULL OR f.status IN ('resolved','ignored')) ORDER BY s.id LIMIT " . $limit, [self::KIND_ACTION, ClamAvProtocol::PROVIDER]);
-        $rows = array_merge($rows, $this->sql->all("SELECT s.client_id, s.dedupe_key FROM security_alert_state s JOIN clamav_quarantine q ON q.id = CAST(SUBSTRING(s.dedupe_key, 16) AS UNSIGNED)
+        $rows = array_merge($rows, $this->sql->all("SELECT s.client_id, s.dedupe_key FROM security_alert_state s JOIN clamav_quarantine q ON q.id = CAST(SUBSTRING_INDEX(s.dedupe_key, ':', -1) AS UNSIGNED)
             JOIN endpoint_agent_devices d ON d.device_id = q.device_id
             WHERE s.kind = ? AND s.provider = ? AND s.resolved_at IS NULL AND s.alert_id > 0 AND s.dedupe_key LIKE 'clamav:record:%' AND d.client_id <> s.client_id ORDER BY s.id LIMIT " . $limit, [self::KIND_ACTION, ClamAvProtocol::PROVIDER]));
         $rows = array_merge($rows, $this->sql->all("SELECT s.client_id, s.dedupe_key FROM security_alert_state s JOIN endpoint_agent_devices d ON d.device_id = CAST(SUBSTRING_INDEX(SUBSTRING_INDEX(s.dedupe_key, ':', 3), ':', -1) AS UNSIGNED)
