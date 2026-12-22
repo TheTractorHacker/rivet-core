@@ -32,7 +32,7 @@ func needSymlinks(t *testing.T) {
 // A link in the middle of the path is refused for quarantine, and nothing behind it is touched.
 func TestQuarantineRefusesALinkInAnyComponent(t *testing.T) {
 	needSymlinks(t)
-	e := engine(t, &fakeRunner{}, t.TempDir())
+	e := qengine(t)
 	root := t.TempDir()
 	real := filepath.Join(root, "real", "sub")
 	if err := os.MkdirAll(real, 0o755); err != nil {
@@ -58,7 +58,7 @@ func TestQuarantineRefusesALinkInAnyComponent(t *testing.T) {
 // A restore into a directory that has become a link is refused and creates nothing behind the link.
 func TestRestoreRefusesALinkedParent(t *testing.T) {
 	needSymlinks(t)
-	e := engine(t, &fakeRunner{}, t.TempDir())
+	e := qengine(t)
 	root := t.TempDir()
 	dir := filepath.Join(root, "d")
 	os.Mkdir(dir, 0o755)
@@ -87,7 +87,7 @@ func TestRestoreRefusesALinkedParent(t *testing.T) {
 // Delete removes the held names only: a payload replaced by a link never reaches the link's target.
 func TestDeleteDoesNotFollowALinkedPayload(t *testing.T) {
 	needSymlinks(t)
-	e := engine(t, &fakeRunner{}, t.TempDir())
+	e := qengine(t)
 	f := filepath.Join(t.TempDir(), "a")
 	os.WriteFile(f, []byte("one"), 0o644)
 	m, out := qjob(t, e, `{"action":"quarantine","path":`+jq(f)+`}`)
@@ -111,7 +111,7 @@ func TestDeleteDoesNotFollowALinkedPayload(t *testing.T) {
 
 // A hard-linked file is quarantined by the scanned name only: the other names keep their content and permissions, and the record says that copies remain.
 func TestQuarantineOfAHardLinkedFileTouchesOnlyTheScannedName(t *testing.T) {
-	e := engine(t, &fakeRunner{}, t.TempDir())
+	e := qengine(t)
 	dir := t.TempDir()
 	f := filepath.Join(dir, "a")
 	other := filepath.Join(dir, "b")
@@ -155,7 +155,7 @@ func TestQuarantineOfAHardLinkedFileTouchesOnlyTheScannedName(t *testing.T) {
 func TestRestoreGivesBackOwnerAndModeAndLeavesNothingBehind(t *testing.T) {
 	for _, cross := range []bool{false, true} {
 		testForceCrossDevice = cross
-		e := engine(t, &fakeRunner{}, t.TempDir())
+		e := qengine(t)
 		dir := t.TempDir()
 		f := filepath.Join(dir, "a")
 		os.WriteFile(f, []byte("x"), 0o640)
@@ -192,7 +192,7 @@ func TestRestoreGivesBackOwnerAndModeAndLeavesNothingBehind(t *testing.T) {
 
 // Restoring onto an existing file across file systems is the same refusal as on one file system, and the file is untouched and nothing is left behind.
 func TestCrossDeviceRestoreOntoAnExistingFile(t *testing.T) {
-	e := engine(t, &fakeRunner{}, t.TempDir())
+	e := qengine(t)
 	dir := t.TempDir()
 	f := filepath.Join(dir, "a")
 	os.WriteFile(f, []byte("one"), 0o644)
@@ -217,7 +217,7 @@ func TestCrossDeviceRestoreOntoAnExistingFile(t *testing.T) {
 }
 
 func TestQuarantineBindsToTheScannedHash(t *testing.T) {
-	e := engine(t, &fakeRunner{}, t.TempDir())
+	e := qengine(t)
 	dir := t.TempDir()
 	f := filepath.Join(dir, "a")
 	os.WriteFile(f, []byte("scanned"), 0o644)
@@ -259,7 +259,7 @@ func TestQuarantineHashParam(t *testing.T) {
 
 // Restore never replaces: not an existing file, not one that appears in the last moment, not through a link at the name.
 func TestRestoreNeverReplacesAnything(t *testing.T) {
-	e := engine(t, &fakeRunner{}, t.TempDir())
+	e := qengine(t)
 	dir := t.TempDir()
 	f := filepath.Join(dir, "a")
 	os.WriteFile(f, []byte("one"), 0o644)
@@ -291,7 +291,7 @@ func TestQuarantineSurvivesAParentSwappedAfterItWasOpened(t *testing.T) {
 	needSymlinks(t)
 	for _, noOpenat2 := range []bool{false, true} {
 		testNoOpenat2 = noOpenat2
-		e := engine(t, &fakeRunner{}, t.TempDir())
+		e := qengine(t)
 		root := t.TempDir()
 		dir := filepath.Join(root, "d")
 		os.Mkdir(dir, 0o755)
@@ -299,8 +299,12 @@ func TestQuarantineSurvivesAParentSwappedAfterItWasOpened(t *testing.T) {
 		victimDir := filepath.Join(root, "victim")
 		os.Mkdir(victimDir, 0o755)
 		os.WriteFile(filepath.Join(victimDir, "bad"), []byte("precious"), 0o644)
+		opens := 0
 		testAfterParentOpen = func(p string) {
 			if p != dir {
+				return
+			}
+			if opens++; opens != 2 { // the first open reads and hashes the file for the scan, the second is the one the move uses
 				return
 			}
 			os.Rename(dir, filepath.Join(root, "d.moved"))
@@ -308,11 +312,18 @@ func TestQuarantineSurvivesAParentSwappedAfterItWasOpened(t *testing.T) {
 		}
 		m, out := qjob(t, e, `{"action":"quarantine","path":`+jq(filepath.Join(dir, "bad"))+`}`)
 		testAfterParentOpen, testNoOpenat2 = nil, false
-		if m == nil {
-			t.Fatalf("openat2 off=%v: %s", noOpenat2, out)
-		}
 		if b, _ := os.ReadFile(filepath.Join(victimDir, "bad")); string(b) != "precious" {
 			t.Fatalf("openat2 off=%v: the file in the swapped-in directory was touched", noOpenat2)
+		}
+		if m == nil {
+			// the name no longer leads to the file that was scanned: the job refuses, and the file stays where it was
+			if !strings.Contains(out, "changed_during_move") {
+				t.Fatalf("openat2 off=%v: %s", noOpenat2, out)
+			}
+			if b, _ := os.ReadFile(filepath.Join(root, "d.moved", "bad")); string(b) != "bad" {
+				t.Fatalf("openat2 off=%v: the file was moved after all", noOpenat2)
+			}
+			continue
 		}
 		id := m["item"].(map[string]any)["id"].(string)
 		if b, _ := os.ReadFile(filepath.Join(e.StateDir, "quarantine", id+".bin")); string(b) != "bad" {
@@ -323,7 +334,7 @@ func TestQuarantineSurvivesAParentSwappedAfterItWasOpened(t *testing.T) {
 
 func TestRestoreSurvivesAParentSwappedAfterItWasOpened(t *testing.T) {
 	needSymlinks(t)
-	e := engine(t, &fakeRunner{}, t.TempDir())
+	e := qengine(t)
 	root := t.TempDir()
 	dir := filepath.Join(root, "d")
 	os.Mkdir(dir, 0o755)
@@ -362,7 +373,7 @@ func TestWalkFallbackRefusesLinks(t *testing.T) {
 	needSymlinks(t)
 	testNoOpenat2 = true
 	defer func() { testNoOpenat2 = false }()
-	e := engine(t, &fakeRunner{}, t.TempDir())
+	e := qengine(t)
 	root := t.TempDir()
 	os.MkdirAll(filepath.Join(root, "real"), 0o755)
 	os.WriteFile(filepath.Join(root, "real", "f"), []byte("x"), 0o644)
@@ -376,7 +387,7 @@ func TestWalkFallbackRefusesLinks(t *testing.T) {
 func TestCrossDeviceMoveCopiesAndRemovesTheSource(t *testing.T) {
 	testForceCrossDevice = true
 	defer func() { testForceCrossDevice = false }()
-	e := engine(t, &fakeRunner{}, t.TempDir())
+	e := qengine(t)
 	dir := t.TempDir()
 	f := filepath.Join(dir, "a")
 	os.WriteFile(f, []byte("payload"), 0o755)
@@ -404,7 +415,7 @@ func TestCrossDeviceMoveCopiesAndRemovesTheSource(t *testing.T) {
 
 // A file replaced after it was scanned and hashed by the time the job runs is not moved.
 func TestQuarantineRefusesAFileReplacedSinceTheScan(t *testing.T) {
-	e := engine(t, &fakeRunner{}, t.TempDir())
+	e := qengine(t)
 	dir := t.TempDir()
 	f := filepath.Join(dir, "a")
 	os.WriteFile(f, []byte("scanned"), 0o644)

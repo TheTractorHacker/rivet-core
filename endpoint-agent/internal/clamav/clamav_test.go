@@ -248,7 +248,7 @@ func TestScanFindingCap(t *testing.T) {
 }
 
 func TestQuarantineRoundTrip(t *testing.T) {
-	e := engine(t, &fakeRunner{}, t.TempDir())
+	e := qengine(t)
 	dir := t.TempDir()
 	f := filepath.Join(dir, "bad.exe")
 	os.WriteFile(f, []byte("EICAR"), 0o755)
@@ -291,7 +291,7 @@ func TestQuarantineRoundTrip(t *testing.T) {
 }
 
 func TestQuarantineRefusals(t *testing.T) {
-	e := engine(t, &fakeRunner{}, t.TempDir())
+	e := qengine(t)
 	dir := t.TempDir()
 	target := filepath.Join(dir, "real")
 	os.WriteFile(target, []byte("x"), 0o644)
@@ -314,7 +314,7 @@ func TestQuarantineRefusals(t *testing.T) {
 }
 
 func TestRestoreRefusesOverwriteTamperAndMissingParent(t *testing.T) {
-	e := engine(t, &fakeRunner{}, t.TempDir())
+	e := qengine(t)
 	dir := t.TempDir()
 	f := filepath.Join(dir, "a")
 	os.WriteFile(f, []byte("one"), 0o644)

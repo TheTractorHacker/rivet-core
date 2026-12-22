@@ -47,6 +47,8 @@ func isExist(err error) bool { return errors.Is(err, fs.ErrExist) }
 // finalize is what a file gets while it is still open and still has a temporary or private name, before it gets its final one.
 type finalize struct {
 	Perm    os.FileMode
+	SetPerm bool   // give the file Perm even when it is 0 (a file whose mode was 000 comes back as 000)
+	ACL     string // Windows: the DACL (SDDL) to give back; falls back to Inherit when it cannot be applied
 	Owner   *Owner // nil: leave the owner alone
 	Inherit bool   // Windows: take the ACL of the destination directory
 	Protect bool   // Windows: a private ACL (SYSTEM and Administrators only)

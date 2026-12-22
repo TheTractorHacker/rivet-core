@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -22,18 +21,21 @@ type Finding struct {
 
 // ScanOut is the document of clamav_scan.
 type ScanOut struct {
-	V         int       `json:"v"`
-	OK        bool      `json:"ok"`
-	Scanner   string    `json:"scanner"`
-	Version   string    `json:"version,omitempty"`
-	Scanned   int       `json:"scanned_files"`
-	Infected  int       `json:"infected_files"`
-	Errors    int       `json:"error_files"`
-	Truncated bool      `json:"truncated"`
-	Ambiguous bool      `json:"findings_ambiguous,omitempty"` // a file name held a line break: only the count is certain
-	StartedAt string    `json:"started_at"`
-	EndedAt   string    `json:"ended_at"`
-	Findings  []Finding `json:"findings"`
+	V         int    `json:"v"`
+	OK        bool   `json:"ok"`
+	Scanner   string `json:"scanner"`
+	Version   string `json:"version,omitempty"`
+	Scanned   int    `json:"scanned_files"`
+	Infected  int    `json:"infected_files"`
+	Errors    int    `json:"error_files"`
+	Truncated bool   `json:"truncated"`
+	Ambiguous bool   `json:"findings_ambiguous,omitempty"` // a file name held a line break: only the count is certain
+	// Verification says how the second run went that confirms the findings: "complete" (every finding was confirmed), "partial" (some were not) or
+	// "failed" (no answer; every finding stays unverified). Empty when there was nothing to confirm.
+	Verification string    `json:"verification,omitempty"`
+	StartedAt    string    `json:"started_at"`
+	EndedAt      string    `json:"ended_at"`
+	Findings     []Finding `json:"findings"`
 }
 
 const scanCap = 4 << 20
@@ -177,7 +179,10 @@ func (e Engine) Scan(ctx context.Context, raw json.RawMessage, maxOut int) remot
 	args = append(args, p.Paths...)
 
 	started := e.now()
-	res, rerr := e.runner().Run(ctx, bin, args, scanCap, time.Duration(p.MaxMinutes)*time.Minute)
+	// The job's time is shared: four fifths for the scan, the rest for the second run that confirms what it found.
+	total := time.Duration(p.MaxMinutes) * time.Minute
+	until := time.Now().Add(total)
+	res, rerr := e.runner().Run(ctx, bin, args, scanCap, total/5*4)
 	if rerr != nil {
 		if ctx.Err() != nil {
 			return remote.Fail("cancelled", nil)
@@ -199,11 +204,7 @@ func (e Engine) Scan(ctx context.Context, raw json.RawMessage, maxOut int) remot
 	if len(out.Findings) > p.MaxFindings {
 		out.Findings, out.Truncated = out.Findings[:p.MaxFindings], true
 	}
-	for i := range out.Findings {
-		if !out.Findings[i].Unverified {
-			out.Findings[i].SHA256 = hashForFinding(out.Findings[i].Path)
-		}
-	}
+	out.Verification = e.verifyFindings(ctx, out.Findings, until)
 	if out.Findings == nil {
 		out.Findings = []Finding{}
 	}
@@ -231,26 +232,3 @@ func firstLine(parts ...string) string {
 }
 
 const maxFindingHashBytes = 256 << 20
-
-// hashForFinding reads the file a finding names, without following a link in its path, and returns its SHA-256 (or "" when that is not possible).
-// It never changes anything. A quarantine job that states this hash moves only that content.
-func hashForFinding(path string) string {
-	pd, err := openSecureDir(filepath.Dir(path))
-	if err != nil {
-		return ""
-	}
-	defer pd.Close()
-	h, err := pd.openRegular(filepath.Base(path))
-	if err != nil {
-		return ""
-	}
-	defer h.Close()
-	if h.meta.Size > maxFindingHashBytes {
-		return ""
-	}
-	sum, err := hashHeld(h)
-	if err != nil {
-		return ""
-	}
-	return sum
-}

@@ -41,7 +41,7 @@ func mklinkJ(t *testing.T, link, target string) {
 }
 
 func TestWindowsJunctionInEveryPosition(t *testing.T) {
-	e := engine(t, &fakeRunner{}, t.TempDir())
+	e := qengine(t)
 	root := t.TempDir()
 	real := filepath.Join(root, "real", "sub")
 	os.MkdirAll(real, 0o755)
@@ -65,7 +65,7 @@ func TestWindowsJunctionInEveryPosition(t *testing.T) {
 
 // The parent is held open without FILE_SHARE_DELETE: it cannot be renamed and replaced by a junction while the job runs (or, if it can, nothing leaks).
 func TestWindowsParentCannotBeSwappedWhileHeld(t *testing.T) {
-	e := engine(t, &fakeRunner{}, t.TempDir())
+	e := qengine(t)
 	root := t.TempDir()
 	dir := filepath.Join(root, "d")
 	os.Mkdir(dir, 0o755)
@@ -101,7 +101,7 @@ func TestWindowsDriveRoot(t *testing.T) {
 		t.Skipf("cannot write in the drive root: %v", err)
 	}
 	defer os.Remove(f)
-	e := engine(t, &fakeRunner{}, t.TempDir())
+	e := qengine(t)
 	m, out := qjob(t, e, `{"action":"quarantine","path":`+jq(f)+`}`)
 	if m == nil {
 		t.Fatalf("%s", out)
@@ -122,7 +122,7 @@ func rnd8() string { return strconv.FormatInt(time.Now().UnixNano(), 36) }
 
 // The quarantined file has a protected ACL naming only SYSTEM and Administrators.
 func TestWindowsQuarantinedFileHasAPrivateACL(t *testing.T) {
-	e := engine(t, &fakeRunner{}, t.TempDir())
+	e := qengine(t)
 	f := filepath.Join(t.TempDir(), "a")
 	os.WriteFile(f, []byte("x"), 0o644)
 	m, out := qjob(t, e, `{"action":"quarantine","path":`+jq(f)+`}`)
@@ -141,7 +141,7 @@ func TestWindowsQuarantinedFileHasAPrivateACL(t *testing.T) {
 }
 
 func TestWindowsNamesWithATilde(t *testing.T) {
-	e := engine(t, &fakeRunner{}, t.TempDir())
+	e := qengine(t)
 	dir := t.TempDir()
 	// an ordinary file whose name has a tilde
 	f := filepath.Join(dir, "report~final.txt")
@@ -189,7 +189,7 @@ func TestWindowsShortNameOfAnotherFile(t *testing.T) {
 
 // The file is replaced by a link after the parent was opened and before the file is: it is not followed.
 func TestWindowsFileSwappedBeforeTheOpen(t *testing.T) {
-	e := engine(t, &fakeRunner{}, t.TempDir())
+	e := qengine(t)
 	dir := t.TempDir()
 	f := filepath.Join(dir, "bad")
 	target := filepath.Join(dir, "precious")
@@ -207,5 +207,116 @@ func TestWindowsFileSwappedBeforeTheOpen(t *testing.T) {
 	qjob(t, e, `{"action":"quarantine","path":`+jq(f)+`}`)
 	if b, err := os.ReadFile(target); err != nil || string(b) != "precious" {
 		t.Fatalf("the link's target was moved: %v", err)
+	}
+}
+
+// junctionInPlace turns an existing, empty directory into a junction without renaming or deleting it (FSCTL_SET_REPARSE_POINT).
+func junctionInPlace(dir, target string) error {
+	p, err := windows.UTF16PtrFromString(dir)
+	if err != nil {
+		return err
+	}
+	h, err := windows.CreateFile(p, windows.GENERIC_WRITE, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(h)
+	sub := windows.StringToUTF16(`\??\` + target)
+	print := windows.StringToUTF16(target)
+	path := append(append([]uint16{}, sub...), print...) // both end in a NUL
+	b := make([]byte, 16+2*len(path))
+	put32 := func(o int, v uint32) { b[o], b[o+1], b[o+2], b[o+3] = byte(v), byte(v>>8), byte(v>>16), byte(v>>24) }
+	put16 := func(o int, v int) { b[o], b[o+1] = byte(v), byte(v>>8) }
+	put32(0, 0xA0000003) // IO_REPARSE_TAG_MOUNT_POINT
+	put16(4, 8+2*len(path))
+	put16(8, 0)
+	put16(10, 2*(len(sub)-1))
+	put16(12, 2*len(sub))
+	put16(14, 2*(len(print)-1))
+	for i, c := range path {
+		put16(16+2*i, int(c))
+	}
+	var n uint32
+	return windows.DeviceIoControl(h, 0x000900A4, &b[0], uint32(len(b)), nil, 0, &n, nil)
+}
+
+// An empty directory cannot be turned into a junction in place while a job holds it, and the restored file lands in the directory that was held.
+func TestWindowsRestoreIntoAnEmptyDirectoryCannotBeRedirected(t *testing.T) {
+	e := qengine(t)
+	root := t.TempDir()
+	dir := filepath.Join(root, "d")
+	os.Mkdir(dir, 0o755)
+	victim := filepath.Join(root, "victim")
+	os.Mkdir(victim, 0o755)
+	f := filepath.Join(dir, "bad")
+	os.WriteFile(f, []byte("bad"), 0o644)
+	m, out := qjob(t, e, `{"action":"quarantine","path":`+jq(f)+`}`)
+	if m == nil {
+		t.Fatal(out)
+	}
+	id := m["item"].(map[string]any)["id"].(string)
+	// dir is empty now
+	var attempt error
+	testAfterParentOpen = func(p string) {
+		if p == dir && attempt == nil {
+			attempt = junctionInPlace(dir, victim)
+			if attempt == nil {
+				attempt = os.ErrClosed // it worked: remember that (nil would repeat the try)
+				t.Log("the empty directory could be turned into a junction while held")
+			}
+		}
+	}
+	defer func() { testAfterParentOpen = nil }()
+	_, rout := qjob(t, e, `{"action":"restore","id":"`+id+`"}`)
+	testAfterParentOpen = nil
+	t.Logf("in-place junction attempt: %v; restore: %q", attempt, rout)
+	if _, err := os.Stat(filepath.Join(victim, "bad")); err == nil {
+		t.Fatal("the restored file went through the junction")
+	}
+	if attempt != os.ErrClosed {
+		if b, _ := os.ReadFile(f); string(b) != "bad" {
+			t.Fatalf("not restored where it was: %q", rout)
+		}
+	}
+}
+
+func dacl(t *testing.T, p string) (string, uint16) {
+	t.Helper()
+	sd, err := windows.GetNamedSecurityInfo(p, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctl, _, _ := sd.Control()
+	return sd.String(), uint16(ctl)
+}
+
+// A restored file has the permissions it had, not the private ones of the quarantine.
+func TestWindowsRestoreGivesBackTheOriginalACL(t *testing.T) {
+	for _, cross := range []bool{false, true} {
+		testForceCrossDevice = cross
+		e := qengine(t)
+		dir := t.TempDir()
+		f := filepath.Join(dir, "a.exe")
+		os.WriteFile(f, []byte("x"), 0o644)
+		before, ctlBefore := dacl(t, f)
+		m, out := qjob(t, e, `{"action":"quarantine","path":`+jq(f)+`}`)
+		if m == nil {
+			testForceCrossDevice = false
+			t.Fatal(out)
+		}
+		id := m["item"].(map[string]any)["id"].(string)
+		_, ctl := dacl(t, filepath.Join(e.StateDir, "quarantine", id+".bin"))
+		if ctl&windows.SE_DACL_PROTECTED == 0 {
+			t.Errorf("cross=%v: the quarantined copy is not protected (control %#x)", cross, ctl)
+		}
+		if _, out := qjob(t, e, `{"action":"restore","id":"`+id+`"}`); out != "" {
+			testForceCrossDevice = false
+			t.Fatal(out)
+		}
+		testForceCrossDevice = false
+		after, ctlAfter := dacl(t, f)
+		if after != before || ctlAfter&windows.SE_DACL_PROTECTED != ctlBefore&windows.SE_DACL_PROTECTED {
+			t.Errorf("cross=%v: the ACL changed:\n before %s (%#x)\n after  %s (%#x)", cross, before, ctlBefore, after, ctlAfter)
+		}
 	}
 }

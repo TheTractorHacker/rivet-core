@@ -27,3 +27,8 @@ func (d *secureDir) createExcl(name string, perm os.FileMode) (*os.File, error) 
 func (d *secureDir) removeName(name string) error      { return errNoSecureFS }
 func (d *secureDir) renameWithin(old, nw string) error { return errNoSecureFS }
 func (d *secureDir) has(name string) bool              { return false }
+func openSecureDirRO(path string) (*secureDir, error)  { return nil, errNoSecureFS }
+func (h *heldFile) aclString() string                  { return "" }
+func (d *secureDir) renameHeld(out *os.File, tmp, name string) error {
+	return errNoSecureFS
+}

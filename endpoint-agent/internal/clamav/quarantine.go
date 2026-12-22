@@ -27,6 +27,7 @@ type Record struct {
 	QuarantinedAt string `json:"quarantined_at"`
 	Owner         *Owner `json:"owner,omitempty"`       // the owner and group the file had (Linux, macOS), given back by a restore
 	HardLinked    int    `json:"hard_linked,omitempty"` // how many other names the file had when it was scanned: copies of it remain
+	ACL           string `json:"acl,omitempty"`         // Windows: the file's DACL (SDDL), given back by a restore
 }
 
 type quarantineOut struct {
@@ -92,7 +93,7 @@ func (e Engine) Quarantine(ctx context.Context, raw json.RawMessage, maxOut int)
 	out := quarantineOut{V: 1, OK: true, Action: p.Action}
 	switch p.Action {
 	case ActQuarantine:
-		rec, err := e.quarantineFile(p.Path, p.Threat, p.SHA256)
+		rec, err := e.quarantineFile(ctx, p.Path, p.Threat, p.SHA256)
 		if err != nil {
 			return remote.Fail(errCode(err), map[string]any{"message": clip(errMessage(err), maxDetail)})
 		}
@@ -117,7 +118,7 @@ func (e Engine) Quarantine(ctx context.Context, raw json.RawMessage, maxOut int)
 
 func errCode(err error) string {
 	switch {
-	case errors.Is(err, errNotRegular), errors.Is(err, errExists), errors.Is(err, errTampered), errors.Is(err, errNoParent), errors.Is(err, errInside), errors.Is(err, errLinkInPath), errors.Is(err, errHardLinked), errors.Is(err, errHashMismatch), errors.Is(err, errChanged):
+	case errors.Is(err, errNotRegular), errors.Is(err, errExists), errors.Is(err, errTampered), errors.Is(err, errNoParent), errors.Is(err, errInside), errors.Is(err, errLinkInPath), errors.Is(err, errHardLinked), errors.Is(err, errHashMismatch), errors.Is(err, errChanged), errors.Is(err, errNotInfected), errors.Is(err, errScanUnavail), errors.Is(err, errPathNotClean), errors.Is(err, errVerifyFailure):
 		return err.Error()
 	case errors.Is(err, os.ErrNotExist):
 		return "not_found"
@@ -211,18 +212,26 @@ func moveHeld(h *heldFile, dst *secureDir, name string, pre, post finalize, sum 
 	if hex.EncodeToString(hh.Sum(nil)) != sum {
 		return fail(errChanged) // the content changed while it was copied
 	}
-	if err := pre.apply(out); err != nil {
+	// the copy is a new file, so the change that a shared (hard-linked) source could not take is made here
+	fin := pre
+	if pre.Skip {
+		fin = post
+	}
+	fin.Skip = false
+	if err := fin.apply(out); err != nil {
 		return fail(err)
 	}
 	if err := out.Sync(); err != nil {
 		return fail(err)
 	}
-	if err := out.Close(); err != nil {
+	// the file stays open across the rename: the name is checked (or, on Windows, the handle itself is renamed) so a swapped name is noticed
+	if err := dst.renameHeld(out, tmp, name); err != nil {
+		out.Close()
 		_ = dst.removeName(tmp)
 		return err
 	}
-	if err := dst.renameWithin(tmp, name); err != nil {
-		_ = dst.removeName(tmp)
+	if err := out.Close(); err != nil {
+		_ = dst.removeName(name)
 		return err
 	}
 	if err := h.removeSource(); err != nil {
@@ -236,7 +245,7 @@ func moveHeld(h *heldFile, dst *secureDir, name string, pre, post finalize, sum 
 // without following a link in any component and the file is read, hashed and moved through that handle. wantSHA, when the job supplies it, is the hash
 // recorded at scan time: a file with another hash stays where it is. A file with other hard links is moved by its scanned name only (nothing else is
 // followed or changed) and the record says how many other names remain.
-func (e Engine) quarantineFile(path, threat, wantSHA string) (Record, error) {
+func (e Engine) quarantineFile(ctx context.Context, path, threat, wantSHA string) (Record, error) {
 	if e.inside(path) {
 		return Record{}, errInside
 	}
@@ -248,7 +257,28 @@ func (e Engine) quarantineFile(path, threat, wantSHA string) (Record, error) {
 	if insideDir(real, path) {
 		return Record{}, errInside
 	}
-	pd, err := openSecureDir(filepath.Dir(path))
+	if !absClean(path) {
+		return Record{}, errPathNotClean
+	}
+	// Only a file that is infected right now is moved. It is read and hashed first, with no handle held, then scanned alone by its name (a scanner
+	// cannot always read a file that is held open), then opened again for the move: it must be the very file that was scanned (device, inode, hash).
+	// Whatever a job or an older scan claimed, a file that the scanner does not call infected stays where it is.
+	c, err := statCandidate(path, 0)
+	if err != nil {
+		return Record{}, err
+	}
+	if wantSHA != "" && wantSHA != c.sum {
+		return Record{}, errHashMismatch
+	}
+	found, err := e.confirmInfected(ctx, []string{path}, confirmTime)
+	if err != nil {
+		return Record{}, err
+	}
+	sig, hit := found[path]
+	if !hit {
+		return Record{}, errNotInfected
+	}
+	pd, err := openSecureDirRO(filepath.Dir(path)) // the file leaves through its own handle: the parent is only read
 	if err != nil {
 		return Record{}, err
 	}
@@ -262,8 +292,11 @@ func (e Engine) quarantineFile(path, threat, wantSHA string) (Record, error) {
 	if err != nil {
 		return Record{}, err
 	}
-	if wantSHA != "" && wantSHA != sum {
-		return Record{}, errHashMismatch
+	if !h.meta.same(c.meta) || sum != c.sum {
+		return Record{}, errChanged
+	}
+	if threat == "" {
+		threat = sig
 	}
 	id, err := newID()
 	if err != nil {
@@ -273,6 +306,7 @@ func (e Engine) quarantineFile(path, threat, wantSHA string) (Record, error) {
 	if h.meta.HasOwner {
 		rec.Owner = &Owner{UID: int(h.meta.UID), GID: int(h.meta.GID)}
 	}
+	rec.ACL = h.aclString()
 	linked := h.meta.Links > 1
 	if linked {
 		rec.HardLinked = int(h.meta.Links - 1)
@@ -282,7 +316,7 @@ func (e Engine) quarantineFile(path, threat, wantSHA string) (Record, error) {
 		return Record{}, err
 	}
 	// A hard-linked file is copied rather than renamed so that its permissions (shared with the other names) are never changed.
-	if err := moveHeld(h, qd, id+".bin", finalize{Skip: true}, finalize{Perm: 0o600, Skip: linked, Protect: true}, sum, linked); err != nil {
+	if err := moveHeld(h, qd, id+".bin", finalize{Skip: true}, finalize{Perm: 0o600, SetPerm: true, Skip: linked, Protect: true}, sum, linked); err != nil {
 		if !qd.has(id + ".bin") { // a payload that did get there (a lost race after the rename) stays recorded and visible
 			_ = qd.removeName(id + ".json")
 		}
@@ -385,7 +419,7 @@ func (e Engine) restore(id string) (Record, error) {
 	}
 	defer pd.Close()
 	// restored without any execute bit, with the recorded owner and group, set on the open file before it gets its final name
-	pre := finalize{Perm: os.FileMode(rec.Mode) & 0o666, Owner: rec.Owner, Inherit: true}
+	pre := finalize{Perm: os.FileMode(rec.Mode) & 0o666, SetPerm: true, Owner: rec.Owner, Inherit: true, ACL: rec.ACL}
 	if err := moveHeld(h, pd, filepath.Base(rec.OriginalPath), pre, finalize{}, sum, h.meta.Links > 1); err != nil {
 		return Record{}, err
 	}

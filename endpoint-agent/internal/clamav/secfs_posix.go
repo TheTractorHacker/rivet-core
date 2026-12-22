@@ -163,10 +163,40 @@ func (h *heldFile) removeSource() error {
 func (h *heldFile) protect(f finalize) error { return f.apply(h.f) }
 
 func setFileProtection(h *os.File, f finalize) error {
-	if f.Perm == 0 {
+	if f.Perm == 0 && !f.SetPerm {
 		return nil
 	}
 	return h.Chmod(f.Perm)
+}
+
+// openSecureDirRO opens a directory only to read it (on Windows with no write access, so it can be held next to a handle that adds files).
+func openSecureDirRO(path string) (*secureDir, error) { return openSecureDir(path) }
+
+// aclString is the Windows DACL of the file; there is none here.
+func (h *heldFile) aclString() string { return "" }
+
+// renameHeld renames out (a file this process created in d under tmp) to name, never replacing anything. The directory's owner may swap the temporary
+// name for another file at any moment, so the name is checked before and after, and what moved is put back when it is not the file that was written.
+func (d *secureDir) renameHeld(out *os.File, tmp, name string) error {
+	var st unix.Stat_t
+	if err := unix.Fstat(int(out.Fd()), &st); err != nil {
+		return err
+	}
+	want := metaOf(&st)
+	if !d.stillIs(tmp, want) {
+		return errChanged
+	}
+	if err := renameNoReplace(d.fd, tmp, d.fd, name); err != nil {
+		if errors.Is(err, unix.EEXIST) {
+			return errExists
+		}
+		return err
+	}
+	if !d.stillIs(name, want) {
+		_ = renameNoReplace(d.fd, name, d.fd, tmp) // not what was written: put it back and let the caller remove it
+		return errChanged
+	}
+	return nil
 }
 
 // renameWithin renames a name to another in the same directory, never replacing.

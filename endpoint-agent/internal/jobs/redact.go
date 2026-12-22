@@ -113,3 +113,58 @@ func RedactJSONStrings(doc string, literals ...string) string {
 		return strings.TrimRight(buf.String(), "\n")
 	})
 }
+
+// RedactJSONStringsExcept is RedactJSONStrings, except that a string which is the value of one of the named members is only cleaned of the literal
+// secrets (the agent's own tokens), not of text that merely looks like a credential. It is for members that hold a file path or a hash: a file called
+// "password=1.exe" must keep its name, or the server could never name that file again.
+func RedactJSONStringsExcept(doc string, members map[string]bool, literals ...string) string {
+	if len(members) == 0 {
+		return RedactJSONStrings(doc, literals...)
+	}
+	locs := jsonStringRE.FindAllStringIndex(doc, -1)
+	var out strings.Builder
+	last, prevKey := 0, ""
+	for _, loc := range locs {
+		out.WriteString(doc[last:loc[0]])
+		last = loc[1]
+		lit := doc[loc[0]:loc[1]]
+		isValue := prevKey != "" && strings.HasSuffix(strings.TrimRight(doc[:loc[0]], " \t\r\n"), ":")
+		isKey := !isValue && strings.HasPrefix(strings.TrimLeft(doc[loc[1]:], " \t\r\n"), ":")
+		var s string
+		if json.Unmarshal([]byte(lit), &s) != nil {
+			out.WriteString(lit)
+			continue
+		}
+		if isKey {
+			prevKey = s
+			out.WriteString(RedactJSONStrings(lit, literals...))
+			continue
+		}
+		var r string
+		if isValue && members[prevKey] {
+			r = s
+			for _, l := range literals {
+				if len(l) >= 6 {
+					r = strings.ReplaceAll(r, l, redacted)
+				}
+			}
+		} else {
+			r = Redact(s, literals...)
+		}
+		prevKey = ""
+		if r == s {
+			out.WriteString(lit)
+			continue
+		}
+		var buf bytes.Buffer
+		enc := json.NewEncoder(&buf)
+		enc.SetEscapeHTML(false)
+		if enc.Encode(r) != nil {
+			out.WriteString(lit)
+			continue
+		}
+		out.WriteString(strings.TrimRight(buf.String(), "\n"))
+	}
+	out.WriteString(doc[last:])
+	return out.String()
+}
