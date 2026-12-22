@@ -18,6 +18,9 @@ final class SecurityIntegrationException extends \RuntimeException
     /** The manager, indexer or CA address changed, so the stored secrets were removed: they must be entered again. */
     public const SECRETS_REQUIRED = 'secrets_required';
 
+    /** Someone else saved this connection after it was read: nothing was written. */
+    public const CONFLICT = 'conflict';
+
     public function __construct(public readonly string $reason, string $message)
     {
         parent::__construct($message);
@@ -31,5 +34,10 @@ final class SecurityIntegrationException extends \RuntimeException
     public static function secretsRequired(): self
     {
         return new self(self::SECRETS_REQUIRED, 'The address of the connection changed, so its stored passwords were removed. Enter the passwords again.');
+    }
+
+    public static function conflict(): self
+    {
+        return new self(self::CONFLICT, 'This connection was changed by someone else while you were editing it. Reload it and try again.');
     }
 }

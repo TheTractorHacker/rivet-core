@@ -24,6 +24,8 @@ final class SecurityIntegration
         public readonly array $settings,
         public readonly array $secretNames,
         public readonly string $updatedAt,
+        /** Counts the saves of this row (migration 0075): a save that passes the version it read is refused when someone saved in between. */
+        public readonly ?int $version = null,
     ) {
     }
 

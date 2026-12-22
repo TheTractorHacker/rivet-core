@@ -115,7 +115,7 @@ final class SecurityHttp
         } catch (AccessDenied) {
             return self::json(403, ['error' => 'Your role cannot do that.', 'code' => 'forbidden']);
         } catch (SecurityIntegrationException $e) {
-            return self::json($e->reason === SecurityIntegrationException::ADMIN_REQUIRED ? 403 : 422, ['error' => $e->getMessage(), 'code' => $e->reason]);
+            return self::json($e->reason === SecurityIntegrationException::ADMIN_REQUIRED ? 403 : ($e->reason === SecurityIntegrationException::CONFLICT ? 409 : 422), ['error' => $e->getMessage(), 'code' => $e->reason]);
         } catch (ConfigDisabled) {
             return self::json(404, ['error' => 'This Security feature is not enabled.', 'code' => 'disabled']);
         } catch (WazuhException $e) {
