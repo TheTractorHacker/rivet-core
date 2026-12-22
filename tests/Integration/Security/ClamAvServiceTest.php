@@ -179,7 +179,7 @@ final class ClamAvServiceTest extends TestCase
     {
         $scan = $this->svc->requestScan($this->dev(), new ScanRequest(['/home']), 5);
         $this->svc->applyJob($this->dev(), $this->finish($scan['job_id'], 'succeeded', (string) json_encode(['ok' => true, 'scanner' => 'clamscan', 'scanned_files' => 1, 'infected_files' => 1,
-            'findings' => [['path' => '/home/u/bad.exe', 'threat' => 'Win.Test']]])));
+            'findings' => [['path' => '/home/u/bad.exe', 'threat' => 'Win.Test', 'verified' => true]]])));
         $finding = $this->findings->list(null, 3)[0];
 
         $this->assertFalse($this->svc->requestQuarantine($this->dev(), 5, '/home/u/bad.exe', 'Win.Test', 999)['ok'], 'a finding that is not this device\'s is refused');

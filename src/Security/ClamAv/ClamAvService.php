@@ -5,8 +5,11 @@ declare(strict_types=1);
 namespace RivetCore\Security\ClamAv;
 
 use RivetCore\Contracts\AccessPolicyInterface;
+use RivetCore\Rmm\Contracts\RmmBridgeInterface;
+use RivetCore\Rmm\Crypto\Redactor;
 use RivetCore\Rmm\Job\JobService;
 use RivetCore\Rmm\Settings\RmmSettings;
+use RivetCore\Rmm\Support\RmmEventPublisher;
 use RivetCore\Rmm\Support\Sql;
 use RivetCore\Security\FindingStatus;
 use RivetCore\Security\HealthStatus;
@@ -23,15 +26,29 @@ use RivetCore\Security\Severity;
  * Queues the ClamAV jobs (status, scan, quarantine, restore, delete) as signed Rmm jobs and applies what the agent reports: device state (version, signature age,
  * service health), findings and quarantine records. A request needs the `clamav` switch (with `security_config` and `security_providers`) and the ability
  * (`security.view` for a status read, `security.manage` for the rest). A report is applied once per job (ledger table `clamav_job`) and is applied whatever the
- * switch says: a result that arrives is never lost.
+ * switch says: a result that arrives is never lost (a job that failed is recorded as a failure, see below).
  *
  * The scan never changes a file. Quarantine, restore and delete are separate, audited requests; nothing is moved automatically.
+ *
+ * A result is never read as better than it is. A scan finding the agent flags `unverified` is stored as a finding marked "Unverified detection" (external id
+ * `cu:`), never dropped and never offered for quarantine; when the count of infected files is above the list, or the scan is flagged `findings_ambiguous`, one
+ * finding per device records that detections could not be listed (external id `cl:`, see {@see FindingOutcome::markOf()}). A quarantine, restore or delete job
+ * that did not go through is recorded on the finding ({@see FindingDetailStore}, {@see FindingOutcome}), in the audit log (`clamav.<quarantine|restore|delete>.failed`)
+ * and as an alert (see {@see ClamAvActionAlerts}: a `security_alert_state` row and the edition's bridge alert, then `rmm.security.alert_opened` with the real alert id;
+ * one alert per finding, held item or file, closed when a later request succeeds or the finding is resolved); the finding stays as it was (open). A quarantine that
+ * left other hard links is recorded the same way and the finding is not resolved. The alert needs the optional last arguments `$events` and `$bridge` (the module
+ * passes both); without a bridge no alert is opened (the rest is recorded all the same).
  *
  * @api
  */
 final class ClamAvService
 {
+    /** `clamav_job.result` of a scan applied without a report: the real report is applied when it arrives. */
+    private const NO_REPORT = 'no_report';
+
     private readonly SecurityAccess $access;
+    private readonly FindingDetailStore $details;
+    private readonly ?ClamAvActionAlerts $alerts;
 
     public function __construct(
         private readonly Sql $sql,
@@ -42,8 +59,12 @@ final class ClamAvService
         private readonly QuarantineStore $quarantine,
         private readonly SecurityAudit $audit = new SecurityAudit(),
         ?AccessPolicyInterface $policy = null,
+        ?RmmEventPublisher $events = null,
+        ?RmmBridgeInterface $bridge = null,
     ) {
         $this->access = new SecurityAccess($policy);
+        $this->details = new FindingDetailStore($sql, $policy);
+        $this->alerts = $bridge === null ? null : new ClamAvActionAlerts($sql, $settings, $bridge, $events);
     }
 
     public const HISTORY_MAX = 200;
@@ -99,14 +120,20 @@ final class ClamAvService
 
     /**
      * Move one file to the agent's quarantine. `$findingId` ties it to the finding it answers (that finding is resolved when the file is held).
+     * `$sha256` is the hash the file had when a scan reported it: it is sent (the agent then moves the file only if it still has that hash) only to a device whose
+     * agent announced `clamav:sha256`; for any other device it is left out and the result says `sha256_checked` false. Without `$sha256`, the hash recorded for the
+     * finding is used when `$path` is that finding's own path.
      *
      * @param array<string,mixed> $dev
-     * @return array{ok:bool,job_id?:string,skipped?:string,error?:string,code?:string}
+     * @return array{ok:bool,job_id?:string,skipped?:string,error?:string,code?:string,sha256_checked?:bool}
      */
-    public function requestQuarantine(array $dev, ?int $actorUserId, string $path, string $threat = '', ?int $findingId = null): array
+    public function requestQuarantine(array $dev, ?int $actorUserId, string $path, string $threat = '', ?int $findingId = null, ?string $sha256 = null): array
     {
         $client = (int) $dev['client_id'];
         $this->access->require($actorUserId, SecurityAbility::MANAGE, $client);
+        if ($sha256 !== null && preg_match(ClamAvProtocol::SHA256_RE, $sha256) !== 1) {
+            return ['ok' => false, 'error' => 'The hash must be 64 lower-case hex characters.', 'code' => 'invalid'];
+        }
         $params = ['action' => 'quarantine', 'path' => $path];
         if ($threat !== '') {
             $params['threat'] = mb_substr($threat, 0, 120);
@@ -116,9 +143,49 @@ final class ClamAvService
             if ($f === null || $f->provider !== ClamAvProtocol::PROVIDER || $f->deviceId !== (int) $dev['device_id']) {
                 return ['ok' => false, 'error' => 'That finding is not a ClamAV finding of this device.', 'code' => 'invalid'];
             }
+            if (($block = $this->quarantineBlock($f, (int) $dev['device_id'])) !== null) {
+                return ['ok' => false, 'error' => $block, 'code' => 'invalid'];
+            }
+            if ($sha256 === null && ($this->exactPathOfFinding($client, $f)[0] ?? null) === $path) {
+                $sha256 = $this->details->hashOf($client, $findingId);
+            }
+        }
+        $checked = $sha256 !== null && $this->announced((int) $dev['device_id'], ClamAvProtocol::CAP_SHA256);
+        if ($checked) {
+            $params['sha256'] = $sha256;
+        }
+        $r = $this->queue($dev, ClamAvProtocol::JOB_QUARANTINE, $params, $actorUserId, 'manual', 'quarantine', $findingId);
+
+        return $r['ok'] ? $r + ['sha256_checked' => $checked] : $r;
+    }
+
+    /**
+     * Why a finding cannot be quarantined, or null. A finding that records detections without a file (`cl:`) or that the agent flagged `unverified` (`cu:`) never can.
+     * A finding without the agent's proof (`ca:` with the "Unverified detection" title) can only when the device's agent announced `clamav:verified`: it scans the file
+     * again before it moves it, so a finding forged by a file name cannot take another file away.
+     */
+    private function quarantineBlock(SecurityFinding $f, int $deviceId): ?string
+    {
+        if (str_starts_with($f->externalId, 'cl:')) {
+            return 'That finding records detections that could not be listed; it names no file.';
+        }
+        if (str_starts_with($f->externalId, 'cu:')) {
+            return 'The scanner\'s output for that detection could not be read with certainty, so no file can be named. Scan again, or check the device.';
+        }
+        if (FindingOutcome::markOf($f) === FindingOutcome::MARK_UNVERIFIED && !$this->announced($deviceId, ClamAvProtocol::CAP_VERIFIED)) {
+            return 'The agent did not confirm that detection with a separate scan of the file, and this device\'s agent does not scan a file again before it moves it (it did not announce ' . ClamAvProtocol::CAP_VERIFIED . '). Update the agent first.';
         }
 
-        return $this->queue($dev, ClamAvProtocol::JOB_QUARANTINE, $params, $actorUserId, 'manual', 'quarantine', $findingId);
+        return null;
+    }
+
+    /** Whether the device's agent announced a capability (read from its stored check-in state; false when nothing is stored). */
+    private function announced(int $deviceId, string $capability): bool
+    {
+        $raw = $this->sql->val('SELECT capabilities_json FROM rmm_device_state WHERE device_id = ?', [$deviceId]);
+        $caps = is_string($raw) ? json_decode($raw, true) : null;
+
+        return is_array($caps) && in_array($capability, $caps, true);
     }
 
     /**
@@ -128,7 +195,7 @@ final class ClamAvService
      * is another client's, another device's or not ClamAV's is refused; a resolved finding is refused (its file is already handled).
      *
      * @param array<string,mixed> $dev
-     * @return array{ok:bool,job_id?:string,skipped?:string,error?:string,code?:string}
+     * @return array{ok:bool,job_id?:string,skipped?:string,error?:string,code?:string,sha256_checked?:bool}
      */
     public function requestQuarantineOfFinding(array $dev, ?int $actorUserId, int $findingId): array
     {
@@ -144,7 +211,10 @@ final class ClamAvService
         if ($f->status === FindingStatus::Resolved) {
             return ['ok' => false, 'error' => 'That finding is already resolved.', 'code' => 'conflict'];
         }
-        $found = self::pathOfFinding($f);
+        if (($block = $this->quarantineBlock($f, (int) $dev['device_id'])) !== null) {
+            return ['ok' => false, 'error' => $block, 'code' => 'invalid'];
+        }
+        $found = $this->exactPathOfFinding((int) $dev['client_id'], $f);
         if ($found === null) {
             return ['ok' => false, 'error' => 'The finding does not hold a file path that can be quarantined.', 'code' => 'invalid'];
         }
@@ -162,16 +232,44 @@ final class ClamAvService
         if ($f->provider !== ClamAvProtocol::PROVIDER || $f->deviceId === null) {
             return null;
         }
-        $title = $f->title;
-        for ($at = strpos($title, ' in '); $at !== false; $at = strpos($title, ' in ', $at + 1)) {
-            $threat = substr($title, 0, $at);
-            $path = substr($title, $at + 4);
-            if ($threat !== '' && ClamAvProtocol::isCleanAbsolutePath($path) && hash_equals($f->externalId, 'ca:' . sha1($f->deviceId . '|' . $path . '|' . $threat))) {
-                return [$path, $threat];
+        $titles = [$f->title];
+        if (str_starts_with($f->title, ClamAvProtocol::UNVERIFIED_PREFIX)) {
+            $titles[] = substr($f->title, strlen(ClamAvProtocol::UNVERIFIED_PREFIX));   // a finding without the agent's proof: "Unverified detection: <threat> in <path>"
+        }
+        foreach ($titles as $title) {
+            for ($at = strpos($title, ' in '); $at !== false; $at = strpos($title, ' in ', $at + 1)) {
+                $threat = substr($title, 0, $at);
+                $path = substr($title, $at + 4);
+                if ($threat !== '' && ClamAvProtocol::isCleanAbsolutePath($path) && hash_equals($f->externalId, 'ca:' . sha1($f->deviceId . '|' . $path . '|' . $threat))) {
+                    return [$path, $threat];
+                }
             }
         }
 
         return null;
+    }
+
+    /**
+     * {@see pathOfFinding()}, and for a finding whose title shows the path redacted (the title leaves the application in alerts, tickets and webhooks) the exact path
+     * kept in its detail row, accepted only when it hashes to the finding's external id.
+     *
+     * @return array{0:string,1:string}|null [path, threat]
+     */
+    private function exactPathOfFinding(int $client, SecurityFinding $f): ?array
+    {
+        $exact = $f->id === null ? '' : $this->details->exactPathOf($client, $f->id);
+        if ($exact === '' || $f->provider !== ClamAvProtocol::PROVIDER || $f->deviceId === null || !ClamAvProtocol::isCleanAbsolutePath($exact)) {
+            return self::pathOfFinding($f);
+        }
+        $title = str_starts_with($f->title, ClamAvProtocol::UNVERIFIED_PREFIX) ? substr($f->title, strlen(ClamAvProtocol::UNVERIFIED_PREFIX)) : $f->title;
+        for ($at = strpos($title, ' in '); $at !== false; $at = strpos($title, ' in ', $at + 1)) {
+            $threat = substr($title, 0, $at);
+            if ($threat !== '' && hash_equals($f->externalId, 'ca:' . sha1($f->deviceId . '|' . $exact . '|' . $threat))) {
+                return [$exact, $threat];
+            }
+        }
+
+        return self::pathOfFinding($f);
     }
 
     /**
@@ -321,10 +419,16 @@ final class ClamAvService
     public function applyJob(array $dev, array $job): bool
     {
         $led = $this->sql->one('SELECT * FROM clamav_job WHERE job_id = ? AND device_id = ?', [(string) $job['job_id'], (int) $dev['device_id']]);
-        if ($led === null || $led['applied_at'] !== null) {
+        if ($led === null) {
             return false;
         }
-        if ($this->sql->run('UPDATE clamav_job SET applied_at = ? WHERE job_id = ? AND applied_at IS NULL', [$this->sql->utcNow(), (string) $job['job_id']]) !== 1) {
+        if ($led['applied_at'] !== null) {
+            // A scan applied without a report (a job given up as lost, then the real report came) is applied again, once, when the report is here.
+            if ((string) $led['type'] !== ClamAvProtocol::JOB_SCAN || (string) $led['result'] !== self::NO_REPORT || (string) ($job['output'] ?? '') === ''
+                || $this->sql->run('UPDATE clamav_job SET result = NULL WHERE job_id = ? AND result = ?', [(string) $job['job_id'], self::NO_REPORT]) !== 1) {
+                return false;
+            }
+        } elseif ($this->sql->run('UPDATE clamav_job SET applied_at = ? WHERE job_id = ? AND applied_at IS NULL', [$this->sql->utcNow(), (string) $job['job_id']]) !== 1) {
             return false;
         }
         $failed = (string) $job['state'] !== 'succeeded';
@@ -336,12 +440,10 @@ final class ClamAvService
                 }
                 break;
             case ClamAvProtocol::JOB_SCAN:
-                $this->applyScan($dev, $led, $failed ? null : $out, (string) $job['state']);
+                $this->applyScan($dev, $led, $out, (string) $job['state']);
                 break;
             case ClamAvProtocol::JOB_QUARANTINE:
-                if (!$failed) {
-                    $this->applyQuarantine($dev, $led, $out);
-                }
+                $this->applyQuarantine($dev, $led, $out, (string) $job['state']);
                 break;
         }
 
@@ -356,17 +458,18 @@ final class ClamAvService
     public function applyPending(int $limit, callable $deviceLookup): int
     {
         $rows = $this->sql->all("SELECT j.* FROM clamav_job c JOIN endpoint_agent_jobs j ON j.job_id = c.job_id
-            WHERE c.applied_at IS NULL AND j.state IN ('succeeded','failed','timed_out','cancelled','expired','refused')
+            WHERE (c.applied_at IS NULL OR (c.type = '" . ClamAvProtocol::JOB_SCAN . "' AND c.result = '" . self::NO_REPORT . "' AND j.output IS NOT NULL AND j.output <> '')) AND j.state IN ('succeeded','failed','timed_out','cancelled','expired','refused')
               AND NOT (COALESCE(j.reason, '') IN ('result_lost','no_result_by_deadline','never_started') AND j.finished_at > ?) ORDER BY c.created_at LIMIT " . max(1, min(500, $limit)), [$this->sql->utcAt(-3600)]);
         $n = 0;
         foreach ($rows as $j) {
             $dev = $deviceLookup((int) $j['device_id']);
             if ($dev === null) {
-                $this->sql->run('UPDATE clamav_job SET applied_at = ? WHERE job_id = ?', [$this->sql->utcNow(), $j['job_id']]);
+                $this->sql->run("UPDATE clamav_job SET applied_at = COALESCE(applied_at, ?), result = CASE WHEN result = '" . self::NO_REPORT . "' THEN 'error' ELSE result END WHERE job_id = ?", [$this->sql->utcNow(), $j['job_id']]);
                 continue;
             }
             $n += $this->applyJob($dev, $j) ? 1 : 0;
         }
+        $this->alerts?->closeResolved();   // an alert of a failed quarantine whose finding was resolved or ignored meanwhile
 
         return $n;
     }
@@ -393,71 +496,272 @@ final class ClamAvService
     }
 
     /**
+     * Applies the report of a scan job. Every decision uses the SERVER's time of receipt (a device's clock only travels in {@see ScanResult} as information: a wrong
+     * clock can neither hide a finding nor make one look old). A report is read whatever the job's state says: the result of a scan that came late or after the
+     * deadline (`failed`, `timed_out`) still counts, and `clamav.scan.late` is audited. A scan that ran but whose report cannot be read at all, or came back empty
+     * although the job succeeded, leaves the device's "detections could not be listed" finding: never nothing.
+     *
      * @param array<string,mixed> $dev
      * @param array<string,mixed> $led
      */
-    private function applyScan(array $dev, array $led, ?string $out, string $state): void
+    private function applyScan(array $dev, array $led, string $out, string $state): void
     {
-        $result = $out === null ? ($state === 'cancelled' ? 'cancelled' : 'error') : null;
-        $scanned = $infected = null;
+        $client = (int) $dev['client_id'];
+        $device = (int) $dev['device_id'];
+        $seen = new \DateTimeImmutable('@' . $this->sql->time());
         $ended = $this->sql->utcNow();
-        if ($out !== null) {
-            $r = ScanResult::fromReport($out);
-            if (is_string($r)) {
-                $result = $r === 'cancelled' ? 'cancelled' : 'error';
-            } else {
-                $result = $r->state();
-                $scanned = $r->scannedFiles;
-                $infected = $r->infectedFiles;
-                $ended = ($r->endedAt ?? new \DateTimeImmutable('@' . $this->sql->time()))->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d H:i:s');
-                $client = (int) $dev['client_id'];
-                $device = (int) $dev['device_id'];
-                $seen = $r->endedAt ?? new \DateTimeImmutable('@' . $this->sql->time());
-                foreach ($r->findings as $f) {
-                    $this->findings->record(new SecurityFinding(ClamAvProtocol::PROVIDER, $client, $device, Severity::High, 'malware', mb_substr($f['threat'] . ' in ' . $f['path'], 0, 300), '', $seen, $seen, 'ca:' . sha1($device . '|' . $f['path'] . '|' . $f['threat'])));
+        $scanned = $infected = null;
+        $r = $out === '' ? null : ScanResult::fromReport($out);
+        if ($r === null) {
+            $result = $state === 'cancelled' ? 'cancelled' : self::NO_REPORT;
+            if ($state === 'succeeded') {
+                $this->recordUnlisted($client, $device, $seen, ['the scan finished but sent no report']);
+            }
+        } elseif (is_string($r)) {
+            $result = $r === 'cancelled' ? 'cancelled' : 'error';
+            if (in_array($r, ['unreadable', 'output_too_large', 'output_cap_too_small'], true) && in_array($state, ['succeeded', 'failed', 'timed_out'], true)) {
+                $this->recordUnlisted($client, $device, $seen, ['the scan report could not be read']);
+            }
+        } else {
+            $result = $r->state();
+            $scanned = $r->scannedFiles;
+            $infected = $r->infectedFiles;
+            $noHash = [];
+            foreach ($r->findings as $f) {
+                // `cu:` the agent flags the entry itself (its line may be forged); `ca:` with the title prefix: no proof (an agent from before `verified`, or one that did
+                // not verify this file); `ca:` without it: the agent says a separate scan of exactly that file confirmed it.
+                $flagged = isset($f['unverified']);
+                $unverified = $flagged || !isset($f['verified']);
+                // The title leaves the application (alerts, tickets, webhooks): it shows the path redacted. The exact path stays in the detail row, for the quarantine.
+                $shown = Redactor::redact($f['path'], true, false);   // a 64-digit hex file name is a name, not a secret
+                $id = $this->findings->record(new SecurityFinding(ClamAvProtocol::PROVIDER, $client, $device, Severity::High, 'malware',
+                    mb_substr(($unverified ? ClamAvProtocol::UNVERIFIED_PREFIX : '') . $f['threat'] . ' in ' . $shown, 0, 300), '', $seen, $seen, ($flagged ? 'cu:' : 'ca:') . sha1($device . '|' . $f['path'] . '|' . $f['threat'])));
+                $this->details->notePath($client, $id, $shown === $f['path'] ? '' : $f['path']);
+                if (isset($f['sha256']) || $unverified) {
+                    $this->details->noteScan($client, $id, $f['sha256'] ?? '', $unverified);
+                } else {
+                    $noHash[] = $id;
                 }
+            }
+            $this->details->clearHashes($client, $noHash);   // a hash an earlier scan recorded is not kept for a file this scan reported without one
+            if ($r->unlistedDetections()) {
+                $why = [];
+                if ($r->findingsAmbiguous) {
+                    $why[] = 'the scanner\'s output could not be read with certainty';
+                }
+                if ($r->unlistedCount() > 0) {
+                    $why[] = $r->unlistedCount() . ' infected ' . ($r->unlistedCount() === 1 ? 'file' : 'files') . ' beyond the list';
+                }
+                $this->recordUnlisted($client, $device, $seen, $why);
+            }
+            if ($state !== 'succeeded') {
+                $this->audit->record('clamav.scan.late', $led['requested_by'] === null ? null : (int) $led['requested_by'], 'endpoint_agent_device', $device, 'ClamAV scan result received after the job was closed',
+                    ['client_id' => $client, 'device_id' => $device, 'job_id' => (string) $led['job_id'], 'job_state' => $state, 'infected_files' => $r->infectedFiles]);
             }
         }
         $this->sql->run('UPDATE clamav_job SET result = ?, scanned_files = ?, infected_files = ?, ended_at = ? WHERE job_id = ?', [$result, $scanned, $infected, $ended, (string) $led['job_id']]);
     }
 
     /**
+     * The one finding per device that says "this device has detections that could not be listed" (external id `cl:<device>`). It is opened again when a later scan
+     * reports such detections and a person had ignored it (an acknowledged one stays acknowledged); a resolved one reopens as any finding does.
+     *
+     * @param list<string> $why
+     */
+    private function recordUnlisted(int $client, int $device, \DateTimeImmutable $seen, array $why): void
+    {
+        $id = $this->findings->record(new SecurityFinding(ClamAvProtocol::PROVIDER, $client, $device, Severity::High, 'malware',
+            mb_substr('Detections on this device could not be listed (' . implode('; ', $why) . ')', 0, 300), '', $seen, $seen, 'cl:' . $device));
+        // The report of a scan is applied as the system, not for a person: the finding is reopened by its own statement and audited as a status change without an actor.
+        if ($this->sql->run("UPDATE security_finding SET status = 'open', status_by = NULL, status_at = ? WHERE client_id = ? AND id = ? AND status = 'ignored'", [$this->sql->utcNow(), $client, $id]) === 1) {
+            $this->audit->record(SecurityAudit::FINDING_STATUS_CHANGED, null, 'security_finding', $id, 'Security finding status changed to open', ['client_id' => $client, 'from' => 'ignored', 'to' => 'open']);
+        }
+    }
+
+    /**
+     * Applies the report of a quarantine, restore or delete job. What the agent answers must be what the server asked (the ledger's intent): a report for another
+     * action, an item that is not the one asked about, or a finding or record that is not this client's and this device's is never applied, it is a failure.
+     *
      * @param array<string,mixed> $dev
      * @param array<string,mixed> $led
      */
-    private function applyQuarantine(array $dev, array $led, string $out): void
+    private function applyQuarantine(array $dev, array $led, string $out, string $state): void
     {
-        $r = json_decode($out, true);
-        if (!is_array($r) || ($r['ok'] ?? false) !== true || !is_string($r['action'] ?? null)) {
+        $r = $out === '' ? null : (json_decode($out, true) ?? false);   // null: the device said nothing; false: it said something that is not JSON
+        if ($state !== 'succeeded' || !is_array($r) || ($r['ok'] ?? false) !== true || !is_string($r['action'] ?? null)) {
+            $this->applyActionFailure($dev, $led, $state, $r);
+
             return;
         }
         $client = (int) $dev['client_id'];
         $device = (int) $dev['device_id'];
         $by = $led['requested_by'] === null ? null : (int) $led['requested_by'];
+        $intent = (string) $led['intent'];
+        $asked = $intent === 'quarantine' ? 'quarantine' : ($intent === 'delete' ? 'delete' : ($intent === 'restore' || $intent === 'false_positive' ? 'restore' : ''));
         $item = is_array($r['item'] ?? null) ? $r['item'] : [];
         $id = is_string($item['id'] ?? null) && preg_match(ClamAvProtocol::ITEM_ID_RE, $item['id']) === 1 ? $item['id'] : null;
-        if ($r['action'] === 'quarantine' && $id !== null) {
+        if ($asked === '' || $r['action'] !== $asked || $id === null) {
+            $this->applyActionFailure($dev, $led, $state, ['ok' => false, 'detail' => $r['action'] !== $asked || $asked === '' ? 'action_mismatch' : 'unrecognised']);
+
+            return;
+        }
+        if ($asked === 'quarantine') {
             $findingId = $led['ref_id'] === null ? null : (int) $led['ref_id'];
+            if ($findingId !== null && !$this->findingExists($client, $device, $findingId)) {
+                $findingId = null;   // not a ClamAV finding of this client's device: the item is recorded, no finding is touched
+            }
             $recId = $this->quarantine->record($client, $device, $id, is_string($item['original_path'] ?? null) ? $item['original_path'] : '', is_string($item['sha256'] ?? null) ? $item['sha256'] : '', is_int($item['size'] ?? null) ? $item['size'] : 0, is_string($item['threat'] ?? null) ? $item['threat'] : '', $findingId, $by);
-            $this->audit->record('clamav.quarantine.quarantined', $by, 'clamav_quarantine', $recId, 'ClamAV quarantined a file', ['client_id' => $client, 'device_id' => $device]);
-            if ($findingId !== null && $by !== null) {
-                $this->findings->setStatus($by, $client, $findingId, FindingStatus::Resolved);
+            // Other hard links to the content: the agent says so with `hard_linked` (the number of other links left; `true` when it does not count them).
+            // Anything but absent, false or 0 is read as "links remain".
+            $hard = $item['hard_linked'] ?? $r['hard_linked'] ?? null;
+            $remain = $hard !== null && $hard !== false && $hard !== 0;
+            $links = is_int($hard) && $hard > 0 ? $hard : null;
+            $meta = ['client_id' => $client, 'device_id' => $device];
+            if ($remain) {
+                $meta += ['hard_links_remain' => true, 'links_remaining' => $links];
+            }
+            $this->audit->record('clamav.quarantine.quarantined', $by, 'clamav_quarantine', $recId, 'ClamAV quarantined a file', $meta);
+            if ($findingId !== null) {
+                if ($remain) {
+                    // The file that was named is held, but the content is still reachable under another name: the finding stays open and says so.
+                    $this->details->recordOutcome($client, $findingId, FindingOutcome::LINKS_REMAIN, 'hard_linked', $links, (string) $led['job_id']);
+                    $this->raise($dev, $led, $findingId, null, 'quarantine', 'hard_linked', FindingOutcome::LINKS_REMAIN, $links, 'warning');
+                } elseif ($by !== null) {
+                    $this->findings->setStatus($by, $client, $findingId, FindingStatus::Resolved);
+                    $this->details->clearOutcome($client, $findingId);
+                }
+            }
+            if (!$remain) {
+                if ($findingId !== null) {
+                    $this->alerts?->close($client, ClamAvActionAlerts::findingKey($findingId));
+                }
+                if (is_string($item['original_path'] ?? null)) {
+                    $this->alerts?->close($client, ClamAvActionAlerts::pathKey($device, $item['original_path']));
+                }
             }
 
             return;
         }
+        // restore or delete: the record must be this device's and the item the one asked about
         $recId = $led['ref_id'] === null ? 0 : (int) $led['ref_id'];
-        if ($recId <= 0) {
+        $rec = $recId <= 0 ? null : $this->sql->one('SELECT item_id, finding_id FROM clamav_quarantine WHERE client_id = ? AND device_id = ? AND id = ?', [$client, $device, $recId]);
+        if ($rec === null || !hash_equals((string) $rec['item_id'], $id)) {
+            $this->applyActionFailure($dev, $led, $state, ['ok' => false, 'detail' => 'action_mismatch']);
+
             return;
         }
-        $to = match ((string) $led['intent'] . '|' . $r['action']) {
-            'false_positive|restore' => QuarantineStatus::FalsePositive,
-            'restore|restore' => QuarantineStatus::Restored,
-            'delete|delete' => QuarantineStatus::Deleted,
-            default => null,
+        $to = match ($intent) {
+            'false_positive' => QuarantineStatus::FalsePositive,
+            'restore' => QuarantineStatus::Restored,
+            default => QuarantineStatus::Deleted,
         };
-        if ($to !== null) {
-            $this->quarantine->setStatus($by, $client, $recId, $to, false);
+        $this->quarantine->setStatus($by, $client, $recId, $to, false);
+        $this->alerts?->close($client, ClamAvActionAlerts::recordKey($recId));
+        if ($rec['finding_id'] !== null && $this->findingExists($client, $device, (int) $rec['finding_id'])) {
+            $this->details->clearOutcome($client, (int) $rec['finding_id']);   // a restore_failed (or delete_failed) of an earlier attempt no longer holds
+        }
+    }
+
+    /**
+     * A quarantine, restore or delete job that did not go through (the job failed, timed out, expired, was refused or cancelled, or its report says `ok` false or
+     * cannot be read): it is recorded, never ignored. Nothing about the item changes (the finding stays as it was, a record stays held); the reason is a closed code
+     * (the agent's own `detail` when it is `[a-z0-9_]` only, else the job state, else `unrecognised`; free text from the device is never kept); the finding it
+     * belongs to gets the outcome ({@see FindingOutcome}); the audit log gets `clamav.<quarantine|restore|delete>.failed` (ids and the reason, never a path); and
+     * `rmm.security.alert_opened` is published.
+     *
+     * @param array<string,mixed> $dev
+     * @param array<string,mixed> $led
+     */
+    private function applyActionFailure(array $dev, array $led, string $state, mixed $report): void
+    {
+        $detail = is_array($report) && array_key_exists('detail', $report) ? $report['detail'] : null;
+        if ($report === null) {
+            $reason = $state === 'succeeded' ? 'unrecognised' : $state;
+        } elseif (!is_array($report)) {
+            $reason = 'unrecognised';
+        } elseif ($detail === null) {
+            $reason = $state === 'succeeded' ? 'unrecognised' : $state;
+        } else {
+            $reason = is_string($detail) && preg_match('/^[a-z0-9_]{1,40}$/D', $detail) === 1 ? $detail : 'unrecognised';
+        }
+        if (preg_match('/^[a-z0-9_]{1,40}$/D', $reason) !== 1) {
+            $reason = 'unrecognised';
+        }
+        $client = (int) $dev['client_id'];
+        $intent = (string) $led['intent'];
+        $ref = $led['ref_id'] === null ? null : (int) $led['ref_id'];
+        $action = $intent === 'delete' ? 'delete' : ($intent === 'restore' || $intent === 'false_positive' ? 'restore' : 'quarantine');
+        $findingId = null;
+        $recordId = null;
+        if ($action === 'quarantine') {
+            $findingId = $ref !== null && $this->findingExists($client, (int) $dev['device_id'], $ref) ? $ref : null;
+        } elseif ($ref !== null) {
+            $row = $this->sql->one('SELECT id, finding_id FROM clamav_quarantine WHERE client_id = ? AND device_id = ? AND id = ?', [$client, (int) $dev['device_id'], $ref]);
+            if ($row !== null) {
+                $recordId = $ref;
+                $findingId = $row['finding_id'] !== null && $this->findingExists($client, (int) $dev['device_id'], (int) $row['finding_id']) ? (int) $row['finding_id'] : null;
+            }
+        }
+        $outcome = $action === 'restore' ? FindingOutcome::RESTORE_FAILED : ($action === 'delete' ? FindingOutcome::DELETE_FAILED : ($reason === 'sha256_mismatch' ? FindingOutcome::FILE_CHANGED : FindingOutcome::QUARANTINE_FAILED));
+        if ($findingId !== null) {
+            $this->details->recordOutcome($client, $findingId, $outcome, $reason, null, (string) $led['job_id']);
+        }
+        $this->audit->record('clamav.' . $action . '.failed', $led['requested_by'] === null ? null : (int) $led['requested_by'], 'endpoint_agent_device', (int) $dev['device_id'], 'ClamAV ' . $action . ' did not go through',
+            ['client_id' => $client, 'device_id' => (int) $dev['device_id'], 'job_id' => (string) $led['job_id'], 'job_state' => $state, 'reason' => $reason, 'finding_id' => $findingId, 'record_id' => $recordId]);
+        $this->raise($dev, $led, $findingId, $recordId, $action, $reason, $outcome, null, 'error');
+    }
+
+    /** A ClamAV finding of this client's device: an id from the ledger or from a record is never trusted without it. */
+    private function findingExists(int $clientId, int $deviceId, int $findingId): bool
+    {
+        return $this->sql->val('SELECT id FROM security_finding WHERE client_id = ? AND provider = ? AND device_id = ? AND id = ?', [$clientId, ClamAvProtocol::PROVIDER, $deviceId, $findingId]) !== null;
+    }
+
+    /**
+     * Opens the alert of an action that did not go through ({@see ClamAvActionAlerts::open()}: one per finding, held item or file, so a retry that fails again opens
+     * nothing). Fields of the `rmm.security.alert_opened` event beyond the common ones: `finding_id` (or null), `action` (`quarantine`, `restore`, `delete`) and
+     * `reason` (the closed code). Needs the optional bridge; never throws.
+     *
+     * @param array<string,mixed> $dev
+     * @param array<string,mixed> $led
+     */
+    private function raise(array $dev, array $led, ?int $findingId, ?int $recordId, string $action, string $reason, string $outcome, ?int $links, string $severity): void
+    {
+        if ($this->alerts === null) {
+            return;
+        }
+        try {
+            $alertFinding = null;
+            if ($action === 'quarantine') {
+                $key = null;
+                if ($findingId !== null) {
+                    $key = ClamAvActionAlerts::findingKey($findingId);
+                    $alertFinding = $findingId;
+                } else {
+                    // A file without a finding: one alert per file. The file being gone ends it (there is nothing left to quarantine); a finding that names the file is
+                    // looked up so that resolving it closes the alert too.
+                    $params = json_decode((string) $this->sql->val('SELECT params_json FROM endpoint_agent_jobs WHERE job_id = ?', [(string) $led['job_id']]), true);
+                    if (is_array($params) && is_string($params['path'] ?? null)) {
+                        $key = ClamAvActionAlerts::pathKey((int) $dev['device_id'], $params['path']);
+                        if ($reason === 'not_found') {
+                            $this->alerts->close((int) $dev['client_id'], $key);
+
+                            return;
+                        }
+                        if (is_string($params['threat'] ?? null)) {
+                            $fid = $this->sql->val('SELECT id FROM security_finding WHERE client_id = ? AND provider = ? AND device_id = ? AND external_id = ?',
+                                [(int) $dev['client_id'], ClamAvProtocol::PROVIDER, (int) $dev['device_id'], 'ca:' . sha1((int) $dev['device_id'] . '|' . $params['path'] . '|' . $params['threat'])]);
+                            $alertFinding = $fid === null ? null : (int) $fid;
+                        }
+                    }
+                }
+            } else {
+                $key = $recordId === null ? null : ClamAvActionAlerts::recordKey($recordId);
+            }
+            $key ??= 'clamav:job:' . (string) $led['job_id'];
+            $this->alerts->open($dev, $key, $alertFinding, $severity, 'ClamAV: ' . FindingOutcome::describe($outcome, $reason, $links), ['finding_id' => $findingId, 'action' => $action, 'reason' => $reason]);
+        } catch (\Throwable $e) {
+            error_log('clamav: alert failed: ' . get_class($e));
         }
     }
 }

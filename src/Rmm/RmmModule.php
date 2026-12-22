@@ -743,7 +743,7 @@ final class RmmModule
         $this->registerClamAvJobTypes($this->jobs()->registry());   // the switch may have been turned on after the job service was built
 
         return $this->clamAvService ??= new \RivetCore\Security\ClamAv\ClamAvService($this->sql(), $this->jobs(), $this->settings(), $this->securityFindings(), new \RivetCore\Security\SecurityDeviceStateStore($this->sql()),
-            new \RivetCore\Security\ClamAv\QuarantineStore($this->sql(), $this->securityAudit()), $this->securityAudit(), $this->policy);
+            new \RivetCore\Security\ClamAv\QuarantineStore($this->sql(), $this->securityAudit()), $this->securityAudit(), $this->policy, $this->eventPublisher(), $this->bridge);
     }
 
     private function securityScheduler(): \RivetCore\Security\SecurityScheduler
@@ -792,7 +792,29 @@ final class RmmModule
             return array_map(static fn (array $r): int => (int) $r['device_id'], $rows);
         };
 
-        return new \RivetCore\Security\Config\ConfigDeploymentService($sql, $this->configProfiles(), $this->configApprovals(), $this->securityProviders(), $scope, \RivetCore\Security\Config\ConfigGate::fromSettings($this->settings()), $this->securityAudit(), $this->policy);
+        // What a site, group or operating system layer is matched against: the device's location, its groups (directly or through a tag of the group) and its OS.
+        $context = static function (int $client, array $ids) use ($sql): array {
+            if ($ids === []) {
+                return [];
+            }
+            $ids = array_map('intval', $ids);
+            $in = implode(',', array_fill(0, count($ids), '?'));
+            $out = [];
+            foreach ($sql->all("SELECT device_id, location_id, os FROM endpoint_agent_devices WHERE client_id = ? AND device_id IN ($in)", [$client, ...$ids]) as $r) {
+                $out[(int) $r['device_id']] = ['os' => (string) $r['os']] + ((int) $r['location_id'] > 0 ? ['site_id' => (int) $r['location_id']] : []) + ['group_ids' => []];
+            }
+            $groups = $sql->all("SELECT gd.device_id, gd.group_id FROM rmm_group_devices gd WHERE gd.device_id IN ($in)
+                UNION SELECT dt.device_id, gt.group_id FROM rmm_group_tags gt JOIN rmm_device_tags dt ON dt.tag_id = gt.tag_id WHERE dt.device_id IN ($in)", [...$ids, ...$ids]);
+            foreach ($groups as $g) {
+                if (isset($out[(int) $g['device_id']])) {
+                    $out[(int) $g['device_id']]['group_ids'][] = (int) $g['group_id'];
+                }
+            }
+
+            return $out;
+        };
+
+        return new \RivetCore\Security\Config\ConfigDeploymentService($sql, $this->configProfiles(), $this->configApprovals(), $this->securityProviders(), $scope, \RivetCore\Security\Config\ConfigGate::fromSettings($this->settings()), $this->securityAudit(), $this->policy, $context);
     }
 
     /** Queues the agent jobs of configuration deployments and drift checks and applies what the agents report (see {@see \RivetCore\Security\Config\ConfigAgentDispatcher}). */
@@ -807,6 +829,7 @@ final class RmmModule
             $this->configDrift(),
             fn (int $id): ?array => $this->devices()->find($id),
             $this->securityAudit(),
+            fn (int $id): array => \RivetCore\Rmm\Device\DeviceState::capabilitiesOf($this->deviceState()->get($id)),
         );
     }
 

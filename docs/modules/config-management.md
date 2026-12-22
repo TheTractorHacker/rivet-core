@@ -25,15 +25,16 @@ Design: `docs/design/security-config/DESIGN.md` (branch `docs/security-config-de
 2. `validate()` runs `ConfigValidator`: size (1 MiB), UTF-8, syntax (JSON object; XML well-formed and without DOCTYPE/ENTITY), no field the provider marks
    `secret` in a JSON body (secrets live only in the sealed integration store), then `SecurityProvider::validate()`. For `xml`, `yaml` and `native` the
    provider receives `['format' => ..., 'body' => ...]` and parses its own dialect.
-3. `publish()` makes the next `ConfigRevision` (number, SHA-256 `contentHash` over provider, schema version, format and body). Revisions are never
-   updated or deleted by the module; an unchanged body publishes nothing new. The approval record opens in the same transaction.
+3. `publish($actor, $client, $profileId, $reviewedHash)` makes the next `ConfigRevision` (number, SHA-256 `contentHash` over provider, schema version, format and body).
+   Revisions are never updated or deleted by the module; an unchanged body publishes nothing new. The approval record opens in the same transaction.
+   `$reviewedHash` is `ConfigProfile::contentHash()` of the draft the publisher looked at; see "Publishing is bound to what was reviewed" below.
 4. Approval (`ConfigApprovalService`), then `ConfigDeploymentService::create()`, `start()`, `promote()`, agent progress, `recordVerification()`.
 5. `ConfigDriftDetector::report()` compares what the agent runs with what was last verified.
 
 ## Approval
 
 Decided by the maintainer: a super admin's revision needs no second approval; a technician's needs approval from a super admin or a manager.
-It is configuration, not code: `ApprovalPolicy` (per client, stored in `security_config_setting`, changed with `setPolicy()`, needs `security.manage`, audited).
+It is configuration, not code: `ApprovalPolicy` (per client, stored in `security_config_setting`, changed with `setPolicy()`, needs `security.manage` and the `super_admin` role, audited).
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -43,9 +44,46 @@ It is configuration, not code: `ApprovalPolicy` (per client, stored in `security
 | `approvers` | `super_admin`, `manager` | roles that may approve or reject |
 | `layers` | none | per-layer override of any of the above |
 
-A role in neither list needs approval (fail closed). Beyond the policy: the author never approves or rejects their own revision, the approver needs
-`config.approve`, and a decision is made once. The roles come from the edition (`ConfigActor`); Core does not know who holds a role. A damaged
-policy row falls back to the strict default.
+A role in neither list needs approval (fail closed). Beyond the policy: the author never approves or rejects their own revision, nobody who wrote the body does
+either, the approver needs `config.approve`, and a decision is made once. The roles come from the edition (`ConfigActor`); Core does not know who holds a role. A
+damaged policy row falls back to the strict default.
+
+**Who changes the policy.** Only a super admin (`ConfigActor` role `super_admin`, plus `security.manage`). A manager may approve, but may not rewrite the rule that
+applies to their own and everybody else's changes. The check looks at the actor's role and never at the policy being written, so no policy (nobody exempt, nobody
+approving, a layer that shuts everything) can lock the super admin out of changing it again. Any other role gets a `LogicException` (REST `409`).
+
+### Deleted profiles
+
+Deleting a profile keeps its revisions (deployments and the audit trail refer to them) but they can no longer be used: approvals still waiting on them are closed as
+rejected ("The profile was deleted.", audited), `approve()` and `reject()` of such a revision throw a `LogicException` (REST `409`), `isDeployable()` is false,
+`ConfigDeploymentService::create()` and `start()` refuse it, an already started deployment sends nothing more, and the approvals queue does not list it as pending.
+
+### Publishing is bound to what was reviewed
+
+- **The hash.** `ConfigProfile::contentHash()` is the hash of the draft body ({@see ConfigRevision::hashOf()}); the REST profile object carries it as `content_hash`.
+  `publish()` takes it as an optional last argument (REST: `content_hash` in the body). When the draft no longer has that hash nothing is published and a
+  `ConfigConflict` (a `LogicException`, REST `409 conflict`) is thrown: reload, review the current body, publish again.
+- **The editors.** Every person who wrote the draft (`create()` and `updateBody()`) is recorded with the role they had (`security_config_editor`, migration 0074)
+  until the next revision; publishing moves them onto the revision. A revision carries the work of everybody back to the last revision that was approved (or
+  needed no approval): a revision that is still waiting, or was rejected, passes its writers on to the next one, so another publish or a whitespace change clears
+  nobody. The revision needs approval when the publisher's role OR the role of any of those writers needs it under the policy of its layer, and none of them
+  may approve or reject it. A person who only published a revision, and edited none of its content, is not a writer: a super admin who publishes a technician's draft can approve it, and later revisions, afterwards.
+- **Publishing as approval.** When approval is needed and the publisher (1) sent the hash of exactly the body they reviewed, (2) has a role that may approve under
+  the policy and holds `config.approve`, and (3) wrote no part of the content (is none of those writers, and no writer is unrecorded or recorded with an unknown role), the publish is itself the
+  approval: the approval row is `approved`, decided by the publisher at that moment with the reason "Approved by publishing.", audited as
+  `security.config.approval_approved` ("Revision approved by publishing", `by_publishing` true). Without the hash it never counts and the revision waits; it never
+  counts for somebody who edited any part (nobody approves their own work); a super admin's own draft still needs no approval; a manager's own draft follows the
+  policy (pending). `ConfigProfileStore::publishOutcome()` (REST `GET profiles/{id}/publish_outcome`, optional `with_hash=0`) says in advance what a publish would
+  do (`not_required`, `pending` or `approved`). Publishing the body of the newest revision creates nothing; while that revision is still waiting it approves it exactly when the outcome says `approved`, and the outcome says `pending` otherwise (also for a rejected one).
+- **No hash.** An edition that does not send the hash yet keeps working for a draft only the publisher wrote. When anybody else wrote the draft, or a writer is not
+  known, the revision waits for approval whatever the policy says about the publisher (unless the policy is switched off altogether).
+- **Before the upgrade.** A draft that was last edited before migration 0074 has no editor rows. Core then reads its recorded updater (and the creator while nothing
+  has been published): their role is not known, so it counts as `unknown`, which needs approval; a writer that is not recorded either is user 0, also `unknown`, and
+  a publish never counts as approval while a writer is unrecorded. A draft that equals the newest revision has no new writer. A revision from before the upgrade that
+  was not approved gets its editor rows (the creator and updater recorded on its profile, role `unknown`) the first time the profile is saved again, before the
+  save overwrites the updater; until then they are read from the profile.
+- **Editions.** Show the changes (the draft against the newest revision) before the publish, send the `content_hash` of what was shown, and label the button
+  "Approve and publish" when `publishOutcome()` says `approved`; "Publish" otherwise (and say that the revision will wait when it says `pending`).
 
 ## Deployment states
 
@@ -137,7 +175,7 @@ agent's reason, and `recordRollback()` when every failed file was restored. `Con
 `sec_config_hash` jobs and ends in `report()`; a missing file reports a hash no revision has. `ConfigAgentJobs::parseReport()` type checks and clips the output.
 
 **Core, queuing the jobs.** `ConfigAgentDispatcher` (built by `RmmModule::configAgent()`) is the host side: `dispatchDeployment()` queues one `sec_config_apply` job per
-managed file for every `queued` device of a started deployment (called by the start, promote, retry and rollback routes, and by the housekeeping pass through
+managed file (only a file that renders at least one setting line on that device's OS; a revision with none fails the device with that reason) for every `queued` device of a started deployment (called by the start, promote, retry and rollback routes, and by the housekeeping pass through
 `dispatchQueued()`), `checkDrift()` / `checkAllDrift()` queue the `sec_config_hash` jobs (a scheduled pass every 6 hours on the `config_drift` slot of
 `security_job_run`), and `onJobFinished()` / `sweep()` apply the reports once every job of a device's batch has finished. The ledger is `security_config_job`
 (migration 0072). A job that ended without a report of the agent (timed out, expired, cancelled, refused) fails the deployment device with that reason; for a drift
@@ -154,7 +192,36 @@ $deploy->recordAgentReports($clientId, $deploymentId, $deviceId, [$clamdJobOutpu
 $drift->reportAgentFiles($clientId, $deviceId, $profileId, [$hashJobOutput1, $hashJobOutput2]);
 ```
 
+**What a deployment may reach.** `ConfigDeploymentService::create()` refuses a device the revision's layer does not reach (`InvalidArgumentException`, REST `422`):
+a `device` revision only its device, a `site`, `group` or `os` revision only the devices of that site, group or operating system, a `client` revision any device of the
+client. The facts of a device come from the optional last constructor argument `$deviceContext` (`RmmModule` wires it from the device's location, groups and OS);
+without it a revision of a `site`, `group` or `os` layer can not be deployed (`LogicException`). A rollback is a deployment too, so it is held to the same rule. The dispatcher asks again right before it queues the jobs of a device (`unreachedDevices()`): a device that moved since (another site, group or OS) is marked failed with the reason and nothing is sent, on start, promote, retry and scheduled runs alike.
+
+**Keeping the privilege drop (ClamAV on Linux).** A managed file replaces the old one whole, and Core never writes `User` (the list of settings refuses it). Core can not
+read it off the device either, so the agent must carry it over. The job takes an optional parameter `preserve` (`User` for `clamd.conf`, `DatabaseOwner` for
+`freshclam.conf`, absent on Windows) and Core sends a Linux file only to an agent that announced `securitycfg:preserve`; for any other agent the device fails with
+"cannot keep the privilege-dropping setting" and nothing is sent. The contract the agent has to meet is in "Agent contract: preserve and sets" below.
+
 Not touched: Wazuh's `ossec.conf` (not on the allowlist, tonight's scope), any file outside the two ClamAV files, and secrets (the proxy password has no job path).
+
+### Agent contract: preserve and sets
+
+What Core sends today (PHP side) and what `endpoint-agent/internal/secconfig` must do for it to work end to end:
+
+1. **`preserve`** (optional string job parameter of `sec_config_apply`, announced by the capability `securitycfg:preserve`). Allowed values are exactly `User` for
+   `clamd.conf` and `DatabaseOwner` for `freshclam.conf`, only with `os=linux`; anything else is refused in `validating`. After `validating` and before `applying`, the
+   agent reads the file it is about to replace, takes the last non-comment line whose first word is that directive (case-sensitive, one value, a plain account
+   name matching `^[a-z_][a-z0-9_-]{0,31}$`) and appends it verbatim to the new body; the managed body may not contain it (it is refused today), so there is no clash.
+   If the old file has no such line nothing is appended. The hash the agent reports as `effective_hash` stays the hash of the file Core rendered (the revision's hash),
+   not of the file with the kept line, so the drift check keeps comparing like with like (the agent compares the managed part only). A value the agent cannot
+   parse (several `User` lines, odd characters) fails the job in `validating` with the detail `preserve_unreadable` and changes nothing.
+2. **All or nothing per device.** Core now sends one job per file that has settings, so a profile that only sets clamd no longer causes a header-only
+   `freshclam.conf` that the agent rejects after `clamd.conf` was replaced. A revision that manages both files is still two jobs. To make that one unit the agent
+   should accept two optional parameters on every job of a set: `set` (32 lower-case hex characters, the same for every job of the device's batch) and `set_size`
+   (2). It then runs `downloading` and `validating` for every job of the set before the first `applying`; when any file fails validation it changes none, and when a
+   file fails after another was replaced it restores the files of the whole set from their backups and reports `rolled_back` for each. Core does not send `set`
+   or `set_size` yet (an agent without this would refuse the unknown parameters); it will once an agent announces `securitycfg:set`. Until then a failure of the second
+   file leaves the first applied and is reported per file (`<file>: <detail>`), the device is `failed`, and the rollback route restores the previous revision.
 
 ## Audit
 
@@ -171,7 +238,7 @@ $deploy = new ConfigDeploymentService($sql, $profiles, $approvals, $registry, $d
 
 $tech = new ConfigActor($userId, 'technician');
 $p = $profiles->create($tech, $clientId, 'clamav', 'Workstations', ConfigFormat::Json, ConfigLayer::CLIENT, '', $json);
-$rev = $profiles->publish($tech, $clientId, $p->id);          // pending: a technician authored it
+$rev = $profiles->publish($tech, $clientId, $p->id, $p->contentHash());   // pending: a technician authored it
 $approvals->approve(new ConfigActor($managerId, 'manager'), $clientId, $rev->id);
 $id = $deploy->create($tech, $clientId, $rev->id, $deviceIds, $testDeviceIds);
 $deploy->start($tech, $clientId, $id);                        // test wave queued
@@ -179,8 +246,9 @@ $deploy->start($tech, $clientId, $id);                        // test wave queue
 
 ## Fails how
 
-Bad input throws `InvalidArgumentException`; a refused ability `AccessDenied`; a rule broken (self-approval, illegal transition, promote before the test
-group succeeded, a decision twice, a concurrent change) `LogicException`; the switch off `ConfigDisabled`.
+Bad input throws `InvalidArgumentException`; a refused ability `AccessDenied`; a rule broken (self-approval, a writer deciding on their own change, a policy
+change by a role that is not super admin, illegal transition, promote before the test group succeeded, a decision twice, a concurrent change) `LogicException`;
+a draft that changed after it was reviewed `ConfigConflict` (a `LogicException`); the switch off `ConfigDisabled`.
 
 ## Wiring and REST routes
 
@@ -190,3 +258,7 @@ group succeeded, a decision twice, a concurrent change) `LogicException`; the sw
 
 UI, an on-demand drift check route (`ConfigAgentDispatcher::checkDrift()` is there for an edition to call; the scheduled check runs every 6 hours), Wazuh `ossec.conf`, a cross-tenant global layer, per-key merge for YAML/XML, and managed-block markers
 (an adapter concern). `ConfigInheritance` is not yet wired into a deployment (it explains and previews).
+
+### Policy changes and queued jobs
+
+Tightening the approval policy does not take back approvals already given: a revision that was approved stays approved and deployable. Jobs that are already queued for devices are not recalled when the policy, a profile or a revision changes; stop a deployment to cancel what was not sent yet.
