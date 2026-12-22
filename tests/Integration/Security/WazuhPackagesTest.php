@@ -7,7 +7,10 @@ namespace RivetCore\Tests\Integration\Security;
 use RivetCore\Security\Wazuh\Packages\PackageRows;
 use RivetCore\Security\Wazuh\Packages\PackageStore;
 use RivetCore\Security\Wazuh\Packages\PackageSync;
+use RivetCore\Security\AppsToUpdate\AppsQuery;
+use RivetCore\Security\Wazuh\Packages\PackageSummary;
 use RivetCore\Security\Wazuh\Packages\PackageText;
+use RivetCore\Security\Wazuh\Packages\WazuhPackageReader;
 use RivetCore\Security\Wazuh\WazuhScheduledSync;
 
 /**
@@ -83,6 +86,8 @@ final class WazuhPackagesTest extends WazuhHardeningTestCase
         $this->assertTrue($first['cve_count_exact']);
         $this->assertSame('critical', $first['worst_severity']);
         $this->assertSame(['wazuh'], $first['sources']);
+        $this->assertMatchesRegularExpression('/^[0-9a-f]{40}$/', $first['key']);
+        $this->assertSame(PackageText::appKey($first['type'], $first['name']), $first['key']);
         $this->assertFalse($first['can_install']);
         $this->assertSame('known', $first['fix_state']);
         $this->assertSame('9.9.9', $first['fixed_version']);
@@ -135,7 +140,8 @@ final class WazuhPackagesTest extends WazuhHardeningTestCase
         $this->assertSame(404, $this->call(self::SCOPED, 'GET', ['security_apps', 'devices', (string) $this->dev['b1']], ['client_id' => (string) $this->b])[0]);
         $this->assertSame(404, $this->call(self::SCOPED, 'GET', ['security_apps', 'devices', (string) $this->dev['b1']], ['client_id' => (string) $this->a])[0], 'a computer of another client under this client\'s id');
         $this->assertSame(404, $this->call(self::SCOPED, 'GET', ['security_apps', 'cves'], ['client_id' => (string) $this->b, 'device_id' => (string) $this->dev['b1'], 'name' => 'pkg01', 'type' => 'deb', 'version' => '1.1'])[0]);
-        $this->assertStringNotContainsString('b1', (string) json_encode($mine));
+        $this->assertStringNotContainsString('"b1"', (string) json_encode($mine));
+        $this->assertStringNotContainsString('b1"', preg_replace('/"key":"[0-9a-f]+"/', '', (string) json_encode($mine)));
         // bad input
         foreach ([['severity' => 'urgent'], ['fix' => 'maybe'], ['sort' => 'colour'], ['limit' => 'x'], ['client_id' => '-3'], ['dir' => 'sideways']] as $bad) {
             $this->apps(self::SUPER, $bad, 422);
@@ -160,6 +166,7 @@ final class WazuhPackagesTest extends WazuhHardeningTestCase
         $this->assertSame(3, $j['total'], 'a read that failed does not mark anything fixed');
         $this->assertGreaterThanOrEqual(1, $j['data']['computers_cut']);
         $this->assertSame(1, $this->rows("SELECT COUNT(*) c FROM security_wazuh_package_state WHERE complete = 0 AND cut_reason = 'read_failed'"));
+        $this->h->db->execute('UPDATE security_wazuh_package_state SET retry_at = NULL');   // the waiting time after a failure is over
         $this->sync();
         $this->assertSame(2, $this->apps(self::SUPER)['total'], 'a complete read drops what is gone');
         $this->assertSame(0, $this->apps(self::SUPER)['data']['computers_cut']);
@@ -178,6 +185,7 @@ final class WazuhPackagesTest extends WazuhHardeningTestCase
         $j = $this->apps(self::SUPER);
         $this->assertSame(4, $j['data']['computers_cut']);
         $this->assertSame(4, $j['data']['computers_not_read']);
+        $this->h->db->execute('UPDATE security_wazuh_package_state SET retry_at = NULL');
         $this->sync();   // the normal limits read them
         $this->assertSame(24, $this->rows('SELECT COUNT(*) c FROM security_wazuh_package'));
     }
@@ -353,5 +361,175 @@ final class WazuhPackagesTest extends WazuhHardeningTestCase
         // wazuh switch off: the routes answer 404
         $this->h->module->settings()->set(['features_json' => json_encode(['security_config' => true, 'security_providers' => true, 'wazuh' => false])]);
         $this->assertSame(404, $this->call(self::SUPER, 'GET', ['security_apps'])[0]);
+    }
+
+    private function clearWaits(): void
+    {
+        $this->h->db->execute('UPDATE security_wazuh_package_state SET retry_at = NULL');
+    }
+
+    public function testABucketThatIsNotUnderstoodLeavesTheRowsAndSaysSo(): void
+    {
+        $this->fleet(1, 3, 2, 'Fixed in 9.9.9', true);
+        $this->sync();
+        $this->assertSame(3, $this->apps(self::SUPER)['total']);
+        $this->wazuh->garbleBuckets = true;   // the index looks different: no bucket can be read
+        $this->sync();
+        $j = $this->apps(self::SUPER);
+        $this->assertSame(3, $j['total'], 'a read that was not understood does not make the packages look patched');
+        $this->assertSame(3, $this->rows('SELECT COUNT(*) c FROM security_wazuh_package'));
+        $this->assertSame(1, $this->rows("SELECT COUNT(*) c FROM security_wazuh_package_state WHERE complete = 0 AND cut_reason = 'not_understood'"));
+        $this->assertSame('not_understood', $j['data']['cut_reason']);
+        $this->assertStringContainsString('not understood', $j['data']['cut_text']);
+        $this->assertSame(1, $j['data']['computers_cut']);
+    }
+
+    public function testAComputerThatKeepsFailingWaitsLongerAndDoesNotHoldUpTheOthers(): void
+    {
+        $this->fleet(2, 2, 1, 'Fixed in 9.9.9', true);
+        $this->wazuh->garbleBuckets = true;
+        $this->sync();
+        $this->assertSame(2, $this->rows('SELECT COUNT(*) c FROM security_wazuh_package_state WHERE failures = 1 AND retry_at > ?', [gmdate('Y-m-d H:i:s')]));
+        $first = (string) $this->h->db->fetchOne('SELECT MIN(retry_at) r FROM security_wazuh_package_state')['r'];
+        $this->wazuh->garbleBuckets = false;
+        $this->sync();   // both are waiting: not asked at all, and nothing else is held up
+        $this->assertSame(0, $this->rows('SELECT COUNT(*) c FROM security_wazuh_package'));
+        $this->h->db->execute('UPDATE security_wazuh_package_state SET retry_at = NULL WHERE device_id = ?', [$this->dev['a1']]);
+        $this->sync();   // a1 is tried again, a2 still waits
+        $this->assertSame(2, $this->rows('SELECT COUNT(*) c FROM security_wazuh_package WHERE device_id = ?', [$this->dev['a1']]));
+        $this->assertSame(0, $this->rows('SELECT COUNT(*) c FROM security_wazuh_package WHERE device_id = ?', [$this->dev['a2']]));
+        $this->wazuh->garbleBuckets = true;
+        $this->clearWaits();
+        $this->sync();
+        $this->sync();
+        $this->clearWaits();
+        $this->sync();
+        $this->assertGreaterThanOrEqual(2, (int) $this->h->db->fetchOne('SELECT failures f FROM security_wazuh_package_state WHERE device_id = ?', [$this->dev['a2']])['f']);
+        $this->assertGreaterThan(strtotime($first . ' UTC'), strtotime((string) $this->h->db->fetchOne('SELECT retry_at r FROM security_wazuh_package_state WHERE device_id = ?', [$this->dev['a2']])['r'] . ' UTC'), 'the waiting time grows with each failure');
+    }
+
+    public function testClientsOfOneConnectionShareTheBudgetInOneOrderAndNoClientIsAlwaysLast(): void
+    {
+        $this->fleet(6, 1, 1);
+        $this->wazuh->packageDelayMs = 450;
+        $this->sync(1);   // one second: a few computers
+        $this->sync(1);
+        $a = $this->rows('SELECT COUNT(*) c FROM security_wazuh_package_state WHERE client_id = ?', [$this->a]);
+        $b = $this->rows('SELECT COUNT(*) c FROM security_wazuh_package_state WHERE client_id = ?', [$this->b]);
+        $this->assertGreaterThan(0, $a);
+        $this->assertGreaterThan(0, $b, 'the second client is read in the second run, not after all of the first');
+    }
+
+    public function testTheLinkIsLookedAtAgainRightBeforeTheRowsAreReplaced(): void
+    {
+        $this->fleet(1, 2, 1, 'Fixed in 9.9.9', true);
+        $this->sync();
+        $this->assertSame(2, $this->rows('SELECT COUNT(*) c FROM security_wazuh_package'));
+        $store = new PackageStore($this->h->module->sql());
+        $key = (string) $this->h->db->fetchOne('SELECT connection_key k FROM security_wazuh_link WHERE device_id = ?', [$this->dev['a1']])['k'];
+        $row = ['name' => 'evil', 'type' => 'deb', 'version' => '1', 'cve_count' => 1, 'evaluating_count' => 0, 'unknown_count' => 0, 'cves' => ['CVE-1'], 'cves_cut' => false, 'worst_severity' => 'high', 'top_score' => 7.0, 'fixed_version' => null, 'fix_state' => 'none', 'fix_values' => [], 'detected_at' => null];
+        // the link was suspended (another computer under this id) while the Indexer was read
+        $this->h->db->execute('UPDATE security_wazuh_link SET suspended_at = ? WHERE device_id = ?', [gmdate('Y-m-d H:i:s'), $this->dev['a1']]);
+        $this->assertFalse($store->replace($this->a, $this->dev['a1'], '001', $key, [$row]));
+        $this->assertSame(0, $this->rows("SELECT COUNT(*) c FROM security_wazuh_package WHERE name = 'evil'"));
+        $this->assertSame(2, $this->rows('SELECT COUNT(*) c FROM security_wazuh_package WHERE device_id = ?', [$this->dev['a1']]), 'the old rows are not touched');
+        // the identity check of the sync says no: nothing is replaced and the computer is cut with its reason
+        $this->h->db->execute('UPDATE security_wazuh_link SET suspended_at = NULL WHERE device_id = ?', [$this->dev['a1']]);
+        $this->clearWaits();
+        $this->h->db->execute('UPDATE security_wazuh_package_state SET read_at = ? ', [gmdate('Y-m-d H:i:s', time() - 7200)]);
+        $sync = new PackageSync($store);
+        $src = $this->h->module->wazuhProvider()->packageSource($this->a);
+        $this->assertNotNull($src);
+        $out = $sync->run($this->a, $src['conn'], $src['indexer'], $src['links'], [], hrtime(true) + 30_000_000_000, static fn (int $c, string $agent, int $device): bool => false);
+        $this->assertSame(0, $out['read']);
+        $this->assertSame(1, $this->rows("SELECT COUNT(*) c FROM security_wazuh_package_state WHERE cut_reason = 'identity'"));
+        $this->assertSame(2, $this->rows('SELECT COUNT(*) c FROM security_wazuh_package'));
+    }
+
+    public function testSyncNowFromAPageDoesNotReadPackagesAndThePageSaysTheyAreBeingRead(): void
+    {
+        $this->fleet(2, 2, 1, 'Fixed in 9.9.9', true);
+        $this->createOwn($this->a);
+        [$s] = $this->call(self::SUPER, 'POST', ['wazuh', 'sync_now'], [], ['client_id' => $this->a]);
+        $this->assertSame(200, $s);
+        $this->assertSame(0, $this->rows('SELECT COUNT(*) c FROM security_wazuh_package'), 'a page request does not spend the time of the package read');
+        $j = $this->apps(self::SUPER);
+        $this->assertTrue($j['data']['being_read']);
+        $this->assertSame(2, $j['data']['computers_not_read']);
+        $this->sync();
+        $j = $this->apps(self::SUPER);
+        $this->assertFalse($j['data']['being_read']);
+        $this->assertSame(2, $j['data']['computers_read']);
+    }
+
+    public function testLinksThatAreSuspendedOrMissingAreCountedAsNotShown(): void
+    {
+        $this->fleet(3, 1, 1, 'Fixed in 9.9.9', true);
+        $this->sync();
+        $this->h->db->execute('UPDATE security_wazuh_link SET suspended_at = ? WHERE device_id = ?', [gmdate('Y-m-d H:i:s'), $this->dev['a1']]);
+        $this->h->db->execute('UPDATE security_wazuh_link SET missing_count = 2 WHERE device_id = ?', [$this->dev['a2']]);
+        $j = $this->apps(self::SUPER);
+        $this->assertSame(1, $j['data']['computers_total']);
+        $this->assertSame(2, $j['data']['computers_not_shown'], 'they are not listed, and the page says how many');
+        $this->assertSame(0, $this->apps(self::SCOPED, ['client_id' => (string) $this->b])['data']['computers_not_shown'], 'nothing of another client is counted');
+    }
+
+    public function testASentenceForManyPackagesNeedsLittleMemory(): void
+    {
+        $this->fleet(1, 1, 1, 'Fixed in 9.9.9', true);
+        $this->sync();
+        $dev = $this->dev['a1'];
+        $key = (string) $this->h->db->fetchOne('SELECT connection_key k FROM security_wazuh_link WHERE device_id = ?', [$dev])['k'];
+        $now = gmdate('Y-m-d H:i:s');
+        for ($i = 0; $i < 20; ++$i) {
+            $values = [];
+            $params = [];
+            for ($j = 0; $j < 1000; ++$j) {
+                $n = $i * 1000 + $j;
+                $values[] = "(?,?,?,'001',?,?,'deb','1',1,?,?)";
+                array_push($params, $dev, sha1("n$n"), $this->a, $key, 'package-with-a-fairly-long-name-' . $n, $n % 5, $now);
+            }
+            $this->h->db->execute('INSERT INTO security_wazuh_package (device_id, package_key, client_id, agent_id, connection_key, name, type, version, cve_count, severity_rank, read_at) VALUES ' . implode(',', $values), $params);
+        }
+        $this->assertSame(20001, $this->rows('SELECT COUNT(*) c FROM security_wazuh_package WHERE device_id = ?', [$dev]));
+        $summary = new PackageSummary($this->h->module->sql());
+        $before = memory_get_usage();
+        memory_reset_peak_usage();
+        $text = $summary->texts($this->a, ['001' => $dev]);
+        $text = [(string) $dev => $text['001'] ?? ''];
+        $used = memory_get_peak_usage() - $before;
+        $this->assertStringContainsString('apps need updating', $text[(string) $dev]);
+        $this->assertStringContainsString('critical', $text[(string) $dev]);
+        $this->assertLessThan(8 * 1024 * 1024, $used, 'memory does not grow with the number of packages');
+    }
+
+    public function testACveListThatMayBeCutByTheLookAtLimitIsNotCalledExact(): void
+    {
+        $this->fleet(3, 1, 2, 'Fixed in 9.9.9', true);
+        $this->sync();
+        $reader = new WazuhPackageReader($this->h->module->sql(), null, 2);   // looks at 2 of the 3 stored rows of the app
+        $r = $reader->byApp(1, null, new AppsQuery());
+        $this->assertFalse($r['items'][0]['cve_count_exact'], 'more rows than were looked at: the count is at least');
+        $reader = new WazuhPackageReader($this->h->module->sql(), null, 3);
+        $this->assertTrue($reader->byApp(1, null, new AppsQuery())['items'][0]['cve_count_exact']);
+    }
+
+    public function testAListInsteadOfAValueGivesAnErrorNotAServerError(): void
+    {
+        $this->fleet(1, 1, 1, 'Fixed in 9.9.9', true);
+        $this->sync();
+        $q = ['client_id' => (string) $this->a, 'device_id' => (string) $this->dev['a1']];
+        foreach ([['name' => ['a'], 'type' => 'deb'], ['name' => 'pkg01', 'type' => ['deb']], ['name' => 'pkg01', 'version' => ['1']], ['name' => str_repeat('x', 500)]] as $bad) {
+            [$s] = $this->call(self::SUPER, 'GET', ['security_apps', 'cves'], $q + $bad);
+            $this->assertSame(422, $s, json_encode($bad));
+        }
+        [$s] = $this->call(self::SUPER, 'GET', ['security_apps'], ['q' => ['x'], 'severity' => ['high']]);
+        $this->assertSame(422, $s);
+    }
+
+    public function testTheFleetConstantIsUnchangedAndTheAppsRoutesHaveTheirOwn(): void
+    {
+        $this->assertSame(['security_integrations', 'security_findings', 'security_state', 'clamav', 'wazuh'], \RivetCore\Rmm\Http\SecurityIntegrationApi::FLEET);
+        $this->assertSame(['security_apps'], \RivetCore\Rmm\Http\SecurityIntegrationApi::APPS);
     }
 }

@@ -161,13 +161,13 @@ final class WazuhIndexerClient
      * ("Fixed in <version>") is the only source, see {@see PackageText::fixedIn()}.
      *
      * @param array<string,mixed>|null $after the `after_key` of the page before
-     * @return array{rows:list<array<string,mixed>>,after:?array<string,mixed>}
+     * @return array{rows:list<array<string,mixed>>,after:?array<string,mixed>,skipped:int} `skipped` counts the buckets that were not understood: a read with any of them is not a complete read
      * @throws WazuhException
      */
     public function vulnerablePackagesPage(string $agentId, ?array $after, int $size = 500): array
     {
         if (preg_match('/^\d{3,}$/D', $agentId) !== 1) {
-            return ['rows' => [], 'after' => null];
+            return ['rows' => [], 'after' => null, 'skipped' => 0];
         }
         $composite = [
             'size' => max(10, min(1000, $size)),
@@ -200,14 +200,17 @@ final class WazuhIndexerClient
             throw new WazuhException('The Wazuh Indexer answered unexpectedly.', WazuhException::PROTOCOL);
         }
         $rows = [];
+        $skipped = 0;
         foreach ($agg['buckets'] as $b) {
             $row = is_array($b) ? PackageRows::fromBucket($b) : null;
             if ($row !== null) {
                 $rows[] = $row;
+            } else {
+                ++$skipped;
             }
         }
         $next = $agg['after_key'] ?? null;
 
-        return ['rows' => $rows, 'after' => count($agg['buckets']) < $composite['size'] || !is_array($next) ? null : $next];
+        return ['rows' => $rows, 'skipped' => $skipped, 'after' => count($agg['buckets']) < $composite['size'] || !is_array($next) ? null : $next];
     }
 }

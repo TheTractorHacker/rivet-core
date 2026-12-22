@@ -228,7 +228,9 @@ final class WazuhScheduledSync
                 $before = $res['findings'];
                 $complete = true;
                 $kinds = ['vulnerability' => 'ok', 'sca' => 'ok', 'fim' => 'ok'];
-                $packageDeadline = hrtime(true) + $this->packageBudgetSeconds * 1_000_000_000;
+                if ($actor instanceof SecuritySystemActor) {
+                    $this->readPackages($import, $global && $clientId === SecurityIntegrationStore::GLOBAL_CLIENT_ID);   // before the findings, so their text can say which apps need updating
+                }
                 foreach ($import as $client) {
                     // one client of the company-wide connection at a time, never while that client's own run is going on
                     $clientLock = $global && $clientId === SecurityIntegrationStore::GLOBAL_CLIENT_ID ? $this->lockName('0:' . $client) : null;
@@ -238,7 +240,6 @@ final class WazuhScheduledSync
                         continue;
                     }
                     try {
-                        $this->readPackages($client, $packageDeadline);   // before the findings, so their text can say which apps need updating
                         $complete = $this->importFindings($client, $res, $health->status === HealthStatus::Ok, $kinds) && $complete;
                     } catch (\Throwable $e) {
                         ++$res['failed'];
@@ -340,19 +341,56 @@ final class WazuhScheduledSync
         return $this->packageRuns;
     }
 
-    /** Never breaks the sync: a package list that cannot be read is shown as it was, with its age. */
-    private function readPackages(int $client, int $deadline): void
+    /**
+     * Reads the package lists of these clients, all in one run with one time budget and one order (oldest read first over all of them). Only the scheduled
+     * run does this: a person's "sync now" returns at once and the next scheduled run reads (the page says "is being read"). Never breaks the sync: a package list
+     * that cannot be read is shown as it was, with its age.
+     *
+     * @param list<int> $clients
+     */
+    private function readPackages(array $clients, bool $lockClients): void
     {
         if ($this->packages === null) {
             return;
         }
+        $held = [];
         try {
-            $src = $this->provider->packageSource($client);
-            if ($src !== null) {
-                $this->packageRuns[$client] = $this->packages->run($client, $src['conn'], $src['indexer'], $src['links'], $src['waiting'], $deadline);
+            $sources = [];
+            foreach ($clients as $client) {
+                if ($lockClients) {
+                    // one client of the company-wide connection at a time, never while that client's own run is going on
+                    $name = $this->lockName('0:' . $client);
+                    if (!$this->tryLock($name)) {
+                        continue;
+                    }
+                    $held[] = $name;
+                }
+                $src = $this->provider->packageSource($client);
+                if ($src !== null) {
+                    $sources[$client] = $src;
+                }
             }
+            if ($sources === []) {
+                return;
+            }
+            $fresh = [];
+            // is the agent still the computer the link was made with? asked again right before rows are replaced (at most every 10 seconds per client)
+            $still = function (int $client, string $agentId, int $deviceId) use (&$fresh): bool {
+                $now = hrtime(true);
+                if (!isset($fresh[$client]) || ($now - $fresh[$client][0]) / 1e9 > 10) {
+                    $src = $this->provider->packageSource($client);
+                    $fresh[$client] = [$now, $src === null ? [] : $src['links']];
+                }
+
+                return ($fresh[$client][1][$agentId] ?? null) === $deviceId;
+            };
+            $this->packageRuns = $this->packages->runAll($sources, hrtime(true) + $this->packageBudgetSeconds * 1_000_000_000, $still) + $this->packageRuns;
         } catch (\Throwable $e) {
             error_log('security wazuh packages: ' . get_class($e));
+        } finally {
+            foreach ($held as $name) {
+                $this->sql->run('DO RELEASE_LOCK(?)', [$name]);
+            }
         }
     }
 

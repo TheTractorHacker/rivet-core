@@ -41,6 +41,12 @@ final class FakeWazuhServer implements WazuhTransport
     /** Make the Nth search from now (1 = the next) end with a shard failure, as an Indexer that lost a shard does; null = never. */
     public ?int $failSearchNumber = null;
 
+    /** Package buckets come with a key the reader does not understand (an index mapping that differs from the one it knows). */
+    public bool $garbleBuckets = false;
+
+    /** Milliseconds every package search takes (a slow Indexer), 0 = none. */
+    public int $packageDelayMs = 0;
+
     public function __construct(
         public string $managerBase = 'https://wazuh.example.test:55000',
         public string $indexerBase = 'https://wazuh.example.test:9200',
@@ -260,6 +266,9 @@ final class FakeWazuhServer implements WazuhTransport
             $shardFailure = true;
         }
         if (isset($b['aggs']['pkgs']['composite']) && $m[1] === 'wazuh-states-vulnerabilities') {
+            if ($this->packageDelayMs > 0) {
+                usleep($this->packageDelayMs * 1000);
+            }
             $one = $this->packages($b, $shardFailure);
 
             return $one;
@@ -361,7 +370,7 @@ final class FakeWazuhServer implements WazuhTransport
                 $seen = $seen === null || $v['doc']['detected'] < $seen ? $v['doc']['detected'] : $seen;
             }
             $buckets[] = [
-                'key' => ['name' => $g['key'][0], 'version' => $g['key'][1], 'type' => $g['key'][2]],
+                'key' => $this->garbleBuckets ? ['package_name' => $g['key'][0]] : ['name' => $g['key'][0], 'version' => $g['key'][1], 'type' => $g['key'][2]],
                 'doc_count' => count($docs),
                 'ok' => ['doc_count' => count($ok), 'sev' => ['buckets' => array_map(static fn ($k, $n): array => ['key' => (string) $k, 'doc_count' => $n], array_keys($sev), array_values($sev))], 'score' => ['value' => $scores === [] ? null : max($scores)]],
                 'evaluating' => ['doc_count' => count($docs) - count($ok)],

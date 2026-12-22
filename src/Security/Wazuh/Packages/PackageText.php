@@ -108,4 +108,13 @@ final class PackageText
 
         return preg_match('/^[A-Za-z0-9][A-Za-z0-9._:\-]{0,39}$/D', $s) === 1 ? $s : '';
     }
+
+    /**
+     * The key of an app in the lists (`key` of every row of `security_apps`): 40 hex characters, stable, safe in a URL. The same for the same type and name on
+     * every computer; it carries no version.
+     */
+    public static function appKey(string $type, string $name): string
+    {
+        return sha1($type . "\0" . $name);
+    }
 }

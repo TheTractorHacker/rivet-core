@@ -74,7 +74,10 @@ final class SecurityIntegrationApi
     /** The job states a history filter accepts. */
     private const JOB_STATES = ['queued', 'running', 'succeeded', 'failed', 'timed_out', 'cancelled', 'expired', 'refused'];
 
-    public const FLEET = ['security_integrations', 'security_findings', 'security_state', 'clamav', 'wazuh', 'security_apps'];
+    public const FLEET = ['security_integrations', 'security_findings', 'security_state', 'clamav', 'wazuh'];
+
+    /** First path segment of the apps-to-update list, kept apart from {@see FLEET} so that constant's value is unchanged. */
+    public const APPS = ['security_apps'];
 
     /**
      * @param \Closure():ProviderRegistry $registry
@@ -796,8 +799,14 @@ final class SecurityIntegrationApi
         if ($source === null) {
             return self::notConfigured();
         }
+        /** @var array<string,mixed> $q a query value can be a list (`type[]=a`) */
         $q = $req->query;
-        $invalid = SecurityHttp::json(422, ['error' => 'client_id, device_id, severity, fix, sort, dir, limit or offset is not valid.', 'code' => 'invalid']);
+        $invalid = SecurityHttp::json(422, ['error' => 'client_id, device_id, severity, fix, sort, dir, limit, offset, q, name, type or version is not valid.', 'code' => 'invalid']);
+        foreach (['client_id', 'device_id', 'severity', 'fix', 'sort', 'dir', 'limit', 'offset', 'q', 'name', 'type', 'version'] as $k) {
+            if (isset($q[$k]) && (!is_string($q[$k]) || strlen($q[$k]) > 400)) {
+                return $invalid;   // a list (type[]=a) or a very long value is not a value
+            }
+        }
         $num = static fn (string $k): int|false|null => !isset($q[$k]) || $q[$k] === '' ? null : (ctype_digit((string) $q[$k]) && strlen((string) $q[$k]) <= 9 ? (int) $q[$k] : false);
         $client = $num('client_id');
         $limit = $num('limit');

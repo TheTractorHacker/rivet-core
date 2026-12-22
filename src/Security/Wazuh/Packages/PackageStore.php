@@ -17,6 +17,10 @@ use RivetCore\Rmm\Support\Sql;
 final class PackageStore
 {
     private const OLD = '1970-01-02 00:00:00';
+    /** Reasons that count as a failure of the computer (waiting time grows with each): not a run that only ran out of time. */
+    private const FAILURES = ['read_failed', 'not_understood', 'cap', 'identity'];
+    private const FIRST_WAIT = 600;
+    private const MAX_WAIT = 43200;
 
     public function __construct(private readonly Sql $sql)
     {
@@ -25,12 +29,20 @@ final class PackageStore
     /**
      * A complete read of one computer: its rows are exactly these.
      *
+     * The link of the computer is looked at again inside the same transaction (and locked): when it ended, was suspended or moved to another agent while the
+     * Indexer was read, nothing is written.
+     *
      * @param list<array<string,mixed>> $rows {@see PackageRows::fromBucket()}
+     * @return bool false when the link was no longer in force (nothing written)
      */
-    public function replace(int $clientId, int $deviceId, string $agentId, string $connectionKey, array $rows): void
+    public function replace(int $clientId, int $deviceId, string $agentId, string $connectionKey, array $rows): bool
     {
         $now = $this->sql->utcNow();
-        $this->sql->transaction(function () use ($clientId, $deviceId, $agentId, $connectionKey, $rows, $now): void {
+        /** @var bool $done */
+        $done = $this->sql->transaction(function () use ($clientId, $deviceId, $agentId, $connectionKey, $rows, $now): bool {
+            if ($this->sql->val('SELECT 1 FROM security_wazuh_link WHERE client_id = ? AND device_id = ? AND agent_id = ? AND connection_key = ? AND suspended_at IS NULL AND missing_count = 0 FOR UPDATE', [$clientId, $deviceId, $agentId, $connectionKey]) === null) {
+                return false;
+            }
             // every old row is marked; the rows of this read take the mark away, and what keeps it is gone (also when two reads fall in the same second)
             $this->sql->run('UPDATE security_wazuh_package SET read_at = ? WHERE device_id = ?', [self::OLD, $deviceId]);
             foreach (array_chunk($rows, 100) as $chunk) {
@@ -54,24 +66,35 @@ final class PackageStore
             }
             // what the complete read did not list is fixed (or removed): gone
             $this->sql->run('DELETE FROM security_wazuh_package WHERE device_id = ? AND read_at = ?', [$deviceId, self::OLD]);
-            $this->state($clientId, $deviceId, $agentId, $connectionKey, $now, $now, true, count($rows), '');
+            $this->state($clientId, $deviceId, $agentId, $connectionKey, $now, $now, true, count($rows), '', 0, null);
+
+            return true;
         });
+
+        return $done;
     }
 
     /** A read that did not finish (time, size, an error): the rows stay as they were, the state says why. */
     public function cut(int $clientId, int $deviceId, string $agentId, string $connectionKey, string $reason): void
     {
         $now = $this->sql->utcNow();
-        $old = $this->sql->one('SELECT read_at, packages FROM security_wazuh_package_state WHERE device_id = ?', [$deviceId]);
-        $this->state($clientId, $deviceId, $agentId, $connectionKey, is_string($old['read_at'] ?? null) ? $old['read_at'] : null, $now, false, (int) ($old['packages'] ?? 0), $reason);
+        $old = $this->sql->one('SELECT read_at, packages, failures, retry_at FROM security_wazuh_package_state WHERE device_id = ?', [$deviceId]);
+        $failures = (int) ($old['failures'] ?? 0);
+        $retry = is_string($old['retry_at'] ?? null) ? $old['retry_at'] : null;
+        if (in_array($reason, self::FAILURES, true)) {
+            // a computer that keeps failing is tried less and less often and never holds up the others
+            ++$failures;
+            $retry = $this->sql->utcAt(min(self::MAX_WAIT, self::FIRST_WAIT * (2 ** min(10, $failures - 1))));
+        }
+        $this->state($clientId, $deviceId, $agentId, $connectionKey, is_string($old['read_at'] ?? null) ? $old['read_at'] : null, $now, false, (int) ($old['packages'] ?? 0), $reason, $failures, $retry);
     }
 
-    private function state(int $clientId, int $deviceId, string $agentId, string $connectionKey, ?string $readAt, string $attempted, bool $complete, int $packages, string $reason): void
+    private function state(int $clientId, int $deviceId, string $agentId, string $connectionKey, ?string $readAt, string $attempted, bool $complete, int $packages, string $reason, int $failures, ?string $retryAt): void
     {
         $this->sql->run(
-            'INSERT INTO security_wazuh_package_state (device_id, client_id, agent_id, connection_key, read_at, attempted_at, complete, packages, cut_reason) VALUES (?,?,?,?,?,?,?,?,?) '
-            . 'ON DUPLICATE KEY UPDATE client_id = VALUES(client_id), agent_id = VALUES(agent_id), connection_key = VALUES(connection_key), read_at = VALUES(read_at), attempted_at = VALUES(attempted_at), complete = VALUES(complete), packages = VALUES(packages), cut_reason = VALUES(cut_reason)',
-            [$deviceId, $clientId, $agentId, $connectionKey, $readAt, $attempted, $complete ? 1 : 0, $packages, $reason],
+            'INSERT INTO security_wazuh_package_state (device_id, client_id, agent_id, connection_key, read_at, attempted_at, complete, packages, cut_reason, failures, retry_at) VALUES (?,?,?,?,?,?,?,?,?,?,?) '
+            . 'ON DUPLICATE KEY UPDATE client_id = VALUES(client_id), agent_id = VALUES(agent_id), connection_key = VALUES(connection_key), read_at = VALUES(read_at), attempted_at = VALUES(attempted_at), complete = VALUES(complete), packages = VALUES(packages), cut_reason = VALUES(cut_reason), failures = VALUES(failures), retry_at = VALUES(retry_at)',
+            [$deviceId, $clientId, $agentId, $connectionKey, $readAt, $attempted, $complete ? 1 : 0, $packages, $reason, $failures, $retryAt],
         );
     }
 
@@ -79,7 +102,7 @@ final class PackageStore
      * The devices of a client that may be read, oldest read first (never read first, then the ones that failed longest ago).
      *
      * @param array<string,int> $links agent id => device id
-     * @return list<array{agent_id:string,device_id:int}>
+     * @return list<array{agent_id:string,device_id:int,k:string}> `k` sorts across clients too (never read first, then oldest read first)
      */
     public function dueOrder(int $clientId, array $links): array
     {
@@ -87,18 +110,22 @@ final class PackageStore
             return [];
         }
         $state = [];
-        foreach ($this->sql->all('SELECT device_id, read_at, attempted_at FROM security_wazuh_package_state WHERE client_id = ?', [$clientId]) as $r) {
-            $state[(int) $r['device_id']] = [$r['read_at'] === null ? '' : (string) $r['read_at'], (string) $r['attempted_at']];
+        foreach ($this->sql->all('SELECT device_id, read_at, attempted_at, retry_at FROM security_wazuh_package_state WHERE client_id = ?', [$clientId]) as $r) {
+            $state[(int) $r['device_id']] = [$r['read_at'] === null ? '' : (string) $r['read_at'], (string) $r['attempted_at'], $r['retry_at'] === null ? '' : (string) $r['retry_at']];
         }
+        $now = $this->sql->utcNow();
         $out = [];
         foreach ($links as $agent => $device) {
             $st = $state[(int) $device] ?? null;
+            if ($st !== null && $st[2] !== '' && $st[2] > $now) {
+                continue;   // failed before: not tried again until its waiting time is over
+            }
             // never read first, then oldest read first; among those, the attempt that is oldest
             $out[] = ['agent_id' => (string) $agent, 'device_id' => (int) $device, 'k' => ($st === null || $st[0] === '' ? '0' : '1') . ($st[0] ?? '') . '|' . ($st[1] ?? '')];
         }
         usort($out, static fn (array $a, array $b): int => $a['k'] <=> $b['k'] ?: $a['device_id'] <=> $b['device_id']);
 
-        return array_map(static fn (array $r): array => ['agent_id' => $r['agent_id'], 'device_id' => $r['device_id']], $out);
+        return $out;
     }
 
     /** The computer's rows and state go (its link ended, it moved to another client, it is waiting for a person). */

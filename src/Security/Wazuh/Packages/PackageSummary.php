@@ -40,16 +40,26 @@ final class PackageSummary
             foreach ($this->sql->all("SELECT device_id FROM security_wazuh_package_state WHERE client_id = ? AND read_at IS NOT NULL AND device_id IN ($in)", [$clientId, ...$chunk]) as $r) {
                 $read[(int) $r['device_id']] = true;
             }
-            $rows = [];
-            foreach ($this->sql->all("SELECT device_id, name, type, severity_rank FROM security_wazuh_package WHERE client_id = ? AND device_id IN ($in) ORDER BY severity_rank DESC, cve_count DESC, name", [$clientId, ...$chunk]) as $r) {
-                $rows[(int) $r['device_id']][] = $r;
+            if ($read === []) {
+                continue;
             }
-            foreach ($read as $device => $_) {
-                $list = $rows[$device] ?? [];
-                if ($list === []) {
+            // counts per computer in SQL, then at most a few names of each: memory does not grow with the number of packages
+            $devices = array_keys($read);
+            $in2 = implode(',', array_fill(0, count($devices), '?'));
+            $counts = [];
+            foreach ($this->sql->all("SELECT device_id, COUNT(*) n, SUM(r >= 4) crit FROM (SELECT device_id, name, MAX(severity_rank) r FROM security_wazuh_package WHERE client_id = ? AND type <> ? AND device_id IN ($in2) GROUP BY device_id, name) t GROUP BY device_id", [$clientId, PackageText::OS_TYPE, ...$devices]) as $r) {
+                $counts[(int) $r['device_id']] = [(int) $r['n'], (int) $r['crit']];
+            }
+            $os = [];
+            foreach ($this->sql->all("SELECT DISTINCT device_id FROM security_wazuh_package WHERE client_id = ? AND type = ? AND device_id IN ($in2)", [$clientId, PackageText::OS_TYPE, ...$devices]) as $r) {
+                $os[(int) $r['device_id']] = true;
+            }
+            foreach ($devices as $device) {
+                if (!isset($counts[$device]) && !isset($os[$device])) {
                     continue;
                 }
-                $out[(string) $byDevice[$device]] = self::sentence($list);
+                $top = $this->sql->all('SELECT name, MAX(severity_rank) r FROM security_wazuh_package WHERE client_id = ? AND device_id = ? AND type <> ? GROUP BY name ORDER BY r DESC, SUM(cve_count) DESC, name LIMIT ' . (self::NAMES + 1), [$clientId, $device, PackageText::OS_TYPE]);
+                $out[(string) $byDevice[$device]] = self::sentenceOf($counts[$device][0] ?? 0, $counts[$device][1] ?? 0, $top, isset($os[$device]));
             }
         }
 
@@ -57,28 +67,17 @@ final class PackageSummary
     }
 
     /**
-     * @param list<array<string,mixed>> $rows worst first
+     * @param list<array<string,mixed>> $top the worst apps first (at least the first {@see NAMES}), `name` and `r` (rank)
      */
-    public static function sentence(array $rows): string
+    private static function sentenceOf(int $n, int $criticalCount, array $top, bool $os): string
     {
-        $os = false;
-        $apps = [];
-        foreach ($rows as $r) {
-            if ((string) $r['type'] === PackageText::OS_TYPE) {
-                $os = true;
-                continue;
-            }
-            $apps[(string) $r['name']] = max($apps[(string) $r['name']] ?? 0, (int) $r['severity_rank']);
-        }
-        arsort($apps);
-        $n = count($apps);
-        $critical = array_keys(array_filter($apps, static fn (int $rank): bool => $rank >= 4));
         $text = $n === 0 ? 'Operating system updates are missing' : $n . ($n === 1 ? ' app needs' : ' apps need') . ' updating';
-        if ($n > 0 && $critical !== []) {
-            $names = array_map(static fn (string $s): string => mb_substr($s, 0, self::NAME_LENGTH), array_slice($critical, 0, self::NAMES));
-            $text .= ', ' . count($critical) . ' critical: ' . implode(', ', $names) . (count($critical) > self::NAMES ? ', ...' : '');
+        if ($n > 0 && $criticalCount > 0) {
+            $crit = array_values(array_filter($top, static fn (array $r): bool => (int) $r['r'] >= 4));
+            $names = array_map(static fn (array $r): string => mb_substr((string) $r['name'], 0, self::NAME_LENGTH), array_slice($crit, 0, self::NAMES));
+            $text .= ', ' . $criticalCount . ' critical: ' . implode(', ', $names) . ($criticalCount > self::NAMES ? ', ...' : '');
         } elseif ($n > 0) {
-            $names = array_map(static fn (string $s): string => mb_substr($s, 0, self::NAME_LENGTH), array_slice(array_keys($apps), 0, self::NAMES));
+            $names = array_map(static fn (array $r): string => mb_substr((string) $r['name'], 0, self::NAME_LENGTH), array_slice($top, 0, self::NAMES));
             $text .= ': ' . implode(', ', $names) . ($n > self::NAMES ? ', ...' : '');
         }
         if ($os && $n > 0) {

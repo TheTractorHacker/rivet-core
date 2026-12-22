@@ -56,6 +56,8 @@ CREATE TABLE IF NOT EXISTS `security_wazuh_package_state` (
   `complete` tinyint(1) NOT NULL DEFAULT 0,
   `packages` int(11) NOT NULL DEFAULT 0,
   `cut_reason` varchar(16) NOT NULL DEFAULT '',
+  `failures` int(11) NOT NULL DEFAULT 0,
+  `retry_at` datetime DEFAULT NULL,
   PRIMARY KEY (`device_id`),
   KEY `package_state_client` (`client_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci

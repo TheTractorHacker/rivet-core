@@ -5721,13 +5721,15 @@
         "RivetCore\\Rmm\\Http\\SecurityIntegrationApi": {
             "kind": "final class",
             "constants": {
+                "APPS": [
+                    "security_apps"
+                ],
                 "FLEET": [
                     "security_integrations",
                     "security_findings",
                     "security_state",
                     "clamav",
-                    "wazuh",
-                    "security_apps"
+                    "wazuh"
                 ]
             },
             "methods": {
@@ -11772,6 +11774,7 @@
                 "OS_TYPE": "os"
             },
             "methods": {
+                "appKey": "static appKey(string $type, string $name): string",
                 "clean": "static clean(mixed $v, int $max): string",
                 "cveId": "static cveId(mixed $v): string",
                 "fixedIn": "static fixedIn(mixed $condition): ?string",
@@ -11787,7 +11790,7 @@
                 "RivetCore\\Security\\AppsToUpdate\\AppsToUpdateSource"
             ],
             "methods": {
-                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, ?RivetCore\\Contracts\\AccessPolicyInterface $policy = NULL)",
+                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, ?RivetCore\\Contracts\\AccessPolicyInterface $policy = NULL, int $detailRows = 5000)",
                 "byApp": "byApp(?int $actorUserId, ?array $visibleClientIds, RivetCore\\Security\\AppsToUpdate\\AppsQuery $query): array",
                 "byDevice": "byDevice(?int $actorUserId, ?array $visibleClientIds, int $clientId, int $deviceId, RivetCore\\Security\\AppsToUpdate\\AppsQuery $query): ?array",
                 "cves": "cves(?int $actorUserId, ?array $visibleClientIds, int $clientId, int $deviceId, string $name, string $type, string $version): ?array",
@@ -12564,11 +12567,13 @@
                 "apiVersion": "string",
                 "failSearchNumber": "?int",
                 "failWith": "?string",
+                "garbleBuckets": "bool",
                 "indexerBase": "string",
                 "lastCaPem": "?string",
                 "log": "array",
                 "logins": "int",
                 "managerBase": "string",
+                "packageDelayMs": "int",
                 "searches": "int"
             }
         },
