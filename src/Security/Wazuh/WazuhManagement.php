@@ -907,7 +907,7 @@ final class WazuhManagement
     private function refuse(?int $actorUserId, int $clientId, int $deviceId, string $agentId, string $action, string $reason): never
     {
         $this->audit->record(self::AUDIT_LINK_REFUSED, $actorUserId, 'client', $clientId, 'Wazuh agent link refused: the agent is not shown to be the same computer', ['client_id' => $clientId, 'device_id' => $deviceId, 'agent_id' => $agentId, 'action' => $action, 'reason' => $reason]);
-        throw new WazuhException('This agent is not shown to be the same computer as the one the link was made with. Nothing was changed. If it is the right one, link the computer to the agent by hand (POST wazuh/devices/{device_id}/link with client_id and agent_id).', WazuhException::REFUSED);
+        throw new WazuhException('This agent is not shown to be the same computer as the one the link was made with. Nothing was changed. If it is the right one, link the computer to the agent by hand.', WazuhException::REFUSED);
     }
 
     /**
