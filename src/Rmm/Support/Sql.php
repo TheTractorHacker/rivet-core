@@ -89,6 +89,23 @@ final class Sql
         return $this->db->transaction($callback);
     }
 
+    /**
+     * Whether a transaction is open on this connection (the caller's own, or one of ours). A savepoint can only be rolled back to inside a transaction: outside
+     * one the statement fails with "SAVEPOINT does not exist", and that is the answer. The probe changes nothing (it is released at once).
+     */
+    public function inTransaction(): bool
+    {
+        try {
+            $this->db->execute('SAVEPOINT rivet_tx_probe');
+            $this->db->execute('ROLLBACK TO SAVEPOINT rivet_tx_probe');
+            $this->db->execute('RELEASE SAVEPOINT rivet_tx_probe');
+
+            return true;
+        } catch (\Throwable) {
+            return false;
+        }
+    }
+
     public function time(): int
     {
         return $this->clock->now()->getTimestamp();

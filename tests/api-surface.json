@@ -10098,6 +10098,7 @@
                 "all": "all(string $sql, array $params = []): array",
                 "clock": "clock(): RivetCore\\Contracts\\ClockInterface",
                 "database": "database(): RivetCore\\Database\\DatabaseInterface",
+                "inTransaction": "inTransaction(): bool",
                 "insert": "insert(string $sql, array $params = []): int",
                 "iso": "static iso(?string $utc): ?string",
                 "isoNow": "isoNow(): string",

@@ -1211,6 +1211,36 @@ final class CompanyConfigTest extends TestCase
         $this->assertSame([], $bad, 'every answer is a clean one, no connection was chosen as the victim of a deadlock and left with an error');
     }
 
+    public function testADeadlockIsRepeatedOnlyWhereTheServiceOpenedTheTransactionAndGoesUpInsideACallersOwn(): void
+    {
+        $svc = $this->h->module->configDeployments();
+        $atomically = new \ReflectionMethod($svc, 'atomically');
+        $victim = static function (int &$tries): \Closure {
+            return static function () use (&$tries): string {
+                if (++$tries === 1) {
+                    throw new \RuntimeException('Deadlock found when trying to get lock; try restarting transaction', 1213);
+                }
+
+                return 'done';
+            };
+        };
+        $tries = 0;
+        $this->assertSame('done', $atomically->invoke($svc, $victim($tries)));
+        $this->assertSame(2, $tries, 'a transaction the service opened is done again');
+        // the caller already has a transaction open: the database rolled all of it back, so a second try would run outside it and report success for lost writes
+        $tries = 0;
+        try {
+            $this->h->db->transaction(function () use ($atomically, $svc, $victim, &$tries): void {
+                $atomically->invoke($svc, $victim($tries));
+            });
+            $this->fail('the deadlock must reach the caller');
+        } catch (\RuntimeException $e) {
+            $this->assertSame(1213, $e->getCode());
+        }
+        $this->assertSame(1, $tries, 'and nothing was repeated');
+        $this->assertFalse((new \ReflectionMethod($this->h->module->sql(), 'inTransaction'))->invoke($this->h->module->sql()), 'the probe leaves nothing open');
+    }
+
     public function testADeadlockIsRecognisedByCodeStateOrWording(): void
     {
         $this->assertTrue(\RivetCore\Security\Config\ConfigDeadlock::is(new \RuntimeException('x', 1213)));
