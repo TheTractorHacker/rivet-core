@@ -440,7 +440,7 @@ final class WazuhPackagesTest extends WazuhHardeningTestCase
         $sync = new PackageSync($store);
         $src = $this->h->module->wazuhProvider()->packageSource($this->a);
         $this->assertNotNull($src);
-        $out = $sync->run($this->a, $src['conn'], $src['indexer'], $src['links'], [], hrtime(true) + 30_000_000_000, static fn (int $c, string $agent, int $device): bool => false);
+        $out = $sync->run($this->a, $src['conn'], $src['indexer'], $src['links'], [], hrtime(true) + 30_000_000_000, static fn (int $c, string $agent, int $device): string => 'different');
         $this->assertSame(0, $out['read']);
         $this->assertSame(1, $this->rows("SELECT COUNT(*) c FROM security_wazuh_package_state WHERE cut_reason = 'identity'"));
         $this->assertSame(2, $this->rows('SELECT COUNT(*) c FROM security_wazuh_package'));
@@ -569,11 +569,31 @@ final class WazuhPackagesTest extends WazuhHardeningTestCase
         $this->assertNotNull($src);
         $this->wazuh->log = [];
         $this->wazuh->agentsReturned = 0;
-        $out = (new PackageSync(new PackageStore($this->h->module->sql())))->run($this->a, $src['conn'], $src['indexer'], $src['links'], [], hrtime(true) + 60_000_000_000, fn (int $c, string $agent, int $device): bool => $provider->stillReadable($c, $agent, $device));
+        $out = (new PackageSync(new PackageStore($this->h->module->sql())))->run($this->a, $src['conn'], $src['indexer'], $src['links'], [], hrtime(true) + 60_000_000_000, fn (int $c, string $agent, int $device): string => $provider->stillReadable($c, $agent, $device));
         $this->assertSame(25, $out['read']);
         $agentCalls = array_filter(array_map('json_encode', $this->wazuh->log), static fn (string $l): bool => str_contains($l, '/agents?'));
         $this->assertCount(25, $agentCalls, 'one small manager call per computer replaced');
         $this->assertSame(25, $this->wazuh->agentsReturned, 'one agent record per call, not 2000');
         $this->assertLessThanOrEqual(1, count(array_filter($this->wazuh->log, static fn (string $l): bool => str_contains($l, 'authenticate'))), 'one sign-in for all the checks');
+    }
+
+    public function testAnAgentThatIsGoneFromTheManagerKeepsItsRowsAndIsNotAFailure(): void
+    {
+        $this->fleet(1, 2, 1, 'Fixed in 9.9.9', true);
+        $this->sync();
+        $this->h->db->execute('UPDATE security_wazuh_package_state SET read_at = ?', [gmdate('Y-m-d H:i:s', time() - 7200)]);
+        $this->wazuh->afterPackageSearch = function (string $agent): void {
+            $this->wazuh->afterPackageSearch = null;
+            $this->wazuh->removeAgent('001');   // the computer was removed from the manager while the Indexer was read
+        };
+        // the fake answers an unknown id as Wazuh 5.0.0 does: 200, error 1, nothing affected, the id in failed_items with code 1701
+        $this->sync();
+        $this->assertSame(2, $this->rows('SELECT COUNT(*) c FROM security_wazuh_package WHERE device_id = ?', [$this->dev['a1']]), 'the stored rows stay');
+        $st = $this->h->db->fetchOne('SELECT cut_reason, failures, retry_at FROM security_wazuh_package_state WHERE device_id = ?', [$this->dev['a1']]);
+        $this->assertSame('gone', $st['cut_reason']);
+        $this->assertSame(0, (int) $st['failures'], 'not a failure');
+        $this->assertNull($st['retry_at']);
+        $this->assertSame('gone', $this->h->module->wazuhProvider()->stillReadable($this->a, '001', $this->dev['a1']));
+        $this->assertStringContainsString('not on the manager any more', (new WazuhPackageReader($this->h->module->sql()))->byApp(1, null, new AppsQuery())['data']['cut_text']);
     }
 }

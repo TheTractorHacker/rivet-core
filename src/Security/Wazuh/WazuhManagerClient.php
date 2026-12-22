@@ -84,7 +84,9 @@ final class WazuhManagerClient implements WazuhManagerApi
     }
 
     /**
-     * One agent by id (`agents_list`): what a caller needs to ask when it only wants to know whether this agent is still the same computer.
+     * One agent by id (`agents_list`): what a caller needs to ask when it only wants to know whether this agent is still the same computer. For an id the
+     * manager does not know, Wazuh 5.0.0 answers 200 with `error` 1, no affected items and the id in `failed_items` with code 1701 (`WazuhResourceNotFound`,
+     * framework/wazuh/agent.py `get_agents`): that is "no such agent", not a failure. Any other failed item is a failure.
      *
      * @return WazuhAgent|null null when the manager has no such agent
      * @throws WazuhException when the answer is not the one asked for
@@ -96,12 +98,28 @@ final class WazuhManagerClient implements WazuhManagerApi
         }
         $d = $this->getJson('/agents?agents_list=' . $id . '&limit=2');
         $items = $d['data']['affected_items'] ?? null;
-        if (!is_array($items) || (int) ($d['error'] ?? 0) !== 0 || count($items) > 1) {
+        $failed = $d['data']['failed_items'] ?? [];
+        if (!is_array($items) || !is_array($failed) || count($items) > 1) {
             throw new WazuhException('Unexpected agent answer.', WazuhException::PROTOCOL);
         }
-        $a = isset($items[0]) && is_array($items[0]) ? WazuhAgent::fromApi($items[0]) : null;
+        foreach ($failed as $f) {
+            if (!is_array($f) || (int) ($f['error']['code'] ?? 0) !== 1701) {
+                throw new WazuhException('Unexpected agent answer.', WazuhException::PROTOCOL);
+            }
+        }
+        if ($items === []) {
+            if ($failed === [] && (int) ($d['error'] ?? 0) !== 0) {
+                throw new WazuhException('Unexpected agent answer.', WazuhException::PROTOCOL);
+            }
 
-        return $a !== null && $a->id === $id ? $a : null;
+            return null;   // not on the manager (any more)
+        }
+        $a = is_array($items[0]) ? WazuhAgent::fromApi($items[0]) : null;
+        if ($a === null || $a->id !== $id) {
+            throw new WazuhException('Unexpected agent answer.', WazuhException::PROTOCOL);
+        }
+
+        return $a;
     }
 
     public function agentStatusSummary(): array

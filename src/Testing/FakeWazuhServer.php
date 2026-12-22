@@ -210,6 +210,14 @@ final class FakeWazuhServer implements WazuhTransport
             }
             $page = array_slice($all, $offset, $limit);
             $this->agentsReturned += count($page);
+            if (isset($want)) {
+                $have = array_map(static fn (array $a): string => (string) ($a['id'] ?? ''), $all);
+                $missing = array_values(array_diff($want, $have));
+                if ($missing !== []) {
+                    // as Wazuh 5.0.0 answers for ids it does not know (framework/wazuh/agent.py get_agents adds WazuhResourceNotFound 1701 as a failed item): 200, error 1 when nothing was found
+                    return new WazuhResponse(200, (string) json_encode(['data' => ['affected_items' => $page, 'total_affected_items' => count($all), 'total_failed_items' => count($missing), 'failed_items' => [['error' => ['code' => 1701, 'message' => 'Agent does not exist', 'remediation' => 'Please, use GET /agents to find all available agents'], 'id' => $missing]]], 'error' => $page === [] ? 1 : 2, 'message' => $page === [] ? 'Could not find any agent' : 'Some agents were not found']));
+                }
+            }
 
             return $this->items($page, count($all));
         }

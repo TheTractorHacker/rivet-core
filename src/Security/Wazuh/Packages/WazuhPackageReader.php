@@ -295,6 +295,7 @@ final class WazuhPackageReader implements AppsToUpdateSource
         $out['cut_reason'] = (int) ($r['misread'] ?? 0) > 0 ? 'not_understood' : (string) ($r['reason'] ?? '');
         $out['cut_text'] = match ($out['cut_reason']) {
             'not_understood' => 'The answer of Wazuh was not understood for some computers; their lists are shown as they were.',
+            'gone' => 'Some computers are not on the manager any more; their lists are shown as they were.',
             'read_failed', 'identity' => 'Some computers could not be read; their lists are shown as they were.',
             'cap', 'budget' => 'Some computers have more apps than are read in one run; their lists are shown as they were.',
             default => '',

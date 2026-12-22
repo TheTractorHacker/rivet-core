@@ -13,7 +13,7 @@ use RivetCore\Security\Wazuh\WazuhIndexerClient;
  * agents that may be read now: the links in force, minus the ones that wait for a person (their rows are removed). A run reads at most {@see AGENTS_PER_RUN}
  * computers of a client, the ones read longest ago first (so 300 computers take 12 runs), one computer at a time in pages of {@see WazuhIndexerClient::vulnerablePackagesPage()},
  * within a time budget given by the caller. A computer's rows are replaced only when its read was complete; a read that ran out of time, rows or pages, or
- * failed, leaves its rows as they were and says why in `security_wazuh_package_state.cut_reason` (`budget`, `cap`, `read_failed`, `not_understood`, `identity`): nothing is marked fixed from
+ * failed, leaves its rows as they were and says why in `security_wazuh_package_state.cut_reason` (`budget`, `cap`, `read_failed`, `not_understood`, `identity`, `gone`): nothing is marked fixed from
  * missing data. A missing or refused Indexer ends the run for the client without touching anything.
  *
  * @internal
@@ -35,7 +35,7 @@ final class PackageSync
      * @param array<string,int> $links agent id => device id of the links that may be read now
      * @param list<array{agent_id:string,device_id:int}> $waiting links that wait for a person: nothing is kept for them
      * @param int $deadline `hrtime(true)` value at which the run must stop
-     * @param (\Closure(int,string,int):bool)|null $stillReadable asked right before a computer's rows are replaced (client, agent id, device id)
+     * @param (\Closure(int,string,int):string)|null $stillReadable asked right before a computer's rows are replaced (client, agent id, device id): `same`, `gone`, `different` or `unknown`
      * @return array{read:int,cut:int,failed:int,left:int,stopped:?string}
      */
     public function run(int $clientId, WazuhConnection $conn, WazuhIndexerClient $indexer, array $links, array $waiting, int $deadline, ?\Closure $stillReadable = null): array
@@ -49,7 +49,7 @@ final class PackageSync
      * most {@see AGENTS_PER_RUN} computers per run. A computer that failed waits longer after each failure ({@see PackageStore::cut()}) and so does not hold up the others.
      *
      * @param array<int,array{conn:WazuhConnection,indexer:WazuhIndexerClient,links:array<string,int>,waiting:list<array{agent_id:string,device_id:int}>}> $sources client id => what {@see \RivetCore\Security\Wazuh\WazuhProvider::packageSource()} gave
-     * @param (\Closure(int,string,int):bool)|null $stillReadable
+     * @param (\Closure(int,string,int):string)|null $stillReadable
      * @return array<int,array{read:int,cut:int,failed:int,left:int,stopped:?string}>
      */
     public function runAll(array $sources, int $deadline, ?\Closure $stillReadable = null): array
@@ -114,8 +114,10 @@ final class PackageSync
                 continue;
             }
             // right before the rows are replaced: is this still the computer the link was made with (a rebuilt manager hands ids out again)?
-            if ($stillReadable !== null && !$stillReadable($c, $t['agent_id'], $t['device_id'])) {
-                $this->store->cut($c, $t['device_id'], $t['agent_id'], $key, 'identity');
+            $same = $stillReadable === null ? 'same' : $stillReadable($c, $t['agent_id'], $t['device_id']);
+            if ($same !== 'same') {
+                // `gone`: the manager has no such agent any more, the stored rows stay and nothing is counted as a failure; anything else is not stored
+                $this->store->cut($c, $t['device_id'], $t['agent_id'], $key, $same === 'gone' ? 'gone' : 'identity');
                 ++$out[$c]['cut'];
                 continue;
             }

@@ -12169,7 +12169,7 @@
                 "queryEvents": "queryEvents(int $clientId, DateTimeImmutable $since): ?array",
                 "render": "render(array $config, string $os): string",
                 "sharedHealth": "sharedHealth(int $clientId): RivetCore\\Security\\ProviderHealth",
-                "stillReadable": "stillReadable(int $clientId, string $agentId, int $deviceId): bool",
+                "stillReadable": "stillReadable(int $clientId, string $agentId, int $deviceId): string",
                 "upgradeInfo": "upgradeInfo(): RivetCore\\Security\\UpgradeInfo",
                 "validate": "validate(array $config): array",
                 "version": "version(int $clientId, ?int $deviceId = NULL): ?string"
