@@ -25,7 +25,9 @@ use RivetCore\Security\SecurityIntegration;
 use RivetCore\Security\SecurityIntegrationException;
 use RivetCore\Security\SecurityIntegrationStore;
 use RivetCore\Security\Severity;
+use RivetCore\Security\Wazuh\WazuhAgent;
 use RivetCore\Security\Wazuh\WazuhException;
+use RivetCore\Security\Wazuh\WazuhGroup;
 use RivetCore\Security\Wazuh\WazuhManagement;
 
 /**
@@ -51,6 +53,7 @@ use RivetCore\Security\Wazuh\WazuhManagement;
  *   GET          security_apps/devices/{id}                 the same rows for one computer (client_id)
  *   GET          security_apps/cves                         the CVE ids of one app on one computer (client_id, device_id, name, type, version)
  *   GET          wazuh/agents|groups                        read the manager (client_id)
+ *   GET          wazuh/agent_overview                       the agents, their groups and the groups' counts of several clients in one answer, from the list the last sync stored (client_ids=1,2 or none = every client the caller may see; refresh=1 asks the manager live)
  *   POST         wazuh/sync|groups                          link agents to devices, create a group
  *   POST         wazuh/sync_now                             sync one connection now: health, agents, findings (client_id, or scope=global)
  *   POST         wazuh/devices/{id}/unlink                  end a device's agent link (client_id)
@@ -313,6 +316,13 @@ final class SecurityIntegrationApi
         $schema = $p->configSchema();
         $settings = $in['settings'] ?? null;
         $secrets = $in['secrets'] ?? null;
+        $expected = $current?->version;
+        if (array_key_exists('version', $in)) {
+            if (!is_int($in['version'])) {
+                return SecurityHttp::json(422, ['error' => 'version is the version number the caller read.', 'code' => 'invalid']);
+            }
+            $expected = $in['version'];   // the version the caller read, not the one read a moment ago
+        }
         if (($settings !== null && !is_array($settings)) || ($secrets !== null && !is_array($secrets)) || (isset($in['enabled']) && !is_bool($in['enabled']))) {
             return SecurityHttp::json(422, ['error' => 'settings and secrets are objects, enabled is true or false.', 'code' => 'invalid']);
         }
@@ -353,7 +363,7 @@ final class SecurityIntegrationApi
         if ($problems !== []) {
             return SecurityHttp::json(422, ['error' => 'The settings are not valid.', 'code' => 'invalid', 'problems' => $problems]);
         }
-        $i = $store->save($who->userId, $client, $provider, $newSettings, $merged, isset($in['enabled']) ? (bool) $in['enabled'] : null, $current?->version);
+        $i = $store->save($who->userId, $client, $provider, $newSettings, $merged, isset($in['enabled']) ? (bool) $in['enabled'] : null, $expected);
 
         return SecurityHttp::json($status, self::integration($i));
     }
@@ -838,6 +848,9 @@ final class SecurityIntegrationApi
         if (count($rest) === 3 && $rest[0] === 'devices' && $rest[2] === 'unlink' && SecurityHttp::id($rest[1]) !== null) {
             return $method === 'POST' ? $this->wazuhUnlink($req, $who, $f, (int) $rest[1]) : $this->afterGate($who, $f, SecurityHttp::methodNotAllowed());
         }
+        if ($rest === ['agent_overview']) {
+            return $method === 'GET' ? $this->wazuhAgentOverview($req, $who, $f) : $this->afterGate($who, $f, SecurityHttp::methodNotAllowed());
+        }
         $key = $rest === ['agents'] || $rest === ['groups'] || $rest === ['sync'] ? $rest[0] : (count($rest) === 3 && $rest[0] === 'groups' && $rest[2] === 'assign' ? 'assign' : '');
         if ($key === '') {
             return $this->afterGate($who, $f, SecurityHttp::notFound());
@@ -877,6 +890,61 @@ final class SecurityIntegrationApi
             }
 
             return SecurityHttp::json(200, ['items' => $items]);
+        });
+    }
+
+    /**
+     * GET wazuh/agent_overview: {@see WazuhManagement::agentOverview()}. `client_ids` (comma list) narrows to those clients, otherwise every client the caller may
+     * see; `refresh=1` asks the managers live (at most once per connection). Each agent row carries the client it is shown for and its current `groups`.
+     *
+     * @param list<string> $f
+     */
+    private function wazuhAgentOverview(RmmRequest $req, RmmPrincipal $who, array $f): RmmResponse
+    {
+        if (($gate = $this->http->gate($who, $f)) !== null) {
+            return $gate;
+        }
+        $m = ($this->wazuh)();
+        if ($m === null) {
+            return self::notConfigured();
+        }
+        $visible = $this->http->visibleClients($who);
+        $ask = null;
+        if (isset($req->query['client_ids']) && $req->query['client_ids'] !== '') {
+            $ask = [];
+            foreach (explode(',', (string) $req->query['client_ids']) as $c) {
+                if (!ctype_digit(trim($c)) || (int) trim($c) <= 0) {
+                    return SecurityHttp::json(422, ['error' => 'client_ids is a comma separated list of client ids.', 'code' => 'invalid']);
+                }
+                $ask[] = (int) trim($c);
+            }
+            $ask = array_slice(array_values(array_unique($ask)), 0, 500);
+        }
+        if ($visible !== null) {
+            $ask = $ask === null ? $visible : array_values(array_intersect($ask, $visible));
+        } elseif ($ask === null) {
+            $ask = array_map(static fn (array $r): int => (int) $r['client_id'], $this->sql->all("SELECT client_id FROM security_integration WHERE provider = 'wazuh' AND client_id > 0 LIMIT 1000"));
+            $ask = array_values(array_unique(array_merge($ask, $m->globalScope()?->servedClients() ?? [])));
+        }
+        $refresh = in_array((string) ($req->query['refresh'] ?? ''), ['1', 'true'], true);
+
+        return SecurityHttp::guard(function () use ($m, $who, $ask, $refresh): RmmResponse {
+            $r = $m->agentOverview($who->userId, $ask, $refresh);
+            $row = static fn (WazuhAgent $a): array => ['id' => $a->id, 'name' => $a->name, 'ip' => $a->ip, 'status' => $a->status, 'version' => $a->version, 'groups' => $a->groups, 'os' => $a->osName,
+                'last_keep_alive' => SecurityHttp::time($a->lastKeepAlive)];
+            $group = static fn (WazuhGroup $g): array => ['name' => $g->name, 'agent_count' => $g->agentCount];
+            $body = [
+                'connections' => array_map(static fn (array $c): array => ['scope' => $c['scope'], 'client_ids' => $c['clients'], 'read_at' => SecurityHttp::time($c['read_at']), 'age_seconds' => $c['age_seconds'],
+                    'source' => $c['live'] ? 'live' : ($c['stored'] ? 'stored' : 'none'), 'error' => $c['error'], 'waiting' => $c['waiting'], 'complete' => $c['complete'], 'agents_total' => $c['agents_total'], 'paused_until' => SecurityHttp::time($c['paused_until'])], $r['connections']),
+                'items' => array_map(static fn (array $i): array => ['client_id' => $i['client_id']] + $row($i['agent']) + ['device_id' => $i['device_id']], $r['items']),
+                'groups' => array_map($group, $r['groups']),
+            ];
+            if ($r['unlinked'] !== null) {
+                $body['unlinked'] = array_map($row, $r['unlinked']);
+                $body['all_groups'] = array_map($group, $r['all_groups'] ?? []);
+            }
+
+            return SecurityHttp::json(200, $body);
         });
     }
 
@@ -946,7 +1014,11 @@ final class SecurityIntegrationApi
                     if (!is_int($c) || $c <= 0 || !is_string($agent) || $agent === '' || strlen($agent) > 64) {
                         return SecurityHttp::json(422, ['error' => 'client_id is a client id and agent_id the Wazuh agent id.', 'code' => 'invalid']);
                     }
-                    $m->linkDevice($who->userId, $c, (int) $rest[1], $agent);
+                    $expected = $in['agent_name'] ?? null;
+                    if ($expected !== null && (!is_string($expected) || strlen($expected) > 255)) {
+                        return SecurityHttp::json(422, ['error' => 'agent_name is the name of the agent the person chose.', 'code' => 'invalid']);
+                    }
+                    $m->linkDevice($who->userId, $c, (int) $rest[1], $agent, $expected);
 
                     return SecurityHttp::json(200, ['device_id' => (int) $rest[1], 'agent_id' => $agent, 'linked' => true]);
                 }
@@ -965,7 +1037,15 @@ final class SecurityIntegrationApi
                         return SecurityHttp::json(422, ['error' => 'state is pending or rejected.', 'code' => 'invalid']);
                     }
 
-                    return SecurityHttp::json(200, ['items' => $m->suggestions($who->userId, $state)]);
+                    $limit = $req->query['limit'] ?? '500';
+                    $after = $req->query['after_id'] ?? '0';
+                    if (!ctype_digit($limit) || (int) $limit < 1 || !ctype_digit($after)) {
+                        return SecurityHttp::json(422, ['error' => 'limit (1 to 500) and after_id are whole numbers.', 'code' => 'invalid']);
+                    }
+                    $limit = min(500, (int) $limit);
+                    $items = $m->suggestions($who->userId, $state, $limit, (int) $after);
+
+                    return SecurityHttp::json(200, ['items' => $items, 'next_after_id' => count($items) === $limit ? $items[array_key_last($items)]['id'] : null]);
                 }
                 if ($what === 'suggestions') {
                     $id = (int) $rest[1];
@@ -1130,7 +1210,7 @@ final class SecurityIntegrationApi
     /** @return array<string,mixed> */
     private static function integration(SecurityIntegration $i): array
     {
-        return ['id' => $i->id, 'client_id' => $i->clientId, 'scope' => $i->isGlobal() ? 'global' : 'client', 'provider' => $i->provider, 'enabled' => $i->enabled, 'settings' => (object) $i->settings, 'secret_names' => $i->secretNames, 'updated_at' => $i->updatedAt];
+        return ['id' => $i->id, 'client_id' => $i->clientId, 'scope' => $i->isGlobal() ? 'global' : 'client', 'provider' => $i->provider, 'enabled' => $i->enabled, 'settings' => (object) $i->settings, 'secret_names' => $i->secretNames, 'updated_at' => $i->updatedAt, 'version' => $i->version];
     }
 
     /** @return array<string,mixed> */

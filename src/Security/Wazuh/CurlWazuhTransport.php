@@ -55,8 +55,8 @@ final class CurlWazuhTransport implements WazuhTransport
             CURLOPT_FOLLOWLOCATION => false,
             CURLOPT_SSL_VERIFYPEER => true,
             CURLOPT_SSL_VERIFYHOST => 2,
-            CURLOPT_TIMEOUT => $this->timeoutSeconds,
-            CURLOPT_CONNECTTIMEOUT => 8,
+            CURLOPT_TIMEOUT_MS => $request->timeoutMs !== null ? max(100, min($request->timeoutMs, $this->timeoutSeconds * 1000)) : $this->timeoutSeconds * 1000,
+            CURLOPT_CONNECTTIMEOUT_MS => $request->timeoutMs !== null ? max(100, min($request->timeoutMs, 8000)) : 8000,
             CURLOPT_PROTOCOLS => CURLPROTO_HTTPS,
             CURLOPT_PROXY => '',   // an environment proxy would see the passwords and decide where the connection goes
             CURLOPT_NOPROXY => '*',
@@ -93,6 +93,9 @@ final class CurlWazuhTransport implements WazuhTransport
         if ($ok === false || $errno !== 0) {
             // curl error numbers: 35 SSL connect, 51 peer verification, 58 local cert, 60 untrusted CA, 77 CA file, 83 issuer check, 90 pinned key
             $tls = [35, 51, 58, 60, 77, 83, 90];
+            if ($errno === 28) {
+                throw new WazuhException('The Wazuh server did not answer in time.', WazuhException::TIMEOUT);   // CURLE_OPERATION_TIMEDOUT
+            }
             throw new WazuhException(in_array($errno, $tls, true) ? 'TLS verification failed: the certificate is not trusted or does not match the host.' : 'The Wazuh server could not be reached.', in_array($errno, $tls, true) ? WazuhException::TLS : WazuhException::UNREACHABLE);
         }
 

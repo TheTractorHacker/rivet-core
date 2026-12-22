@@ -303,7 +303,7 @@ final class RmmModule
     private readonly RmmEventsInterface $events;
 
     /**
-     * @param array{vuln_fetcher?:\RivetCore\Rmm\Vuln\Feed\VulnFeedFetcherInterface,binary_dir?:?string,transfer_dir?:?string,allow_insecure_http?:bool,allow_linux?:bool,host_fallback?:?string,integration_name?:string,installer_prefix?:string,max_upload_bytes?:?int,hosted_max_bytes?:?int,client_label?:string,denial_reasons?:array<string,string>,remote_session_policy?:\RivetCore\Rmm\Contracts\RemoteSessionPolicyStoreInterface,escalation?:RmmEscalationInterface,audit_service?:\RivetCore\Audit\AuditService,threshold_resolver?:ThresholdResolverInterface,cache?:\Psr\SimpleCache\CacheInterface,redis?:\RivetCore\Redis\RedisClientProviderInterface,metric_reader?:RmmMetricReaderInterface,starter_packs?:list<string>,retention_floors?:\RivetCore\Rmm\Settings\RetentionFloorsInterface,postgres?:PostgresConnectionInterface|PostgresConfig|\Closure():(PostgresConnectionInterface|PostgresConfig|null)|null,security_envelope?:\RivetCore\Crypto\EnvelopeInterface,security_roles?:\RivetCore\Security\SecurityRoleResolver,wazuh_transport?:\RivetCore\Security\Wazuh\WazuhTransport,wazuh_auto_match_by_name?:bool,wazuh_sync_cooldown?:int} $options
+     * @param array{vuln_fetcher?:\RivetCore\Rmm\Vuln\Feed\VulnFeedFetcherInterface,binary_dir?:?string,transfer_dir?:?string,allow_insecure_http?:bool,allow_linux?:bool,host_fallback?:?string,integration_name?:string,installer_prefix?:string,max_upload_bytes?:?int,hosted_max_bytes?:?int,client_label?:string,denial_reasons?:array<string,string>,remote_session_policy?:\RivetCore\Rmm\Contracts\RemoteSessionPolicyStoreInterface,escalation?:RmmEscalationInterface,audit_service?:\RivetCore\Audit\AuditService,threshold_resolver?:ThresholdResolverInterface,cache?:\Psr\SimpleCache\CacheInterface,redis?:\RivetCore\Redis\RedisClientProviderInterface,metric_reader?:RmmMetricReaderInterface,starter_packs?:list<string>,retention_floors?:\RivetCore\Rmm\Settings\RetentionFloorsInterface,postgres?:PostgresConnectionInterface|PostgresConfig|\Closure():(PostgresConnectionInterface|PostgresConfig|null)|null,security_envelope?:\RivetCore\Crypto\EnvelopeInterface,security_roles?:\RivetCore\Security\SecurityRoleResolver,wazuh_transport?:\RivetCore\Security\Wazuh\WazuhTransport,wazuh_auto_match_by_name?:bool,wazuh_sync_cooldown?:int,wazuh_request_timeout?:int|float,wazuh_request_total?:int|float,wazuh_slow_memory?:int} $options
      */
     public function __construct(
         private readonly DatabaseInterface $database,
@@ -678,6 +678,7 @@ final class RmmModule
     }
 
     private ?\RivetCore\Security\Wazuh\WazuhProvider $wazuhProviderObj = null;
+    private ?\RivetCore\Security\Wazuh\WazuhProvider $wazuhProviderSyncObj = null;
 
     private function wazuhResolver(): ?\RivetCore\Security\Wazuh\WazuhConnectionResolver
     {
@@ -687,22 +688,46 @@ final class RmmModule
         return $store === null ? null : new \RivetCore\Security\Wazuh\StoreWazuhConnectionResolver(new \RivetCore\Security\SecurityIntegrationStore($this->sql(), $this->securityEnvelope() ?? throw new \LogicException('no envelope'), $this->securityAudit()));
     }
 
-    private function wazuhTransport(): \RivetCore\Security\Wazuh\WazuhTransport
+    /**
+     * `$budgeted` is the transport of a page request: option `wazuh_request_timeout` (seconds in total for everything the request asks of the manager and the
+     * Indexer, per manager or Indexer address, bounds 0.2 to 30, default 5), `wazuh_request_total` (the cap for the whole request over all addresses, default 20, at
+     * least the per-address limit, at most 60) and `wazuh_slow_memory` (seconds a manager that did not answer in time is not asked again, 0 to 600, default 60; 0 = no
+     * memory); not per connection. The scheduled sync, "sync now", the sync by hand, accepting a rebuild and linking a computer by hand are not budgeted (they keep the transport's own, longer limit; {@see WazuhManagement::longClient()}).
+     */
+    private function wazuhTransport(bool $budgeted = false): \RivetCore\Security\Wazuh\WazuhTransport
     {
         $t = $this->options['wazuh_transport'] ?? null;
+        $inner = $t instanceof \RivetCore\Security\Wazuh\WazuhTransport ? $t : new \RivetCore\Security\Wazuh\CurlWazuhTransport($this->urlPolicy ?? new UrlPolicy(false));
+        if (!$budgeted) {
+            return $inner;
+        }
+        $limit = $this->options['wazuh_request_timeout'] ?? 5;
+        $remember = $this->options['wazuh_slow_memory'] ?? 60;
+        $own = max(0.2, min(30.0, (float) $limit));
+        $total = max($own, min(60.0, (float) ($this->options['wazuh_request_total'] ?? 20)));
 
-        return $t instanceof \RivetCore\Security\Wazuh\WazuhTransport ? $t : new \RivetCore\Security\Wazuh\CurlWazuhTransport($this->urlPolicy ?? new UrlPolicy(false));
+        return new \RivetCore\Security\Wazuh\BudgetedWazuhTransport(
+            $inner,
+            $own,
+            new \RivetCore\Security\Wazuh\WazuhSlowMemory($this->sql()),
+            max(0, min(600, $remember)),
+            $total,
+        );
     }
 
-    public function wazuhProvider(): ?\RivetCore\Security\Wazuh\WazuhProvider
+    /** @param bool $budgeted true (the default) for a page request: it waits at most `wazuh_request_timeout` seconds in total; the sync passes false */
+    public function wazuhProvider(bool $budgeted = true): ?\RivetCore\Security\Wazuh\WazuhProvider
     {
         $res = $this->wazuhResolver();
+        if ($res !== null && !$budgeted) {
+            return $this->wazuhProviderSyncObj ??= new \RivetCore\Security\Wazuh\WazuhProvider($res, $this->wazuhTransport(), new \RivetCore\Security\Wazuh\SqlWazuhDeviceDirectory($this->sql()), $this->clock, null, new \RivetCore\Security\Wazuh\WazuhLinkStore($this->sql()), new \RivetCore\Security\Wazuh\Packages\PackageSummary($this->sql()));
+        }
 
-        return $res === null ? null : ($this->wazuhProviderObj ??= new \RivetCore\Security\Wazuh\WazuhProvider($res, $this->wazuhTransport(), new \RivetCore\Security\Wazuh\SqlWazuhDeviceDirectory($this->sql()), $this->clock, null, new \RivetCore\Security\Wazuh\WazuhLinkStore($this->sql()), new \RivetCore\Security\Wazuh\Packages\PackageSummary($this->sql())));
+        return $res === null ? null : ($this->wazuhProviderObj ??= new \RivetCore\Security\Wazuh\WazuhProvider($res, $this->wazuhTransport(true), new \RivetCore\Security\Wazuh\SqlWazuhDeviceDirectory($this->sql()), $this->clock, null, new \RivetCore\Security\Wazuh\WazuhLinkStore($this->sql()), new \RivetCore\Security\Wazuh\Packages\PackageSummary($this->sql())));
     }
 
     /** @param bool $asSystem true for the scheduled pass: no acting user, so no policy question (the sync was authorized when the integration was saved) */
-    public function wazuhManagement(bool $asSystem = false): ?\RivetCore\Security\Wazuh\WazuhManagement
+    public function wazuhManagement(bool $asSystem = false, ?bool $budgeted = null): ?\RivetCore\Security\Wazuh\WazuhManagement
     {
         $res = $this->wazuhResolver();
         if ($res === null) {
@@ -710,9 +735,9 @@ final class RmmModule
         }
         $settings = $this->settings();
 
-        return new \RivetCore\Security\Wazuh\WazuhManagement($res, $this->wazuhTransport(), new \RivetCore\Security\Wazuh\SqlWazuhDeviceDirectory($this->sql()), $this->securityAudit(), $asSystem ? null : $this->policy, static fn (string $f): bool => $settings->featureOn($f), new \RivetCore\Security\Wazuh\WazuhSyncStateStore($this->sql()),
+        return new \RivetCore\Security\Wazuh\WazuhManagement($res, $this->wazuhTransport($budgeted ?? !$asSystem), new \RivetCore\Security\Wazuh\SqlWazuhDeviceDirectory($this->sql()), $this->securityAudit(), $asSystem ? null : $this->policy, static fn (string $f): bool => $settings->featureOn($f), new \RivetCore\Security\Wazuh\WazuhSyncStateStore($this->sql()),
             new \RivetCore\Security\Wazuh\WazuhLinkStore($this->sql(), $this->securityAudit()), ($this->options['wazuh_auto_match_by_name'] ?? false) === true,
-            ($r = $this->options['security_roles'] ?? null) instanceof \RivetCore\Security\SecurityRoleResolver ? $r : null);
+            ($r = $this->options['security_roles'] ?? null) instanceof \RivetCore\Security\SecurityRoleResolver ? $r : null, new \RivetCore\Security\Wazuh\WazuhAgentSnapshotStore($this->sql()), new \RivetCore\Security\Wazuh\WazuhSlowMemory($this->sql()), $this->wazuhTransport(false));
     }
 
     /**
@@ -721,8 +746,8 @@ final class RmmModule
      */
     public function wazuhSync(bool $asSystem = false): ?\RivetCore\Security\Wazuh\WazuhScheduledSync
     {
-        $m = $this->wazuhManagement($asSystem);
-        $p = $this->wazuhProvider();
+        $m = $this->wazuhManagement($asSystem, false);   // a sync keeps the longer limit, also when a person starts it
+        $p = $this->wazuhProvider(false);
 
         return $m === null || $p === null ? null : new \RivetCore\Security\Wazuh\WazuhScheduledSync($this->sql(), $m, $p, $this->securityFindings(), new \RivetCore\Security\Wazuh\WazuhSyncStateStore($this->sql()), max(0, (int) ($this->options['wazuh_sync_cooldown'] ?? \RivetCore\Security\Wazuh\WazuhScheduledSync::MANUAL_COOLDOWN_SECONDS)), new \RivetCore\Security\Wazuh\Packages\PackageSync(new \RivetCore\Security\Wazuh\Packages\PackageStore($this->sql())));
     }

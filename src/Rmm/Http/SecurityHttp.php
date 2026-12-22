@@ -128,6 +128,9 @@ final class SecurityHttp
             if ($e->getCode() === WazuhException::BUSY) {
                 return self::json(429, ['error' => $e->getMessage(), 'code' => 'busy']);
             }
+            if ($e->getCode() === WazuhException::TIMEOUT) {
+                return self::json(504, ['error' => $e->getMessage(), 'code' => 'timeout']);
+            }
 
             return self::json(502, ['error' => $e->getMessage(), 'code' => 'upstream']);
         } catch (\InvalidArgumentException | \LogicException $e) {

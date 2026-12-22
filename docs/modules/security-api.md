@@ -215,6 +215,23 @@ Scans and quarantine actions are signed jobs; these routes only queue them. The 
 
 `device_id` is the linked Rivet device or `null`. `GET wazuh/groups?client_id=1`: `{"items": [{"name": "default", "agent_count": 2}]}`. A client with no connection, or a manager that does not answer, is `502 upstream`.
 
+### The agents of many clients in one answer
+
+`GET wazuh/agent_overview` (`security.view` on each client) is what the "Managed agents" page reads instead of calling `GET wazuh/agents` once per client or department. `client_ids=1,2,3` narrows it; without it, every client the caller may see. `refresh=1` asks the managers live (at most once per connection, and not when the stored list is younger than 15 seconds). The manager is asked at most once per connection and, after a sync, not at all: every complete agent read of the sync is stored (`security_wazuh_agent_snapshot`, migration 0080) with its time.
+
+```json
+{"connections": [{"scope": 0, "client_ids": [1, 2], "read_at": "2026-12-22T09:00:04Z", "age_seconds": 412, "source": "stored", "error": null, "waiting": 0}],
+ "items": [{"client_id": 1, "id": "001", "name": "web01", "ip": "10.0.0.5", "status": "active", "version": "5.0.0", "groups": ["default", "web"], "os": "Ubuntu",
+            "last_keep_alive": "2026-12-22T08:59:00Z", "device_id": 12}],
+ "groups": [{"name": "default", "agent_count": 40}, {"name": "web", "agent_count": 7}],
+ "unlinked": [{"id": "044", "name": "lab-pc", "ip": "10.0.9.4", "status": "active", "version": "5.0.0", "groups": ["lost"], "os": "Ubuntu", "last_keep_alive": null}],
+ "all_groups": [{"name": "default", "agent_count": 52}]}
+```
+
+`source` is `live` (asked just now), `stored` (the last sync's list; `age_seconds` says how old, `error` says why a live read did not happen) or `none` (nothing stored and the manager did not answer; `items` of that connection are empty). `groups` are the agents' current groups; their counts are over the agents shown, never the fleet's. `unlinked` and `all_groups` are there for administrators only (agents no client's link owns, with name and address, and every group with the fleet's count); for everybody else the keys are absent. The rules per client are those of `GET wazuh/agents` and `groups`: `WazuhLinkStore::readable()` (a waiting, hidden or suspended link shows nothing; `waiting` counts them), a client of the company-wide connection sees only the agents linked to its own computers, a person limited to some clients gets those only, also in the counts and the errors. `WazuhManagement::agentOverview($actor, $clientIds, $refresh)` is the same read.
+
+Also: `POST wazuh/devices/{device_id}/link` refuses a computer whose link is in force (`409`, "Unlink it first"; a hidden or waiting link is what it replaces) and takes the optional `agent_name` the person chose (`409` when the agent with that id has another name now). `PUT security_integrations/{provider}` accepts the `version` the caller read (the connection's `version` is now in every answer); a stale one is `409`. `GET wazuh/suggestions` takes `limit` (1 to 500) and `after_id` and answers `next_after_id` (`null` on the last page).
+
 ### Apps that need updating
 
 `GET security_apps` (`security.view`; 404 while the `wazuh` switch is off): per app over the computers the caller may see. Query: `client_id`, `severity` (`low|medium|high|critical`, the minimum), `fix` (`true`: a fix is known or partly known; `false`), `q` (name contains), `sort` (`severity` default, `computers`, `cves`, `score`, `name`), `dir`, `limit` (1 to 100, default 50), `offset`. Sorting and paging are on the server.
