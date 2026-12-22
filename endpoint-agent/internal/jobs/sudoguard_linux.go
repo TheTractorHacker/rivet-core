@@ -133,7 +133,7 @@ var (
 //   - no helper at any fixed path (Alpine, NixOS, a system without pam_unix): nothing to ask; the text check above stands, no refusal;
 //   - exit 0: the empty password is accepted: empty_password;
 //   - exit 7 (PAM_AUTH_ERR, the normal answer for an account with a password, a locked one or one with no password hash): fine;
-//   - exit 10 (PAM_USER_UNKNOWN): the account is not in the local files (LDAP, SSSD), the same decision as "not in shadow": not judged;
+//   - exit 9 or 10 (measured: 9 for a name that is not in the local files): fine only when the account is not in /etc/shadow (LDAP, SSSD: the same decision as "not in shadow", not judged); an account that is in shadow gets password_unverifiable;
 //   - anything else, a helper that is not owned by root or can be written by others, a name the agent will not pass on, no start, a timeout: password_unverifiable.
 func emptyPasswordByHelper(a account) (string, error) {
 	var bin string
@@ -177,10 +177,30 @@ func emptyPasswordByHelper(a account) (string, error) {
 	switch code {
 	case 0:
 		return "empty_password", fmt.Errorf("the account %s accepts an empty password (%s)", a.name, bin)
-	case 7, 10:
+	case 7:
 		return "", nil
+	case 9, 10:
+		// PAM_AUTHINFO_UNAVAIL (what the real helper answers for a name it does not find in the local files) and PAM_USER_UNKNOWN: fine only for an account
+		// that is really not in /etc/shadow (LDAP, SSSD: not judged, see above); for one that is in it, the helper failed to do its job
+		if !inShadow(a.name) {
+			return "", nil
+		}
 	}
 	return "password_unverifiable", fmt.Errorf("%s answered with status %d", bin, code)
+}
+
+// inShadow reports whether /etc/shadow has a line for the account (false when it cannot be read: then the text check already refused or passed it).
+func inShadow(name string) bool {
+	sh, err := os.ReadFile(shadowFile)
+	if err != nil {
+		return false
+	}
+	for _, l := range strings.Split(string(sh), "\n") {
+		if n, _, ok := strings.Cut(l, ":"); ok && n == name {
+			return true
+		}
+	}
+	return false
 }
 
 // ---- finding the tools

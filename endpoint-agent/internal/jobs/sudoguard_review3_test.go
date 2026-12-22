@@ -12,14 +12,14 @@ import (
 )
 
 // fakeChkpwd installs a stand-in for unix_chkpwd (never the real one). It insists on the arguments "<name> nullok", on a clean environment and on one
-// NUL byte on standard input, and answers by name: alice 7 (a password), empty 0 (an empty password, whatever its hash looks like), ldap 10, root 7,
+// NUL byte on standard input, and answers by name: alice 7 (a password), empty 0 (an empty password, whatever its hash looks like), ldap 10, ghost 9 (what the real helper says for a name it does not find), root 7,
 // odd 3, anything else 7.
 func fakeChkpwd(t *testing.T) {
 	t.Helper()
 	p := filepath.Join(t.TempDir(), "unix_chkpwd")
 	script := "#!/bin/sh\n[ \"$2\" = nullok ] || exit 20\n[ \"$LC_ALL\" = C ] || exit 21\n[ -z \"$HOME\" ] || exit 22\n" +
 		"[ \"$(od -An -tx1 | tr -d ' \\n')\" = 00 ] || exit 23\n" +
-		"case \"$1\" in empty) exit 0;; ldap) exit 10;; odd) exit 3;; slow) sleep 30; exit 7;; *) exit 7;; esac\n"
+		"case \"$1\" in empty) exit 0;; ldap) exit 10;; ghost) exit 9;; shadow9) exit 9;; shadow10) exit 10;; odd) exit 3;; slow) sleep 30; exit 7;; *) exit 7;; esac\n"
 	if err := os.WriteFile(p, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -34,12 +34,12 @@ func TestAnEmptyPasswordWithARealLookingHashIsRefused(t *testing.T) {
 	passwdFile, shadowFile = filepath.Join(dir, "passwd"), filepath.Join(dir, "shadow")
 	t.Cleanup(func() { passwdFile, shadowFile = "/nonexistent/passwd", "/nonexistent/shadow" })
 	os.WriteFile(passwdFile, []byte("alice:x:1000:1000::/h:/bin/sh\nempty:x:1001:1001::/h:/bin/sh\n"), 0o600)
-	os.WriteFile(shadowFile, []byte("alice:$y$j9T$salt$hash:19000::::::\nempty:$y$j9T$salt$otherhash:19000::::::\n"), 0o600)
+	os.WriteFile(shadowFile, []byte("alice:$y$j9T$salt$hash:19000::::::\nempty:$y$j9T$salt$otherhash:19000::::::\nshadow9:$y$j9T$salt$h:19000::::::\nshadow10:$y$j9T$salt$h:19000::::::\n"), 0o600)
 	fakeChkpwd(t)
 	cases := []struct {
 		name, want string
 	}{
-		{"alice", ""}, {"empty", "empty_password"}, {"ldap", ""}, {"odd", "password_unverifiable"}, {"not a name; rm", "password_unverifiable"},
+		{"alice", ""}, {"empty", "empty_password"}, {"ldap", ""}, {"ghost", ""}, {"shadow9", "password_unverifiable"}, {"shadow10", "password_unverifiable"}, {"odd", "password_unverifiable"}, {"not a name; rm", "password_unverifiable"},
 	}
 	for _, c := range cases {
 		if got, err := emptyPassword(account{name: c.name}); got != c.want {
