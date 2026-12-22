@@ -199,12 +199,20 @@ func moveHeld(h *heldFile, dst *secureDir, name string, pre, post finalize, sum 
 
 func moveHeldTo(h *heldFile, dst *secureDir, name string, pre, post finalize, sum string, forceCopy bool) error {
 	if !forceCopy {
-		if err := pre.apply(h.f); err != nil {
+		// The recorded ACL goes on after the rename, not before: on Windows a DACL that inherits is completed from the directory the file is in when it
+		// is set, and in the quarantine that is the private directory, which would replace the entries the old directory handed down. Before the move
+		// the file only takes the (private) entries of the quarantine directory.
+		early := pre
+		early.ACL = ""
+		if err := early.apply(h.f); err != nil {
 			return err
 		}
 		err := h.moveTo(dst, name)
 		if err == nil {
 			_ = h.protect(post)
+			if pre.ACL != "" && !pre.Skip {
+				_ = h.protect(finalize{ACL: pre.ACL, Inherit: true})
+			}
 			return nil
 		}
 		if !errors.Is(err, errCrossDevice) {
