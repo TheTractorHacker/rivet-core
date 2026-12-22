@@ -236,6 +236,9 @@ final class DeviceService
         }
         // A Wazuh agent link belongs to the Wazuh of the client the device left: it ends here (the new client's Wazuh matches the device by host name on its next sync).
         self::moveRows($sql, 'DELETE FROM security_wazuh_link WHERE device_id = ? AND client_id <> ?', [$deviceId, $clientId]);
+        // the stored list of vulnerable packages was read for the old client's link: it ends with it
+        self::moveRows($sql, 'DELETE FROM security_wazuh_package WHERE device_id = ? AND client_id <> ?', [$deviceId, $clientId]);
+        self::moveRows($sql, 'DELETE FROM security_wazuh_package_state WHERE device_id = ? AND client_id <> ?', [$deviceId, $clientId]);
         // a pending name match offered the device to a person under its old client: it ends too
         self::moveRows($sql, 'DELETE FROM security_wazuh_suggestion WHERE device_id = ? AND client_id <> ?', [$deviceId, $clientId]);
         // CORE-DS-63: a device and its parent must belong to the same client, so a link whose other end is now in another client ends here (it would show ids and host names across clients)

@@ -83,6 +83,45 @@ final class WazuhManagerClient implements WazuhManagerApi
         return array_values($out);
     }
 
+    /**
+     * One agent by id (`agents_list`): what a caller needs to ask when it only wants to know whether this agent is still the same computer. For an id the
+     * manager does not know, Wazuh 5.0.0 answers 200 with `error` 1, no affected items and the id in `failed_items` with code 1701 (`WazuhResourceNotFound`,
+     * framework/wazuh/agent.py `get_agents`): that is "no such agent", not a failure. Any other failed item is a failure.
+     *
+     * @return WazuhAgent|null null when the manager has no such agent
+     * @throws WazuhException when the answer is not the one asked for
+     */
+    public function agent(string $id): ?WazuhAgent
+    {
+        if (preg_match('/^\d{3,}$/D', $id) !== 1) {
+            return null;
+        }
+        $d = $this->getJson('/agents?agents_list=' . $id . '&limit=2');
+        $items = $d['data']['affected_items'] ?? null;
+        $failed = $d['data']['failed_items'] ?? [];
+        if (!is_array($items) || !is_array($failed) || count($items) > 1) {
+            throw new WazuhException('Unexpected agent answer.', WazuhException::PROTOCOL);
+        }
+        foreach ($failed as $f) {
+            if (!is_array($f) || (int) ($f['error']['code'] ?? 0) !== 1701) {
+                throw new WazuhException('Unexpected agent answer.', WazuhException::PROTOCOL);
+            }
+        }
+        if ($items === []) {
+            if ($failed === [] && (int) ($d['error'] ?? 0) !== 0) {
+                throw new WazuhException('Unexpected agent answer.', WazuhException::PROTOCOL);
+            }
+
+            return null;   // not on the manager (any more)
+        }
+        $a = is_array($items[0]) ? WazuhAgent::fromApi($items[0]) : null;
+        if ($a === null || $a->id !== $id) {
+            throw new WazuhException('Unexpected agent answer.', WazuhException::PROTOCOL);
+        }
+
+        return $a;
+    }
+
     public function agentStatusSummary(): array
     {
         $d = $this->getJson('/agents/summary/status');

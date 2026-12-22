@@ -244,6 +244,29 @@ final class WazuhLinkStore
         return ['links' => $links, 'waiting' => $waiting];
     }
 
+    /**
+     * Whether the agent the manager lists under this id is still the computer the link was made with. `$agent` null (not on the manager) is no conflict: the
+     * link is kept as {@see readable()} keeps it. False when there is no active link for the device and agent, or when the identity differs.
+     */
+    public function sameComputer(int $clientId, string $connectionKey, int $deviceId, string $agentId, ?WazuhAgent $agent): bool
+    {
+        $r = $this->sql->one('SELECT agent_name, agent_registered FROM security_wazuh_link WHERE client_id = ? AND connection_key = ? AND device_id = ? AND agent_id = ? AND suspended_at IS NULL', [$clientId, $connectionKey, $deviceId, $agentId]);
+
+        return $r !== null && ($agent === null || !self::identityDiffers((string) $r['agent_name'], (string) $r['agent_registered'], $agent));
+    }
+
+    /** Runs the steps as one database transaction. */
+    public function atomically(callable $steps): void
+    {
+        $this->sql->transaction($steps);
+    }
+
+    /** The link of an agent that is gone from the manager is replaced by a person's choice: ended, nothing resolved, no rejection stored. */
+    public function purgeAgent(int $clientId, string $agentId): void
+    {
+        $this->purger->purgeAgents($clientId, [$agentId], 'replaced_by_manual_link', false);
+    }
+
     /** Takes the agent's current name and registration into the link (a link made before they were recorded, a renamed computer, a person accepting a change). */
     public function adopt(int $clientId, WazuhAgent $a): void
     {
@@ -513,13 +536,13 @@ final class WazuhLinkStore
     /**
      * @return list<array{id:int,agent_id:string,agent_name:string,client_id:int,device_id:int,device_hostname:?string,state:string,created_at:string}>
      */
-    public function suggestions(string $state = self::PENDING, int $limit = 500, ?string $pendingKey = null): array
+    public function suggestions(string $state = self::PENDING, int $limit = 500, ?string $pendingKey = null, int $afterId = 0): array
     {
         $out = [];
         foreach ($this->sql->all(
             'SELECT s.id, s.agent_id, s.agent_name, s.client_id, s.device_id, s.state, s.created_at, d.hostname FROM security_wazuh_suggestion s
-               LEFT JOIN endpoint_agent_devices d ON d.device_id = s.device_id AND d.client_id = s.client_id WHERE s.state = ?' . ($state === self::PENDING && $pendingKey !== null ? ' AND s.connection_key = ?' : '') . ' ORDER BY s.id LIMIT ' . max(1, min(self::MAX_SUGGESTIONS, $limit)),
-            $state === self::PENDING && $pendingKey !== null ? [$state, $pendingKey] : [$state]
+               LEFT JOIN endpoint_agent_devices d ON d.device_id = s.device_id AND d.client_id = s.client_id WHERE s.state = ? AND s.id > ?' . ($state === self::PENDING && $pendingKey !== null ? ' AND s.connection_key = ?' : '') . ' ORDER BY s.id LIMIT ' . max(1, min(self::MAX_SUGGESTIONS, $limit)),
+            $state === self::PENDING && $pendingKey !== null ? [$state, max(0, $afterId), $pendingKey] : [$state, max(0, $afterId)]
         ) as $r) {
             $out[] = ['id' => (int) $r['id'], 'agent_id' => (string) $r['agent_id'], 'agent_name' => (string) $r['agent_name'], 'client_id' => (int) $r['client_id'], 'device_id' => (int) $r['device_id'],
                 'device_hostname' => is_string($r['hostname'] ?? null) ? $r['hostname'] : null, 'state' => (string) $r['state'], 'created_at' => gmdate('Y-m-d\TH:i:s\Z', (int) strtotime((string) $r['created_at'] . ' UTC'))];

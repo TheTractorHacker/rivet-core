@@ -210,7 +210,7 @@ final class TechnicianApi
             if ($seg !== [] && $this->securityApi !== null && in_array($seg[0], SecurityApi::FLEET, true)) {
                 return $this->securityApi->fleet($req, $who, $seg);
             }
-            if ($seg !== [] && $this->securityIntegrationApi !== null && in_array($seg[0], SecurityIntegrationApi::FLEET, true)) {
+            if ($seg !== [] && $this->securityIntegrationApi !== null && (in_array($seg[0], SecurityIntegrationApi::FLEET, true) || in_array($seg[0], SecurityIntegrationApi::APPS, true))) {
                 return $this->securityIntegrationApi->fleet($req, $who, $seg);
             }
             if ($seg !== [] && $this->securityConfigApi !== null && in_array($seg[0], SecurityConfigApi::FLEET, true)) {
