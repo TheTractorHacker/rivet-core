@@ -34,3 +34,5 @@ func (h *heldFile) aclString() string                  { return "" }
 func (d *secureDir) renameHeld(out *os.File, tmp, name string) error {
 	return errNoSecureFS
 }
+
+func (h *heldFile) clearReadOnly() error { return nil }

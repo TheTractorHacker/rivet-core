@@ -227,3 +227,6 @@ func (d *secureDir) createExcl(name string, perm os.FileMode) (*os.File, error) 
 
 // removeName unlinks name (a link is removed itself, never followed).
 func (d *secureDir) removeName(name string) error { return unix.Unlinkat(d.fd, name, 0) }
+
+// clearReadOnly: there is no read-only attribute to clear (unlinking needs the directory, not the file).
+func (h *heldFile) clearReadOnly() error { return nil }

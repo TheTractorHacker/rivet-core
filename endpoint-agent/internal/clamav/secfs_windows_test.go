@@ -657,3 +657,17 @@ func TestWindowsMisplacedFileIsCopiedBackWhenARenameFails(t *testing.T) {
 		t.Fatalf("the payload was not copied back: %v %q", err, b)
 	}
 }
+
+// A stranded file that was read-only can still be deleted (the attribute is cleared on the held handle first).
+func TestWindowsStrandedReadOnlyFileCanBeDeleted(t *testing.T) {
+	e, id, f := strandMode(t, 0o444)
+	if fi, err := os.Stat(f); err != nil || fi.Mode().Perm()&0o200 != 0 {
+		t.Fatalf("the file is not read-only: %v %v", fi, err)
+	}
+	if m, out := qjob(t, e, `{"action":"delete","id":"`+id+`"}`); m == nil {
+		t.Fatal(out)
+	}
+	if _, err := os.Stat(f); err == nil {
+		t.Error("the file is still there")
+	}
+}

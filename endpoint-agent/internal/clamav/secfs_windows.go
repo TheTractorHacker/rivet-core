@@ -234,7 +234,7 @@ func (h *heldFile) Close() {
 }
 
 func (d *secureDir) openRegular(name string) (*heldFile, error) {
-	h, err := d.child(name, windows.GENERIC_READ|windows.DELETE|windows.FILE_READ_ATTRIBUTES|writeDAC, windows.FILE_SHARE_READ, windows.OPEN_EXISTING, 0)
+	h, err := d.child(name, windows.GENERIC_READ|windows.DELETE|windows.FILE_READ_ATTRIBUTES|windows.FILE_WRITE_ATTRIBUTES|writeDAC, windows.FILE_SHARE_READ, windows.OPEN_EXISTING, 0)
 	if err != nil {
 		if errors.Is(err, windows.ERROR_ACCESS_DENIED) {
 			return nil, errNotRegular // directories cannot be opened this way
@@ -504,4 +504,28 @@ func (d *secureDir) has(name string) bool {
 	}
 	_ = windows.CloseHandle(h)
 	return true
+}
+
+// fileBasicInfo is FILE_BASIC_INFO (zero times mean "leave as they are").
+type fileBasicInfo struct {
+	CreationTime, LastAccessTime, LastWriteTime, ChangeTime int64
+	FileAttributes                                          uint32
+	_                                                       uint32
+}
+
+// clearReadOnly removes the read-only attribute through the held handle (a read-only file cannot be deleted until it is gone).
+func (h *heldFile) clearReadOnly() error {
+	bi, err := handleInfo(h.h)
+	if err != nil {
+		return err
+	}
+	if bi.FileAttributes&windows.FILE_ATTRIBUTE_READONLY == 0 {
+		return nil
+	}
+	attrs := bi.FileAttributes &^ windows.FILE_ATTRIBUTE_READONLY
+	if attrs == 0 {
+		attrs = windows.FILE_ATTRIBUTE_NORMAL
+	}
+	info := fileBasicInfo{FileAttributes: attrs}
+	return windows.SetFileInformationByHandle(h.h, windows.FileBasicInfo, (*byte)(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info)))
 }

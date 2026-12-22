@@ -612,11 +612,14 @@ func TestCrossDeviceRestoreThatCannotGivePermissionsIsRefused(t *testing.T) {
 	}
 }
 
-func strand(t *testing.T) (e Engine, id, f string) {
+func strand(t *testing.T) (e Engine, id, f string) { return strandMode(t, 0o644) }
+
+func strandMode(t *testing.T, mode os.FileMode) (e Engine, id, f string) {
 	t.Helper()
 	e = qengine(t)
 	f = filepath.Join(t.TempDir(), "a")
 	os.WriteFile(f, []byte("x"), 0o644)
+	os.Chmod(f, mode)
 	m, out := qjob(t, e, `{"action":"quarantine","path":`+jq(f)+`}`)
 	if m == nil {
 		t.Fatal(out)
@@ -695,5 +698,92 @@ func TestRestoreMessagesNameThePath(t *testing.T) {
 	}
 	if m := errMessage(&pathError{errRestoreStranded, p}); !strings.Contains(m, p) || !strings.Contains(m, "restore again") {
 		t.Error(m)
+	}
+}
+
+func qfile(e Engine, id, n string) string { return filepath.Join(e.StateDir, "quarantine", id+n) }
+
+// The folder of a stranded item is gone: a delete removes the record (nothing can lie there), a restore keeps refusing with a clear text.
+func TestStrandedItemWhoseFolderIsGone(t *testing.T) {
+	e, id, f := strand(t)
+	os.RemoveAll(filepath.Dir(f))
+	_, out := qjob(t, e, `{"action":"restore","id":"`+id+`"}`)
+	if !strings.Contains(out, "parent_missing") || !strings.Contains(out, "create it again") {
+		t.Fatalf("%q", out)
+	}
+	if _, err := os.Stat(qfile(e, id, ".json")); err != nil {
+		t.Fatal("the record went")
+	}
+	if m, out := qjob(t, e, `{"action":"delete","id":"`+id+`"}`); m == nil {
+		t.Fatal(out)
+	}
+	for _, n := range []string{".json", ".stranded"} {
+		if _, err := os.Stat(qfile(e, id, n)); err == nil {
+			t.Errorf("%s is still there", n)
+		}
+	}
+}
+
+// The file at the original path must be the very file that was left there (device and inode), not only have the same content; a marker with no
+// identity is unknown; a finishing restore also needs the file to have no other name.
+func TestStrandedItemNeedsTheSameFile(t *testing.T) {
+	e, id, f := strand(t)
+	// the same content, another file
+	os.Rename(f, f+".old")
+	os.WriteFile(f, []byte("x"), 0o644)
+	for _, a := range []string{"restore", "delete"} {
+		if _, out := qjob(t, e, `{"action":"`+a+`","id":"`+id+`"}`); !strings.Contains(out, "tampered") || !strings.Contains(out, "not the quarantined file") {
+			t.Errorf("%s of another file with the same content: %q", a, out)
+		}
+	}
+	if _, err := os.Stat(qfile(e, id, ".json")); err != nil {
+		t.Fatal("the record went")
+	}
+	os.Remove(f)
+	os.Rename(f+".old", f)
+	// a marker with no identity
+	os.WriteFile(qfile(e, id, ".stranded"), nil, 0o600)
+	for _, a := range []string{"restore", "delete"} {
+		if _, out := qjob(t, e, `{"action":"`+a+`","id":"`+id+`"}`); !strings.Contains(out, "tampered") {
+			t.Errorf("%s with an unknown identity: %q", a, out)
+		}
+	}
+	if b, _ := os.ReadFile(f); string(b) != "x" {
+		t.Fatal("the file was touched")
+	}
+}
+
+func TestStrandedRestoreRefusesAFileWithAnotherName(t *testing.T) {
+	e, id, f := strand(t)
+	if err := os.Link(f, f+".l"); err != nil {
+		t.Skip("no hard links here")
+	}
+	if _, out := qjob(t, e, `{"action":"restore","id":"`+id+`"}`); !strings.Contains(out, "tampered") {
+		t.Fatalf("%q", out)
+	}
+	os.Remove(f + ".l")
+	if m, out := qjob(t, e, `{"action":"restore","id":"`+id+`"}`); m == nil {
+		t.Fatal(out)
+	}
+}
+
+// When the move back failed and the file cannot be found at its place again, the message claims no place and no marker is left.
+func TestFailedMoveBackWithoutConfirmationClaimsNoPlace(t *testing.T) {
+	e := qengine(t)
+	f := filepath.Join(t.TempDir(), "a")
+	os.WriteFile(f, []byte("x"), 0o644)
+	m, _ := qjob(t, e, `{"action":"quarantine","path":`+jq(f)+`}`)
+	id := m["item"].(map[string]any)["id"].(string)
+	testPostRestoreProtectFails, testSendBackFails, testUnconfirmed = true, true, true
+	_, out := qjob(t, e, `{"action":"restore","id":"`+id+`"}`)
+	testPostRestoreProtectFails, testSendBackFails, testUnconfirmed = false, false, false
+	if !strings.Contains(out, "restore_incomplete") || !strings.Contains(out, "could not be confirmed") || strings.Contains(out, f) {
+		t.Fatalf("%q", out)
+	}
+	if _, err := os.Stat(qfile(e, id, ".stranded")); err == nil {
+		t.Error("a marker was written for a file whose place is not known")
+	}
+	if _, err := os.Stat(qfile(e, id, ".json")); err != nil {
+		t.Error("the record went")
 	}
 }
