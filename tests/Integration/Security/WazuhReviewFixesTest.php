@@ -476,4 +476,28 @@ final class WazuhReviewFixesTest extends WazuhHardeningTestCase
         $this->assertSame(0, $this->rows('SELECT COUNT(*) c FROM security_job_run'), 'nothing was claimed');
         $this->assertSame(0, $this->rows('SELECT COUNT(*) c FROM security_wazuh_sync_state'), 'nothing was written');
     }
+
+    public function testMigration0075StillAppliesOnADatabaseThatAlreadyHas0076AndGivesTheSameResult(): void
+    {
+        $this->boots();
+        $shape = fn (): string => json_encode($this->h->db->fetchAll("SELECT table_name, column_name, column_type FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name LIKE 'security%' ORDER BY 1, 2"));
+        $before = $shape();
+        // a database that has 0076 recorded but never saw 0075
+        foreach (['security_wazuh_group_map', 'security_wazuh_suggestion'] as $t) {
+            $this->h->db->execute("DROP TABLE `$t`");
+        }
+        foreach (['connection_key', 'agent_name', 'agent_registered', 'suspended_at', 'missing_count', 'missing_since'] as $c) {
+            $this->h->db->execute("ALTER TABLE security_wazuh_link DROP COLUMN `$c`");
+        }
+        $this->h->db->execute('ALTER TABLE security_finding DROP COLUMN suspended_at');
+        foreach (['failure_streak', 'window_started_at', 'window_failures'] as $c) {
+            $this->h->db->execute("ALTER TABLE security_provider_health DROP COLUMN `$c`");
+        }
+        $this->h->db->execute("DELETE FROM rivet_core_migrations WHERE migration_id LIKE '0075%'");
+        $this->assertNotNull($this->h->db->fetchOne("SELECT 1 FROM rivet_core_migrations WHERE migration_id LIKE '0076%'"), '0076 is recorded');
+        $runner = new \RivetCore\Migration\MigrationRunner($this->h->db, \RivetCore\Migration\CoreMigrations::all(), $this->h->clock);
+        $this->assertSame(['0075_wazuh_connection_hardening'], $runner->pending());
+        $this->assertSame(['0075_wazuh_connection_hardening'], $runner->run());
+        $this->assertSame($before, $shape(), 'the same tables and columns as a database that ran them in order');
+    }
 }
