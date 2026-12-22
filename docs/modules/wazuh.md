@@ -245,3 +245,13 @@ Credentials are only read through the sealed store and held in `WazuhConnection`
 (SSRF guard, https only) at every call and the connection is pinned to the vetted addresses: `CurlWazuhTransport` requests the vetted host text
 (`WebhookDispatcher::pinnedUrl()`, so a trailing dot cannot send curl to a different name), checks the address curl reached (`CURLINFO_PRIMARY_IP`) and
 never uses `http_proxy`, `https_proxy` or `all_proxy` from the environment.
+
+## The stored agent list and the "Managed agents" page
+
+Every complete agent read of a sync (the scheduled one and the manual ones) is stored per connection in `security_wazuh_agent_snapshot` (migration 0080; `WazuhAgentSnapshotStore`; a list nobody refreshed for 30 days is dropped). `WazuhManagement::agentOverview($actor, $clientIds, $refresh = false)` answers for several clients at once from it: one manager call at most per connection, none when a list is stored, a live read only without a stored list or on `$refresh` (and then at most every 15 seconds; a manager that does not answer leaves the stored list with its age and an `error`). Per client it applies the same rules as `agents()` and `groups()` ({@see WazuhLinkStore::readable()}, `security.view`, only the agents linked to the client's own computers under a company-wide connection). Administrators also get the agents nobody owns and the fleet's groups. REST: `GET wazuh/agent_overview` (see security-api.md).
+
+`linkDevice()` takes an optional last argument, the agent name the person chose, and refuses a computer whose link is in force. `WazuhManagement::suggestions()` takes `$limit` and `$afterId`; `WazuhLinkStore::suggestions()` takes `$afterId`.
+
+### Time limit for page requests
+
+What a **page request** asks of the manager and the Indexer (the agent list, groups, device pages) has one time budget for everything together, connect, sign-in and answers (`BudgetedWazuhTransport`): module option `wazuh_request_timeout` in seconds, 1 to 30 in practice (bounds 0.2 and 30), default 5; not per connection. Each request gets only what is left of it. A call that is not answered in time throws `WazuhException` with code `WazuhException::TIMEOUT` (REST `504 {"code":"timeout"}`; `GET wazuh/agent_overview` shows the stored list with its age and the `error`). The address is then remembered as slow for `wazuh_slow_memory` seconds (0 to 600, default 60; 0 = no memory; table `security_wazuh_slow_origin`, scheme, host and port only): the following pages answer at once without asking it. The scheduled sync and "sync now" are not budgeted; they keep the transport's own limit (`CurlWazuhTransport`, 20 seconds; `WazuhRequest::$timeoutMs` is the per-request limit a transport must honour when set).

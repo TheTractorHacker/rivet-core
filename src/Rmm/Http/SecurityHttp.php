@@ -98,6 +98,12 @@ final class SecurityHttp
         return null;
     }
 
+    /** @return list<int>|null the clients the caller may see at all; null = every client */
+    public function visibleClients(RmmPrincipal $who): ?array
+    {
+        return $this->authz->visibleClientIds($who->userId);
+    }
+
     public function can(int $userId, string $ability, int $client): bool
     {
         try {
@@ -121,6 +127,9 @@ final class SecurityHttp
         } catch (WazuhException $e) {
             if ($e->getCode() === WazuhException::BUSY) {
                 return self::json(429, ['error' => $e->getMessage(), 'code' => 'busy']);
+            }
+            if ($e->getCode() === WazuhException::TIMEOUT) {
+                return self::json(504, ['error' => $e->getMessage(), 'code' => 'timeout']);
             }
 
             return self::json(502, ['error' => $e->getMessage(), 'code' => 'upstream']);
