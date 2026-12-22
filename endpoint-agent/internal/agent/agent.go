@@ -144,6 +144,9 @@ type Agent struct {
 	checkins       int
 	restart        bool
 	runCtx         context.Context
+
+	inst   *instant   // instant job delivery: the waiting connection (instant.go)
+	jobsMu sync.Mutex // one job poll at a time, and none while a self-update is being applied (the restart would kill a job that just started)
 }
 
 // New builds an Agent (no I/O besides loading config).
@@ -230,6 +233,7 @@ func New(o Options) (*Agent, error) {
 			return v.VerifyDomain(domain, raw, sig)
 		},
 	})
+	a.inst = newInstant()
 	a.hv = hypervisor.New(hypervisor.ManagerOptions{
 		Detect:  hypervisor.SystemDetector(remote.ExecRunner{}),
 		GOOS:    hypervisor.GOOS(),
@@ -401,6 +405,7 @@ func (a *Agent) newExecutor(ctx context.Context) {
 	}
 	e.DisableSoftware = cfg.DisableSoftware
 	e.OnRevoked = func(err error) { a.goDormant(revokedMessage + " (" + err.Error() + ")") }
+	e.OnDone = a.inst.jobDone
 	// The non-system execution contexts (EXEC-B1-3, EXEC-B2-3): the runner of every context this build offers, and the Verifier's accepted
 	// contexts as the next check-in will announce them (a job can arrive before the first check-in of this process).
 	e.Contexts = a.contextRunners()
@@ -427,6 +432,7 @@ func (a *Agent) goDormant(reason string) {
 	a.logs.Configure(nil) // a revoked device ships nothing
 	_ = a.chg.Configure(nil)
 	_ = a.hv.Configure(nil)
+	a.inst.set("", 0)
 	if err := a.o.Store.WipeToken(); err != nil {
 		a.log.Error("could not wipe device token", "err", err)
 	}
@@ -650,6 +656,7 @@ func Capabilities() []string {
 	if hypervisor.Supported() {
 		out = append(out, api.FeatureHypervisor) // Proxmox VE / Hyper-V visibility (off until the server's signed configuration enables it)
 	}
+	out = append(out, api.FeatureInstant) // can hold one waiting connection that says "check for jobs now"
 	sort.Strings(out)
 	return out
 }
@@ -663,7 +670,7 @@ func (a *Agent) capabilities() []string {
 	// exec:<context> only while that context can run here, and from now on exactly what the job Verifier accepts (EXEC-B1-3, EXEC-B2-3)
 	caps := append(Capabilities(), a.execCapabilities()...)
 	sort.Strings(caps)
-	if !cfg.DisableRemote && !cfg.DisableLogs && !cfg.DisablePatching && !cfg.DisableSoftware && !cfg.DisableChange && !cfg.DisableHypervisor {
+	if !cfg.DisableRemote && !cfg.DisableLogs && !cfg.DisablePatching && !cfg.DisableSoftware && !cfg.DisableChange && !cfg.DisableHypervisor && !cfg.DisableInstant && !cfg.DisableJobs {
 		return caps
 	}
 	out := caps[:0:0]
@@ -680,6 +687,8 @@ func (a *Agent) capabilities() []string {
 		case cfg.DisableChange && c == api.FeatureChange:
 			continue
 		case cfg.DisableHypervisor && c == api.FeatureHypervisor:
+			continue
+		case (cfg.DisableInstant || cfg.DisableJobs) && c == api.FeatureInstant:
 			continue
 		}
 		out = append(out, c)
@@ -733,6 +742,7 @@ const intervalJitter = 0.1
 // updates (both only happen after a successful check-in), and waits
 // DisabledBackoff. The state is logged at most once per hour.
 func (a *Agent) moduleDisabled(ae *api.APIError) checkinOutcome {
+	a.inst.set("", 0)
 	d := api.DisabledBackoff(a.disabledN, ae.RetryAfterRaw, a.rand)
 	a.disabledN++
 	if now := a.o.Now(); a.disabledLogged.IsZero() || now.Sub(a.disabledLogged) >= time.Hour {
@@ -1086,11 +1096,12 @@ func (a *Agent) checkinSucceeded(ctx context.Context, in *store.Inflight, resp *
 	a.configureLogs(resp)
 	a.configureChange(resp)
 	a.configureHypervisor(resp)
+	a.configureInstant(resp)
 	st, _ := a.o.Store.LoadState()
 
 	// jobs: immediately when pending, otherwise a periodic safety poll
 	if resp.JobsPending == nil || *resp.JobsPending > 0 || a.checkins%safetyJobPollEvery == 0 {
-		a.pollJobs(ctx)
+		_, _ = a.pollJobs(ctx)
 	}
 	if e := a.executor(); e != nil {
 		e.Flush(ctx)
@@ -1477,23 +1488,31 @@ func (a *Agent) configureHypervisor(resp *api.CheckinResponse) {
 	_ = a.hv.Configure(resp.Config.Hypervisor)
 }
 
-func (a *Agent) pollJobs(ctx context.Context) {
-	if a.cfg.DisableJobs {
-		return
+// pollJobs fetches the jobs this device may run now and hands them to the executor; it returns how many there were. The check-in loop and the
+// instant delivery signal both call it.
+func (a *Agent) pollJobs(ctx context.Context) (int, error) {
+	a.jobsMu.Lock()
+	defer a.jobsMu.Unlock()
+	a.mu.Lock()
+	off, restarting := a.cfg.DisableJobs, a.restart
+	a.mu.Unlock()
+	if off || restarting { // a new version is staged: the process ends in a moment and the next one fetches the jobs
+		return 0, nil
 	}
 	list, err := a.api().Jobs(ctx)
 	if err != nil {
 		var ae *api.APIError
 		if errors.As(err, &ae) && ae.Revoked() {
 			a.goDormant(revokedMessage)
-			return
+			return 0, nil
 		}
 		a.log.Warn("job poll failed", "err", err)
-		return
+		return 0, err
 	}
 	if e := a.executor(); e != nil && len(list) > 0 {
 		e.Submit(list)
 	}
+	return len(list), nil
 }
 
 func (a *Agent) maybeUpdate(ctx context.Context, man *api.UpdateManifest, st store.State) {
@@ -1506,6 +1525,8 @@ func (a *Agent) maybeUpdate(ctx context.Context, man *api.UpdateManifest, st sto
 	if a.o.Now().Before(a.updRetryAt[man.Version]) { // per version: a long back-off of 1.2.0 must not delay a newly published 1.2.1
 		return
 	}
+	a.jobsMu.Lock() // from the idle check to the restart no new job may arrive through the instant delivery signal
+	defer a.jobsMu.Unlock()
 	// The restart that follows kills a running job's process (a package manager or installer mid-transaction): wait for an idle executor. The server
 	// offers the manifest again at the next check-in (CORE-DS-49).
 	if e := a.executor(); e != nil && !e.Idle() {
@@ -1621,7 +1642,15 @@ func (a *Agent) Run(ctx context.Context) error {
 		defer close(chgDone)
 		a.chg.Run(chgCtx)
 	}()
+	instCtx, stopInst := context.WithCancel(ctx)
+	instDone := make(chan struct{})
+	go func() {
+		defer close(instDone)
+		a.runInstant(instCtx)
+	}()
 	defer func() {
+		stopInst()
+		<-instDone
 		stopChg()
 		<-chgDone
 		stopLogs() // Run also returns when the loop ends for a restart, with ctx still alive

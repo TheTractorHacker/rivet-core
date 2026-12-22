@@ -81,6 +81,7 @@ final class DeviceService
         // The credential hash stays so the device is told "revoked" (not just "unknown") on its next call.
         $this->sql->run('UPDATE endpoint_agent_devices SET revoked_at = ?, revoked_reason = ? WHERE device_id = ?', [$this->sql->utcNow(), mb_substr($reason, 0, 100), $deviceId]);
         $this->jobs->cancelAllQueued($deviceId, 'device_revoked');
+        $this->credentialEnded?->__invoke($deviceId);
         $this->audit->record(($dev['kind'] ?? 'agent') === 'panel' ? 'Panel Device Revoked' : 'Device Revoked', "Device $deviceId revoked by user $userId: " . mb_substr($reason, 0, 100), (int) $dev['client_id'], (int) $dev['asset_id']);
         $this->cache?->invalidate(RmmCache::GROUP_FLEET, true);
 
@@ -109,9 +110,19 @@ final class DeviceService
             return false;
         }
         $this->sql->run("UPDATE endpoint_agent_devices SET token_hash = '', token_issued_at = NULL, token_expires_at = NULL WHERE device_id = ?", [$deviceId]);
+        $this->credentialEnded?->__invoke($deviceId);
         $this->audit->record('Device Credential Rotated', "Device $deviceId credential invalidated by user $userId; re-enrollment required", (int) $dev['client_id'], (int) $dev['asset_id']);
 
         return true;
+    }
+
+    /** @var (\Closure(int):void)|null */
+    private ?\Closure $credentialEnded = null;
+
+    /** Be told the device id when its credential was revoked, retired or rotated. {@see \RivetCore\Rmm\RmmModule::deviceService()} sets it. @internal */
+    public function onCredentialEnded(?\Closure $listener): void
+    {
+        $this->credentialEnded = $listener;
     }
 
     private ?\RivetCore\Rmm\StorageScan\StorageScanService $storageScans = null;
@@ -144,6 +155,7 @@ final class DeviceService
         $now = $this->sql->utcNow();
         $this->sql->run("UPDATE endpoint_agent_devices SET retired_at = ?, revoked_at = COALESCE(revoked_at, ?), revoked_reason = COALESCE(revoked_reason, 'retired') WHERE device_id = ?", [$now, $now, $deviceId]);
         $this->jobs->cancelAllQueued($deviceId, 'device_retired');
+        $this->credentialEnded?->__invoke($deviceId);
         $this->checks->resolveAllOpen($deviceId, 'device retired');
         $this->linker->drop($deviceId);
         $this->forgetStorageScans($deviceId);

@@ -4408,7 +4408,8 @@
                 "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Rmm\\Settings\\RmmSettings $settings, RivetCore\\Rmm\\Device\\DeviceRepository $devices, RivetCore\\Rmm\\Checks\\CheckEvaluator $checks, RivetCore\\Rmm\\Job\\JobService $jobs, RivetCore\\Rmm\\Update\\UpdateService $updates, RivetCore\\Rmm\\Link\\RmmLinker $linker, RivetCore\\Rmm\\Contracts\\RmmAssetsInterface $assets, RivetCore\\Rmm\\Contracts\\RmmMetricSinkInterface $metrics, ?Closure $enqueue = NULL, ?RivetCore\\Rmm\\Device\\DeviceState $deviceState = NULL, ?RivetCore\\Rmm\\Software\\SoftwareService $software = NULL, ?RivetCore\\Rmm\\Support\\RmmEventPublisher $events = NULL, ?RivetCore\\Rmm\\Policy\\EffectivePolicy $policies = NULL, ?RivetCore\\Rmm\\Remote\\RemoteSettings $remote = NULL, ?RivetCore\\Rmm\\Mesh\\MeshAgentService $meshAgents = NULL, ?RivetCore\\Rmm\\Change\\ChangeSettings $change = NULL, ?RivetCore\\Rmm\\Mesh\\MeshAfterApproval $meshAfter = NULL, ?RivetCore\\Rmm\\Hypervisor\\HypervisorSettings $hypervisor = NULL, ?RivetCore\\Rmm\\Hypervisor\\HypervisorService $hypervisorService = NULL)",
                 "applyWork": "applyWork(array $w, bool $deferSamples = false, ?array $dev = NULL): ?array",
                 "handle": "handle(array $dev, array $body, string $ip): array",
-                "parseTime": "parseTime(mixed $raw, string $field, array $cfg): DateTimeImmutable"
+                "parseTime": "parseTime(mixed $raw, string $field, array $cfg): DateTimeImmutable",
+                "setInstantDelivery": "setInstantDelivery(?RivetCore\\Rmm\\Instant\\InstantDelivery $instant): void"
             }
         },
         "RivetCore\\Rmm\\Checks\\CheckCatalog": {
@@ -5016,6 +5017,7 @@
                 "approve": "approve(int $deviceId, int $assetId, int $userId): array",
                 "approveWithNewAsset": "approveWithNewAsset(int $deviceId, int $userId): array",
                 "moveCarriedRows": "static moveCarriedRows(RivetCore\\Rmm\\Support\\Sql $sql, int $deviceId, int $clientId): void",
+                "onCredentialEnded": "onCredentialEnded(?Closure $listener): void",
                 "reject": "reject(int $deviceId, int $userId): array",
                 "retire": "retire(int $deviceId, int $userId): bool",
                 "revoke": "revoke(int $deviceId, string $reason, int $userId): bool",
@@ -6010,6 +6012,27 @@
                 "trailer": "static trailer(string $payload): string"
             }
         },
+        "RivetCore\\Rmm\\Instant\\InstantDelivery": {
+            "kind": "final class",
+            "constants": {
+                "STATE_FULL": "full",
+                "STATE_NOT_REACHABLE": "not_reachable",
+                "STATE_NOT_RUNNING": "not_running",
+                "STATE_NOT_SET_UP": "not_set_up",
+                "STATE_OFF": "off",
+                "STATE_WAITING": "waiting",
+                "STATE_WORKING": "working"
+            },
+            "methods": {
+                "__construct": "__construct(?string $dir, RivetCore\\Rmm\\Settings\\RmmSettings $settings, RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Rmm\\Store\\Postgres\\Guard\\WriteBehind $behind)",
+                "connected": "connected(int $deviceId): bool",
+                "drop": "drop(int $deviceId): void",
+                "enabled": "enabled(): bool",
+                "health": "health(): array",
+                "offer": "offer(int $deviceId, int $intervalS): ?array",
+                "signal": "signal(int $deviceId): void"
+            }
+        },
         "RivetCore\\Rmm\\Job\\JobExtras": {
             "kind": "final class",
             "constants": {
@@ -6044,6 +6067,7 @@
                 "jobObject": "static jobObject(array $j, int $attempt, string $secretKey): array",
                 "offer": "offer(array $dev): array",
                 "onJobFinished": "onJobFinished(?Closure $listener): void",
+                "onJobQueued": "onJobQueued(?Closure $listener): void",
                 "pendingCount": "pendingCount(int $deviceId): int",
                 "registry": "registry(): RivetCore\\Rmm\\Job\\JobTypeRegistry",
                 "report": "report(array $dev, array $b): void",
@@ -7964,6 +7988,7 @@
                 "ingestQueue": "ingestQueue(): RivetCore\\Rmm\\Capacity\\IngestQueue",
                 "installerDownload": "installerDownload(): RivetCore\\Rmm\\Installer\\InstallerDownload",
                 "installerService": "installerService(): RivetCore\\Rmm\\Installer\\InstallerService",
+                "instantDelivery": "instantDelivery(): RivetCore\\Rmm\\Instant\\InstantDelivery",
                 "inventory": "inventory(): RivetCore\\Rmm\\Technician\\InventoryActions",
                 "jobExtras": "jobExtras(): RivetCore\\Rmm\\Job\\JobExtras",
                 "jobs": "jobs(): RivetCore\\Rmm\\Job\\JobService",
@@ -8612,7 +8637,8 @@
                     "security_providers",
                     "config_management",
                     "wazuh",
-                    "clamav"
+                    "clamav",
+                    "instant_jobs"
                 ],
                 "INGEST_MODES": [
                     "sync",
@@ -13590,6 +13616,11 @@
         "RivetCore\\Reporting\\Migration\\Migration0047ReportingViews",
         "RivetCore\\Reporting\\Migration\\Migration0061ReportingFeedTokens",
         "RivetCore\\Retention\\Migration\\Migration0013RetentionIndexes",
+        "RivetCore\\Rmm\\Instant\\InstantFiles",
+        "RivetCore\\Rmm\\Instant\\InstantHub",
+        "RivetCore\\Rmm\\Instant\\InstantProtocol",
+        "RivetCore\\Rmm\\Instant\\InstantShard",
+        "RivetCore\\Rmm\\Instant\\InstantTicket",
         "RivetCore\\Rmm\\Migration\\AlertingSchema",
         "RivetCore\\Rmm\\Migration\\AutoInstallSchema",
         "RivetCore\\Rmm\\Migration\\BudgetSchema",

@@ -59,7 +59,7 @@ $client = $e->tenancy->addClient('Proof Dept');
 $s = $e->module->settings();
 $s->enable();
 $errors = $s->update(['service_url' => $url, 'unmatched_policy' => 'auto_create',
-    'features_json' => ['monitoring' => true, 'metrics' => true, 'jobs' => true, 'updates' => true, 'alerting' => true, 'remote_tools' => true, 'filetransfer' => true, 'logs' => true] + ($patching ? ['patching' => true] : []) + ($software ? ['software_deploy' => true] : []) + ($change ? ['change_monitor' => true] : [])]);
+    'features_json' => ['monitoring' => true, 'metrics' => true, 'jobs' => true, 'updates' => true, 'alerting' => true, 'remote_tools' => true, 'filetransfer' => true, 'logs' => true] + ($patching ? ['patching' => true] : []) + ($software ? ['software_deploy' => true] : []) + ($change ? ['change_monitor' => true] : []) + (getenv('RMM_PROOF_INSTANT_DIR') ? ['instant_jobs' => true] : [])]);
 if ($errors !== []) {
     fwrite(STDERR, implode("\n", $errors) . "\n");
     exit(1);

@@ -5,6 +5,9 @@ All notable changes to RivetCore. Semantic versioning.
 
 ## [Unreleased]
 
+- **Instant job delivery (optional, off by default).** A job a person queues starts on an online device within about 2 seconds instead of at the next check-in. New `instant_jobs` switch, module option `instant_dir`, `RmmModule::instantDelivery()` (status line for the settings page) and the always-on service `scripts/rmm-instant-hub.php`; needs the next agent version, a service and one web route. If any of them is missing, jobs arrive at the check-in as before. No migration. Apache is not supported for it. [docs/rmm/INSTANT_JOBS.md](docs/rmm/INSTANT_JOBS.md)
+- **Jobs: a poll and a report of the same device no longer deadlock.** The offer and the per-device sweep lock job rows by primary key, in the order a report uses. Before, one of the two could get a 500 and was repeated by the agent.
+
 ## 1.0.0-rc.91
 
 **Before you update.** This release is mostly corrections to the Security module, configuration management and the endpoint agent.

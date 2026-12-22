@@ -331,6 +331,15 @@ Every new asset used to be a Laptop (or a Server when the OS text said so). rc.2
 
 **Server.** The classifier (`Rmm\Assets\DeviceTypeClassifier`, decision table in docs/modules/rmm.md) turns them into one of Laptop, Desktop, Server, Virtual Machine, Hypervisor, Tablet, Other. The result is stored as `endpoint_agent_devices.detected_type` and handed to `RmmAssetsInterface::createForDevice()` as `asset_type_detected`; an installer's explicit choice (kept server-side by token, never inside the installer file or its trailer) goes along as `asset_type_hint`. An existing asset is only ever given a type when its type is blank. The validated facts are also kept in the stored inventory document.
 
+### 3.10 `agent_instant` (GET, ticket; instant job delivery, additive)
+
+Full description: [INSTANT_JOBS.md](INSTANT_JOBS.md). Not answered by PHP-FPM but by the always-on service behind the web server; an installation without it answers 404 and nothing else changes.
+
+* **Announce and offer.** The agent adds `instant:jobs` to its `capabilities` (withdrawn by the local switches `disable_instant` and `disable_jobs`). Only then, with the `instant_jobs` sub-switch on, the device linked and the service seen within the last 10 minutes, the check-in response lists `"instant:jobs"` in `features` and carries `"instant": {"ticket": "it1....", "hold_s": 50}`. Any later response without it ends the use at once.
+* **Request.** `GET /api/v1/agent_instant?hold=10..55&after=<at of the last signal, else 0>` with `Authorization: Bearer <ticket>`. The device token is never sent here, and the ticket is refused everywhere else.
+* **Answers.** `200 {"check_jobs": true, "at": <number>}` (ask `agent_jobs` now), `200 {"check_jobs": false}` after the hold time (ask again), the same with `"retry_s": n` when the service stops. `401 ticket_invalid`: wait for the ticket of the next check-in; it says nothing about the device credential. `429` and `503 full` carry `Retry-After`. Anything else means the service is not reachable: back off, and rely on the check-ins.
+* **No authority.** The answer never names a job. The agent limits the polls it causes to 20 at once and then one per 2 s.
+
 ## 4. Signing
 
 * **Canonical JSON** (what is signed): UTF-8; object keys sorted by their UTF-8 bytes, recursively; arrays in order; no whitespace; strings escape only `"`, `\`, `\b`, `\f`, `\n`, `\r`, `\t` and the other code points below U+0020 as lower-case `\u00xx`, everything else raw (including `/ < > &`, U+007F, U+2028, U+2029); **integers only** (floats are rejected in check definitions); `true`, `false`, `null`.

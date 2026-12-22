@@ -105,6 +105,9 @@ type Client struct {
 
 	dateMu sync.Mutex
 	date   time.Time // Date header of the latest response
+
+	waitOnce sync.Once
+	wait     *http.Client // the client of the waiting request (instant.go)
 }
 
 // New builds a Client. TLS verification is always on; there is no insecure

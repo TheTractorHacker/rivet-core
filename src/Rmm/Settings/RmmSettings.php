@@ -71,7 +71,7 @@ final class RmmSettings
     public const MESH_TOKEN_TTL_DEFAULT_S = 300;
 
     /** Every feature a sub-switch may name (the first five are live in Phase 0; the rest are reserved for later phases). */
-    public const FEATURES = ['monitoring', 'metrics', 'jobs', 'remote', 'updates', 'inventory_software', 'policies', 'scripts', 'patching', 'software', 'software_deploy', 'logs', 'change_monitor', 'hypervisor', 'reports', 'alerting', 'remote_tools', 'filetransfer', 'remote_console', 'remote_providers', 'storage_scan', 'vulnerability_scan', 'security_config', 'security_providers', 'config_management', 'wazuh', 'clamav'];
+    public const FEATURES = ['monitoring', 'metrics', 'jobs', 'remote', 'updates', 'inventory_software', 'policies', 'scripts', 'patching', 'software', 'software_deploy', 'logs', 'change_monitor', 'hypervisor', 'reports', 'alerting', 'remote_tools', 'filetransfer', 'remote_console', 'remote_providers', 'storage_scan', 'vulnerability_scan', 'security_config', 'security_providers', 'config_management', 'wazuh', 'clamav', 'instant_jobs'];
     /**
      * Security module switches (docs/modules/security.md): `security_config` is the parent. Every other name here has no effect, and {@see features()} reports it off,
      * while the parent is off; `wazuh` and `clamav` also need `security_providers`. All five default off.
