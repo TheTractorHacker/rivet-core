@@ -907,10 +907,22 @@ final class RmmModule
         );
     }
 
-    /** The "apps to update" list of the Wazuh-linked computers (stored data only; `null` while the `wazuh` switch is off). */
+    /**
+     * The "apps to update" list of the Wazuh-linked computers (stored data only; `null` while the `wazuh` switch is off). It also answers `endpoint_devices/app_devices?kind=wazuh`
+     * ({@see \RivetCore\Rmm\Read\AppDeviceSource}): an edition hands it over as the option `app_device_sources` (`['wazuh' => fn () => $module->wazuhPackageReader()]`).
+     */
     public function wazuhPackageReader(): ?\RivetCore\Security\Wazuh\Packages\WazuhPackageReader
     {
-        return $this->settings()->featureOn('wazuh') ? new \RivetCore\Security\Wazuh\Packages\WazuhPackageReader($this->sql(), $this->policy) : null;
+        return $this->settings()->featureOn('wazuh')
+            ? new \RivetCore\Security\Wazuh\Packages\WazuhPackageReader(
+                $this->sql(),
+                $this->policy,
+                5000,
+                $this->activeSelection(),
+                $this->assets instanceof RmmAssetNamesInterface ? $this->assets : null,
+                fn (): string => $this->sql()->utcAt(-(int) $this->settings()->get()['offline_after_s']),
+            )
+            : null;
     }
 
     /** Configuration management routes (`security_config/...`; 404 while `config_management` is off). */
