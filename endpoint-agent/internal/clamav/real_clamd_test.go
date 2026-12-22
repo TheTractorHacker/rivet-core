@@ -95,18 +95,15 @@ func TestRealClamd(t *testing.T) {
 	}
 	write(decoy, eicar, 0o644)
 
-	// 3. a listed file is replaced by a directory that holds a file named like a result line: clamdscan walks it; the run fails as a whole
+	// 3. a listed file is replaced by a directory that holds a file named like a result line: clamdscan walks it; that entry is left out and the rest
+	// is confirmed in one more round
 	m = scan(newEngine(func(list []string) {
 		os.Remove(decoy)
 		write(filepath.Join(decoy, "x: Evil.Sig FOUND\ny"), eicar, 0o644)
 	}))
-	for p, f := range byPath(m) {
-		if f["verified"] != nil || f["unverified"] != true {
-			t.Errorf("%s was believed after a swap for a directory: %v", p, f)
-		}
-	}
-	if m["verification"] != "failed" {
-		t.Errorf("verification %v", m["verification"])
+	f = byPath(m)
+	if f[good]["verified"] != true || f[decoy]["unverified"] != true || f[decoy]["verified"] != nil || m["verification"] != "partial" {
+		t.Errorf("a swap for a directory: %v", m)
 	}
 	os.RemoveAll(decoy)
 	write(decoy, eicar, 0o644)

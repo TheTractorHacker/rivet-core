@@ -39,6 +39,8 @@ final class ClamAvAgentContractTest extends TestCase
             $this->assertSame($e['infected'], $r->infectedFiles, "$name: infected");
             $this->assertSame($e['ambiguous'], $r->findingsAmbiguous, "$name: ambiguous");
             $this->assertSame($e['scanner'], $r->scanner, "$name: scanner");
+            $this->assertSame($e['verification'], $r->verification, "$name: verification");
+            $this->assertContains($r->verification, array_merge([''], ScanResult::VERIFICATION), $name);
             $this->assertCount(count($s['report']['findings']), $r->findings, "$name: no finding is dropped");
             foreach ($r->findings as $f) {
                 $this->assertFalse(isset($f['verified'], $f['unverified']), "$name: both flags");

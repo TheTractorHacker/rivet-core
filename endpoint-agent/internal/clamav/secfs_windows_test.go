@@ -3,6 +3,7 @@
 package clamav
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -411,6 +412,51 @@ func TestWindowsFailedRestoreLeavesThePayloadPrivate(t *testing.T) {
 		}
 		if _, err := os.Stat(filepath.Join(e.StateDir, "quarantine", id+".json")); err != nil {
 			t.Errorf("cross=%v: the record is gone", cross)
+		}
+	}
+}
+
+// A record without an ACL (what an older agent wrote, or where reading it failed) is restored with the entries its directory hands down, not with the
+// private ones of the quarantine folder (which is private here too: SYSTEM and Administrators only).
+func TestWindowsRestoreWithoutARecordedACLInheritsFromTheDirectory(t *testing.T) {
+	for _, cross := range []bool{false, true} {
+		testForceCrossDevice = false
+		e := qengine(t)
+		if err := e.ensureDir(); err != nil {
+			t.Fatal(err)
+		}
+		privateDir(t, filepath.Join(e.StateDir, "quarantine"))
+		dir := t.TempDir()
+		f := filepath.Join(dir, "a.exe")
+		os.WriteFile(f, []byte("x"), 0o644)
+		m, out := qjob(t, e, `{"action":"quarantine","path":`+jq(f)+`}`)
+		if m == nil {
+			t.Fatal(out)
+		}
+		id := m["item"].(map[string]any)["id"].(string)
+		// forget the ACL of the record
+		side := filepath.Join(e.StateDir, "quarantine", id+".json")
+		b, err := os.ReadFile(side)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var rec map[string]any
+		json.Unmarshal(b, &rec)
+		delete(rec, "acl")
+		b, _ = json.Marshal(rec)
+		os.WriteFile(side, b, 0o600)
+		testForceCrossDevice = cross
+		_, out = qjob(t, e, `{"action":"restore","id":"`+id+`"}`)
+		testForceCrossDevice = false
+		if out != "" {
+			t.Fatalf("cross=%v: %s", cross, out)
+		}
+		ref := filepath.Join(dir, "reference.txt") // a file created now in the same directory has what the directory hands down
+		os.WriteFile(ref, []byte("r"), 0o644)
+		want, wctl := dacl(t, ref)
+		got, gctl := dacl(t, f)
+		if got != want || gctl&windows.SE_DACL_PROTECTED != 0 || wctl&windows.SE_DACL_PROTECTED != 0 {
+			t.Errorf("cross=%v: the restored file does not inherit from its directory:\n want %s (%#x)\n got  %s (%#x)", cross, want, wctl, got, gctl)
 		}
 	}
 }

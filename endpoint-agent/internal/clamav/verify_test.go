@@ -268,10 +268,23 @@ func TestParseConfirmIsStrict(t *testing.T) {
 		{"a second count line", "/r/bad.com: Sig FOUND\n" + sum(1) + "Infected files: 5\n", false, 0},
 	}
 	for _, c := range cases {
-		got, err := parseConfirm(c.out, want)
-		if (err == nil) != c.ok || (c.ok && len(got) != c.n) {
-			t.Errorf("%s: %v %v", c.name, got, err)
+		got, cul, err := parseConfirm(c.out, want)
+		if (err == nil) != c.ok || (c.ok && len(got.Found) != c.n) || (!c.ok && len(cul) != 0) {
+			t.Errorf("%s: %v %v %v", c.name, got, cul, err)
 		}
+	}
+	// a listed file that became a directory is named, so that it can be left out; a line that cannot be traced to a listed path names nobody
+	want["/r/sub"] = true
+	_, cul, err := parseConfirm("/r/bad.com: Sig FOUND\n/r/sub/in.com: Sig FOUND\n"+sum(2), want)
+	if err == nil || len(cul) != 1 || cul[0] != "/r/sub" {
+		t.Errorf("culprit: %v %v", cul, err)
+	}
+	// the walked directory had a file whose name holds a line break: its second half is a line of its own; the entry is still named
+	if _, cul, err = parseConfirm("/r/bad.com: Sig FOUND\n/r/sub/x: Evil FOUND\ny: Sig FOUND\n"+sum(3), want); err == nil || len(cul) != 1 || cul[0] != "/r/sub" {
+		t.Errorf("a name with a line break: %v %v", cul, err)
+	}
+	if _, cul, err = parseConfirm("/r/bad.com: Sig FOUND\n/etc/shadow: X FOUND\n"+sum(2), want); err == nil || len(cul) != 0 {
+		t.Errorf("a line that names no listed path: %v %v", cul, err)
 	}
 }
 
@@ -310,5 +323,56 @@ func TestScanWithoutTimeForTheSecondRunSaysSo(t *testing.T) {
 	// the budget of the job is used up by the first run
 	if got := e.verifyFindings(context.Background(), []Finding{{Path: good, Threat: "A"}}, time.Now().Add(2*time.Second)); got != VerifyTimeRanOut {
 		t.Fatalf("%q", got)
+	}
+}
+
+// A listed file swapped for a directory with an infected file inside makes the scanner walk it: that entry is left out and the rest is confirmed in
+// one more round, so a user cannot keep every finding unproven this way. Never more than one more round.
+func TestScanSecondRunLeavesOutASwappedEntryAndAsksOnce(t *testing.T) {
+	root := t.TempDir()
+	good, decoy := filepath.Join(root, "bad.exe"), filepath.Join(root, "decoy")
+	os.WriteFile(good, []byte("x"), 0o644)
+	os.WriteFile(decoy, []byte("y"), 0o644)
+	r := newReportRunner(good+": A FOUND\n"+decoy+": A FOUND\n"+summaryFor(2), nil)
+	rounds := 0
+	r.fn = func(name string, args []string) (string, string, int, error) {
+		lf := listArg(args)
+		if lf == "" {
+			return r.first, "", 1, nil
+		}
+		rounds++
+		b, _ := os.ReadFile(lf)
+		if strings.Contains(string(b), decoy) {
+			return good + ": T FOUND\n" + decoy + "/in.exe: T FOUND\n" + summaryFor(2), "", 1, nil
+		}
+		if rounds > 2 {
+			return "", "", 2, nil
+		}
+		return good + ": T FOUND\n" + summaryFor(1), "", 1, nil
+	}
+	m := scanWith(t, r)
+	for _, f := range m["findings"].([]any) {
+		f := f.(map[string]any)
+		if (f["path"] == good) != (f["verified"] == true) || (f["path"] == decoy) != (f["unverified"] == true) {
+			t.Errorf("%v", f)
+		}
+	}
+	if rounds != 2 || m["verification"] != "partial" {
+		t.Fatalf("rounds %d %v", rounds, m["verification"])
+	}
+	// and when the second round fails too, everything stays unverified
+	r2 := newReportRunner(good+": A FOUND\n"+decoy+": A FOUND\n"+summaryFor(2), nil)
+	rounds = 0
+	r2.fn = func(name string, args []string) (string, string, int, error) {
+		lf := listArg(args)
+		if lf == "" {
+			return r2.first, "", 1, nil
+		}
+		rounds++
+		return good + ": T FOUND\n" + decoy + "/in.exe: T FOUND\n" + summaryFor(2), "", 1, nil
+	}
+	m = scanWith(t, r2)
+	if rounds != 2 || m["verification"] != "failed" {
+		t.Fatalf("rounds %d %v", rounds, m["verification"])
 	}
 }

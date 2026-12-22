@@ -106,7 +106,8 @@
         "infected": 0,
         "scanner": "clamscan",
         "unproven": [],
-        "unverified": []
+        "unverified": [],
+        "verification": ""
       }
     },
     "confirmed": {
@@ -138,7 +139,8 @@
         "infected": 1,
         "scanner": "clamscan",
         "unproven": [],
-        "unverified": []
+        "unverified": [],
+        "verification": "complete"
       }
     },
     "forged_line_is_unverified": {
@@ -178,7 +180,8 @@
         "unproven": [],
         "unverified": [
           "/srv/scan/other.exe"
-        ]
+        ],
+        "verification": "partial"
       }
     },
     "line_break_in_a_name": {
@@ -218,7 +221,8 @@
         "unproven": [],
         "unverified": [
           "/srv/scan/other.exe"
-        ]
+        ],
+        "verification": "partial"
       }
     },
     "second_run_failed": {
@@ -249,7 +253,40 @@
         "unproven": [],
         "unverified": [
           "/srv/scan/bad.exe"
-        ]
+        ],
+        "verification": "failed"
+      }
+    },
+    "time_ran_out": {
+      "report": {
+        "ended_at": "2026-12-16T10:00:00Z",
+        "error_files": 0,
+        "findings": [
+          {
+            "path": "/srv/scan/bad.exe",
+            "threat": "Win.Test.EICAR",
+            "unverified": true
+          }
+        ],
+        "infected_files": 1,
+        "ok": true,
+        "scanned_files": 9,
+        "scanner": "clamscan",
+        "started_at": "2026-12-16T10:00:00Z",
+        "truncated": false,
+        "v": 1,
+        "verification": "time_ran_out"
+      },
+      "expect": {
+        "ambiguous": false,
+        "confirmed": [],
+        "infected": 1,
+        "scanner": "clamscan",
+        "unproven": [],
+        "unverified": [
+          "/srv/scan/bad.exe"
+        ],
+        "verification": "time_ran_out"
       }
     }
   }
