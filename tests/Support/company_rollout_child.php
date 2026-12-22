@@ -104,6 +104,33 @@ if (($argv[4] ?? '') === 'remove') {
         echo 'removed';
     } catch (ConfigConflict $e) {
         echo 'conflict ' . $e->getMessage();
+    } catch (\InvalidArgumentException | \LogicException $e) {
+        echo 'refused ' . $e->getMessage();
+    } catch (\Throwable $e) {
+        echo 'error ' . $e::class . ' ' . $e->getCode() . ' ' . $e->getMessage();
+    }
+    @rmdir($binaryDir);
+    exit(0);
+}
+if (in_array($argv[4] ?? '', ['dispatch', 'advance', 'cancel'], true)) {
+    // the race of CompanyConfigTest::testDispatchingRemovingATestDeviceAdvancingAndCancellingAtOnceNeverEndInADeadlock: one of the four things the host does to a rollout
+    $svc = $module->configDeployments();
+    $ro = (int) $argv[5];
+    $dev = (int) ($argv[6] ?? 0);
+    try {
+        if ($argv[4] === 'dispatch') {
+            $module->configAgent()->dispatchQueued();
+        } elseif ($argv[4] === 'cancel') {
+            $svc->cancelRollout(new ConfigActor(1, 'super_admin'), $ro);
+        } else {
+            $row = $db->fetchOne('SELECT dd.client_id, dd.deployment_id FROM security_config_deployment_device dd JOIN security_config_deployment d ON d.id = dd.deployment_id WHERE d.rollout_id = ? AND dd.device_id = ?', [$ro, $dev]);
+            $svc->advance((int) $row['client_id'], (int) $row['deployment_id'], $dev, \RivetCore\Security\Config\DeploymentState::Downloading);
+        }
+        echo 'done';
+    } catch (ConfigConflict | \LogicException | \InvalidArgumentException $e) {
+        echo 'refused ' . $e->getMessage();   // a legal answer: the other connection got there first
+    } catch (\Throwable $e) {
+        echo 'error ' . $e::class . ' ' . $e->getCode() . ' ' . $e->getMessage();
     }
     @rmdir($binaryDir);
     exit(0);

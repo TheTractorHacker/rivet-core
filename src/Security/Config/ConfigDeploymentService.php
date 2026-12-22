@@ -34,6 +34,7 @@ final class ConfigDeploymentService
 
     /** True while a company-wide rollout method (which has checked the company-wide right) drives the department deployments of the rollout. */
     private bool $viaRollout = false;
+    private int $txDepth = 0;
     private readonly ConfigGate $gate;
 
     /**
@@ -261,7 +262,9 @@ final class ConfigDeploymentService
     {
         $this->gate->require();
         $this->requireDeploy($actor, $clientId, $deploymentId);
-        $this->sql->transaction(function () use ($actor, $clientId, $deploymentId): void {
+        $this->atomically(function () use ($actor, $clientId, $deploymentId): void {
+            // the device rows first, in the order of their key (the dispatcher takes the device row before it writes anything that points at the deployment), then the deployment
+            $this->sql->all('SELECT device_id FROM security_config_deployment_device WHERE client_id = ? AND deployment_id = ? ORDER BY device_id FOR UPDATE', [$clientId, $deploymentId]);
             $dep = $this->deployment($clientId, $deploymentId);
             $this->moveDeployment($clientId, $deploymentId, DeploymentState::from((string) $dep['state']), DeploymentState::Canceled, $actor->userId, $actor->role);
             $this->moveDevices($clientId, $deploymentId, null, DeploymentState::Canceled, $actor->userId, true);
@@ -334,7 +337,8 @@ final class ConfigDeploymentService
         if ($to === DeploymentState::Failed && trim($error) === '') {
             throw new \InvalidArgumentException('A failure needs a reason.');
         }
-        $this->sql->transaction(function () use ($clientId, $deploymentId, $deviceId, $to, $error): void {
+        $this->atomically(function () use ($clientId, $deploymentId, $deviceId, $to, $error): void {
+            $this->sql->one('SELECT state FROM security_config_deployment_device WHERE client_id = ? AND deployment_id = ? AND device_id = ? FOR UPDATE', [$clientId, $deploymentId, $deviceId]);   // the same key and order as the dispatcher
             $dep = $this->deployment($clientId, $deploymentId);
             $running = $dep['state'] === DeploymentState::Queued->value;
             // a canceled deployment lets a device that was already working finish and report, but starts nothing new
@@ -972,12 +976,15 @@ final class ConfigDeploymentService
         if (mb_strlen($reason) < 3 || mb_strlen($reason) > 200) {
             throw new \InvalidArgumentException('A reason of 3 to 200 characters is required.');
         }
-        $this->sql->transaction(function () use ($actor, $rolloutId, $deviceId, $reason): void {
+        $this->atomically(function () use ($actor, $rolloutId, $deviceId, $reason): void {
             $ro = $this->sql->one('SELECT promoted_at FROM security_config_rollout WHERE id = ? FOR UPDATE', [$rolloutId]) ?? throw new \InvalidArgumentException('No such rollout.');
             if ($ro['promoted_at'] !== null) {
                 throw new ConfigConflict('This rollout is already promoted.');
             }
-            $row = $this->sql->one("SELECT dd.client_id, dd.deployment_id, dd.state, d.state AS dep_state FROM security_config_deployment_device dd JOIN security_config_deployment d ON d.id = dd.deployment_id WHERE d.rollout_id = ? AND dd.device_id = ? AND dd.wave = 'test' FOR UPDATE", [$rolloutId, $deviceId])
+            // find the row without a lock, then lock it by its own key (the dispatcher's key and order); a join with FOR UPDATE would lock through another index first
+            $found = $this->sql->one("SELECT dd.client_id, dd.deployment_id FROM security_config_deployment_device dd JOIN security_config_deployment d ON d.id = dd.deployment_id WHERE d.rollout_id = ? AND dd.device_id = ? AND dd.wave = 'test'", [$rolloutId, $deviceId])
+                ?? throw new \InvalidArgumentException('No such test device in this rollout.');
+            $row = $this->sql->one("SELECT dd.client_id, dd.deployment_id, dd.state, d.state AS dep_state FROM security_config_deployment_device dd JOIN security_config_deployment d ON d.id = dd.deployment_id WHERE dd.client_id = ? AND dd.deployment_id = ? AND dd.device_id = ? AND dd.wave = 'test' FOR UPDATE", [(int) $found['client_id'], (int) $found['deployment_id'], $deviceId])
                 ?? throw new \InvalidArgumentException('No such test device in this rollout.');
             $state = DeploymentState::from((string) $row['state']);
             if (DeploymentState::from((string) $row['dep_state']) === DeploymentState::Canceled) {
@@ -1040,7 +1047,7 @@ final class ConfigDeploymentService
         $this->gate->require();
         $this->access->requireCompany($actor->userId, SecurityAbility::CONFIG_DEPLOY, true);   // ending what runs stays possible when the host switch goes off
         $kids = $this->children($rolloutId, false);
-        $this->sql->transaction(function () use ($actor, $kids): void {
+        $this->atomically(function () use ($actor, $kids): void {
             $this->rolling(function () use ($actor, $kids): void {
                 foreach ($kids as $k) {
                     if (!DeploymentState::from($k['state'])->isTerminal()) {
@@ -1182,6 +1189,35 @@ final class ConfigDeploymentService
     public function companyEnabled(): bool
     {
         return $this->access->companyEnabled();
+    }
+
+    /**
+     * A transaction that is done again, up to four times in all, when the database picked it as the victim of a deadlock or refused it for a row changed since its snapshot (see {@see ConfigDeadlock}; it was rolled back whole, nothing is
+     * half done). Only the call that opens the transaction repeats it: inside another transaction of this service (a rollout cancelling its deployments) the
+     * deadlock goes up and the outer one repeats everything.
+     *
+     * @template T
+     * @param callable(): T $f
+     * @return T
+     */
+    private function atomically(callable $f): mixed
+    {
+        if ($this->txDepth > 0) {
+            return $this->sql->transaction($f);
+        }
+        for ($try = 1;; $try++) {
+            $this->txDepth++;
+            try {
+                return $this->sql->transaction($f);
+            } catch (\Throwable $e) {
+                if ($try >= 4 || !ConfigDeadlock::is($e)) {
+                    throw $e;
+                }
+            } finally {
+                $this->txDepth--;
+            }
+            usleep(random_int(5000, 40000) * $try);
+        }
     }
 
     private function rolling(callable $f): mixed

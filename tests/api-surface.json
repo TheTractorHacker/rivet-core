@@ -13779,6 +13779,7 @@
         "RivetCore\\Security\\ClamAv\\Migration\\Migration0078ClamAvApplyClaims",
         "RivetCore\\Security\\Config\\ConfigAccess",
         "RivetCore\\Security\\Config\\ConfigCompanyGuard",
+        "RivetCore\\Security\\Config\\ConfigDeadlock",
         "RivetCore\\Security\\Config\\ConfigEditorSchema",
         "RivetCore\\Security\\Config\\ConfigSchema",
         "RivetCore\\Security\\Config\\Migration0069ConfigManagement",
