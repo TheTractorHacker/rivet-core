@@ -13,6 +13,7 @@ use RivetCore\Security\SecurityAbility;
  * starts only clamscan/clamdscan/freshclam from a fixed list of arguments). Registering is opt-in: {@see register()} is called by the host when the
  * `clamav` switch is on, so a server with it off has exactly the job types it had before.
  *
+ * `clamav_quarantine` takes an optional `sha256` (the hash recorded when a scan reported the file; the agent moves the file only if it still has that hash).
  * Job parameters are flat scalars, so a list of paths travels as ONE string with a path per line (a path never holds a line break).
  *
  * @api
@@ -83,8 +84,8 @@ final class ClamAvJobTypes
      */
     public static function quarantine(array $p): array
     {
-        if (array_diff(array_keys($p), ['action', 'path', 'id', 'threat']) !== []) {
-            return [$p, 'Only action, path, id and threat are accepted.'];
+        if (array_diff(array_keys($p), ['action', 'path', 'id', 'threat', 'sha256']) !== []) {
+            return [$p, 'Only action, path, id, threat and sha256 are accepted.'];
         }
         $a = $p['action'] ?? null;
         if (!is_string($a) || !in_array($a, ClamAvProtocol::ACTIONS, true)) {
@@ -93,21 +94,25 @@ final class ClamAvJobTypes
         $path = $p['path'] ?? null;
         $id = $p['id'] ?? null;
         $threat = $p['threat'] ?? null;
+        $sha = $p['sha256'] ?? null;
         if ($a === 'quarantine') {
             if (!is_string($path) || !ClamAvProtocol::isCleanAbsolutePath($path) || $id !== null || ($threat !== null && (!is_string($threat) || strlen($threat) > 120 || preg_match('/[\x00-\x1f\x7f]/', $threat) === 1))) {
                 return [$p, 'quarantine needs one absolute clean path and optionally a threat name.'];
             }
+            if ($sha !== null && (!is_string($sha) || preg_match(ClamAvProtocol::SHA256_RE, $sha) !== 1)) {
+                return [$p, 'sha256 must be 64 lower-case hex characters.'];
+            }
 
-            return [array_filter(['action' => $a, 'path' => $path, 'threat' => $threat], static fn ($v): bool => $v !== null), null];
+            return [array_filter(['action' => $a, 'path' => $path, 'threat' => $threat, 'sha256' => $sha], static fn ($v): bool => $v !== null), null];
         }
         if ($a === 'restore' || $a === 'delete') {
-            if (!is_string($id) || preg_match(ClamAvProtocol::ITEM_ID_RE, $id) !== 1 || $path !== null || $threat !== null) {
+            if (!is_string($id) || preg_match(ClamAvProtocol::ITEM_ID_RE, $id) !== 1 || $path !== null || $threat !== null || $sha !== null) {
                 return [$p, $a . ' needs only the 32 character item id.'];
             }
 
             return [['action' => $a, 'id' => $id], null];
         }
-        if ($path !== null || $id !== null || $threat !== null) {
+        if ($path !== null || $id !== null || $threat !== null || $sha !== null) {
             return [$p, 'list takes no other parameter.'];
         }
 

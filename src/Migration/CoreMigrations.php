@@ -66,6 +66,7 @@ use RivetCore\Reporting\Migration\Migration0047ReportingViews;
 use RivetCore\Reporting\Migration\Migration0061ReportingFeedTokens;
 use RivetCore\Todo\Migration\Migration0063TodoItems;
 use RivetCore\Security\ClamAv\Migration\Migration0068ClamAv;
+use RivetCore\Security\ClamAv\Migration\Migration0076ClamAvFindingDetail;
 use RivetCore\Security\Config\Migration0069ConfigManagement;
 use RivetCore\Security\Config\Migration0074ConfigEditors;
 use RivetCore\Security\Migration\Migration0066SecurityFoundation;
@@ -161,6 +162,7 @@ final class CoreMigrations
             new Migration0073WazuhSyncState(),
             new Migration0074ConfigEditors(),
             new Migration0075WazuhConnectionHardening(),
+            new Migration0076ClamAvFindingDetail(),
         ];
     }
 }
