@@ -138,7 +138,7 @@ func TestClamavAgentReportsMatchTheVectorFile(t *testing.T) {
 	for _, c := range []string{DetailInvalidParams, DetailUnsupported, DetailNotInstalled, DetailBusy, DetailScanError} {
 		codes[c] = true
 	}
-	for _, err := range []error{errNotRegular, errExists, errTampered, errNoParent, errInside, errLinkInPath, errHardLinked, errHashMismatch, errChanged, errNotInfected, errScanUnavail, errPathNotClean, errVerifyFailure, errNoRelRename, errMisplacedFile, os.ErrNotExist, os.ErrPermission} {
+	for _, err := range []error{errNotRegular, errExists, errTampered, errNoParent, errInside, errLinkInPath, errHardLinked, errHashMismatch, errChanged, errNotInfected, errScanUnavail, errPathNotClean, errVerifyFailure, errNoRelRename, errMisplacedFile, errPermsNotRestored, errRestoreStranded, os.ErrNotExist, os.ErrPermission} {
 		codes[errCode(err)] = true
 	}
 	var details []string
@@ -156,6 +156,11 @@ func TestClamavAgentReportsMatchTheVectorFile(t *testing.T) {
 			"linked": map[string]any{"report": item2, "expect": map[string]any{"id": it2["id"], "original_path": "/srv/scan/linked.exe", "sha256": shaHex("EICAR"), "hard_linked": 1}},
 		},
 		"failure_details": details,
+		// what a 0.9.3 agent adds to the reports (fixed examples): a list item in a restore that was not finished, and a delete that removed only the record
+		"quarantine_extra": map[string]any{
+			"list_with_state":    map[string]any{"v": 1, "ok": true, "action": "list", "items": []any{map[string]any{"id": strings.Repeat("ef", 16), "original_path": "/srv/scan/stuck.exe", "sha256": shaHex("EICAR"), "size": 5, "mode": 420, "quarantined_at": "2026-12-01T10:00:00Z", "state": "restore_incomplete"}}},
+			"delete_record_only": map[string]any{"v": 1, "ok": true, "action": "delete", "note": "only the record was removed; the folder of the file is gone or was renamed, so the file may still exist elsewhere", "item": map[string]any{"id": strings.Repeat("ef", 16), "original_path": "/srv/scan/stuck.exe", "sha256": shaHex("EICAR"), "size": 5, "mode": 420, "quarantined_at": "2026-12-01T10:00:00Z", "state": "record_removed_only"}},
+		},
 	}
 	got := marshalStable(t, doc)
 	path := vectorsDir + "clamav_agent_reports.json"

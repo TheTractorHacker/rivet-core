@@ -228,9 +228,6 @@ func (d *secureDir) createExcl(name string, perm os.FileMode) (*os.File, error) 
 // removeName unlinks name (a link is removed itself, never followed).
 func (d *secureDir) removeName(name string) error { return unix.Unlinkat(d.fd, name, 0) }
 
-// clearReadOnly: there is no read-only attribute to clear (unlinking needs the directory, not the file).
-func (h *heldFile) clearReadOnly() error { return nil }
-
 // stillAt reports whether the held file is, now, the file called name in the held directory (same device and inode).
 func (h *heldFile) stillAt(d *secureDir, name string) bool {
 	var st unix.Stat_t
@@ -239,3 +236,6 @@ func (h *heldFile) stillAt(d *secureDir, name string) bool {
 	}
 	return metaOf(&st).same(h.meta)
 }
+
+// copyAttrsTo: a copy takes no attribute from the source here (there is no read-only attribute to carry).
+func (h *heldFile) copyAttrsTo(out *os.File) {}

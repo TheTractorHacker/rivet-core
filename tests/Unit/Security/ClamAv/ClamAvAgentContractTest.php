@@ -7,6 +7,7 @@ namespace RivetCore\Tests\Unit\Security\ClamAv;
 use PHPUnit\Framework\TestCase;
 use RivetCore\Security\ClamAv\ClamAvJobTypes;
 use RivetCore\Security\ClamAv\ClamAvProtocol;
+use RivetCore\Security\ClamAv\FindingOutcome;
 use RivetCore\Security\ClamAv\ScanResult;
 use RivetCore\Tests\Unit\Rmm\RmmVectors;
 
@@ -85,6 +86,36 @@ final class ClamAvAgentContractTest extends TestCase
             // ClamAvService::applyActionFailure keeps the agent's detail only when it matches this; anything else becomes `unrecognised`
             $this->assertMatchesRegularExpression('/^[a-z0-9_]{1,40}$/D', $d);
         }
+    }
+
+    /**
+     * A 0.9.3 agent adds things an rc.91 server must cope with: the failure codes of a refused or unfinished restore are plain `[a-z0-9_]` codes shown as
+     * "the device reported ...", never an unreadable answer; a list item may carry `state`, a delete may carry `note`: neither is read, the fields the server
+     * reads (`ok`, `action`, `item.id` ...) are the same.
+     */
+    public function testNewAgentReportsAreShownAsNormalFailuresOrIgnored(): void
+    {
+        $v = RmmVectors::load('clamav_agent_reports.json');
+        foreach (['permissions_not_restored', 'restore_incomplete', 'parent_missing', 'quarantine_tampered'] as $code) {
+            $this->assertContains($code, $v['failure_details']);
+            $sentence = FindingOutcome::describe(FindingOutcome::RESTORE_FAILED, $code, null);
+            $this->assertStringStartsWith('The file was not restored', $sentence);
+            $this->assertStringNotContainsString('could not be read', FindingOutcome::reasonText($code));
+        }
+        $this->assertStringContainsString('"restore_incomplete"', FindingOutcome::reasonText('restore_incomplete'));
+        foreach ($v['quarantine_extra'] as $name => $r) {
+            $this->assertTrue($r['ok'], $name);
+            $this->assertIsString($r['action'], $name);
+            $items = $r['items'] ?? [$r['item']];
+            foreach ($items as $item) {
+                $this->assertMatchesRegularExpression(ClamAvProtocol::ITEM_ID_RE, $item['id'], $name);
+                $this->assertMatchesRegularExpression(ClamAvProtocol::SHA256_RE, $item['sha256'], $name);
+                $this->assertTrue(ClamAvProtocol::isCleanAbsolutePath($item['original_path']), $name);
+                $this->assertMatchesRegularExpression('/^[a-z_]{1,30}$/D', $item['state'], $name);   // an unread field, plain text
+            }
+        }
+        $this->assertSame('delete', $v['quarantine_extra']['delete_record_only']['action']);
+        $this->assertLessThanOrEqual(200, strlen($v['quarantine_extra']['delete_record_only']['note']));
     }
 
     public function testTheServerBuildsWhatTheAgentAccepts(): void

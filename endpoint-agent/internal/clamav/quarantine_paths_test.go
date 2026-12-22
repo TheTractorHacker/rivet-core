@@ -714,12 +714,54 @@ func TestStrandedItemWhoseFolderIsGone(t *testing.T) {
 	if _, err := os.Stat(qfile(e, id, ".json")); err != nil {
 		t.Fatal("the record went")
 	}
-	if m, out := qjob(t, e, `{"action":"delete","id":"`+id+`"}`); m == nil {
+	m, out := qjob(t, e, `{"action":"delete","id":"`+id+`"}`)
+	if m == nil {
 		t.Fatal(out)
+	}
+	if n, _ := m["note"].(string); !strings.Contains(n, "only the record was removed") || !strings.Contains(n, "may still exist elsewhere") {
+		t.Errorf("the delete does not say that only the record went: %v", m)
 	}
 	for _, n := range []string{".json", ".stranded"} {
 		if _, err := os.Stat(qfile(e, id, n)); err == nil {
 			t.Errorf("%s is still there", n)
+		}
+	}
+}
+
+// When the marker of a stranded restore cannot be written, the job says so and no half marker or temporary file is left; the record stays.
+func TestStrandedMarkerThatCannotBeWrittenLeavesNothingHalf(t *testing.T) {
+	e := qengine(t)
+	f := filepath.Join(t.TempDir(), "a")
+	os.WriteFile(f, []byte("x"), 0o644)
+	m, _ := qjob(t, e, `{"action":"quarantine","path":`+jq(f)+`}`)
+	id := m["item"].(map[string]any)["id"].(string)
+	testPostRestoreProtectFails, testSendBackFails, testMarkerWriteFails = true, true, true
+	_, out := qjob(t, e, `{"action":"restore","id":"`+id+`"}`)
+	testPostRestoreProtectFails, testSendBackFails, testMarkerWriteFails = false, false, false
+	if !strings.Contains(out, "restore_incomplete") || !strings.Contains(out, "not recorded") {
+		t.Fatalf("%q", out)
+	}
+	ents, _ := os.ReadDir(filepath.Join(e.StateDir, "quarantine"))
+	for _, en := range ents {
+		if strings.Contains(en.Name(), ".stranded") {
+			t.Errorf("left behind: %s", en.Name())
+		}
+	}
+	if _, err := os.Stat(qfile(e, id, ".json")); err != nil {
+		t.Error("the record went")
+	}
+}
+
+// The reason comes first and the path last, so that the 200-byte cut takes the end of a long path and not the reason.
+func TestMessagesPutTheReasonBeforeThePath(t *testing.T) {
+	long := "/" + strings.Repeat("d/", 150) + "file"
+	for _, err := range []error{errPermsNotRestored, errRestoreStranded, errRestoreStrandedNoMarker, errTampered, errNoParent} {
+		m := clip(errMessage(&pathError{err, long}), maxDetail)
+		if len(m) < 60 || strings.HasPrefix(m, "/") || !strings.Contains(m[:len(m)/2], ";") && !strings.Contains(m[:len(m)/2], " ") {
+			t.Errorf("%v: %q", err, m)
+		}
+		if i := strings.Index(errMessage(&pathError{err, long}), long); i < 40 {
+			t.Errorf("%v: the path is at %d", err, i)
 		}
 	}
 }

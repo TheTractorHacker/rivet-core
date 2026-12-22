@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -40,6 +41,8 @@ type quarantineOut struct {
 	Item   *Record  `json:"item,omitempty"`
 	Items  []Record `json:"items,omitempty"`
 	More   bool     `json:"truncated,omitempty"`
+	// Note is a fixed sentence for a delete that removed only the record (the folder of the file is gone or was renamed; the file may still exist).
+	Note string `json:"note,omitempty"`
 }
 
 var (
@@ -67,6 +70,8 @@ func errMessage(err error) string {
 		return "this Windows does not rename a file relative to a directory handle; the move is refused rather than done unsafely"
 	case errors.Is(err, errPermsNotRestored):
 		return "restore refused, its permissions could not be given; fix the cause and restore again, or delete it; the file stays in the quarantine at" + whereIs(err)
+	case errors.Is(err, errRestoreStrandedNoMarker):
+		return "restore not finished and not recorded, so it cannot be finished from here; its record is kept; remove or restore the private file by hand; it is at" + whereIs(err)
 	case errors.Is(err, errRestoreStranded):
 		if w := whereIs(err); w != "" {
 			return "restore not finished; restore again to finish, or delete it to remove file and record; the file (private) is at" + w
@@ -75,7 +80,7 @@ func errMessage(err error) string {
 	case errors.Is(err, errNoParent) && whereIs(err) != "":
 		return "the folder of the file is gone or cannot be opened; create it again to finish the restore, or delete the item to remove its record; the file was at" + whereIs(err)
 	case errors.Is(err, errTampered) && whereIs(err) != "":
-		return "what lies at" + whereIs(err) + " is not the quarantined file (other content, other identity, a link, another name for it, or an identity not known); it was not touched and the record stays"
+		return "not the quarantined file (other content or identity, a link, another name for it, or an identity not known); it was not touched and the record stays; it is at" + whereIs(err)
 	case errors.Is(err, errMisplacedFile):
 		var m *misplacedError
 		if errors.As(err, &m) {
@@ -92,6 +97,9 @@ type reprotectErr struct{ err error }
 
 func (r *reprotectErr) Error() string { return r.err.Error() }
 func (r *reprotectErr) Unwrap() error { return r.err }
+
+// errRestoreStrandedNoMarker is errRestoreStranded for a file that lies at its place but whose marker could not be written (the product cannot finish it).
+var errRestoreStrandedNoMarker = fmt.Errorf("%w", errRestoreStranded)
 
 // pathError is an error that also says where the file is now. Its text is the code of the wrapped error.
 type pathError struct {
@@ -157,6 +165,9 @@ func (e Engine) Quarantine(ctx context.Context, raw json.RawMessage, maxOut int)
 		rec, err := e.deleteItem(p.ID)
 		if err != nil {
 			return remote.Fail(errCode(err), map[string]any{"message": clip(errMessage(err), maxDetail)})
+		}
+		if rec.State == stateRecordOnly {
+			out.Note = "only the record was removed; the folder of the file is gone or was renamed, so the file may still exist elsewhere"
 		}
 		out.Item = &rec
 	case ActList:
@@ -225,7 +236,7 @@ func hashHeld(h *heldFile) (string, error) {
 var testPostRestoreProtectFails bool
 
 // testSendBackFails makes the move back of a refused restore fail, and testCopyApplyFails makes the permissions of a restored copy fail (tests only).
-var testSendBackFails, testCopyApplyFails, testUnconfirmed bool
+var testSendBackFails, testCopyApplyFails, testUnconfirmed, testMarkerWriteFails bool
 
 // moveHeld moves the held file to name in dst without replacing anything.
 //
@@ -311,6 +322,7 @@ func moveHeldTo(h *heldFile, dst *secureDir, name string, pre, post finalize, su
 		}
 		return fail(err)
 	}
+	h.copyAttrsTo(out)
 	if err := out.Sync(); err != nil {
 		return fail(err)
 	}
@@ -564,11 +576,10 @@ func (e Engine) restore(id string) (Record, error) {
 			return Record{}, &pathError{errRestoreStranded, ""} // no claim about a place, and no marker to finish from
 		}
 		// the file lies at its original path, private: remember that and which file it is (device and file index), so that the next restore
-		// finishes it and a delete removes it, only for that very file
-		if f, cerr := qd.createExcl(id+strandedSuffix, 0o600); cerr == nil {
-			b, _ := json.Marshal(strandedID{V: 1, Dev: h.meta.Dev, Ino: h.meta.Ino})
-			_, _ = f.Write(b)
-			f.Close()
+		// finishes it and a delete removes it, only for that very file. The marker is written to a temporary file and renamed, so that there is
+		// never a half marker; when that fails the job says so.
+		if werr := writeStrandedMarker(qd, id, strandedID{V: 1, Dev: h.meta.Dev, Ino: h.meta.Ino}); werr != nil {
+			return Record{}, &pathError{errRestoreStrandedNoMarker, rec.OriginalPath}
 		}
 		return Record{}, &pathError{errRestoreStranded, rec.OriginalPath}
 	case err != nil:
@@ -580,6 +591,43 @@ func (e Engine) restore(id string) (Record, error) {
 
 // strandedSuffix names the marker file of a restore that left the file at its original path (restore_incomplete).
 const strandedSuffix = ".stranded"
+
+// stateRecordOnly is the State of the item a delete answers with when only the record could be removed.
+const stateRecordOnly = "record_removed_only"
+
+// writeStrandedMarker writes the marker through a temporary name and renames it; whatever fails, no half marker is left.
+func writeStrandedMarker(qd *secureDir, id string, m strandedID) error {
+	b, err := json.Marshal(m)
+	if err != nil {
+		return err
+	}
+	tmp := id + strandedSuffix + ".tmp"
+	_ = qd.removeName(tmp)
+	f, err := qd.createExcl(tmp, 0o600)
+	if err != nil {
+		return err
+	}
+	if testMarkerWriteFails {
+		f.Close()
+		_ = qd.removeName(tmp)
+		return errors.New("test")
+	}
+	_, werr := f.Write(b)
+	if serr := f.Sync(); werr == nil {
+		werr = serr
+	}
+	if cerr := f.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr == nil {
+		werr = qd.renameWithin(tmp, id+strandedSuffix)
+	}
+	if werr != nil {
+		_ = qd.removeName(tmp)
+		_ = qd.removeName(id + strandedSuffix)
+	}
+	return werr
+}
 
 // strandedID is what the marker of a stranded restore remembers about the file: its device (volume) and inode (file index).
 type strandedID struct {
@@ -611,7 +659,9 @@ func finishStranded(qd *secureDir, rec Record, id string, del bool) (Record, err
 	if err != nil {
 		if errors.Is(err, errNoParent) || errors.Is(err, os.ErrNotExist) {
 			if del {
-				return forget() // nothing can lie there any more
+				// the folder is gone, or was renamed: the file may still exist somewhere else. Only the record is removed, and the item says so.
+				rec.State = stateRecordOnly
+				return forget()
 			}
 			return Record{}, &pathError{errNoParent, rec.OriginalPath}
 		}
@@ -641,7 +691,6 @@ func finishStranded(qd *secureDir, rec Record, id string, del bool) (Record, err
 		return Record{}, &pathError{errTampered, rec.OriginalPath}
 	}
 	if del {
-		_ = h.clearReadOnly() // a read-only file cannot be deleted on Windows
 		if err := h.removeSource(); err != nil {
 			return Record{}, err
 		}

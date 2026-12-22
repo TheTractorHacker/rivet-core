@@ -23,8 +23,10 @@
     "not_installed",
     "parent_missing",
     "path_not_clean",
+    "permissions_not_restored",
     "quarantine_tampered",
     "relative_rename_unsupported",
+    "restore_incomplete",
     "scan_error",
     "scan_failed",
     "scan_unavailable",
@@ -84,6 +86,39 @@
         "ok": true,
         "v": 1
       }
+    }
+  },
+  "quarantine_extra": {
+    "delete_record_only": {
+      "action": "delete",
+      "item": {
+        "id": "efefefefefefefefefefefefefefefef",
+        "mode": 420,
+        "original_path": "/srv/scan/stuck.exe",
+        "quarantined_at": "2026-12-01T10:00:00Z",
+        "sha256": "b35ef2d8a3ee0d29eecb83acf45c1f192ceca75ab10dec861166af2b7bda373b",
+        "size": 5,
+        "state": "record_removed_only"
+      },
+      "note": "only the record was removed; the folder of the file is gone or was renamed, so the file may still exist elsewhere",
+      "ok": true,
+      "v": 1
+    },
+    "list_with_state": {
+      "action": "list",
+      "items": [
+        {
+          "id": "efefefefefefefefefefefefefefefef",
+          "mode": 420,
+          "original_path": "/srv/scan/stuck.exe",
+          "quarantined_at": "2026-12-01T10:00:00Z",
+          "sha256": "b35ef2d8a3ee0d29eecb83acf45c1f192ceca75ab10dec861166af2b7bda373b",
+          "size": 5,
+          "state": "restore_incomplete"
+        }
+      ],
+      "ok": true,
+      "v": 1
     }
   },
   "scans": {

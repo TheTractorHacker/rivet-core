@@ -412,7 +412,49 @@ func deleteHandle(h windows.Handle) error {
 	return windows.SetFileInformationByHandle(h, windows.FileDispositionInfo, (*byte)(unsafe.Pointer(&del)), 4)
 }
 
-func (h *heldFile) removeSource() error { return deleteHandle(h.h) }
+func (h *heldFile) removeSource() error { return deleteHandleRO(h.h) }
+
+// deleteHandleRO deletes the file of the handle; a read-only file refuses that ("access denied"), so the attribute is cleared on the held handle and the
+// delete tried again, and put back when it still fails (the file then stays as it was). The handle needs FILE_WRITE_ATTRIBUTES.
+func deleteHandleRO(h windows.Handle) error {
+	err := deleteHandle(h)
+	if err == nil || !errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+		return err
+	}
+	bi, ierr := handleInfo(h)
+	if ierr != nil || bi.FileAttributes&windows.FILE_ATTRIBUTE_READONLY == 0 {
+		return err
+	}
+	if serr := setAttributes(h, bi.FileAttributes&^windows.FILE_ATTRIBUTE_READONLY); serr != nil {
+		return err
+	}
+	if err2 := deleteHandle(h); err2 != nil {
+		_ = setAttributes(h, bi.FileAttributes)
+		return err2
+	}
+	return nil
+}
+
+// setAttributes sets the file attributes through the handle (zero times leave the times as they are).
+func setAttributes(h windows.Handle, attrs uint32) error {
+	if attrs == 0 {
+		attrs = windows.FILE_ATTRIBUTE_NORMAL
+	}
+	info := fileBasicInfo{FileAttributes: attrs}
+	return windows.SetFileInformationByHandle(h, windows.FileBasicInfo, (*byte)(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info)))
+}
+
+// copyAttrsTo gives a copy the read-only attribute of the held source (a move across volumes is a copy; the attribute must survive it).
+func (h *heldFile) copyAttrsTo(out *os.File) {
+	bi, err := handleInfo(h.h)
+	if err != nil || bi.FileAttributes&windows.FILE_ATTRIBUTE_READONLY == 0 {
+		return
+	}
+	oh := windows.Handle(out.Fd())
+	if ob, err := handleInfo(oh); err == nil {
+		_ = setAttributes(oh, ob.FileAttributes|windows.FILE_ATTRIBUTE_READONLY)
+	}
+}
 
 // setFileProtection: Windows has no owner or mode bits to give; the ACL is what counts (see protect).
 func setFileProtection(h *os.File, f finalize) error { return protectHandle(windows.Handle(h.Fd()), f) }
@@ -453,7 +495,7 @@ func protectHandle(h windows.Handle, f finalize) error {
 }
 
 func (d *secureDir) createExcl(name string, perm os.FileMode) (*os.File, error) {
-	h, err := d.child(name, windows.GENERIC_WRITE|windows.DELETE|writeDAC, 0, windows.CREATE_NEW, 0)
+	h, err := d.child(name, windows.GENERIC_WRITE|windows.DELETE|windows.FILE_READ_ATTRIBUTES|windows.FILE_WRITE_ATTRIBUTES|writeDAC, 0, windows.CREATE_NEW, 0)
 	if err != nil {
 		if errors.Is(err, errLinkInPath) {
 			// created somewhere it should not be: take it away again
@@ -469,12 +511,12 @@ func (d *secureDir) createExcl(name string, perm os.FileMode) (*os.File, error) 
 
 // removeName deletes name through a handle opened without following (a link is deleted itself) whose final path is checked.
 func (d *secureDir) removeName(name string) error {
-	h, err := d.child(name, windows.DELETE|windows.FILE_READ_ATTRIBUTES, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS)
+	h, err := d.child(name, windows.DELETE|windows.FILE_READ_ATTRIBUTES|windows.FILE_WRITE_ATTRIBUTES, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS)
 	if err != nil {
 		return err
 	}
 	defer windows.CloseHandle(h)
-	return deleteHandle(h)
+	return deleteHandleRO(h)
 }
 
 func (d *secureDir) renameWithin(old, nw string) error {
@@ -511,23 +553,6 @@ type fileBasicInfo struct {
 	CreationTime, LastAccessTime, LastWriteTime, ChangeTime int64
 	FileAttributes                                          uint32
 	_                                                       uint32
-}
-
-// clearReadOnly removes the read-only attribute through the held handle (a read-only file cannot be deleted until it is gone).
-func (h *heldFile) clearReadOnly() error {
-	bi, err := handleInfo(h.h)
-	if err != nil {
-		return err
-	}
-	if bi.FileAttributes&windows.FILE_ATTRIBUTE_READONLY == 0 {
-		return nil
-	}
-	attrs := bi.FileAttributes &^ windows.FILE_ATTRIBUTE_READONLY
-	if attrs == 0 {
-		attrs = windows.FILE_ATTRIBUTE_NORMAL
-	}
-	info := fileBasicInfo{FileAttributes: attrs}
-	return windows.SetFileInformationByHandle(h.h, windows.FileBasicInfo, (*byte)(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info)))
 }
 
 // stillAt reports whether the held file is, now, the file called name in the held directory (its final path says so).
