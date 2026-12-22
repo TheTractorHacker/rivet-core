@@ -78,4 +78,16 @@ final class ClamAvConfigTest extends TestCase
         ksort($cfg);
         $this->assertSame($cfg, $parsed);
     }
+
+    public function testFilesWithSettingsCountsRenderedLinesNotKeys(): void
+    {
+        $this->assertSame(['clamd'], ClamAvConfig::filesWithSettings(['clamd.MaxThreads' => 8, 'freshclam.PrivateMirror' => []]), 'an empty list renders nothing');
+        $this->assertSame([], ClamAvConfig::filesWithSettings(['clamd.LocalSocket' => '/run/clamav/clamd.ctl'], 'windows'), 'the Windows build leaves the socket out');
+        $this->assertSame(['clamd'], ClamAvConfig::filesWithSettings(['clamd.LocalSocket' => '/run/clamav/clamd.ctl'], 'linux'));
+        $this->assertSame(['clamd', 'freshclam'], ClamAvConfig::filesWithSettings(['freshclam.Checks' => 12, 'clamd.LogTime' => true]));
+        $this->assertSame([], ClamAvConfig::filesWithSettings([]));
+        foreach (['clamd', 'freshclam'] as $f) {
+            $this->assertSame(1, preg_match_all('/^[^#\s]/m', ClamAvConfig::render($f, ['clamd.MaxThreads' => 8, 'freshclam.Checks' => 3])), "$f has a setting line");
+        }
+    }
 }

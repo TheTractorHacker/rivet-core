@@ -4,7 +4,7 @@
 
 How the Security module (foundation: [security.md](security.md); providers: [wazuh.md](wazuh.md), [clamav.md](clamav.md); configuration: [config-management.md](config-management.md); dashboard: [security-dashboard.md](security-dashboard.md)) is connected to a running `RmmModule`, and every route an edition builds its UI on. Core has no UI.
 
-- **Owns:** `security_wazuh_link` (agent to device link) and `security_job_run` (when each scheduled task last ran), created by migration `0071_security_wiring`, and `security_config_job` (the ledger of the configuration agent jobs), created by migration `0072_security_config_jobs` (both additive, idempotent, no row written), and `security_wazuh_sync_state` (the result of the last Wazuh sync per connection, see below), created by migration `0073_wazuh_sync_state` (additive, idempotent, no row written). **Editions must run Core's migrations** to get it; until then nothing is stored and the read returns `null`.
+- **Owns:** `security_wazuh_link` (agent to device link) and `security_job_run` (when each scheduled task last ran), created by migration `0071_security_wiring`, and `security_config_job` (the ledger of the configuration agent jobs), created by migration `0072_security_config_jobs` (both additive, idempotent, no row written), and `security_wazuh_sync_state` (the result of the last Wazuh sync per connection, see below), created by migration `0073_wazuh_sync_state` (additive, idempotent, no row written). **Editions must run Core's migrations** to get it; until then nothing is stored and the read returns `null`. The editor record `security_config_editor` is created by `0074_config_editors` (see [config-management.md](config-management.md)).
 - **This page is the route spec** of the Security routes. `docs/rmm/openapi-device.yaml` describes the device protocol and the base technician device routes only; `tests/Unit/Rmm/OpenApiDocTest.php` does not require the Security families there, so they are not duplicated in it.
 - **Off by default.** With every switch off: no route answers (`404 disabled`), `RmmModule::jobs()` has exactly the job types it had, the housekeeping pass reads no security table and the check-in path of a disabled module still costs no query.
 - **Edition options** (`RmmModule` `$options`): `security_envelope` (a `RivetCore\Crypto\EnvelopeInterface`; without it integrations and Wazuh answer `501 not_configured`, ClamAV and configuration management are unaffected), `security_roles` (a `SecurityRoleResolver`, see Approval), `wazuh_transport` (a `WazuhTransport`; default `CurlWazuhTransport` over the module's `UrlPolicy`), `audit_service` (existing). The module must also be given an `AccessPolicyInterface` (already required by the technician API).
@@ -223,7 +223,7 @@ Paths are under `security_config/`; every route needs `client_id` (query for `GE
 
 ```json
 {"id": 5, "client_id": 1, "provider": "clamav", "name": "Workstations", "schema_version": 1, "format": "json", "layer": "client", "layer_ref": "",
- "body": "{\"clamd.MaxThreads\": 8}", "status": "draft", "updated_by": 2, "updated_at": "2026-12-17 10:00:00"}
+ "body": "{\"clamd.MaxThreads\": 8}", "content_hash": "cd34...64 hex", "status": "draft", "updated_by": 2, "updated_at": "2026-12-17 10:00:00"}
 ```
 
 ```json
@@ -243,7 +243,8 @@ Paths are under `security_config/`; every route needs `client_id` (query for `GE
 | `PUT\|PATCH profiles/{id}` | `config.edit` | `{"client_id", "body"}` | `200` profile (a draft again) |
 | `DELETE profiles/{id}` | `config.edit` | | `200 {"deleted": true}` (revisions stay) |
 | `POST profiles/{id}/validate` | `config.edit` | `{"client_id"}` | `{"valid": true, "problems": []}` |
-| `POST profiles/{id}/publish` | `config.edit` | `{"client_id"}` | `201` revision, or `200` with `"unchanged": true` when the body equals the newest revision |
+| `POST profiles/{id}/publish` | `config.edit` | `{"client_id", "content_hash"}` (`content_hash`: the profile's `content_hash` the publisher reviewed; optional, but see below) | `201` revision, or `200` with `"unchanged": true` when the body equals the newest revision; `409 conflict` when the draft no longer has that hash |
+| `GET profiles/{id}/publish_outcome` | `config.edit` | optional `with_hash=0` | `{"outcome": "not_required\|pending\|approved", "approves_by_publishing": bool}`: what a publish by the caller would do now |
 | `GET profiles/{id}/revisions` | `security.view` | | `{"items": [revision]}` newest first |
 | `GET revisions/{id}` | `security.view` | | revision with `body` |
 | `POST revisions/{id}/approve` and `/reject` | `config.approve` | `{"client_id", "reason": ""}` | `200` revision |
@@ -301,9 +302,11 @@ A deployment of a revision that is not yet approved can be created; `start` park
 
 ### The approval rule
 
-Decided by the maintainer and enforced by `ConfigApprovalService`, not by the route: a **super admin's** change needs **no** second approval; a **technician's** needs approval by a **super admin or a manager**; the **author never approves or rejects their own** revision; a decision is made once. It is configurable per client through `approval_policy` (a role whose own changes need approval and that is not an approver cannot rewrite the policy: `409`).
+Decided by the maintainer and enforced by `ConfigApprovalService`, not by the route: a **super admin's** change needs **no** second approval; a **technician's** needs approval by a **super admin or a manager**; the **author never approves or rejects their own** revision; a decision is made once. It is configurable per client through `approval_policy` (only a super admin may change it; any other role gets `409`).
 
 Core does not know who holds which role. The edition implements `RivetCore\Security\SecurityRoleResolver::roleOf($userId, $clientId)` and passes it as the `security_roles` option; the role is recorded on the revision (`created_by_role`) and on every audit entry. Without a resolver every caller is `technician` (everything waits for approval, nobody is exempt): it fails closed. Approving still needs the `config.approve` ability, so the rule cannot be reached around by a role name.
+
+Publishing is bound to what the publisher saw and to everybody who wrote it: send the profile's `content_hash` with `publish` (a changed draft is `409`), the revision needs approval when any editor since the last revision needs it, and none of them may approve it. A publish without `content_hash` of a draft somebody else wrote waits for approval. When the publisher may approve, sent the matching hash and wrote no part of the content, the publish is itself the approval (`approval.status` `approved`, reason "Approved by publishing."); `publish_outcome` says so in advance, so the UI can label the button "Approve and publish". See [config-management.md](config-management.md#publishing-is-bound-to-what-was-reviewed). A deployment names only devices the revision's layer reaches (`422` otherwise).
 
 ## Audit
 
