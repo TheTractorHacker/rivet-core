@@ -148,21 +148,34 @@ final class ClamAvConfig
     }
 
     /**
-     * The text of one file for a validated configuration: a header, then the settings in a fixed order (so equal configurations render equal text).
-     * A secret is shown as {@see SECRET_MASK}. An invalid configuration is refused.
+     * The files of `$config` that render at least one setting line on `$os`, in the order of {@see FILES}. Only these are sent to a device: a file with no
+     * line (no key, an empty list, or only keys the OS leaves out) would be a header alone and replace what the device has with nothing. The configuration is
+     * not validated here ({@see validate()}).
      *
      * @param array<string,mixed> $config
+     * @return list<string> `clamd`, `freshclam`
      */
-    public static function render(string $file, array $config, string $os = 'linux'): string
+    public static function filesWithSettings(array $config, string $os = 'linux'): array
     {
-        if (!in_array($file, self::FILES, true)) {
-            throw new \InvalidArgumentException('Unknown file.');
+        $out = [];
+        foreach (self::FILES as $file) {
+            if (self::settingLines($file, $config, $os) !== []) {
+                $out[] = $file;
+            }
         }
-        $problems = self::validate($config);
-        if ($problems !== []) {
-            throw new \InvalidArgumentException(implode(' ', $problems));
-        }
-        $lines = ["# {$file}.conf, managed by Rivet. Changes made here by hand are replaced at the next deployment."];
+
+        return $out;
+    }
+
+    /**
+     * The setting lines of one file (no header), in the fixed order.
+     *
+     * @param array<string,mixed> $config
+     * @return list<string>
+     */
+    private static function settingLines(string $file, array $config, string $os): array
+    {
+        $lines = [];
         foreach (self::table() as $key => $f) {
             if ($f['file'] !== $file || !array_key_exists($key, $config)) {
                 continue;
@@ -178,6 +191,26 @@ final class ClamAvConfig
                 };
             }
         }
+
+        return $lines;
+    }
+
+    /**
+     * The text of one file for a validated configuration: a header, then the settings in a fixed order (so equal configurations render equal text).
+     * A secret is shown as {@see SECRET_MASK}. An invalid configuration is refused.
+     *
+     * @param array<string,mixed> $config
+     */
+    public static function render(string $file, array $config, string $os = 'linux'): string
+    {
+        if (!in_array($file, self::FILES, true)) {
+            throw new \InvalidArgumentException('Unknown file.');
+        }
+        $problems = self::validate($config);
+        if ($problems !== []) {
+            throw new \InvalidArgumentException(implode(' ', $problems));
+        }
+        $lines = ["# {$file}.conf, managed by Rivet. Changes made here by hand are replaced at the next deployment.", ...self::settingLines($file, $config, $os)];
 
         return implode($os === 'windows' ? "\r\n" : "\n", $lines) . ($os === 'windows' ? "\r\n" : "\n");
     }
