@@ -742,7 +742,8 @@ final class TechnicianApi
                 if ($method === 'GET') {
                     $s = $svc->get($rid);
 
-                    return $s === null || !$this->scheduleSeen($uid, $s) ? self::json(404, ['error' => 'Schedule not found.', 'code' => 'not_found']) : self::json(200, ['schedule' => $s, 'runs' => $svc->runs($rid, 20)]);
+                    return $s === null || !$this->scheduleSeen($uid, $s) ? self::json(404, ['error' => 'Schedule not found.', 'code' => 'not_found']) : self::json(200, ['schedule' => $s, 'runs' => $svc->runsFor($rid, $this->authz->visibleClientIds($uid), 20),
+                        'start_notice' => $svc->startNotice($rid, $this->authz->visibleClientIds($uid))]);
                 }
                 if ($put && $this->scripts !== null) {
                     [$in, $bad] = $this->jsonBody($req);

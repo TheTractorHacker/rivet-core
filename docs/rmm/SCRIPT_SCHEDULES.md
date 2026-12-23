@@ -1,0 +1,129 @@
+# Script schedules: times, time zones and computer start
+
+A schedule runs one pinned version of a library script on a target. Since migration 0083 one schedule can have both a time (an interval or a cron expression) and
+"also when a computer starts". Example: every day at 05:00 local time and at every start, as SYSTEM, on one device group.
+
+```json
+{"name": "Kiosk", "library_script_id": 12, "target": {"type": "group", "id": 3}, "kind": "cron", "cron": "0 5 * * *",
+ "timezone": "America/New_York", "on_start": true, "execution_context": "system"}
+```
+
+| Field | Input | Output | Meaning |
+|---|---|---|---|
+| `on_start` | boolean, default `false` | boolean | also run on a computer that has started |
+| `timezone` | IANA name, default `UTC`, used with `kind: cron` | string | the wall clock `cron` is read on; always `UTC` for an interval |
+| `trigger` | - | `time`, `start` or `held`, in `runs`; `time` or `start` in `history` | why a run exists; `held`: starts that were held back |
+| `held_back`, `note` | - | number and text, in `runs` | how many computers, and a sentence to show |
+| `start_notice` | - | object or null, beside `schedule` | the latest held-back starts of the last seven days |
+
+Both input fields are part of what is approved: changing one asks for a new approval where one is needed. A schedule saved before keeps `on_start: false` and
+`timezone: UTC` and runs as before. Nothing changes in the agent; agents that are already installed work.
+
+## Time zone
+
+With fixed hours (`0 5 * * *`) each local day has exactly one run:
+
+- a time that happens twice (clocks go back) runs the first time;
+- a time that does not exist (clocks go forward) runs as much later as the clocks jumped: 02:30 runs at 03:30. When that would be the next day
+  (Greenland's clocks jump from 23:00 to midnight), it runs in the last minute before the jump.
+
+An expression for every hour (`*` as the hour) follows real time and runs in the repeated hour too. Offsets such as `+02:00` and Windows names such as
+`Eastern Standard Time` are refused (422). `next_run_at` is UTC, as before.
+
+## How a start is recognised
+
+The server compares a check-in with the previous one of the same computer:
+
+| Sign | Rule |
+|---|---|
+| Restart | the boot time (sample time minus uptime) is more than 120 seconds newer than before, on the server's clock and on the computer's clock; or the uptime is more than 120 seconds lower than before |
+| Return after being off | no sample of the computer for at least 15 minutes (or three check-in or collect intervals when that is longer), and the server saw that silence too |
+
+The second rule exists because Windows Fast Startup keeps the uptime running through "Shut down" and power on. What follows from it:
+
+- **Sleep and hibernation of 15 minutes or more count as a start.** They cannot be told apart from Fast Startup. So does an agent service that was stopped that long.
+- Shut down with Fast Startup and switched on again within 15 minutes is **not** noticed. "Restart" always is, once the computer had been on for two minutes.
+- **A lost connection** normally does not count: the agent keeps sampling and sends its newest samples when it is back (at most 99 besides the latest, fewer when they
+  are large). A computer that was off comes back with only a few minutes of samples. A backlog of more than two check-in intervals and a sample (at least 15 minutes, at
+  most 75 collect intervals) means that it was running, so the silence is no start. A backlog from before a shutdown is recognised by its times and does not count.
+  A lost connection **can** count when the agent has no such backlog: its buffer was lost, or its service did not run. It is also the other way round: a computer
+  that starts (Fast Startup) without a connection and stays offline for longer than that is not recognised, because its backlog looks the same.
+- **Time in which the server was away** does not count as silence. The scheduler notes each of its passes; a pause of more than 10 minutes is an absence, and the last 50
+  are remembered. An edition must therefore run housekeeping at least every 10 minutes, or only restarts are recognised.
+- **An outage the scheduler does not see** (web server, certificate, firewall, internet) is recognised by the fleet as a second safety net, see the next section.
+- **A small fleet that is switched off and on together with Fast Startup looks like such an outage and is not started.** Kiosks that make up half of all computers are
+  an example. Turn Fast Startup off on them (`powercfg /h off`, or the policy "Require use of fast startup" disabled): each power-on is then a proven restart, which needs
+  none of these rules. This is the recommended setting wherever a start must not be missed.
+- The first check-in after the enrollment is not a start: the computer was on already when the agent was installed. Use "run now" for the first time.
+
+## Outage or closing time
+
+A start whose only evidence is the silence is held back when the computers fell silent together (within about 10 minutes with default intervals) and came back together
+(within 20 minutes), and this is true for **both**:
+
+| Level | Rule |
+|---|---|
+| Whole installation | at least half of the computers that were there, and at least three |
+| The computer's own client, with three or more computers there | at least half of them |
+| The computer's own client, with one or two computers there | too small to judge by itself: more than half of the **other** clients were silent (each: at least half of its computers) |
+
+In an edition for a single company the departments take the place of the clients. So one client or department that closes together does not hold back the others. An
+outage reaches many clients, a closing time only one: that is why the other clients decide for a small one. When the only other client was silent as well, the two
+cases look the same. The start is then held back, because a missed start is made up for by the next time or start, while a script that runs everywhere after an outage
+cannot be taken back.
+
+- When enough computers fell silent together but have not come back yet, the start waits up to 20 minutes: an agent retries at most every 15. With housekeeping
+  every 10 minutes the decision comes after 20 to 30 minutes. A waiting start is kept for at least an hour, so it is not lost.
+- An outage of fewer computers, for example of one site, is left to the backlog rule.
+- A proven restart is never held back, so a power cut runs the schedule everywhere.
+
+**What a person sees.** No start ends without a record. Beside the runs that queue or skip jobs, each schedule gets one run record per event with `trigger: held` and
+`held_back` (the number of computers); `note` holds a sentence to show:
+
+| Why | Text |
+|---|---|
+| Looks like an outage | Not started: 6 computers came back together after a silence, which looks like an outage. The scheduled times are not affected. |
+| The server was away during the silence | Not started: 2 computers came back after a silence in which the server was away. The scheduled times are not affected. |
+| The start waited longer than allowed | Not started: 2 computers waited too long, for example for a maintenance window. The scheduled times are not affected. |
+
+`GET schedules/{id}` returns the latest one of the last seven days as `start_notice` (`at`, `computers`, `text`, or null); in PHP
+`ScheduleService::startNotice($id, $visibleClientIds)`. The audit log gets one line per event ("Starts Held Back"). An event is a reason and the time the silence (or
+the server's absence) began; its computers may come back over 40 minutes.
+
+A viewer limited to some clients sees only the computers of those clients in the records of starts (`start` and `held`) and in `start_notice`, and no record or notice
+when none of theirs is in it: use `ScheduleService::runsFor($id, $visibleClientIds)`, as the REST route does. The counts of timed runs are for the whole target, as before.
+
+## What happens then
+
+The next housekeeping pass (usually within a minute) queues the pinned version for that computer only, through the same steps as a timed run: active and approved
+schedule, computer in the target and on the right platform, script text hash, rights of the creator, suspension, maintenance window, overlap, load shedding and the
+`jobs` and `scripts` switches. In addition:
+
+- **One job is enough.** When a job of the schedule still waits for the computer (the 05:00 run it missed), or the computer has begun one since it started, the start
+  queues nothing. This holds for `overlap: queue` too.
+- **At most one start run every 15 minutes** per schedule and computer, whatever the computer reports; a start that got no job (for example because the creator has no
+  rights any more) counts too. A start that comes sooner waits and runs when the 15 minutes
+  are over, so updates that restart a computer twice do not swallow the run.
+- A job that was running when the computer restarted is waited for until the agent has reported it (with `overlap: skip`).
+- A start that has to wait (maintenance window, load, the 15 minutes) is dropped after `expires_s`, or after an hour when `expires_s` is shorter.
+- A suspended computer gets no job and the start is not made up for later.
+- Starts from before the approval are not run. `jitter_s` applies to the times only.
+
+**Do not use `on_start` for a script that restarts the computer**: every restart would run it again, 15 minutes apart.
+
+A start run is one record per schedule and pass with `trigger: start`; a pass without starts writes none. Audit lines, run records and logs hold the schedule, version
+and hash, never the script text.
+
+## Cost
+
+A check-in learns from the settings row it reads anyway whether there is an active start schedule. Without one it does nothing more. With one it compares values already in
+memory, keeps `uptime_s` in the device's last metrics, and writes one row only when the computer has started. A scheduler pass costs three small statements more
+(four with an active start schedule); the pass that queues the job of one started computer took 23 in all. `tests/Integration/Rmm/ScheduleAtStartTest.php` pins these counts. The fleet question is one statement for all
+computers whose silence began and ended at the same time, about 30 ms with 5,000 computers and 1.5 million check-in rows. Times are rounded to
+5 minutes for a silence of an hour or more, and a pass asks at most 50 of these questions; the computers not
+asked about come first in the next pass, and a start that is cleared once (it now waits for a maintenance window) asks no more.
+
+## Not tested
+
+The rules are proven with a simulation of the agent's loop (sampling, buffer, repeated request, backoff) and with a real database. They have not been tried on a real Windows computer yet: try Restart, Shut down with Fast Startup,
+and sleep on one kiosk before relying on them.

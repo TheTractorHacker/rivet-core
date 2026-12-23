@@ -8409,7 +8409,9 @@
             "kind": "final class",
             "methods": {
                 "next": "next(DateTimeImmutable $after): ?DateTimeImmutable",
-                "parse": "static parse(string $expr): RivetCore\\Rmm\\Scripts\\CronSchedule"
+                "nextIn": "nextIn(DateTimeImmutable $after, DateTimeZone $zone): ?DateTimeImmutable",
+                "parse": "static parse(string $expr): RivetCore\\Rmm\\Scripts\\CronSchedule",
+                "zone": "static zone(string $name): ?DateTimeZone"
             },
             "properties": {
                 "expression": "readonly string"
@@ -8447,6 +8449,12 @@
         },
         "RivetCore\\Rmm\\Scripts\\ScheduleRunner": {
             "kind": "final class",
+            "constants": {
+                "HOLD_AWAY": "away",
+                "HOLD_EXPIRED": "expired",
+                "HOLD_OUTAGE": "outage",
+                "START_DISTANCE_S": 900
+            },
             "methods": {
                 "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Rmm\\Settings\\RmmSettings $settings, RivetCore\\Rmm\\Scripts\\ScriptService $scripts, RivetCore\\Rmm\\Scripts\\ScriptRunner $runner, RivetCore\\Rmm\\Scripts\\TargetResolver $targets, RivetCore\\Rmm\\Job\\JobExtras $extras, ?RivetCore\\Rmm\\Contracts\\ScheduleGateInterface $gate = NULL, ?RivetCore\\Rmm\\Contracts\\RmmAuditInterface $audit = NULL)",
                 "prune": "prune(int $days): int",
@@ -8474,8 +8482,10 @@
                 "history": "history(int $scheduleId, ?int $deviceId = NULL, int $limit = 100, int $offset = 0, ?array $visibleClientIds = NULL): array",
                 "row": "static row(array $r): array",
                 "runs": "runs(int $scheduleId, int $limit = 50): array",
+                "runsFor": "runsFor(int $scheduleId, ?array $visibleClientIds, int $limit = 50): array",
                 "save": "save(?int $id, array $in, int $userId, ?Closure $needsApproval = NULL): array",
-                "setEnabled": "setEnabled(int $scheduleId, bool $enabled): bool"
+                "setEnabled": "setEnabled(int $scheduleId, bool $enabled): bool",
+                "startNotice": "startNotice(int $scheduleId, ?array $visibleClientIds = NULL): ?array"
             }
         },
         "RivetCore\\Rmm\\Scripts\\ScriptLanguage": {
@@ -9215,11 +9225,13 @@
                 "serviceUrlOk": "static serviceUrlOk(string $url, bool $allowInsecureHttp): bool",
                 "set": "set(array $values): void",
                 "setRetentionFloors": "setRetentionFloors(?RivetCore\\Rmm\\Settings\\RetentionFloorsInterface $floors): void",
+                "setStartSchedules": "setStartSchedules(bool $any): void",
                 "signCheckList": "signCheckList(array $checks, ?array $caps = NULL, ?string $os = NULL, ?int $deviceId = NULL): array",
                 "signedChecks": "signedChecks(?array $caps = NULL, ?string $os = NULL, ?int $deviceId = NULL): array",
                 "signedConfig": "signedConfig(): bool",
                 "signedConfigLevel": "signedConfigLevel(): int",
                 "signingKey": "signingKey(): array",
+                "startSchedules": "startSchedules(): bool",
                 "update": "update(array $in): array",
                 "validateFeatures": "static validateFeatures(mixed $in): array",
                 "validateLimits": "static validateLimits(mixed $in): array",
@@ -13917,6 +13929,7 @@
         "RivetCore\\Rmm\\Migration\\Migration0060StorageScan",
         "RivetCore\\Rmm\\Migration\\Migration0064VulnerabilityScanning",
         "RivetCore\\Rmm\\Migration\\Migration0082VulnSoftwareIndex",
+        "RivetCore\\Rmm\\Migration\\Migration0083ScheduleAtStart",
         "RivetCore\\Rmm\\Migration\\MsiTemplateSchema",
         "RivetCore\\Rmm\\Migration\\PatchSchema",
         "RivetCore\\Rmm\\Migration\\RemotePolicySchema",
@@ -13927,6 +13940,8 @@
         "RivetCore\\Rmm\\Migration\\StorageScanSchema",
         "RivetCore\\Rmm\\Migration\\SuspensionSchema",
         "RivetCore\\Rmm\\Migration\\VulnerabilitySchema",
+        "RivetCore\\Rmm\\Scripts\\DeviceStart",
+        "RivetCore\\Rmm\\Scripts\\FleetSilence",
         "RivetCore\\Rmm\\Store\\ClientMoves",
         "RivetCore\\Rmm\\Store\\DeviceNames",
         "RivetCore\\Rmm\\Store\\LazyChangeEventStore",
@@ -14150,7 +14165,8 @@
         "0079_config_rollouts",
         "0080_wazuh_agent_snapshot",
         "0081_wazuh_vulnerable_packages",
-        "0082_vuln_software_index"
+        "0082_vuln_software_index",
+        "0083_rmm_schedule_at_start"
     ],
     "tables": {
         "audit_chain_checkpoint": {
