@@ -380,13 +380,16 @@ final class PatchApprovalService
     // ------------------------------------------------------------------ automatic approval
 
     /**
-     * Approve what the device's policy and the approval rules allow by now. Safe to call as often as you like.
+     * Approve what the device's policy and the approval rules allow by now. Safe to call as often as you like. Nothing for a computer of an archived client.
      *
      * @param array<string,mixed> $dev
      * @return int rows approved
      */
     public function autoApprove(array $dev): int
     {
+        if ($this->active?->isArchived((int) $dev['client_id']) === true) {
+            return 0;   // nobody decides for a client that left; a person still can
+        }
         $deviceId = (int) $dev['device_id'];
         $rows = $this->sql->all("SELECT id, device_id, client_id, update_id, kind, severity, status, title, first_seen_at FROM rmm_patch_available WHERE device_id = ? AND status = 'available'", [$deviceId]);
         if ($rows === []) {

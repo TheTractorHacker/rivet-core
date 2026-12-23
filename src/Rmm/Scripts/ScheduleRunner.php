@@ -6,6 +6,7 @@ namespace RivetCore\Rmm\Scripts;
 
 use RivetCore\Rmm\Contracts\RmmAuditInterface;
 use RivetCore\Rmm\Contracts\ScheduleGateInterface;
+use RivetCore\Rmm\Job\ArchivedClientJobs;
 use RivetCore\Rmm\Job\JobExtras;
 use RivetCore\Rmm\Settings\RmmSettings;
 use RivetCore\Rmm\Support\Sql;
@@ -96,7 +97,7 @@ final class ScheduleRunner
         $now = $this->sql->time();
         [$startable, $away] = $this->guarded(fn (): array => $this->watch($now), [[], []]);
         try {
-            $this->targets->forget();
+            $this->targets->active()?->forget();   // a long-running process asks the edition again in every pass
             $this->endForArchived($now);
         } catch (\Throwable $e) {
             // Without knowing which clients are archived nothing is queued: what is due stays due for the next pass.
@@ -141,7 +142,7 @@ final class ScheduleRunner
 
     /**
      * What a schedule has queued or noted for a computer of an archived client ends here, so it does not run when the computer comes back or the client is active again. A job
-     * the agent already holds is left to finish.
+     * that is running is left to finish.
      */
     private function endForArchived(int $now): void
     {
@@ -151,14 +152,8 @@ final class ScheduleRunner
         }
         [$where, $p] = $archived;
         $this->guarded(fn (): int => $this->sql->run("DELETE FROM rmm_device_starts WHERE device_id IN (SELECT d.device_id FROM endpoint_agent_devices d WHERE $where)", $p), 0);
-        $n = 0;
-        foreach ($this->sql->all("SELECT j.job_id FROM endpoint_agent_devices d JOIN endpoint_agent_jobs j ON j.device_id = d.device_id JOIN rmm_job_extra e ON e.job_id = j.job_id
-            WHERE $where AND j.state = 'queued' AND j.offered_count = 0 AND e.schedule_id > 0 ORDER BY j.job_id LIMIT 5000", $p) as $j) {
-            if ($this->sql->run("UPDATE endpoint_agent_jobs SET state = 'cancelled', reason = 'client_archived', finished_at = ? WHERE job_id = ? AND state = 'queued' AND offered_count = 0", [gmdate('Y-m-d H:i:s', $now), $j['job_id']]) === 1) {
-                $this->extras->wipe((string) $j['job_id']);
-                ++$n;
-            }
-        }
+        $active = $this->targets->active();
+        $n = $active === null ? 0 : count(ArchivedClientJobs::cancel($this->sql, $active, 'rmm_job_extra src WHERE src.schedule_id > 0', $this->extras));
         if ($n > 0) {
             $this->audit?->record('Scheduled Jobs Cancelled', "$n waiting job(s) of script schedules were cancelled: the client of the computer is archived.", 0, 0);
         }

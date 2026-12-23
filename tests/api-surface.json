@@ -6668,7 +6668,7 @@
                 "capable": "capable(array $dev): bool",
                 "lastResult": "lastResult(int $deviceId): ?array",
                 "queue": "queue(array $dev, string $mode, array $opts = []): array",
-                "reconcileDue": "reconcileDue(array $limits, int $batch): array",
+                "reconcileDue": "reconcileDue(array $limits, int $batch, ?RivetCore\\Rmm\\Read\\ActiveSelection $active = NULL): array",
                 "state": "state(int $deviceId): ?array"
             }
         },
@@ -6680,10 +6680,11 @@
                 "RETRY_AFTER_S": 43200
             },
             "methods": {
-                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Rmm\\Settings\\RmmSettings $settings, RivetCore\\Rmm\\Job\\JobService $jobs, RivetCore\\Rmm\\Patch\\PatchScanService $scans, RivetCore\\Rmm\\Patch\\PatchPolicyStore $policies, ?RivetCore\\Rmm\\Support\\RmmEventPublisher $events = NULL, ?RivetCore\\Rmm\\Patch\\PatchComplianceService $compliance = NULL, ?RivetCore\\Rmm\\Store\\PatchHistoryStore $history = NULL)",
+                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Rmm\\Settings\\RmmSettings $settings, RivetCore\\Rmm\\Job\\JobService $jobs, RivetCore\\Rmm\\Patch\\PatchScanService $scans, RivetCore\\Rmm\\Patch\\PatchPolicyStore $policies, ?RivetCore\\Rmm\\Support\\RmmEventPublisher $events = NULL, ?RivetCore\\Rmm\\Patch\\PatchComplianceService $compliance = NULL, ?RivetCore\\Rmm\\Store\\PatchHistoryStore $history = NULL, ?RivetCore\\Rmm\\Read\\ActiveSelection $active = NULL)",
                 "applyJob": "applyJob(array $dev, array $job): bool",
                 "cleanResult": "static cleanResult(string $output): ?array",
-                "queue": "queue(array $dev, ?array $ids, string $mode, array $opts = []): array"
+                "queue": "queue(array $dev, ?array $ids, string $mode, array $opts = []): array",
+                "rebootJobId": "static rebootJobId(string $installJobId): string"
             }
         },
         "RivetCore\\Rmm\\Patch\\PatchJobTypes": {
@@ -6974,7 +6975,7 @@
         "RivetCore\\Rmm\\Patch\\PatchScheduler": {
             "kind": "final class",
             "methods": {
-                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Rmm\\Settings\\RmmSettings $settings, RivetCore\\Rmm\\Device\\DeviceRepository $devices, RivetCore\\Rmm\\Patch\\PatchScanService $scans, RivetCore\\Rmm\\Patch\\PatchInstallService $installs, RivetCore\\Rmm\\Patch\\PatchApprovalService $approvals, RivetCore\\Rmm\\Patch\\PatchComplianceService $compliance, RivetCore\\Rmm\\Patch\\PatchPolicyStore $policies, ?RivetCore\\Rmm\\Alerting\\MaintenanceService $maintenance = NULL, ?RivetCore\\Rmm\\Contracts\\ScheduleGateInterface $gate = NULL, ?RivetCore\\Rmm\\Store\\PatchHistoryStore $history = NULL, ?RivetCore\\Rmm\\Patch\\PatchConfigureService $configures = NULL)",
+                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Rmm\\Settings\\RmmSettings $settings, RivetCore\\Rmm\\Device\\DeviceRepository $devices, RivetCore\\Rmm\\Patch\\PatchScanService $scans, RivetCore\\Rmm\\Patch\\PatchInstallService $installs, RivetCore\\Rmm\\Patch\\PatchApprovalService $approvals, RivetCore\\Rmm\\Patch\\PatchComplianceService $compliance, RivetCore\\Rmm\\Patch\\PatchPolicyStore $policies, ?RivetCore\\Rmm\\Alerting\\MaintenanceService $maintenance = NULL, ?RivetCore\\Rmm\\Contracts\\ScheduleGateInterface $gate = NULL, ?RivetCore\\Rmm\\Store\\PatchHistoryStore $history = NULL, ?RivetCore\\Rmm\\Patch\\PatchConfigureService $configures = NULL, ?RivetCore\\Rmm\\Read\\ActiveSelection $active = NULL)",
                 "run": "run(): array"
             }
         },
@@ -7226,7 +7227,9 @@
             "methods": {
                 "__construct": "__construct(?RivetCore\\Rmm\\Contracts\\RmmArchivedClientsInterface $archived = NULL)",
                 "forget": "forget(): void",
+                "isArchived": "isArchived(int $clientId): bool",
                 "joined": "joined(string $alias = 'd', ?string $clientColumn = NULL): array",
+                "notArchived": "notArchived(string $alias = 'd'): array",
                 "ofArchivedClients": "ofArchivedClients(string $alias = 'd'): ?array",
                 "rows": "rows(string $deviceColumn = 'device_id', string $clientColumn = 'client_id'): array"
             }
@@ -8626,11 +8629,11 @@
             },
             "methods": {
                 "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, ?RivetCore\\Rmm\\Contracts\\RmmTenancyInterface $tenancy = NULL, ?RivetCore\\Rmm\\Read\\ActiveSelection $active = NULL)",
+                "active": "active(): ?RivetCore\\Rmm\\Read\\ActiveSelection",
                 "archived": "archived(): ?array",
                 "count": "count(string $type, int $id, ?array $visibleClientIds, array $platforms = [], ?array $extra = NULL): int",
                 "devices": "devices(string $type, int $id, ?array $visibleClientIds, array $platforms, int $afterDeviceId, int $limit, ?array $extra = NULL): array",
                 "explain": "explain(string $type, int $id, ?array $visibleClientIds, array $platforms, string $jobType, string $context = 'system', bool $schedule = false): array",
-                "forget": "forget(): void",
                 "ofArchived": "ofArchived(string $type, int $id, array $platforms, int $afterDeviceId, int $limit, array $extra): array",
                 "scheduled": "scheduled(): array",
                 "validate": "validate(mixed $in): array",
@@ -13963,6 +13966,7 @@
         "RivetCore\\Rmm\\Instant\\InstantProtocol",
         "RivetCore\\Rmm\\Instant\\InstantShard",
         "RivetCore\\Rmm\\Instant\\InstantTicket",
+        "RivetCore\\Rmm\\Job\\ArchivedClientJobs",
         "RivetCore\\Rmm\\Migration\\AlertingSchema",
         "RivetCore\\Rmm\\Migration\\AutoInstallSchema",
         "RivetCore\\Rmm\\Migration\\BudgetSchema",

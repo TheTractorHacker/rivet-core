@@ -138,8 +138,8 @@ A computer counts once, with the first reason that applies in this order.
 When the edition says which clients are archived (`RmmArchivedClientsInterface`), a schedule never runs on their computers, at a time or at a start, whatever its target.
 A run on a tag, group, client, site, policy or on all computers leaves them out too. A person can still start a script on one single computer.
 
-Nothing piles up: a time or a start that passes while the client is archived is over. The next scheduler pass cancels jobs of a schedule that still wait for such a
-computer (reason `client_archived`). Two things are not taken back: a job the agent already holds, and a bulk run that was queued before the client was archived (it waits
+Nothing piles up: a time or a start that passes while the client is archived is over. The next scheduler pass cancels jobs of a schedule that have not started on such a
+computer (reason `client_archived`). Two things are not taken back: a job that is running, and a bulk run that was queued before the client was archived (it waits
 until it expires; cancel it on the computer). When the archived clients cannot be read, the pass queues nothing and what is due stays due.
 
 ## Cost

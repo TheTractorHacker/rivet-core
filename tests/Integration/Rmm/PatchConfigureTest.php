@@ -359,6 +359,21 @@ final class PatchConfigureTest extends PatchTestCase
         $this->assertCount(1, $this->configureJobs());
     }
 
+    public function testAnArchivedClientGetsNoWindowsUpdateChangeAndAQueuedOneEnds(): void
+    {
+        $this->policy(['windows_update_mode' => 'managed']);
+        $this->scan($this->dev, $this->tok, self::wu());
+        $this->assertSame(1, $this->pass()['patch_configure_dry_runs_queued']);
+        $this->h->tenancy->archiveClient($this->h->clientA);
+        $this->pass();
+        $this->assertSame('client_archived', $this->h->one("SELECT reason FROM endpoint_agent_jobs WHERE type = 'patch_configure' AND state = 'cancelled'"));
+        $this->h->q("UPDATE rmm_patch_jobs SET applied_at = '2000-01-01 00:00:00' WHERE type = 'wu_state'");
+        $this->h->q("UPDATE rmm_patch_jobs SET idem_key = NULL, created_at = '" . gmdate('Y-m-d H:i:s', time() - 3 * 86400) . "' WHERE type = 'configure'");
+        $this->assertSame(0, $this->pass()['patch_configure_dry_runs_queued']);
+        $this->h->tenancy->unarchiveClient($this->h->clientA);
+        $this->assertSame(1, $this->pass()['patch_configure_dry_runs_queued']);
+    }
+
     // ------------------------------------------------------------------ the manual route
 
     public function testTheManualRouteIsADryRunForAManagerAndARealChangeNeedsTheInstallGrantAndConfirm(): void

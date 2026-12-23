@@ -117,13 +117,11 @@ final class TargetResolver
      */
     public function scheduled(): array
     {
-        $a = $this->active?->ofArchivedClients();
-
-        return $a === null ? ['1 = 1', []] : ['NOT ' . $a[0], $a[1]];
+        return $this->active?->notArchived() ?? ['1 = 1', []];
     }
 
     /**
-     * The computers of archived clients as a condition on alias d, or null when there is none. Read again after {@see forget()}.
+     * The computers of archived clients as a condition on alias d, or null when there is none. 
      *
      * @return array{0:string,1:list<mixed>}|null
      */
@@ -152,10 +150,10 @@ final class TargetResolver
             [...$p, ...$archived[1], ...$extra[1], $afterDeviceId]), 'device_id'));
     }
 
-    /** A scheduler pass in a long-running process asks the edition again which clients are archived. */
-    public function forget(): void
+    /** @internal */
+    public function active(): ?\RivetCore\Rmm\Read\ActiveSelection
     {
-        $this->active?->forget();
+        return $this->active;
     }
 
     /**

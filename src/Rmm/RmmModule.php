@@ -483,7 +483,7 @@ final class RmmModule
     /** Queue a (gated) patch install and apply its result. */
     public function patchInstalls(): PatchInstallService
     {
-        return $this->patchInstalls ??= new PatchInstallService($this->sql(), $this->settings(), $this->jobs(), $this->patchScans(), $this->patchPolicies(), $this->eventPublisher(), $this->patchCompliance(), $this->dataStores()->patchHistory());
+        return $this->patchInstalls ??= new PatchInstallService($this->sql(), $this->settings(), $this->jobs(), $this->patchScans(), $this->patchPolicies(), $this->eventPublisher(), $this->patchCompliance(), $this->dataStores()->patchHistory(), $this->activeSelection());
     }
 
     /** Windows Update control: the policy-driven `patch_configure` job, the reported state and the reconciler. */
@@ -1113,7 +1113,7 @@ final class RmmModule
     public function patchScheduler(): PatchScheduler
     {
         return $this->patchScheduler ??= new PatchScheduler($this->sql(), $this->settings(), $this->devices(), $this->patchScans(), $this->patchInstalls(), $this->patchApprovals(), $this->patchCompliance(), $this->patchPolicies(), $this->maintenance(),
-            $this->scheduleGate ?? new MaintenanceScheduleGate($this->maintenance(), $this->settings()), $this->dataStores()->patchHistory(), $this->patchConfigure());
+            $this->scheduleGate ?? new MaintenanceScheduleGate($this->maintenance(), $this->settings()), $this->dataStores()->patchHistory(), $this->patchConfigure(), $this->activeSelection());
     }
 
     public function checks(): CheckEvaluator

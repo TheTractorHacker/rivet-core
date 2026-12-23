@@ -70,6 +70,23 @@ final class ActiveSelection
         return $ids === [] ? null : ['(' . implode(' OR ', array_map(static fn (array $c): string => "$alias.client_id IN (" . implode(',', array_fill(0, count($c), '?')) . ')', array_chunk($ids, self::CHUNK))) . ')', $ids];
     }
 
+    /**
+     * The condition automation adds: no computer of an archived client. Always true when there is none.
+     *
+     * @return array{0:string,1:list<int>}
+     */
+    public function notArchived(string $alias = 'd'): array
+    {
+        $a = $this->ofArchivedClients($alias);
+
+        return $a === null ? ['1 = 1', []] : ['NOT ' . $a[0], $a[1]];
+    }
+
+    public function isArchived(int $clientId): bool
+    {
+        return in_array($clientId, $this->archivedIds(), true);
+    }
+
     /** Forgets the archived clients read so far (a long-running process that keeps this object, a test that archives a client in the middle). */
     public function forget(): void
     {

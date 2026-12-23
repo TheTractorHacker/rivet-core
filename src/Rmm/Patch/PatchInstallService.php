@@ -41,6 +41,7 @@ final class PatchInstallService
         private readonly ?RmmEventPublisher $events = null,
         private readonly ?PatchComplianceService $compliance = null,
         ?\RivetCore\Rmm\Store\PatchHistoryStore $history = null,
+        private readonly ?\RivetCore\Rmm\Read\ActiveSelection $active = null,
     ) {
         $this->patchHistory = $history ?? new \RivetCore\Rmm\Store\MariaDb\MariaDbPatchHistoryStore($sql);
     }
@@ -304,6 +305,9 @@ final class PatchInstallService
         if ((string) $led['source'] === 'manual' && $led['created_by'] !== null && (int) $led['created_by'] > 0) {
             $by = (int) $led['created_by'];
         } else {
+            if ($this->active?->isArchived((int) $dev['client_id']) === true) {
+                return;   // archived while the install ran
+            }
             $eff = $this->policies->effectiveFor($dev);
             $pid = (int) ($eff['sources']['reboot_confirm']['policy_id'] ?? 0);
             $by = (int) $this->sql->val('SELECT COALESCE(reboot_confirmed_by, 0) FROM rmm_patch_policies WHERE policy_id = ?', [$pid]);
@@ -311,6 +315,18 @@ final class PatchInstallService
                 return;
             }
         }
-        $this->jobs->create($dev, 'reboot', null, ['delay_s' => self::REBOOT_DELAY_S], null, true, $by);
+        $id = self::rebootJobId((string) $led['job_id']);
+        if ($this->sql->one('SELECT job_id FROM endpoint_agent_jobs WHERE job_id = ?', [$id]) !== null) {
+            return;   // one install, one restart
+        }
+        $this->jobs->create($dev, 'reboot', null, ['delay_s' => self::REBOOT_DELAY_S], null, true, $by, ['job_id' => $id]);
+    }
+
+    /** @internal The id of the restart that follows an install: derived from it, so the scheduler can find the restarts it caused. */
+    public static function rebootJobId(string $installJobId): string
+    {
+        $h = hash('sha256', 'patch-reboot:' . $installJobId);
+
+        return substr($h, 0, 8) . '-' . substr($h, 8, 4) . '-4' . substr($h, 13, 3) . '-a' . substr($h, 17, 3) . '-' . substr($h, 20, 12);
     }
 }

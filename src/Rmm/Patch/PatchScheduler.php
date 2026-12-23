@@ -7,6 +7,7 @@ namespace RivetCore\Rmm\Patch;
 use RivetCore\Rmm\Alerting\MaintenanceService;
 use RivetCore\Rmm\Contracts\ScheduleGateInterface;
 use RivetCore\Rmm\Device\DeviceRepository;
+use RivetCore\Rmm\Job\ArchivedClientJobs;
 use RivetCore\Rmm\Settings\RmmSettings;
 use RivetCore\Rmm\Support\Sql;
 
@@ -22,6 +23,9 @@ use RivetCore\Rmm\Support\Sql;
  *
  * WINDOWS UPDATE CONTROL. After the installs the pass hands devices that reported a Windows Update policy state to {@see PatchConfigureService::reconcileDue()} (same gates: dry run
  * until live installs are on, caps, never a device another RMM manages).
+ *
+ * ARCHIVED CLIENTS (when the edition says which, {@see \RivetCore\Rmm\Read\ActiveSelection}). Their computers get no automatic approval, install, restart or Windows Update change, and
+ * what was queued and has not started is cancelled. Detection goes on. A technician can still install on one computer. When the archived clients cannot be read, nothing is queued.
  *
  * CAPACITY. One pass works on at most `patch_batch` devices per step, halved at shed level 1; nothing is queued at level 2 and above. Devices are spread by a stable
  * hash of the device id (scan time within the interval, start inside the window).
@@ -45,6 +49,7 @@ final class PatchScheduler
         private readonly ?ScheduleGateInterface $gate = null,
         ?\RivetCore\Rmm\Store\PatchHistoryStore $history = null,
         private readonly ?PatchConfigureService $configures = null,
+        private readonly ?\RivetCore\Rmm\Read\ActiveSelection $active = null,
     ) {
         $this->patchHistory = $history ?? new \RivetCore\Rmm\Store\MariaDb\MariaDbPatchHistoryStore($sql);
     }
@@ -64,13 +69,22 @@ final class PatchScheduler
         }
         if ($shed <= 1 && $this->settings->featureOn('jobs')) {
             $out['patch_scans_queued'] = $this->queueDueScans($limits, $batch);
+            try {
+                $this->active?->forget();
+                $this->cancelForArchived();
+            } catch (\Throwable $e) {
+                error_log('rmm patching (archived clients): ' . get_class($e));
+                $out['patch_pruned'] = $this->prune($limits);
+
+                return $out;
+            }
             [$out['patch_evaluated'], $out['patch_approved']] = $this->evaluateDue($batch);
             $r = $this->queueInstalls($limits, $batch);
             $out['patch_installs_queued'] = $r['live'];
             $out['patch_dry_runs_queued'] = $r['dry'];
             $out['patch_install_deferred'] = $r['deferred'];
             if ($this->configures !== null) {
-                $c = $this->configures->reconcileDue($limits, $batch);
+                $c = $this->configures->reconcileDue($limits, $batch, $this->active);
                 $out['patch_configures_queued'] = $c['live'];
                 $out['patch_configure_dry_runs_queued'] = $c['dry'];
                 $out['patch_configure_skipped'] = $c['skipped'];
@@ -79,6 +93,19 @@ final class PatchScheduler
         $out['patch_pruned'] = $this->prune($limits);
 
         return $out;
+    }
+
+    /** What this scheduler has queued for computers of archived clients and has not started: installs, Windows Update changes, and the restart after a scheduled install. */
+    private function cancelForArchived(): void
+    {
+        $archived = $this->active?->ofArchivedClients();
+        if ($this->active === null || $archived === null) {
+            return;
+        }
+        ArchivedClientJobs::cancel($this->sql, $this->active, "rmm_patch_jobs src WHERE src.source = 'scheduler' AND src.type <> 'patch_scan'");
+        $restarts = array_map(static fn (array $r): string => PatchInstallService::rebootJobId((string) $r['job_id']), $this->sql->all("SELECT p.job_id FROM endpoint_agent_devices d JOIN rmm_patch_jobs p ON p.device_id = d.device_id
+            WHERE {$archived[0]} AND p.source = 'scheduler' AND p.type = 'patch_install' AND p.reboot_policy = 'if_required_now' AND p.created_at > ? ORDER BY p.created_at DESC LIMIT 5000", [...$archived[1], $this->sql->utcAt(-14 * 86400)]));
+        ArchivedClientJobs::cancelIds($this->sql, $restarts);
     }
 
     // ------------------------------------------------------------------ scans
@@ -154,12 +181,13 @@ final class PatchScheduler
         }
         // device_automation_disabled (1.0.0-rc.31): never queued for install, even an already-approved patch -
         // scanning/compliance evaluation above is untouched, so Approvals still shows what is missing.
+        [$act, $ap] = $this->active?->notArchived() ?? ['1 = 1', []];
         $rows = $this->sql->all("SELECT a.device_id FROM rmm_patch_available a JOIN rmm_device_state st ON st.device_id = a.device_id AND st.capabilities_json LIKE '%\"patch:install\"%'
             JOIN endpoint_agent_devices d ON d.device_id = a.device_id
             WHERE a.status IN ('approved','failed') AND (a.status = 'approved' OR (a.fail_count < ? AND (a.last_attempt_at IS NULL OR a.last_attempt_at <= ?)))
-              AND d.link_state = 'linked' AND d.revoked_at IS NULL AND d.retired_at IS NULL AND d.device_automation_disabled = 0 AND d.last_checkin_at > ?
+              AND d.link_state = 'linked' AND d.revoked_at IS NULL AND d.retired_at IS NULL AND d.device_automation_disabled = 0 AND $act AND d.last_checkin_at > ?
             GROUP BY a.device_id ORDER BY MIN(COALESCE(a.last_attempt_at, '1970-01-01')), a.device_id LIMIT " . max(1, $batch),
-            [PatchInstallService::MAX_ATTEMPTS, $this->sql->utcAt(-PatchInstallService::RETRY_AFTER_S), $this->sql->utcAt(-(int) $cfg['offline_after_s'])]);
+            [PatchInstallService::MAX_ATTEMPTS, $this->sql->utcAt(-PatchInstallService::RETRY_AFTER_S), ...$ap, $this->sql->utcAt(-(int) $cfg['offline_after_s'])]);
         foreach ($rows as $r) {
             $dev = $this->devices->find((int) $r['device_id']);
             if ($dev === null) {

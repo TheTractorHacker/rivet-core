@@ -146,8 +146,9 @@ final class PatchConfigureService
      * @param array<string,int> $limits
      * @return array{live:int,dry:int,skipped:int}
      */
-    public function reconcileDue(array $limits, int $batch): array
+    public function reconcileDue(array $limits, int $batch, ?\RivetCore\Rmm\Read\ActiveSelection $active = null): array
     {
+        [$act, $ap] = $active?->notArchived() ?? ['1 = 1', []];
         $out = ['live' => 0, 'dry' => 0, 'skipped' => 0];
         $live = (int) $limits['patch_live_install'] === 1;
         $cfg = $this->settings->get();
@@ -162,8 +163,8 @@ final class PatchConfigureService
             JOIN endpoint_agent_devices d ON d.device_id = w.device_id
             JOIN rmm_device_state st ON st.device_id = d.device_id AND st.capabilities_json LIKE '%\"patch:configure\"%'
             WHERE w.type = 'wu_state' AND w.applied_at <= ? AND d.os = 'windows' AND d.link_state = 'linked' AND d.revoked_at IS NULL AND d.retired_at IS NULL
-              AND d.device_automation_disabled = 0 AND d.last_checkin_at > ?
-            ORDER BY w.applied_at, w.device_id LIMIT " . max(1, $batch), [$this->sql->utcAt(-self::LOOK_S), $this->sql->utcAt(-(int) $cfg['offline_after_s'])]);
+              AND d.device_automation_disabled = 0 AND $act AND d.last_checkin_at > ?
+            ORDER BY w.applied_at, w.device_id LIMIT " . max(1, $batch), [$this->sql->utcAt(-self::LOOK_S), ...$ap, $this->sql->utcAt(-(int) $cfg['offline_after_s'])]);
         foreach ($rows as $r) {
             $deviceId = (int) $r['device_id'];
             $this->sql->run('UPDATE rmm_patch_jobs SET applied_at = ? WHERE job_id = ?', [$this->sql->utcNow(), PatchProtocol::wuStateRowId($deviceId)]);

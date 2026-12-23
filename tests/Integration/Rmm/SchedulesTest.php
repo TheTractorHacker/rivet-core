@@ -417,19 +417,19 @@ final class SchedulesTest extends AutomationTestCase
         $this->assertSame(0, $this->jobCount());
     }
 
-    public function testAJobThatStillWaitsWhenTheClientIsArchivedIsCancelledOneTheAgentHoldsIsNot(): void
+    public function testAJobThatHasNotStartedWhenTheClientIsArchivedIsCancelledARunningOneIsNot(): void
     {
         $this->schedule(['expires_s' => 86400]);
         $this->hk();
         $this->assertCount(1, $this->jobs($this->d1));
-        $this->h->q("UPDATE endpoint_agent_jobs SET offered_count = 1, last_offered_at = UTC_TIMESTAMP() WHERE device_id = {$this->d2}");
+        $this->h->q("UPDATE endpoint_agent_jobs SET state = 'running', offered_count = 1, started_at = UTC_TIMESTAMP() WHERE device_id = {$this->d2}");
         $this->h->tenancy->archiveClient($this->h->clientA);
         $r = $this->h->module->scriptActions()->runOnDevice($this->tech, $this->d1, ['library_script_id' => $this->script['script_id']]);
         $this->assertTrue($r->ok, 'a person still starts a script on one computer: ' . $r->message);
         $this->hk();
         $this->assertSame([['cancelled', 'client_archived'], ['queued', null]], array_map(static fn (array $j): array => [$j['state'], $j['reason']], $this->h->rows("SELECT j.state, j.reason FROM endpoint_agent_jobs j JOIN rmm_job_extra e ON e.job_id = j.job_id
             WHERE j.device_id = {$this->d1} ORDER BY e.schedule_id IS NULL")), 'the scheduled job ends, the one a person started stays');
-        $this->assertSame('queued', $this->jobs($this->d2)[0]['state']);
+        $this->assertSame('running', $this->jobs($this->d2)[0]['state']);
     }
 
     public function testABulkRunLeavesArchivedClientsOutAndOneNamedComputerStaysPossible(): void
