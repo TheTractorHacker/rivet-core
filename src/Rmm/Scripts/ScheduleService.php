@@ -322,6 +322,31 @@ final class ScheduleService
     }
 
     /**
+     * The latest run of a schedule and how many computers of its target can run the script now, with the reasons for the others ({@see TargetResolver::explain()}): what a page
+     * shows when nobody ran. Null when it never ran.
+     *
+     * @param list<int>|null $visibleClientIds only computers of these clients are counted in `can_run` and `reasons` (null = all)
+     * @return array{run_id:int,slot_at:string,trigger:string,state:string,jobs_created:int,can_run:int,reasons:list<array{reason:string,count:int,text:string}>,text:string}|null
+     */
+    public function lastResult(int $scheduleId, ?array $visibleClientIds = null): ?array
+    {
+        $run = null;
+        foreach ($this->runsFor($scheduleId, $visibleClientIds, 20) as $r) {
+            if ($r['trigger'] !== 'held') {
+                $run = $r;
+                break;
+            }
+        }
+        $s = $run === null ? null : $this->sql->one('SELECT s.*, x.language FROM rmm_schedules s JOIN rmm_scripts_v2 x ON x.script_id = s.script_id WHERE s.schedule_id = ?', [$scheduleId]);
+        if ($run === null || $s === null) {
+            return null;
+        }
+        $why = $this->targets->explain((string) $s['target_type'], (int) $s['target_id'], $visibleClientIds, ScriptLanguage::platforms((string) $s['language']), ScriptLanguage::jobType((string) $s['language']), ExecutionContext::ofRow($s), true);
+
+        return ['run_id' => $run['run_id'], 'slot_at' => (string) $run['slot_at'], 'trigger' => $run['trigger'], 'state' => $run['state'], 'jobs_created' => $run['jobs_created']] + $why;
+    }
+
+    /**
      * What a schedule page shows about starts that got no job in the last seven days (an outage, see {@see FleetSilence}, the server's absence, or a wait that was too
      * long): the latest time it happened, or null.
      *

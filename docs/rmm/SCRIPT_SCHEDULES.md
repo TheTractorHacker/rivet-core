@@ -114,6 +114,25 @@ schedule, computer in the target and on the right platform, script text hash, ri
 A start run is one record per schedule and pass with `trigger: start`; a pass without starts writes none. Audit lines, run records and logs hold the schedule, version
 and hash, never the script text.
 
+## When nobody ran
+
+`GET schedules/{id}` has `last_result` beside `runs` (null when the schedule never ran): the latest run, `can_run` (computers of the target that can run the script now) and
+`reasons` for the others, each with `reason`, `count` and `text`. `text` is a sentence when nobody can run it. The reasons are those of the moment the page is opened, not of
+the moment of the run. A viewer limited to some clients gets numbers for the computers of those clients only, and no hint of others. In PHP:
+`ScheduleService::lastResult($id, $visibleClientIds)`. `POST runs` answers with the same `reasons`, and the sentence in `detail`, when a run on a target queued nothing.
+
+| `reason` | Meaning |
+|---|---|
+| `not_enrolled` | retired or revoked |
+| `not_linked` | waits for approval, was rejected, or has no asset |
+| `archived_client` | the client is archived |
+| `automation_disabled` | automation is switched off: managed by another RMM |
+| `wrong_os` | the script is not for its operating system |
+| `suspended` | script execution is suspended there |
+| `agent_too_old` | the agent did not announce the job type or the execution context |
+
+A computer counts once, with the first reason that applies in this order.
+
 ## Archived clients
 
 When the edition says which clients are archived (`RmmArchivedClientsInterface`), a schedule never runs on their computers, at a time or at a start, whatever its target.

@@ -8520,6 +8520,7 @@
                 "delete": "delete(int $scheduleId): bool",
                 "get": "get(int $scheduleId): ?array",
                 "history": "history(int $scheduleId, ?int $deviceId = NULL, int $limit = 100, int $offset = 0, ?array $visibleClientIds = NULL): array",
+                "lastResult": "lastResult(int $scheduleId, ?array $visibleClientIds = NULL): ?array",
                 "row": "static row(array $r): array",
                 "runs": "runs(int $scheduleId, int $limit = 50): array",
                 "runsFor": "runsFor(int $scheduleId, ?array $visibleClientIds, int $limit = 50): array",
@@ -8583,6 +8584,36 @@
         "RivetCore\\Rmm\\Scripts\\TargetResolver": {
             "kind": "final class",
             "constants": {
+                "LEFT_OUT": {
+                    "not_enrolled": [
+                        "is no longer enrolled",
+                        "are no longer enrolled"
+                    ],
+                    "not_linked": [
+                        "is not linked to an asset",
+                        "are not linked to an asset"
+                    ],
+                    "archived_client": [
+                        "belongs to an archived client",
+                        "belong to an archived client"
+                    ],
+                    "automation_disabled": [
+                        "has automation switched off (managed by another RMM)",
+                        "have automation switched off (managed by another RMM)"
+                    ],
+                    "wrong_os": [
+                        "has an operating system this script is not for",
+                        "have an operating system this script is not for"
+                    ],
+                    "suspended": [
+                        "is suspended from running scripts",
+                        "are suspended from running scripts"
+                    ],
+                    "agent_too_old": [
+                        "has an agent that is too old for it",
+                        "have an agent that is too old for it"
+                    ]
+                },
                 "TYPES": [
                     "device",
                     "tag",
@@ -8598,6 +8629,7 @@
                 "archived": "archived(): ?array",
                 "count": "count(string $type, int $id, ?array $visibleClientIds, array $platforms = [], ?array $extra = NULL): int",
                 "devices": "devices(string $type, int $id, ?array $visibleClientIds, array $platforms, int $afterDeviceId, int $limit, ?array $extra = NULL): array",
+                "explain": "explain(string $type, int $id, ?array $visibleClientIds, array $platforms, string $jobType, string $context = 'system', bool $schedule = false): array",
                 "forget": "forget(): void",
                 "ofArchived": "ofArchived(string $type, int $id, array $platforms, int $afterDeviceId, int $limit, array $extra): array",
                 "scheduled": "scheduled(): array",
@@ -10325,6 +10357,7 @@
                 "insert": "insert(string $scopeType, int $scopeId, int $clientId, string $reason, int $userId): ?int",
                 "lift": "lift(int $suspensionId, int $userId, string $reason): bool",
                 "page": "page(?array $visibleClientIds, bool $includeLifted, ?string $scopeType, int $limit, int $offset): array",
+                "reaches": "static reaches(string $alias): string",
                 "setCancelledJobs": "setCancelledJobs(int $suspensionId, int $count): void"
             }
         },

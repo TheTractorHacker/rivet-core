@@ -743,7 +743,7 @@ final class TechnicianApi
                     $s = $svc->get($rid);
 
                     return $s === null || !$this->scheduleSeen($uid, $s) ? self::json(404, ['error' => 'Schedule not found.', 'code' => 'not_found']) : self::json(200, ['schedule' => $s, 'runs' => $svc->runsFor($rid, $this->authz->visibleClientIds($uid), 20),
-                        'start_notice' => $svc->startNotice($rid, $this->authz->visibleClientIds($uid))]);
+                        'start_notice' => $svc->startNotice($rid, $this->authz->visibleClientIds($uid)), 'last_result' => $svc->lastResult($rid, $this->authz->visibleClientIds($uid))]);
                 }
                 if ($put && $this->scripts !== null) {
                     [$in, $bad] = $this->jsonBody($req);
@@ -1118,7 +1118,7 @@ final class TechnicianApi
             return self::json($r->http, ['error' => $r->message, 'code' => $r->code, 'suspension_id' => $r->data['suspension_id']]);   // which suspension to lift
         }
 
-        return self::json($r->http, ['error' => $r->message, 'code' => $r->code]);
+        return self::json($r->http, ['error' => $r->message, 'code' => $r->code] + array_intersect_key($r->data, ['reasons' => 1, 'detail' => 1]));   // why no computer of a target ran a script
     }
 
     private static function notFound(): RmmResponse

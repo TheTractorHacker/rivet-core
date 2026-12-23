@@ -468,6 +468,92 @@ final class SchedulesTest extends AutomationTestCase
         $this->assertSame(2, $runner->run()['jobs_created'], 'the time was still due');
     }
 
+    // ------------------------------------------------------------------ why nobody ran
+
+    /** One computer per reason, all in one group; returns the group id. The two Linux computers of the fixture are not in it. */
+    private function mixedGroup(): int
+    {
+        $group = (int) $this->h->module->groups()->create('Mixed')['group_id'];
+        $n = 0;
+        $add = function (string $set, ?int $client = null) use ($group, &$n): int {
+            [$id] = $this->fleet(1, $client);
+            $this->h->q("UPDATE endpoint_agent_devices SET hostname = 'M-" . ++$n . "'" . ($set === '' ? '' : ", $set") . " WHERE device_id = $id");
+            $this->h->q("INSERT INTO rmm_group_devices (group_id, device_id) VALUES ($group, $id)");
+
+            return $id;
+        };
+        $add('revoked_at = UTC_TIMESTAMP()');
+        $add('retired_at = UTC_TIMESTAMP()');
+        $add("link_state = 'pending', asset_id = NULL");
+        $add('device_automation_disabled = 1');
+        $add('device_automation_disabled = 1');
+        $add("os = 'windows'");
+        $add('device_automation_disabled = 1', $this->h->clientB);
+        $archived = $this->h->tenancy->addClient('Former');
+        $add('', $archived);
+        $this->h->tenancy->archiveClient($archived);
+        $this->h->module->activeSelection()->forget();
+
+        return $group;
+    }
+
+    /** @param list<array{reason:string,count:int,text:string}> $reasons @return array<string,int> */
+    private static function counts(array $reasons): array
+    {
+        return array_column($reasons, 'count', 'reason');
+    }
+
+    public function testARunThatReachesNobodySaysWhyWithNumbers(): void
+    {
+        $group = $this->mixedGroup();
+        $in = ['library_script_id' => $this->script['script_id'], 'target' => ['type' => 'group', 'id' => $group]];
+        $r = $this->h->module->scriptActions()->runOnTarget($this->admin, $in);
+        $this->assertSame([422, 'invalid', 'No device of this target can run that script.'], [$r->http, $r->code, $r->message], 'code and message as before');
+        $this->assertSame(['not_enrolled' => 2, 'not_linked' => 1, 'archived_client' => 1, 'automation_disabled' => 3, 'wrong_os' => 1], self::counts($r->data['reasons']));
+        $this->assertSame('No computer of this target can run the script: 2 are no longer enrolled, 1 is not linked to an asset, 1 belongs to an archived client, 3 have automation switched off (managed by another RMM), 1 has an operating system this script is not for.', $r->data['detail']);
+
+        // a person of client B hears of the one computer there and nothing of the others
+        $r = $this->h->module->scriptActions()->runOnTarget($this->scoped, $in);
+        $this->assertSame([422, ['automation_disabled' => 1]], [$r->http, self::counts($r->data['reasons'])]);
+        $this->h->q("DELETE gd FROM rmm_group_devices gd JOIN endpoint_agent_devices d ON d.device_id = gd.device_id WHERE d.client_id = {$this->h->clientB}");
+        $r = $this->h->module->scriptActions()->runOnTarget($this->scoped, $in);
+        $this->assertSame([422, [], 'No computer of this target can run the script.'], [$r->http, $r->data['reasons'], $r->data['detail']], 'no number and no hint');
+    }
+
+    public function testSuspendedComputersAndOldAgentsAreNamedWhenNothingWasQueued(): void
+    {
+        $s = $this->h->module->suspensions()->insert('device', $this->d1, $this->h->clientA, 'test', 1);
+        $this->assertNotNull($s);
+        $run = fn (array $over = []) => $this->h->module->scriptActions()->runOnTarget($this->admin, $over + ['library_script_id' => $this->script['script_id'], 'target' => ['type' => 'device', 'id' => $this->d1]]);
+        $r = $run();
+        $this->assertSame([201, 0, ['suspended' => 1]], [$r->http, $r->data['created'], self::counts($r->data['reasons'])]);
+        $this->assertStringContainsString('1 is suspended from running scripts', $r->data['detail']);
+        $this->h->module->suspensions()->lift($s, 1, 'over');
+        $r = $run(['execution_context' => 'restricted']);
+        $this->assertSame([0, ['agent_too_old' => 1]], [$r->data['created'], self::counts($r->data['reasons'])]);
+        $r = $run();
+        $this->assertSame([1, false], [$r->data['created'], isset($r->data['reasons'])], 'nothing to explain');
+    }
+
+    public function testTheScheduleSaysWhyNobodyRan(): void
+    {
+        $s = $this->schedule(['target' => ['type' => 'group', 'id' => $this->mixedGroup()]]);
+        $id = (int) $s['schedule_id'];
+        $svc = $this->h->module->schedules();
+        $this->assertNull($svc->lastResult($id), 'it never ran');
+        $this->hk();
+        $r = $svc->lastResult($id);
+        $this->assertSame([0, 0, 3], [$r['jobs_created'], $r['can_run'], self::counts($r['reasons'])['automation_disabled']]);
+        $this->assertStringStartsWith('No computer of this target can run the script: 2 are no longer enrolled,', $r['text']);
+        $this->assertSame(['automation_disabled' => 1], self::counts($svc->lastResult($id, [$this->h->clientB])['reasons']));
+        $this->assertSame([], $svc->lastResult($id, [])['reasons']);
+        // the archived client also counts for a schedule on one computer
+        $this->h->tenancy->archiveClient($this->h->clientA);
+        $s = $this->schedule(['name' => 'One', 'target' => ['type' => 'device', 'id' => $this->d1]]);
+        $this->hk();
+        $this->assertSame(['archived_client' => 1], self::counts($svc->lastResult((int) $s['schedule_id'])['reasons']));
+    }
+
     // ------------------------------------------------------------------ what a schedule is pinned to
 
     public function testALaterEditOfTheScriptDoesNotChangeWhatTheScheduleRuns(): void

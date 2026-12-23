@@ -336,6 +336,9 @@ final class ScriptActions
      * Run a library script on a target (device, tag, group, client, site, policy or all). The devices reached are the live linked ones inside the
      * caller's clients.
      *
+     * When nothing was queued, the data says why: `reasons` (see {@see \RivetCore\Rmm\Scripts\TargetResolver::LEFT_OUT}, only computers the caller may see) and `detail`, a
+     * sentence to show ('' when a computer could have run it).
+     *
      * @param array<string,mixed> $in {library_script_id, script_version?, target:{type,id}, params?, timeout_s?, confirm?}
      */
     public function runOnTarget(RmmPrincipal $who, array $in): ActionResult
@@ -383,7 +386,9 @@ final class ScriptActions
         $count = $this->targets->count($target['type'], $target['id'], $visible, $platforms);
         $limits = $this->settings->limits();
         if ($count === 0) {
-            return ActionResult::fail(422, 'invalid', 'No device of this target can run that script.');
+            $why = $this->targets->explain($target['type'], $target['id'], $visible, $platforms, \RivetCore\Rmm\Scripts\ScriptLanguage::jobType((string) $script['language']), $ctx);
+
+            return ActionResult::fail(422, 'invalid', 'No device of this target can run that script.', ['reasons' => $why['reasons'], 'detail' => $why['text']]);
         }
         if ($count > $limits['bulk_run_max']) {
             return ActionResult::fail(422, 'too_many', "That reaches $count devices; one run is limited to {$limits['bulk_run_max']}.");
@@ -413,6 +418,11 @@ final class ScriptActions
                 'job_type' => \RivetCore\Rmm\Scripts\ScriptLanguage::jobType((string) $script['language']), 'execution_context' => $ctx, 'user_session' => $session, 'destructive' => (int) $script['destructive'] === 1,
                 'self_approved' => $plan['self_approved'], 'device_count' => $res['device_count'], 'created' => $res['created'], 'skipped_denied' => $res['skipped_denied'], 'skipped_error' => $res['skipped_error'],
                 'skipped_suspended' => $res['skipped_suspended']]);
+
+        if ($res['created'] === 0) {
+            $why = $this->targets->explain($target['type'], $target['id'], $visible, $platforms, \RivetCore\Rmm\Scripts\ScriptLanguage::jobType((string) $script['language']), $ctx);
+            $res += ['reasons' => $why['reasons'], 'detail' => $why['text']];
+        }
 
         return ActionResult::ok("{$res['created']} job(s) queued.", 201, 'queued', $res);
     }

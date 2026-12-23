@@ -1405,7 +1405,8 @@ paths:
         Needs `rmm.job.run_saved` for each client reached. The target is a device, tag, group, client, site, policy (every device it is assigned to) or `all`;
         only live devices linked to an asset, inside the caller's clients, on the script's platform are reached. More devices than the `bulk_run_max` limit
         is 422 `too_many`. A script flagged `requires_approval`, or more devices than the `approval_bulk_threshold` limit, answers 202 and waits for a second
-        person with `rmm.job.approve`; a destructive script needs `confirm`.
+        person with `rmm.job.approve`; a destructive script needs `confirm`. When no computer can run it (422 `invalid`), or nothing was queued (201 with
+        `created` 0), the answer also has `reasons` (`LeftOutReason`, only computers the caller may see) and `detail`, a sentence to show.
       security: [{userToken: []}]
       requestBody:
         required: true
@@ -1578,7 +1579,7 @@ paths:
       summary: One schedule with its recent runs (Phase 2)
       security: [{userToken: []}]
       responses:
-        '200': {description: The schedule, content: {application/json: {schema: {type: object, properties: {schedule: {$ref: '#/components/schemas/Schedule'}, runs: {type: array, items: {type: object}}, start_notice: {$ref: '#/components/schemas/ScheduleStartNotice'}}}}}}
+        '200': {description: The schedule, content: {application/json: {schema: {type: object, properties: {schedule: {$ref: '#/components/schemas/Schedule'}, runs: {type: array, items: {type: object}}, start_notice: {$ref: '#/components/schemas/ScheduleStartNotice'}, last_result: {$ref: '#/components/schemas/ScheduleLastResult'}}}}}}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFoundOrDisabled'}
@@ -5244,6 +5245,24 @@ components:
         last_run_at: {type: [string, 'null'], format: date-time}
         timezone: {type: string, description: 'The zone of cron; UTC for an interval'}
         on_start: {type: boolean}
+    ScheduleLastResult:
+      type: [object, 'null']
+      description: 'The latest run and why computers of the target cannot run the script now (only computers of clients the caller may see). Null when the schedule never ran'
+      properties:
+        run_id: {type: integer}
+        slot_at: {type: string, format: date-time}
+        trigger: {type: string, enum: [time, start]}
+        state: {type: string}
+        jobs_created: {type: integer}
+        can_run: {type: integer, description: 'Computers of the target that can run it now'}
+        reasons: {type: array, items: {$ref: '#/components/schemas/LeftOutReason'}}
+        text: {type: string, description: 'A sentence to show when no computer can run it, else empty'}
+    LeftOutReason:
+      type: object
+      properties:
+        reason: {type: string, enum: [not_enrolled, not_linked, archived_client, automation_disabled, wrong_os, suspended, agent_too_old]}
+        count: {type: integer}
+        text: {type: string}
     ScheduleStartNotice:
       type: [object, 'null']
       description: '`start_notice` of GET schedules/{id}: starts that were held back in the last seven days (only computers of clients the caller may see)'

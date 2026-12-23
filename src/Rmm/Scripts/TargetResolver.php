@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace RivetCore\Rmm\Scripts;
 
 use RivetCore\Rmm\Contracts\RmmTenancyInterface;
+use RivetCore\Rmm\Exec\ExecutionContext;
 use RivetCore\Rmm\Support\Sql;
+use RivetCore\Rmm\Suspension\SuspensionStore;
 use RivetCore\Rmm\Tags\GroupService;
 use RivetCore\Rmm\Tags\TagService;
 
@@ -168,6 +170,29 @@ final class TargetResolver
         // one named device) does not go through this resolver at all, so it is never affected.
         $w = ["d.revoked_at IS NULL", "d.retired_at IS NULL", "d.link_state = 'linked'", 'd.asset_id IS NOT NULL', 'd.device_automation_disabled = 0'];
         $p = [];
+        if ($platforms !== []) {
+            $w[] = 'd.os IN (' . implode(',', array_fill(0, count($platforms), '?')) . ')';
+            array_push($p, ...$platforms);
+        }
+        if (!$archivedToo && $type !== 'device' && ($archived = $this->archived()) !== null) {
+            $w[] = 'NOT ' . $archived[0];
+            array_push($p, ...$archived[1]);
+        }
+        [$mw, $mp] = $this->members($type, $id, $visibleClientIds);
+
+        return [implode(' AND ', [...$w, ...$mw]), [...$p, ...$mp]];
+    }
+
+    /**
+     * What the target names, before the question which of those devices can run anything.
+     *
+     * @param list<int>|null $visibleClientIds
+     * @return array{0:list<string>,1:list<mixed>}
+     */
+    private function members(string $type, int $id, ?array $visibleClientIds): array
+    {
+        $w = [];
+        $p = [];
         switch ($type) {
             case 'device':
                 $w[] = 'd.device_id = ?';
@@ -197,21 +222,71 @@ final class TargetResolver
             default:
                 break;
         }
-        if ($platforms !== []) {
-            $w[] = 'd.os IN (' . implode(',', array_fill(0, count($platforms), '?')) . ')';
-            array_push($p, ...$platforms);
-        }
-        if (!$archivedToo && $type !== 'device' && ($archived = $this->archived()) !== null) {
-            $w[] = 'NOT ' . $archived[0];
-            array_push($p, ...$archived[1]);
-        }
         [$vs, $vp] = TagService::scope($visibleClientIds, 'd');
         if ($vs !== '') {
             $w[] = ltrim(substr($vs, 4));   // " AND (...)" -> "(...)"
             array_push($p, ...$vp);
         }
 
-        return [implode(' AND ', $w), $p];
+        return [$w, $p];
+    }
+
+    /** Why a computer of a target cannot run a script, in the order they are looked at: each computer is counted once. The texts are for one and for several computers. */
+    public const LEFT_OUT = [
+        'not_enrolled' => ['is no longer enrolled', 'are no longer enrolled'],
+        'not_linked' => ['is not linked to an asset', 'are not linked to an asset'],
+        'archived_client' => ['belongs to an archived client', 'belong to an archived client'],
+        'automation_disabled' => ['has automation switched off (managed by another RMM)', 'have automation switched off (managed by another RMM)'],
+        'wrong_os' => ['has an operating system this script is not for', 'have an operating system this script is not for'],
+        'suspended' => ['is suspended from running scripts', 'are suspended from running scripts'],
+        'agent_too_old' => ['has an agent that is too old for it', 'have an agent that is too old for it'],
+    ];
+
+    /**
+     * How many computers of a target can run a script, and why the others cannot. Counts only computers the caller may see and says nothing about the rest.
+     *
+     * @param list<int>|null $visibleClientIds null = every client
+     * @param list<string> $platforms device operating systems the script runs on
+     * @param string $jobType the job type of the script's language
+     * @param bool $schedule a schedule leaves out archived clients for a `device` target too
+     * @return array{can_run:int,reasons:list<array{reason:string,count:int,text:string}>,text:string} `text` is a sentence when nothing can run, else ''
+     */
+    public function explain(string $type, int $id, ?array $visibleClientIds, array $platforms, string $jobType, string $context = ExecutionContext::SYSTEM, bool $schedule = false): array
+    {
+        $case = ['WHEN d.revoked_at IS NOT NULL OR d.retired_at IS NOT NULL THEN \'not_enrolled\'', 'WHEN d.link_state <> \'linked\' OR d.asset_id IS NULL THEN \'not_linked\''];
+        $p = [];
+        if (($schedule || $type !== 'device') && ($archived = $this->archived()) !== null) {
+            $case[] = "WHEN {$archived[0]} THEN 'archived_client'";
+            $p = $archived[1];
+        }
+        $case[] = "WHEN d.device_automation_disabled = 1 THEN 'automation_disabled'";
+        if ($platforms !== []) {
+            $case[] = 'WHEN d.os IS NULL OR d.os NOT IN (' . implode(',', array_fill(0, count($platforms), '?')) . ") THEN 'wrong_os'";
+            array_push($p, ...$platforms);
+        }
+        $case[] = 'WHEN ' . SuspensionStore::reaches('d') . " THEN 'suspended'";
+        // as JobService: a device that announced job types runs only those; a context other than system is never assumed
+        $old = 'st.capabilities_json LIKE \'%"job:%\' AND st.capabilities_json NOT LIKE ?';
+        $p[] = '%"job:' . $jobType . '"%';
+        if (($cap = ExecutionContext::capability($context)) !== null) {
+            $old .= ' OR COALESCE(st.capabilities_json, \'\') NOT LIKE ?';
+            $p[] = '%"' . $cap . '"%';
+        }
+        $case[] = "WHEN $old THEN 'agent_too_old'";
+        [$w, $mp] = $this->members($type, $id, $visibleClientIds);
+        $rows = array_column($this->sql->all('SELECT x.why, COUNT(*) AS n FROM (SELECT CASE ' . implode(' ', $case) . " ELSE '' END AS why FROM endpoint_agent_devices d LEFT JOIN rmm_device_state st ON st.device_id = d.device_id"
+            . ($w === [] ? '' : ' WHERE ' . implode(' AND ', $w)) . ') x GROUP BY x.why', [...$p, ...$mp]), 'n', 'why');
+        $out = ['can_run' => (int) ($rows[''] ?? 0), 'reasons' => [], 'text' => ''];
+        foreach (self::LEFT_OUT as $why => [$one, $many]) {
+            if (($n = (int) ($rows[$why] ?? 0)) > 0) {
+                $out['reasons'][] = ['reason' => $why, 'count' => $n, 'text' => "$n " . ($n === 1 ? $one : $many)];
+            }
+        }
+        if ($out['can_run'] === 0) {
+            $out['text'] = 'No computer of this target can run the script' . ($out['reasons'] === [] ? '.' : ': ' . implode(', ', array_column($out['reasons'], 'text')) . '.');
+        }
+
+        return $out;
     }
 
     /**
