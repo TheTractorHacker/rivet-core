@@ -5,6 +5,14 @@ All notable changes to RivetCore. Semantic versioning.
 
 ## [Unreleased]
 
+## 1.0.0-rc.92
+
+**Before you update.** One change: scripts that a person starts or schedules also run on computers managed by another RMM.
+
+- Run the database update right after the files. Migration 0084 is additive. No new agent is needed.
+- Existing schedules keep leaving these computers out until somebody switches `include_other_rmm` on for them. *Run now* and new schedules include them.
+- Such a run counts these computers too, so a large target may reach the bulk limit or the approval limit sooner.
+
 - **RMM: scripts run on computers managed by another RMM (additive API; migration `0084_rmm_schedule_other_rmm` adds `rmm_schedules.include_other_rmm`).** Until now `device_automation_disabled` took a computer out of every script target.
   - *Run now* on any target (device, tag, group, client, site, policy, all) includes these computers. The answers of `POST endpoint_devices/runs` and the new `POST endpoint_devices/runs/preview` (`ScriptActions::previewTarget()`) give `device_count`, `other_rmm_count` and `skipped_other_rmm`. `include_other_rmm: false` in the body leaves them out.
   - *Schedules* have the setting `include_other_rmm`: on for a new schedule, off for the schedules that exist when the update runs, so an update never widens a schedule. Changing it has the permission, audit and approval of a target change; `PATCH endpoint_devices/schedules/{id}` with only this member is enough (`ScriptActions::setScheduleOtherRmm()`). Schedule list and detail reads carry the three counts, for the computers the caller may see (`ScheduleService::withReach()`).
