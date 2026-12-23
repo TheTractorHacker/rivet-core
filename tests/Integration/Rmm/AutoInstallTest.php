@@ -541,6 +541,30 @@ final class AutoInstallTest extends DeployTestCase
         $this->assertNull($this->jobOf($t, $d));
     }
 
+    /** A technician asked for the same app on their own: that is a decision of two people, whatever the plan of the installer waits for. */
+    public function testATechniciansOwnTwoPersonInstallRunsOnAnArchivedClientThoughAPlanWaits(): void
+    {
+        $two = $this->package('Two', true);
+        $this->exe($two);
+        $this->param($two, 'account_key', self::ACCT);
+        $this->param($two, 'org_key', self::ORG);
+        [$d, $t] = $this->enrollNew('W-OWN', $this->installerToken([$two]));
+        $this->pass();
+        $plan = (int) $this->h->one('SELECT MAX(approval_id) FROM rmm_approvals');
+        $this->h->tenancy->archiveClient($this->h->clientA);
+        $this->pass();
+        [$c, $j] = $this->api('POST', [(string) $d, 'deployments', 'run'], $this->deployer, ['package_id' => $two, 'mode' => 'run', 'confirm' => true]);
+        $this->assertSame(202, $c, json_encode($j));
+        $own = (int) $j['approval_id'];
+        $this->assertNotSame($plan, $own);
+        $this->assertSame(200, $this->api('POST', ['approvals', (string) $own, 'approve'], $this->second)[0]);
+        $this->assertNotNull($this->jobOf($t, $d), 'their own install is queued');
+        $this->assertStringContainsString("#$plan)", $this->apps($d)[0]['reason'], 'the plan still waits for its own approval');
+        $this->assertSame(200, $this->api('POST', ['approvals', (string) $plan, 'approve'], $this->second)[0]);
+        $this->assertSame(\RivetCore\Rmm\AutoInstall\AutoInstallService::ARCHIVED, $this->apps($d)[0]['reason']);
+        $this->assertSame(1, (int) $this->h->one("SELECT COUNT(*) FROM endpoint_agent_jobs WHERE device_id = $d AND type = 'software_install'"));
+    }
+
     // ------------------------------------------------------------------ authorization
 
     /** rc.31 review F6: a client-restricted reader does not learn other clients' ids from the policy targets or the parameter scopes. */

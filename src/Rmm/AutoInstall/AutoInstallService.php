@@ -460,7 +460,7 @@ final class AutoInstallService
                 return $skip('this package needs a second person to approve it and nobody is on record as having asked for it');
             }
             $ap = $this->approvals->requestRun($dev, $v, 'install', $by, DeployProtocol::MAX_MINUTES_DEFAULT);
-            $this->setStatus($deviceId, $pid, 'approval', 'waiting for a second person to approve (approval #' . (int) $ap['approval_id'] . ')', (int) $v['version_id']);
+            $this->setStatus($deviceId, $pid, 'approval', DeployApprovalService::waitingReason((int) $ap['approval_id']), (int) $v['version_id']);
             ++$out['approvals'];
 
             return $out;

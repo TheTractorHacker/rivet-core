@@ -4741,7 +4741,8 @@
                 "rejected": "rejected(array $request): void",
                 "requestAssignment": "requestAssignment(array $assignment, string $packageName, int $userId): array",
                 "requestRun": "requestRun(array $dev, array $v, string $action, int $userId, int $maxMinutes): array",
-                "setActive": "setActive(?RivetCore\\Rmm\\Read\\ActiveSelection $active): void"
+                "setActive": "setActive(?RivetCore\\Rmm\\Read\\ActiveSelection $active): void",
+                "waitingReason": "static waitingReason(int $approvalId): string"
             }
         },
         "RivetCore\\Rmm\\Deploy\\DeployExpectations": {

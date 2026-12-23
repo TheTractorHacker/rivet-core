@@ -82,13 +82,13 @@ final class DeployApprovalService
             $action = $request['action'] ?? '';
             if ($dev === null || $v === null || !is_string($action) || !in_array($action, DeployProtocol::ACTIONS, true)) {
                 $out['reason'] = 'gone';
-            } elseif ((int) ($dev['device_automation_disabled'] ?? 0) === 1 && $this->waitingForAutoInstall((int) $dev['device_id'], (int) $v['package_id'])) {
+            } elseif ((int) ($dev['device_automation_disabled'] ?? 0) === 1 && $this->waitingForAutoInstall((int) $dev['device_id'], (int) $v['package_id'], $approvalId)) {
                 // rc.38: the second person approved an app that AUTOMATION planned for this device, and the device has since been switched out of automation. A
                 // technician's own deliberate run (no auto-install plan behind it) is not held back.
                 $this->sql->run("UPDATE rmm_device_apps SET status = 'queued', reason = ?, updated_at = ? WHERE device_id = ? AND package_id = ? AND status = 'approval'",
                     ['paused: automation is switched off for this device', $this->sql->utcNow(), (int) $dev['device_id'], (int) $v['package_id']]);
                 $out['reason'] = 'automation_disabled';
-            } elseif ($this->active !== null && $this->waitingForAutoInstall((int) $dev['device_id'], (int) $v['package_id']) && ($archived = $this->archived((int) $dev['client_id'])) !== false) {
+            } elseif ($this->active !== null && $this->waitingForAutoInstall((int) $dev['device_id'], (int) $v['package_id'], $approvalId) && ($archived = $this->archived((int) $dev['client_id'])) !== false) {
                 // The same for a client that was archived since. Unknown: asked for again when it is known.
                 $this->sql->run("UPDATE rmm_device_apps SET status = ?, reason = ?, updated_at = ? WHERE device_id = ? AND package_id = ? AND status = 'approval'",
                     [$archived === true ? 'skipped' : 'queued', $archived === true ? \RivetCore\Rmm\AutoInstall\AutoInstallService::ARCHIVED : 'paused: it cannot be determined whether the client is archived',
@@ -148,10 +148,16 @@ final class DeployApprovalService
         }
     }
 
-    /** An auto-install plan row of this device and package that is waiting for exactly this kind of approval. */
-    private function waitingForAutoInstall(int $deviceId, int $packageId): bool
+    /** Whether an auto-install plan of this device and package waits for THIS approval; a technician may have asked for the same install on their own meanwhile. */
+    private function waitingForAutoInstall(int $deviceId, int $packageId, int $approvalId): bool
     {
-        return $this->sql->one("SELECT 1 AS x FROM rmm_device_apps WHERE device_id = ? AND package_id = ? AND status = 'approval'", [$deviceId, $packageId]) !== null;
+        return $this->sql->one("SELECT 1 AS x FROM rmm_device_apps WHERE device_id = ? AND package_id = ? AND status = 'approval' AND reason = ?", [$deviceId, $packageId, self::waitingReason($approvalId)]) !== null;
+    }
+
+    /** The reason a plan shows while it waits for a second person; it names the approval. @internal */
+    public static function waitingReason(int $approvalId): string
+    {
+        return "waiting for a second person to approve (approval #$approvalId)";
     }
 
     /**
