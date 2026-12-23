@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace RivetCore\Rmm\Enrollment;
 
+use RivetCore\Database\TransactionGuard;
 use RivetCore\Rmm\Assets\DeviceTypeClassifier;
 use RivetCore\Rmm\Assets\DeviceTypes;
 use RivetCore\Rmm\Capacity\HerdControl;
@@ -219,7 +220,9 @@ final class EnrollmentService
         $os = ($dev['os'] ?? '') === 'linux' ? 'linux' : 'windows';
 
         try {
-            $result = $this->sql->transaction(function () use ($d, $token, $ip, $os): array {
+            // Done again as a whole when the database ends it (a deadlock, or an audit row another request wrote in between), so everything in it may only write to this
+            // database: a new token per attempt, the asset, the audit rows; the signal of an ended credential waits for the commit.
+            $result = TransactionGuard::run($this->sql->database(), function () use ($d, $token, $ip, $os): array {
                 $now = $this->sql->utcNow();
                 $used = $this->sql->run('UPDATE endpoint_agent_enrollment_tokens SET use_count = use_count + 1, last_used_at = ?
                     WHERE token_id = ? AND use_count < max_uses AND revoked_at IS NULL AND expires_at > ?', [$now, $token['token_id'], $now]);

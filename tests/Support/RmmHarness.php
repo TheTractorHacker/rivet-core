@@ -88,7 +88,7 @@ final class RmmHarness
     /**
      * @param array<string,mixed> $options RmmModule options
      */
-    public function __construct(?ClockInterface $clock = null, ?RmmModuleStateInterface $state = null, array $options = [], bool $withModuleState = false, ?RmmMetricSinkInterface $sink = null, ?AccessPolicyInterface $policy = null, ?\RivetCore\Webhooks\UrlPolicy $urlPolicy = null, ?InMemoryRmmEvents $events = null)
+    public function __construct(?ClockInterface $clock = null, ?RmmModuleStateInterface $state = null, array $options = [], bool $withModuleState = false, ?RmmMetricSinkInterface $sink = null, ?AccessPolicyInterface $policy = null, ?\RivetCore\Webhooks\UrlPolicy $urlPolicy = null, ?InMemoryRmmEvents $events = null, ?InMemoryRmmAudit $audit = null)
     {
         $name = (string) getenv('RIVETCORE_TEST_DB_NAME');
         if (!str_contains($name, 'scratch')) {
@@ -118,7 +118,7 @@ final class RmmHarness
         $this->assets = new InMemoryRmmAssets();
         $this->bridge = new RecordingRmmBridge($this->clock);
         $this->box = new InMemorySecretBox(str_repeat('k', SODIUM_CRYPTO_SECRETBOX_KEYBYTES));
-        $this->audit = new InMemoryRmmAudit();
+        $this->audit = $audit ?? new InMemoryRmmAudit();
         $this->metrics = $sink ?? new InMemoryRmmMetricSink();
         $this->module = new RmmModule(
             $this->counting, $this->clock, $this->tenancy, $this->assets, $this->bridge, $this->box, $this->audit, $this->metrics,
