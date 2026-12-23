@@ -125,10 +125,14 @@ final class TransactionGuard
                 }
             }
         }
-        try {
-            $readOnly = (int) ($db->fetchOne('SELECT @@session.transaction_read_only AS read_only')['read_only'] ?? 0) !== 0;
-        } catch (\Throwable) {
-            $readOnly = false;   // a server that does not know the variable; a lost connection fails below too
+        $readOnly = false;
+        foreach (['transaction_read_only', 'tx_read_only'] as $name) {   // the second is the older name
+            try {
+                $readOnly = (int) ($db->fetchOne("SELECT @@session.$name AS read_only")['read_only'] ?? 0) !== 0;
+                break;
+            } catch (\Throwable) {
+                // not known here; a lost connection fails below too
+            }
         }
         try {
             $db->execute('SET TRANSACTION READ ' . ($readOnly ? 'ONLY' : 'WRITE'));
