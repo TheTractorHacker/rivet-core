@@ -67,10 +67,10 @@ func TestPowerShellScriptsOfEverySizeFit(t *testing.T) {
 			}
 			continue
 		}
-		if carried != scriptStart+script+scriptEnd {
+		if carried != script {
 			t.Errorf("%s: the script changed on the way", name)
 		}
-		if len(command) > 1000 || !strings.HasSuffix(command, ");Remove-Item Env:"+scriptEnv+"*;. $RivetItJob") || strings.Contains(command, script[:20]) {
+		if len(command) > 1500 || !strings.HasSuffix(command, ");if(-not $?){exit 1};Remove-Item Env:"+scriptEnv+"*;$RivetItArgs=@{};"+scriptArgs+scriptRun) || strings.Contains(command, script[:20]) {
 			t.Errorf("%s: command %.200q", name, command)
 		}
 		if !strings.Contains(command, "$Params=ConvertFrom-Json $env:RIVETIT_JOB_PARAMS;") {
@@ -91,9 +91,22 @@ func TestPowerShellShortScriptStaysOnTheCommandLine(t *testing.T) {
 	}
 }
 
-// How a script ends decides the exit code the same way in both forms: on the command line and, for a long script, as a script block. Windows PowerShell on Windows,
-// PowerShell 7 elsewhere when it is installed.
-func TestPowerShellLongAndShortScriptsEndTheSame(t *testing.T) {
+// A script that must come first in its text is never put behind the prelude, however short it is, and its text is not touched.
+func TestPowerShellScriptWithAParamBlockIsNotPutBehindOtherText(t *testing.T) {
+	for _, script := range []string{"param($DryRun=$true)", "# note\r\nPARAM (\r\n$a)", "[CmdletBinding()]param()", "using namespace System.Text\n1", "begin{1}", "process{1}", "end {1}", "dynamicparam{}"} {
+		args, env, err := powerShellArgs(script, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		command, carried, _ := decoded(t, args, env)
+		if carried != script || strings.Contains(command, script) {
+			t.Errorf("%q: carried %q, command %q", script, carried, command)
+		}
+	}
+}
+
+// What a script prints and how it ends is the same whether it is short or long. Windows PowerShell on Windows, PowerShell 7 elsewhere when it is installed.
+func TestPowerShellLongAndShortScriptsRunTheSame(t *testing.T) {
 	shell, native := "pwsh", "sh -c 'exit 3'"
 	if runtime.GOOS == "windows" {
 		shell, native = "powershell.exe", "cmd /c exit 3"
@@ -101,56 +114,79 @@ func TestPowerShellLongAndShortScriptsEndTheSame(t *testing.T) {
 	if _, err := exec.LookPath(shell); err != nil {
 		t.Skipf("%s is not installed", shell)
 	}
-	run := func(t *testing.T, script string) (int, string) {
+	run := func(t *testing.T, script, params string) (int, string) {
 		t.Helper()
-		args, env, err := powerShellArgs(script, nil)
+		args, env, err := powerShellArgs(script, []byte(params))
 		if err != nil {
 			t.Fatal(err)
 		}
-		r := RunBounded(context.Background(), ExecSpec{Name: shell, Args: args, Env: env, Timeout: 2 * time.Minute, MaxOutput: 1 << 20})
+		r := RunBounded(context.Background(), ExecSpec{Name: shell, Args: args, Env: env, Timeout: 5 * time.Minute, MaxOutput: 1 << 20})
 		if r.StartErr != nil || !r.HaveExit {
 			t.Fatalf("start error %v, exit code known: %v", r.StartErr, r.HaveExit)
 		}
-		return r.ExitCode, r.Output
+		return r.ExitCode, strings.ReplaceAll(r.Output, "\r", "")
 	}
 	long := "# " + strings.Repeat("a long comment ", 900) + "\r\n"
 	if _, env, err := powerShellArgs(long, nil); err != nil || len(env) == 0 {
 		t.Fatalf("the long form is not long enough: %v", err)
 	}
+	const server = `{"n":7,"name":"José","Force":true}`
 	for _, c := range []struct {
-		script string
-		code   int
+		name, script, params string
+		code                 int
+		out                  string // all of the output, when the script makes no error; otherwise a part of it
+		errs                 bool
 	}{
-		{"Write-Error 'x'; return", 1},
-		{"if(-not (Test-Path './no such file')){ Write-Error 'missing'; return }\r\nWrite-Output 'after'", 1},
-		{native + "; return", 1},
-		{"try{ throw 'x' }catch{ Write-Error 'caught'; return }", 1},
-		{"Write-Error 'x'; break", 1},
-		{native + "; break", 1},
-		{"Write-Error 'x'; continue", 1},
-		{"return", 0},
-		{"Write-Output 'done'; return 5", 0},
-		{"Write-Output 'done'; return\r\nWrite-Output 'after'", 0},
-		{"Write-Error 'x'; Write-Output 'done'", 0},
-		{"[int]'abc'; Write-Output 'done'", 0},
-		{"Write-Error 'x'; exit 3", 3},
-		{"Write-Error 'x'; exit 0", 0},
-		{"Write-Error 'x'", 1},
-		{"$ErrorActionPreference='Stop'; Write-Error 'x'; Write-Output 'after'", 1},
-		{"trap{ Write-Output 'trapped'; continue }; throw 'x'; Write-Output 'done'", 0},
+		{"param with a default", "param($WhatIfOnly=$true)\nif($WhatIfOnly){'dry run'}else{'DELETING'}", "", 0, "dry run", false},
+		{"param and server parameters", "param([int]$n=5,$name='nobody',$z='own',[switch]$Force)\n\"$n $name $z $Force\"", server, 0, "7 José own True", false},
+		{"param, a date as text", "param([string]$at='never')\n$at", `{"at":"2026-01-02T03:04:05Z"}`, 0, "2026-01-02T03:04:05Z", false},
+		{"server parameters without param", "\"$n $name $($Params.n)\"", server, 0, "7 José 7", false},
+		{"param, a server parameter it does not have", "param($z='own')\n\"$z $n\"", server, 0, "own 7", false},
+		{"param of a type the value does not fit", "param([datetime]$name)\n'NOT RUN'", server, 1, "José", true},
+		{"mandatory param without a value", "param([Parameter(Mandatory=$true)]$q)\n\"q=$q\"", "", 1, "", true},
+		{"CmdletBinding", "[CmdletBinding()]\nparam([int]$n=5)\nWrite-Verbose 'quiet'\n\"n=$n\"", "", 0, "n=5", false},
+		{"CmdletBinding, then an error", "[CmdletBinding()]\nparam([int]$n=5)\n\"n=$n\"\nWrite-Error 'x'\nreturn", "", 1, "n=5\n", true},
+		{"using namespace", "using namespace System.Text\n[StringBuilder]::new('built').ToString()", "", 0, "built", false},
+		{"using, param and a class", "using namespace System.Text\nparam($n=1)\nclass Box { [string]$v='boxed' }\n[Box]::new().v\n$n", server, 0, "boxed\n7", false},
+		{"requires", "#requires -version 5.1\n'met'", "", 0, "met", false},
+		{"begin, process and end", "begin{'b'}\nprocess{'p'}\nend{'e'}", "", 0, "b\np\ne", false},
+		{"end fails", "begin{'b'}\nend{Write-Error 'x'}", "", 1, "b\n", true},
+		{"functions", "function g{param($a) \"g$a\"; return}\ng 1\ng 2", "", 0, "g1\ng2", false},
+		{"script variables", "$script:x=5\nfunction bump{$script:x++}\nbump\n\"$x $script:x\"", "", 0, "6 6", false},
+		{"here-strings", "$a=@'\n}} $n `\n'@\n$a\n@\"\nn=$n\n\"@", server, 0, "}} $n `\nn=7", false},
+		{"comment at the end", "'c' # done", "", 0, "c", false},
+		{"continuation at the end", "'d' `", "", 0, "d", false},
+		{"param, continuation at the end", "param($a='d')\n$a `", "", 0, "d", false},
+		{"error, return", "Write-Error 'x'; return", "", 1, "", true},
+		{"guard clause", "if(-not (Test-Path './no such file')){ Write-Error 'missing'; return }\n'after'", "", 1, "missing", true},
+		{"native error, return", native + "; return", "", 1, "", false},
+		{"native error, break", native + "; break", "", 1, "", false},
+		{"error, break", "Write-Error 'x'; break", "", 1, "", true},
+		{"error, break to a label that is not there", "Write-Error 'x'; break nowhere", "", 1, "", true},
+		{"caught error, return", "try{ throw 'x' }catch{ 'caught'; return }\n'after'", "", 0, "caught", false},
+		{"return a value", "'done'; return 5\n'after'", "", 0, "done\n5", false},
+		{"error, then a command that works", "Write-Error 'x'; 'done'", "", 0, "done\n", true},
+		{"error, exit 3", "Write-Error 'x'; exit 3", "", 3, "", true},
+		{"error, exit 0", "Write-Error 'x'; exit 0", "", 0, "", true},
+		{"exit in a function", "param($a)\nfunction q{ exit 4 }\n'one'\nq\n'after'", "", 4, "one", false},
+		{"throw", "'one'; throw 'broken'; 'after'", "", 1, "broken", true},
+		{"stop at errors", "'one'; $ErrorActionPreference='Stop'; Write-Error 'x'; 'after'", "", 1, "one\n", true},
+		{"syntax error", "'one' }", "", 1, "", true},
 	} {
-		t.Run(c.script, func(t *testing.T) {
+		t.Run(c.name, func(t *testing.T) {
 			t.Parallel() // starting Windows PowerShell takes many seconds
-			shortCode, shortOut := run(t, c.script)
-			longCode, longOut := run(t, long+c.script)
-			if shortCode != c.code || longCode != c.code {
-				t.Errorf("short exits with %d, long with %d, want %d", shortCode, longCode, c.code)
-			}
-			for _, word := range []string{"done", "after", "trapped"} {
-				// as a line: the error text on Windows quotes the command
-				short, long := strings.Contains(strings.ReplaceAll(shortOut, "\r", ""), word+"\n"), strings.Contains(strings.ReplaceAll(longOut, "\r", ""), word+"\n")
-				if short != long {
-					t.Errorf("%q printed: short %v, long %v\nlong: %.2000q", word, short, long, longOut)
+			for form, script := range map[string]string{"short": c.script, "long": long + c.script} {
+				code, out := run(t, script, c.params)
+				if code != c.code {
+					t.Errorf("%s: exit %d, want %d", form, code, c.code)
+				}
+				if c.errs && !strings.Contains(out, c.out) || !c.errs && strings.TrimRight(out, "\n") != c.out {
+					t.Errorf("%s: printed %.3000q, want %q", form, out, c.out)
+				}
+				for _, line := range strings.Split(out, "\n") {
+					if line == "after" || line == "NOT RUN" || line == "DELETING" {
+						t.Errorf("%s: went on to %q", form, line)
+					}
 				}
 			}
 		})
