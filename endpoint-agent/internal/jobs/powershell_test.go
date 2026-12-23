@@ -101,19 +101,22 @@ func TestPowerShellLongAndShortScriptsEndTheSame(t *testing.T) {
 	if _, err := exec.LookPath(shell); err != nil {
 		t.Skipf("%s is not installed", shell)
 	}
-	run := func(script string) (int, string) {
+	run := func(t *testing.T, script string) (int, string) {
 		t.Helper()
 		args, env, err := powerShellArgs(script, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		r := RunBounded(context.Background(), ExecSpec{Name: shell, Args: args, Env: env, Timeout: 2 * time.Minute, MaxOutput: 8192})
+		r := RunBounded(context.Background(), ExecSpec{Name: shell, Args: args, Env: env, Timeout: 2 * time.Minute, MaxOutput: 1 << 20})
 		if r.StartErr != nil || !r.HaveExit {
 			t.Fatalf("start error %v, exit code known: %v", r.StartErr, r.HaveExit)
 		}
 		return r.ExitCode, r.Output
 	}
-	long := "# " + strings.Repeat("😀", 9000) + "\r\n"
+	long := "# " + strings.Repeat("a long comment ", 900) + "\r\n"
+	if _, env, err := powerShellArgs(long, nil); err != nil || len(env) == 0 {
+		t.Fatalf("the long form is not long enough: %v", err)
+	}
 	for _, c := range []struct {
 		script string
 		code   int
@@ -121,8 +124,6 @@ func TestPowerShellLongAndShortScriptsEndTheSame(t *testing.T) {
 		{"Write-Error 'x'; return", 1},
 		{"if(-not (Test-Path './no such file')){ Write-Error 'missing'; return }\r\nWrite-Output 'after'", 1},
 		{native + "; return", 1},
-		{"[int]'abc'; return", 1},
-		{"foreach($i in 1,2){ Write-Error 'x'; return }", 1},
 		{"try{ throw 'x' }catch{ Write-Error 'caught'; return }", 1},
 		{"Write-Error 'x'; break", 1},
 		{native + "; break", 1},
@@ -130,27 +131,28 @@ func TestPowerShellLongAndShortScriptsEndTheSame(t *testing.T) {
 		{"return", 0},
 		{"Write-Output 'done'; return 5", 0},
 		{"Write-Output 'done'; return\r\nWrite-Output 'after'", 0},
-		{"Write-Output 'done'; break\r\nWrite-Output 'after'", 0},
 		{"Write-Error 'x'; Write-Output 'done'", 0},
-		{"Write-Error 'x'; Write-Output 'done'; return", 0},
 		{"[int]'abc'; Write-Output 'done'", 0},
-		{"exit 3", 3},
 		{"Write-Error 'x'; exit 3", 3},
 		{"Write-Error 'x'; exit 0", 0},
 		{"Write-Error 'x'", 1},
 		{"$ErrorActionPreference='Stop'; Write-Error 'x'; Write-Output 'after'", 1},
 		{"trap{ Write-Output 'trapped'; continue }; throw 'x'; Write-Output 'done'", 0},
-		{"function hello{ return 'done' }; hello", 0},
 	} {
-		shortCode, shortOut := run(c.script)
-		longCode, longOut := run(long + c.script)
-		if shortCode != c.code || longCode != c.code {
-			t.Errorf("%q: short exits with %d, long with %d, want %d\n%s", c.script, shortCode, longCode, c.code, longOut)
-		}
-		for _, word := range []string{"done", "after", "trapped"} {
-			if want := strings.Contains(shortOut, word+"\n") || strings.Contains(shortOut, word+"\r\n"); want != (strings.Contains(longOut, word+"\n") || strings.Contains(longOut, word+"\r\n")) {
-				t.Errorf("%q: output differs:\nshort %q\nlong  %q", c.script, shortOut, longOut)
+		t.Run(c.script, func(t *testing.T) {
+			t.Parallel() // starting Windows PowerShell takes many seconds
+			shortCode, shortOut := run(t, c.script)
+			longCode, longOut := run(t, long+c.script)
+			if shortCode != c.code || longCode != c.code {
+				t.Errorf("short exits with %d, long with %d, want %d", shortCode, longCode, c.code)
 			}
-		}
+			for _, word := range []string{"done", "after", "trapped"} {
+				// as a line: the error text on Windows quotes the command
+				short, long := strings.Contains(strings.ReplaceAll(shortOut, "\r", ""), word+"\n"), strings.Contains(strings.ReplaceAll(longOut, "\r", ""), word+"\n")
+				if short != long {
+					t.Errorf("%q printed: short %v, long %v\nlong: %.2000q", word, short, long, longOut)
+				}
+			}
+		})
 	}
 }

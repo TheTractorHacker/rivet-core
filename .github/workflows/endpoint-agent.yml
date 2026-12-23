@@ -211,7 +211,7 @@ jobs:
 
       - name: go test (PowerShell scripts longer than a command line)
         shell: bash
-        run: go test -count=1 -v -run 'TestPowerShell' ./internal/jobs
+        run: go test -count=1 -timeout 20m -v -run 'TestPowerShell' ./internal/jobs
 
   linux-session-groups:
     # The group check of current_user (an account taken out of a group while its systemd user manager runs is refused) against a REAL systemd user
