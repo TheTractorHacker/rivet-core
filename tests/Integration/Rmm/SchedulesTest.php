@@ -362,6 +362,112 @@ final class SchedulesTest extends AutomationTestCase
         $this->assertSame([], $this->jobs($this->d1));
     }
 
+    // ------------------------------------------------------------------ archived clients
+
+    public function testAnArchivedClientGetsNoTimedRunAndMissesNothingToMakeUpFor(): void
+    {
+        [$other] = $this->device('B-1', $this->h->clientB, 'linux');
+        $tag = (int) $this->h->module->tags()->create('archived-target')['tag_id'];
+        $group = (int) $this->h->module->groups()->create('archived-group')['group_id'];
+        $this->h->q("INSERT INTO rmm_device_tags (device_id, tag_id) VALUES ({$this->d1}, $tag)");
+        $this->h->q("INSERT INTO rmm_group_devices (group_id, device_id) VALUES ($group, {$this->d1})");
+        foreach ([['all', 0], ['client', $this->h->clientA], ['device', $this->d1], ['tag', $tag], ['group', $group]] as $i => [$type, $id]) {
+            $this->schedule(['name' => "Target $type", 'target' => ['type' => $type, 'id' => $id], 'expires_s' => 600, 'jitter_s' => $i === 0 ? 300 : 0]);
+        }
+        $this->h->tenancy->archiveClient($this->h->clientA);
+        $this->hk();
+        $this->setClock(301);
+        $this->hk();
+        $this->assertSame([], $this->jobs($this->d1));
+        $this->assertSame([], $this->jobs($this->d2));
+        $this->assertCount(1, $this->jobs($other), 'the other client is not affected');
+        // the times that passed are over: nothing runs when the client is active again, until the next time
+        $this->setClock(3 * 3600);
+        $this->hk();
+        $this->setClock(10);
+        $this->hk();
+        $this->h->tenancy->unarchiveClient($this->h->clientA);
+        $this->hk();
+        $this->assertSame([], $this->jobs($this->d1));
+        $this->setClock(3700);
+        $this->hk();
+        $this->assertNotSame([], $this->jobs($this->d1), 'the next time runs again');
+    }
+
+    public function testARunThatIsStillOpenDoesNotCatchUpWhenTheClientIsActiveAgain(): void
+    {
+        [$other] = $this->device('B-1', $this->h->clientB, 'linux');
+        $gate = new class($other) implements ScheduleGateInterface {
+            public function __construct(private readonly int $device)
+            {
+            }
+
+            public function decide(array $device, array $schedule, int $slotTimestamp): string
+            {
+                return (int) $device['device_id'] === $this->device ? self::DEFER : self::RUN;
+            }
+        };
+        $this->h->module->setScheduleGate($gate);
+        $s = $this->schedule(['target' => ['type' => 'all'], 'expires_s' => 600]);
+        $this->h->tenancy->archiveClient($this->h->clientA);
+        $this->hk();
+        $this->assertSame('running', $this->h->module->schedules()->runs((int) $s['schedule_id'])[0]['state']);
+        $this->h->tenancy->unarchiveClient($this->h->clientA);
+        $this->hk();
+        $this->assertSame(0, $this->jobCount());
+    }
+
+    public function testAJobThatStillWaitsWhenTheClientIsArchivedIsCancelledOneTheAgentHoldsIsNot(): void
+    {
+        $this->schedule(['expires_s' => 86400]);
+        $this->hk();
+        $this->assertCount(1, $this->jobs($this->d1));
+        $this->h->q("UPDATE endpoint_agent_jobs SET offered_count = 1, last_offered_at = UTC_TIMESTAMP() WHERE device_id = {$this->d2}");
+        $this->h->tenancy->archiveClient($this->h->clientA);
+        $r = $this->h->module->scriptActions()->runOnDevice($this->tech, $this->d1, ['library_script_id' => $this->script['script_id']]);
+        $this->assertTrue($r->ok, 'a person still starts a script on one computer: ' . $r->message);
+        $this->hk();
+        $this->assertSame([['cancelled', 'client_archived'], ['queued', null]], array_map(static fn (array $j): array => [$j['state'], $j['reason']], $this->h->rows("SELECT j.state, j.reason FROM endpoint_agent_jobs j JOIN rmm_job_extra e ON e.job_id = j.job_id
+            WHERE j.device_id = {$this->d1} ORDER BY e.schedule_id IS NULL")), 'the scheduled job ends, the one a person started stays');
+        $this->assertSame('queued', $this->jobs($this->d2)[0]['state']);
+    }
+
+    public function testABulkRunLeavesArchivedClientsOutAndOneNamedComputerStaysPossible(): void
+    {
+        [$other] = $this->device('B-1', $this->h->clientB, 'linux');
+        $this->h->tenancy->archiveClient($this->h->clientA);
+        $this->h->module->activeSelection()->forget();
+        $run = fn (array $target) => $this->h->module->scriptActions()->runOnTarget($this->admin, ['library_script_id' => $this->script['script_id'], 'target' => $target]);
+        $r = $run(['type' => 'all']);
+        $this->assertSame([201, 1, 1], [$r->http, $r->data['device_count'], $r->data['created']]);
+        $this->assertCount(1, $this->jobs($other));
+        $this->assertSame(422, $run(['type' => 'client', 'id' => $this->h->clientA])->http);
+        $this->assertSame([], $this->jobs($this->d1));
+        $this->assertSame(201, $run(['type' => 'device', 'id' => $this->d1])->http);
+        $this->assertCount(1, $this->jobs($this->d1));
+    }
+
+    public function testNothingIsQueuedWhileTheArchivedClientsAreUnknown(): void
+    {
+        $tenancy = new class extends \RivetCore\Testing\InMemoryRmmTenancy {
+            public bool $down = true;
+
+            public function archivedClientIds(): array
+            {
+                return $this->down ? throw new \RuntimeException('no answer') : [];
+            }
+        };
+        $this->schedule();
+        $m = $this->h->module;
+        $runner = new \RivetCore\Rmm\Scripts\ScheduleRunner($m->sql(), $m->settings(), $m->scripts(), $m->scriptRunner(), new \RivetCore\Rmm\Scripts\TargetResolver($m->sql(), $tenancy, new \RivetCore\Rmm\Read\ActiveSelection($tenancy)), $m->jobExtras());
+        $log = ini_set('error_log', '/dev/null');
+        $out = $runner->run();
+        ini_set('error_log', (string) $log);
+        $this->assertSame([0, 0], [$out['runs_opened'], $this->jobCount()]);
+        $tenancy->down = false;
+        $this->assertSame(2, $runner->run()['jobs_created'], 'the time was still due');
+    }
+
     // ------------------------------------------------------------------ what a schedule is pinned to
 
     public function testALaterEditOfTheScriptDoesNotChangeWhatTheScheduleRuns(): void

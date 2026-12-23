@@ -95,6 +95,15 @@ final class ScheduleRunner
         }
         $now = $this->sql->time();
         [$startable, $away] = $this->guarded(fn (): array => $this->watch($now), [[], []]);
+        try {
+            $this->targets->forget();
+            $this->endForArchived($now);
+        } catch (\Throwable $e) {
+            // Without knowing which clients are archived nothing is queued: what is due stays due for the next pass.
+            error_log('rmm schedules (archived clients): ' . get_class($e));
+
+            return $out;
+        }
         $due = $this->sql->all('SELECT * FROM rmm_schedules WHERE enabled = 1 AND approved_at IS NOT NULL AND next_run_at IS NOT NULL AND next_run_at <= ? ORDER BY next_run_at, schedule_id LIMIT ' . self::PASS_LIMIT,
             [gmdate('Y-m-d H:i:s', $now)]);
         $out['due'] = count($due);
@@ -129,6 +138,58 @@ final class ScheduleRunner
 
         return $out;
     }
+
+    /**
+     * What a schedule has queued or noted for a computer of an archived client ends here, so it does not run when the computer comes back or the client is active again. A job
+     * the agent already holds is left to finish.
+     */
+    private function endForArchived(int $now): void
+    {
+        $archived = $this->targets->archived();
+        if ($archived === null) {
+            return;
+        }
+        [$where, $p] = $archived;
+        $this->guarded(fn (): int => $this->sql->run("DELETE FROM rmm_device_starts WHERE device_id IN (SELECT d.device_id FROM endpoint_agent_devices d WHERE $where)", $p), 0);
+        $n = 0;
+        foreach ($this->sql->all("SELECT j.job_id FROM endpoint_agent_devices d JOIN endpoint_agent_jobs j ON j.device_id = d.device_id JOIN rmm_job_extra e ON e.job_id = j.job_id
+            WHERE $where AND j.state = 'queued' AND j.offered_count = 0 AND e.schedule_id > 0 ORDER BY j.job_id LIMIT 5000", $p) as $j) {
+            if ($this->sql->run("UPDATE endpoint_agent_jobs SET state = 'cancelled', reason = 'client_archived', finished_at = ? WHERE job_id = ? AND state = 'queued' AND offered_count = 0", [gmdate('Y-m-d H:i:s', $now), $j['job_id']]) === 1) {
+                $this->extras->wipe((string) $j['job_id']);
+                ++$n;
+            }
+        }
+        if ($n > 0) {
+            $this->audit?->record('Scheduled Jobs Cancelled', "$n waiting job(s) of script schedules were cancelled: the client of the computer is archived.", 0, 0);
+        }
+    }
+
+    /**
+     * Computers of archived clients are done with this slot. Needed only while the run stays open: the slot would otherwise be made up for if the client became active again
+     * before it closes.
+     *
+     * @param array<string,mixed> $s
+     * @param list<string> $platforms
+     */
+    private function passOverArchived(array $s, string $slot, int $runId, array $platforms): void
+    {
+        $archived = $this->targets->archived();
+        if ($archived === null) {
+            return;
+        }
+        $sid = (int) $s['schedule_id'];
+        $cursor = 0;
+        do {
+            $page = $this->targets->ofArchived((string) $s['target_type'], (int) $s['target_id'], $platforms, $cursor, 500, [self::NOT_HANDLED, [$sid, $slot]]);
+            foreach ($page as $id) {
+                $this->extras->markHandled(JobExtras::idemKey($sid, $slot, $id), $id, $sid, $runId);
+                $cursor = $id;
+            }
+        } while (count($page) === 500);
+    }
+
+    /** No job and no mark yet for (schedule id, slot) on the device under alias d. */
+    private const NOT_HANDLED = "NOT EXISTS (SELECT 1 FROM rmm_job_extra e WHERE e.idem_key = SHA2(CONCAT('schedule:', ?, ':', ?, ':device:', d.device_id), 256))";
 
     /**
      * The start part never stops the timed runs (for example while migration 0083 has not run). Only the class of an error is logged: a database message may quote values.
@@ -385,7 +446,8 @@ final class ScheduleRunner
             return $out;
         }
         $platforms = ScriptLanguage::platforms((string) $loaded['script']['language']);
-        $devices = $this->targets->devices((string) $s['target_type'], (int) $s['target_id'], null, $platforms, 0, self::STARTS_LIMIT, ['d.device_id IN (' . $in($keys) . ')', array_keys($keys)]);
+        $active = $this->targets->scheduled();
+        $devices = $this->targets->devices((string) $s['target_type'], (int) $s['target_id'], null, $platforms, 0, self::STARTS_LIMIT, ['d.device_id IN (' . $in($keys) . ') AND ' . $active[0], [...array_keys($keys), ...$active[1]]]);
         $work = [];
         foreach ($devices as $d) {
             $id = (int) $d['device_id'];
@@ -572,8 +634,8 @@ final class ScheduleRunner
         $platforms = ScriptLanguage::platforms((string) $loaded['script']['language']);
         $schedule = ScheduleService::row($s);
 
-        $idem = "NOT EXISTS (SELECT 1 FROM rmm_job_extra e WHERE e.idem_key = SHA2(CONCAT('schedule:', ?, ':', ?, ':device:', d.device_id), 256))";
-        $extra = [$idem, [(int) $s['schedule_id'], $slot]];
+        $active = $this->targets->scheduled();
+        $extra = [self::NOT_HANDLED . ' AND ' . $active[0], [(int) $s['schedule_id'], $slot, ...$active[1]]];
         if ($jitter > 0) {
             $extra[0] .= ' AND (CRC32(CONCAT(?, \':\', d.device_id)) % (? + 1)) <= ?';
             array_push($extra[1], (int) $s['schedule_id'], $jitter, max(0, $elapsed));
@@ -613,6 +675,8 @@ final class ScheduleRunner
             $state = 'done';
         } elseif ($now > $window) {
             $state = 'expired';   // the window closed with devices still deferred or not yet reached
+        } else {
+            $this->passOverArchived($s, $slot, $runId, $platforms);
         }
         $this->sql->run('UPDATE rmm_schedule_runs SET cursor_device_id = ?, targeted = targeted + ?, jobs_created = jobs_created + ?, skipped_overlap = skipped_overlap + ?, skipped_gate = skipped_gate + ?, skipped_other = skipped_other + ?'
             . ($state === null ? '' : ', state = ?, finished_at = ?') . ' WHERE run_id = ?',

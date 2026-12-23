@@ -33,6 +33,12 @@ All notable changes to RivetCore. Semantic versioning.
   - *No other code can hide it.* In every transaction of the RMM module, a failure that ended the transaction makes its remaining statements and its commit fail, also where a failed query is otherwise treated as unimportant.
   - A rollout whose record is missing is no longer treated as one without test devices: it cannot be started or released (cancel it).
   - **Edition task:** let `TransactionLostException` pass wherever audit errors are caught inside a transaction of your own.
+- **Archived clients: no timed, start-up or bulk script runs (behaviour change).** Where the edition's tenancy adapter implements `RmmArchivedClientsInterface`, script schedules, runs on a target (tag, group, client, site, policy, all), approved runs on such a target, their device counts and the bulk Mesh install leave out computers of archived clients, as the patch lists already do.
+  - A person can still start a script on one single computer (`runOnDevice`, or a target of type `device`). A schedule on one computer does not run there while the client is archived.
+  - Nothing is made up for when the client is active again: times that passed and starts that were noted are done with, and waiting jobs of a schedule are cancelled by the next scheduler pass (reason `client_archived`). A job the agent already holds, and a job a person started before, stay as they are.
+  - If the edition cannot say which clients are archived, the scheduler queues nothing in that pass and tries again in the next.
+  - Automatic installs of approved updates are unchanged.
+  - **Edition task:** implement `RmmArchivedClientsInterface`; without it every client counts as active, as before.
 
 ## 1.0.0-rc.91
 

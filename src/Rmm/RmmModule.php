@@ -1734,7 +1734,7 @@ final class RmmModule
     /** Which devices a run or schedule target reaches. */
     public function targets(): TargetResolver
     {
-        return $this->targetResolver ??= new TargetResolver($this->sql(), $this->tenancy);
+        return $this->targetResolver ??= new TargetResolver($this->sql(), $this->tenancy, $this->activeSelection());
     }
 
     /** Library script plus parameters to a queued job on one device. */

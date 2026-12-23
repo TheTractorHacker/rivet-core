@@ -114,6 +114,15 @@ schedule, computer in the target and on the right platform, script text hash, ri
 A start run is one record per schedule and pass with `trigger: start`; a pass without starts writes none. Audit lines, run records and logs hold the schedule, version
 and hash, never the script text.
 
+## Archived clients
+
+When the edition says which clients are archived (`RmmArchivedClientsInterface`), a schedule never runs on their computers, at a time or at a start, whatever its target.
+A run on a tag, group, client, site, policy or on all computers leaves them out too. A person can still start a script on one single computer.
+
+Nothing piles up: a time or a start that passes while the client is archived is over. The next scheduler pass cancels jobs of a schedule that still wait for such a
+computer (reason `client_archived`). Two things are not taken back: a job the agent already holds, and a bulk run that was queued before the client was archived (it waits
+until it expires; cancel it on the computer). When the archived clients cannot be read, the pass queues nothing and what is due stays due.
+
 ## Cost
 
 A check-in learns from the settings row it reads anyway whether there is an active start schedule. Without one it does nothing more. With one it compares values already in

@@ -114,6 +114,27 @@ final class ScheduleAtStartTest extends AutomationTestCase
         $this->assertSame($s['next_run_at'], $svc->get((int) $s['schedule_id'])['next_run_at']);
     }
 
+    public function testAStartOfAComputerOfAnArchivedClientRunsNothingNowOrLater(): void
+    {
+        foreach (['client' => $this->h->clientA, 'device' => $this->d1] as $type => $id) {
+            $this->schedule(['name' => "On $type", 'target' => ['type' => $type, 'id' => $id]]);
+        }
+        $this->ci($this->t1, 40000);
+        $this->h->tenancy->archiveClient($this->h->clientA);
+        $this->pass(300);
+        $this->ci($this->t1, 45);
+        $this->assertSame(1, $this->starts(), 'the start is noted');
+        $this->hk();
+        $this->assertSame([[], 0], [$this->jobs($this->d1), $this->starts()]);
+        $this->h->tenancy->unarchiveClient($this->h->clientA);
+        $this->hk();
+        $this->assertSame([], $this->jobs($this->d1));
+        $this->pass(1200);
+        $this->ci($this->t1, 20);
+        $this->hk();
+        $this->assertCount(2, $this->jobs($this->d1), 'a new start runs again');
+    }
+
     public function testFastStartupIsAStartAndAShortNetworkDropIsNot(): void
     {
         $this->schedule();

@@ -24,6 +24,12 @@ class InMemoryRmmTenancy implements RmmTenancyInterface, RmmArchivedClientsInter
         $this->archived[] = $clientId;
     }
 
+    /** The client is active again. */
+    public function unarchiveClient(int $clientId): void
+    {
+        $this->archived = array_values(array_diff($this->archived, [$clientId]));
+    }
+
     public function archivedClientIds(): array
     {
         return $this->archived;

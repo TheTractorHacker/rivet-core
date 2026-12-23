@@ -7227,6 +7227,7 @@
                 "__construct": "__construct(?RivetCore\\Rmm\\Contracts\\RmmArchivedClientsInterface $archived = NULL)",
                 "forget": "forget(): void",
                 "joined": "joined(string $alias = 'd', ?string $clientColumn = NULL): array",
+                "ofArchivedClients": "ofArchivedClients(string $alias = 'd'): ?array",
                 "rows": "rows(string $deviceColumn = 'device_id', string $clientColumn = 'client_id'): array"
             }
         },
@@ -8593,9 +8594,13 @@
                 ]
             },
             "methods": {
-                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, ?RivetCore\\Rmm\\Contracts\\RmmTenancyInterface $tenancy = NULL)",
-                "count": "count(string $type, int $id, ?array $visibleClientIds, array $platforms = []): int",
+                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, ?RivetCore\\Rmm\\Contracts\\RmmTenancyInterface $tenancy = NULL, ?RivetCore\\Rmm\\Read\\ActiveSelection $active = NULL)",
+                "archived": "archived(): ?array",
+                "count": "count(string $type, int $id, ?array $visibleClientIds, array $platforms = [], ?array $extra = NULL): int",
                 "devices": "devices(string $type, int $id, ?array $visibleClientIds, array $platforms, int $afterDeviceId, int $limit, ?array $extra = NULL): array",
+                "forget": "forget(): void",
+                "ofArchived": "ofArchived(string $type, int $id, array $platforms, int $afterDeviceId, int $limit, array $extra): array",
+                "scheduled": "scheduled(): array",
                 "validate": "validate(mixed $in): array",
                 "validateFor": "validateFor(mixed $in, ?array $visibleClientIds): array"
             }

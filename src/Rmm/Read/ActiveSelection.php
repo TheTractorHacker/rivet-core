@@ -58,6 +58,18 @@ final class ActiveSelection
         return [implode(' AND ', $c), $p];
     }
 
+    /**
+     * The opposite, for the device table under `$alias`: the computers of archived clients, or null when there is none to leave out.
+     *
+     * @return array{0:string,1:list<int>}|null
+     */
+    public function ofArchivedClients(string $alias = 'd'): ?array
+    {
+        $ids = $this->archivedIds();
+
+        return $ids === [] ? null : ['(' . implode(' OR ', array_map(static fn (array $c): string => "$alias.client_id IN (" . implode(',', array_fill(0, count($c), '?')) . ')', array_chunk($ids, self::CHUNK))) . ')', $ids];
+    }
+
     /** Forgets the archived clients read so far (a long-running process that keeps this object, a test that archives a client in the middle). */
     public function forget(): void
     {

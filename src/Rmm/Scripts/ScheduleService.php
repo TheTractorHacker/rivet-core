@@ -213,7 +213,7 @@ final class ScheduleService
             }
         }
 
-        $count = $this->targets->count($target['type'], $target['id'], null, ScriptLanguage::platforms((string) $script['language']));
+        $count = $this->targets->count($target['type'], $target['id'], null, ScriptLanguage::platforms((string) $script['language']), $this->targets->scheduled());
         $threshold = $this->settings->limits()['approval_bulk_threshold'];
         $needs = $needsApproval !== null ? (bool) $needsApproval($loaded, $target, $context, $count)
             : (int) $script['requires_approval'] === 1 || ($threshold > 0 && $count > $threshold);
