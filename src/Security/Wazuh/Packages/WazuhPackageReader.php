@@ -5,6 +5,10 @@ declare(strict_types=1);
 namespace RivetCore\Security\Wazuh\Packages;
 
 use RivetCore\Contracts\AccessPolicyInterface;
+use RivetCore\Rmm\Contracts\RmmAssetNamesInterface;
+use RivetCore\Rmm\Read\ActiveSelection;
+use RivetCore\Rmm\Read\AppDeviceSource;
+use RivetCore\Rmm\Read\UpdateDeviceList;
 use RivetCore\Rmm\Support\Sql;
 use RivetCore\Security\AppsToUpdate\AppsQuery;
 use RivetCore\Security\AppsToUpdate\AppsToUpdateSource;
@@ -19,7 +23,7 @@ use RivetCore\Security\SecurityAbility;
  *
  * @api
  */
-final class WazuhPackageReader implements AppsToUpdateSource
+final class WazuhPackageReader implements AppsToUpdateSource, AppDeviceSource
 {
     private const MAX_CLIENTS = 5000;
     private const SOURCE = 'wazuh';
@@ -27,7 +31,7 @@ final class WazuhPackageReader implements AppsToUpdateSource
     private const DETAIL_ROWS = 5000;
     private const LIVE = 'JOIN security_wazuh_link l ON l.device_id = p.device_id AND l.client_id = p.client_id AND l.agent_id = p.agent_id AND l.connection_key = p.connection_key AND l.suspended_at IS NULL AND l.missing_count = 0';
 
-    public function __construct(private readonly Sql $sql, private readonly ?AccessPolicyInterface $policy = null, private readonly int $detailRows = self::DETAIL_ROWS)
+    public function __construct(private readonly Sql $sql, private readonly ?AccessPolicyInterface $policy = null, private readonly int $detailRows = self::DETAIL_ROWS, private readonly ?ActiveSelection $active = null, private readonly ?RmmAssetNamesInterface $names = null, private readonly ?\Closure $offlineBefore = null)
     {
     }
 
@@ -60,21 +64,21 @@ final class WazuhPackageReader implements AppsToUpdateSource
             return ['total' => 0, 'items' => [], 'data' => $data];
         }
         [$where, $params] = $this->filter($clients, $query, null);
-        $from = 'FROM security_wazuh_package p ' . self::LIVE . ' WHERE ' . $where . ' GROUP BY p.name, p.type';
+        $from = 'FROM security_wazuh_package p ' . self::LIVE . ' WHERE ' . $where . ' GROUP BY CAST(p.name AS BINARY), CAST(p.type AS BINARY)';  // exactly as written: "Chrome" and "chrome" are two apps, as their key says
         $having = $this->having($query);
         $total = (int) $this->sql->val('SELECT COUNT(*) FROM (SELECT 1 ' . $from . $having[0] . ') t', [...$params, ...$having[1]]);
         $order = match ($query->sort) {
             'computers' => 'computers',
             'cves' => 'cve_max',
             'score' => 'score',
-            'name' => 'p.name',
+            'name' => 'MAX(p.name)',
             default => 'worst_rank',
         };
         $dir = $query->desc ? 'DESC' : 'ASC';
         $rows = $this->sql->all(
-            'SELECT p.name, p.type, COUNT(DISTINCT p.device_id) AS computers, MAX(p.severity_rank) AS worst_rank, MAX(p.top_score) AS score, MAX(p.cve_count) AS cve_max, '
+            'SELECT MAX(p.name) AS name, MAX(p.type) AS type, COUNT(DISTINCT p.device_id) AS computers, MAX(p.severity_rank) AS worst_rank, MAX(p.top_score) AS score, MAX(p.cve_count) AS cve_max, '
             . 'SUM(p.evaluating_count) AS ev, SUM(p.unknown_count) AS unk, SUM(p.fix_state = \'known\') AS kn, SUM(p.fix_state = \'partial\') AS pa, COUNT(*) AS n '
-            . $from . $having[0] . ' ORDER BY ' . $order . ' ' . $dir . ($order === 'p.name' ? '' : ', computers DESC') . ', p.name, p.type LIMIT ' . $query->limit . ' OFFSET ' . $query->offset,
+            . $from . $having[0] . ' ORDER BY ' . $order . ' ' . $dir . ($order === 'MAX(p.name)' ? '' : ', computers DESC') . ', MAX(p.name), MAX(p.type) LIMIT ' . $query->limit . ' OFFSET ' . $query->offset,
             [...$params, ...$having[1]],
         );
         $items = [];
@@ -88,7 +92,8 @@ final class WazuhPackageReader implements AppsToUpdateSource
     public function byDevice(?int $actorUserId, ?array $visibleClientIds, int $clientId, int $deviceId, AppsQuery $query): ?array
     {
         $clients = $this->scope($actorUserId, $visibleClientIds, $clientId);
-        if ($clients === [] || $this->sql->val('SELECT 1 FROM security_wazuh_link WHERE client_id = ? AND device_id = ? AND suspended_at IS NULL AND missing_count = 0', [$clientId, $deviceId]) === null) {
+        [$act, $ap] = ($this->active ?? new ActiveSelection())->rows('device_id', 'client_id');
+        if ($clients === [] || $this->sql->val('SELECT 1 FROM security_wazuh_link WHERE client_id = ? AND device_id = ? AND suspended_at IS NULL AND missing_count = 0 AND ' . $act, [$clientId, $deviceId, ...$ap]) === null) {
             return null;
         }
         $data = $this->data($clients, $deviceId);
@@ -122,15 +127,80 @@ final class WazuhPackageReader implements AppsToUpdateSource
         return ['total' => $total, 'items' => $items, 'data' => $data];
     }
 
+    /** @return list<string> */
+    public function states(): array
+    {
+        return UpdateDeviceList::APP_STATES;
+    }
+
+    /**
+     * The computers behind one row of {@see byApp()} (`key` is the row's `key`), for `GET endpoint_devices/app_devices?kind=wazuh`. Only the computers whose link is in
+     * force and that are active, of the clients handed in (never `null`: it is refused), so `total` is the row's `computers` and the list matches the number. `state` is
+     * `available` when a fixed version is known or partly known, else `no_fix`; `blocked_by` as for the other kinds. Each item says how old its data is (`read_at`) and
+     * `note`: `not_on_manager` when the manager has no such agent any more (the stored rows are shown as they were), `not_read_completely` when the last read of the computer
+     * did not finish. `data` is that of {@see byApp()}: how many computers are `not read yet`, cut, or not shown.
+     *
+     * @param list<int>|null $visibleClientIds
+     * @param array{q:string,sort:string,dir:string,limit:int,offset:int,state:?string} $options
+     */
+    public function devices(?int $actorUserId, ?array $visibleClientIds, string $key, ?int $clientId, array $options): ?array
+    {
+        if ($visibleClientIds === null || preg_match('/^[0-9a-f]{40}$/D', $key) !== 1) {
+            return null;
+        }
+        $clients = $this->scope($actorUserId, $visibleClientIds, $clientId);
+        if ($clients === []) {
+            return null;
+        }
+        [$where, $params] = $this->filter($clients, new AppsQuery(), null);
+        $base = 'FROM security_wazuh_package p ' . self::LIVE . ' STRAIGHT_JOIN endpoint_agent_devices d ON d.device_id = p.device_id '
+            . 'LEFT JOIN security_wazuh_package_state s ON s.device_id = p.device_id AND s.client_id = p.client_id AND s.agent_id = p.agent_id AND s.connection_key = p.connection_key '
+            . 'WHERE ' . $where . ' AND SHA1(CONCAT(p.type, CHAR(0), p.name)) = ?';
+        $bp = [...$params, $key];
+        if ((int) $this->sql->val('SELECT EXISTS (SELECT 1 ' . $base . ')', $bp) === 0) {
+            return null;
+        }
+        $where2 = '';
+        $wp = [];
+        if ($options['q'] !== '') {
+            $where2 = " AND d.hostname LIKE ? ESCAPE '!'";
+            $wp[] = UpdateDeviceList::like($options['q']);
+        }
+        $state = "IF(SUM(p.fix_state <> 'none') > 0, 'available', 'no_fix')";
+        $having = '';
+        $hp = [];
+        if ($options['state'] !== null) {
+            $having = " HAVING $state = ?";
+            $hp[] = $options['state'];
+        }
+        $group = ' GROUP BY p.device_id, d.client_id, d.hostname, d.asset_id, d.pending_reboot, d.last_checkin_at, s.cut_reason';
+        $total = (int) $this->sql->val('SELECT COUNT(*) FROM (SELECT p.device_id ' . $base . $where2 . $group . $having . ') t', [...$bp, ...$wp, ...$hp]);
+        $order = UpdateDeviceList::orderBy($options['sort'], $options['dir'], ['hostname' => 'd.hostname', 'state' => $state, 'version' => 'MAX(p.version)', 'last_seen_at' => 'MAX(p.detected_at)']);
+        $rows = $this->sql->all(
+            "SELECT p.device_id, d.client_id, d.hostname, d.asset_id, d.pending_reboot, d.last_checkin_at, MAX(p.version) AS version, MAX(CASE WHEN p.fix_state = 'known' THEN p.fixed_version END) AS target_version, $state AS state, "
+            . 'MAX(p.detected_at) AS last_seen_at, MAX(p.read_at) AS data_read_at, s.cut_reason AS cut_reason ' . $base . $where2 . $group . $having . ' ORDER BY ' . $order . ' LIMIT ' . (int) $options['limit'] . ' OFFSET ' . (int) $options['offset'],
+            [...$bp, ...$wp, ...$hp],
+        );
+        $items = UpdateDeviceList::items($rows, $this->names, $this->offlineBefore === null ? null : ($this->offlineBefore)());
+        foreach ($items as $i => $item) {
+            $reason = (string) ($rows[$i]['cut_reason'] ?? '');
+            $items[$i]['read_at'] = self::iso($rows[$i]['data_read_at'] ?? null);
+            $items[$i]['note'] = $reason === 'gone' ? 'not_on_manager' : ($reason !== '' ? 'not_read_completely' : null);
+        }
+
+        return ['total' => $total, 'items' => $items, 'data' => $this->data($clients, null)];
+    }
+
     public function cves(?int $actorUserId, ?array $visibleClientIds, int $clientId, int $deviceId, string $name, string $type, string $version): ?array
     {
         $clients = $this->scope($actorUserId, $visibleClientIds, $clientId);
         if ($clients === []) {
             return null;
         }
+        [$act, $ap] = ($this->active ?? new ActiveSelection())->rows('p.device_id', 'p.client_id');   // a retired computer answers like an unknown one
         $r = $this->sql->one(
-            'SELECT p.name, p.type, p.version, p.cve_count, p.cve_json, p.cves_cut FROM security_wazuh_package p ' . self::LIVE . ' WHERE p.client_id = ? AND p.device_id = ? AND p.package_key = ?',
-            [$clientId, $deviceId, sha1(strtolower($type) . '|' . $name . '|' . $version)],
+            'SELECT p.name, p.type, p.version, p.cve_count, p.cve_json, p.cves_cut FROM security_wazuh_package p ' . self::LIVE . ' WHERE p.client_id = ? AND p.device_id = ? AND p.package_key = ? AND ' . $act,
+            [$clientId, $deviceId, sha1(strtolower($type) . '|' . $name . '|' . $version), ...$ap],
         );
         if ($r === null) {
             return null;
@@ -149,6 +219,10 @@ final class WazuhPackageReader implements AppsToUpdateSource
     {
         $where = 'p.client_id IN (' . implode(',', array_fill(0, count($clients), '?')) . ')';
         $params = $clients;
+        // only computers that are active (not retired, not revoked, client not archived), as every other list of computers
+        [$act, $ap] = ($this->active ?? new ActiveSelection())->rows('p.device_id', 'p.client_id');
+        $where .= ' AND ' . $act;
+        array_push($params, ...$ap);
         if ($deviceId !== null) {
             $where .= ' AND p.device_id = ?';
             $params[] = $deviceId;
@@ -193,7 +267,7 @@ final class WazuhPackageReader implements AppsToUpdateSource
     private function appRow(array $r, array $clients, string $where, array $params): array
     {
         $detail = $this->sql->all(
-            'SELECT p.version, p.fixed_version, p.fix_state, p.fix_values_json, p.cve_json, p.cves_cut FROM security_wazuh_package p ' . self::LIVE . ' WHERE ' . $where . ' AND p.name = ? AND p.type = ? LIMIT ' . ($this->detailRows + 1),
+            'SELECT p.version, p.fixed_version, p.fix_state, p.fix_values_json, p.cve_json, p.cves_cut FROM security_wazuh_package p ' . self::LIVE . ' WHERE ' . $where . ' AND CAST(p.name AS BINARY) = ? AND CAST(p.type AS BINARY) = ? LIMIT ' . ($this->detailRows + 1),
             [...$params, (string) $r['name'], (string) $r['type']],
         );
         $limited = count($detail) > $this->detailRows;   // more rows than are looked at: the CVE list is then not the whole one
@@ -269,6 +343,7 @@ final class WazuhPackageReader implements AppsToUpdateSource
         }
         $in = implode(',', array_fill(0, count($clients), '?'));
         $params = $clients;
+        [$act, $ap] = ($this->active ?? new ActiveSelection())->rows('l.device_id', 'l.client_id');
         $dev = '';
         if ($deviceId !== null) {
             $dev = ' AND l.device_id = ?';
@@ -277,8 +352,8 @@ final class WazuhPackageReader implements AppsToUpdateSource
         $r = $this->sql->one(
             'SELECT COUNT(*) AS total, SUM(s.read_at IS NOT NULL) AS read_n, SUM(s.device_id IS NOT NULL AND s.complete = 0) AS cut_n, MIN(s.read_at) AS oldest, MAX(s.read_at) AS newest, SUM(s.cut_reason = \'not_understood\') AS misread, MAX(s.cut_reason) AS reason '
             . 'FROM security_wazuh_link l LEFT JOIN security_wazuh_package_state s ON s.device_id = l.device_id AND s.client_id = l.client_id AND s.agent_id = l.agent_id AND s.connection_key = l.connection_key '
-            . "WHERE l.client_id IN ($in) AND l.suspended_at IS NULL AND l.missing_count = 0" . $dev,
-            $params,
+            . "WHERE l.client_id IN ($in) AND l.suspended_at IS NULL AND l.missing_count = 0 AND $act" . $dev,
+            [...$clients, ...$ap, ...($deviceId !== null ? [$deviceId] : [])],
         ) ?? [];
         $total = (int) ($r['total'] ?? 0);
         $read = (int) ($r['read_n'] ?? 0);
@@ -288,7 +363,7 @@ final class WazuhPackageReader implements AppsToUpdateSource
         $out['computers_cut'] = (int) ($r['cut_n'] ?? 0);
         $out['being_read'] = $out['computers_not_read'] > 0;   // the next scheduled sync reads the computers that were never read
         // linked computers of the caller's clients that are not in the list: their link is suspended or their agent is missing from the manager
-        $hidden = $this->sql->one("SELECT COUNT(*) AS n FROM security_wazuh_link l WHERE l.client_id IN ($in) AND (l.suspended_at IS NOT NULL OR l.missing_count > 0)" . $dev, $params);
+        $hidden = $this->sql->one("SELECT COUNT(*) AS n FROM security_wazuh_link l WHERE l.client_id IN ($in) AND (l.suspended_at IS NOT NULL OR l.missing_count > 0) AND $act" . $dev, [...$clients, ...$ap, ...($deviceId !== null ? [$deviceId] : [])]);
         $out['computers_not_shown'] = (int) ($hidden['n'] ?? 0);
         $out['oldest_read_at'] = self::iso($r['oldest'] ?? null);
         $out['newest_read_at'] = self::iso($r['newest'] ?? null);

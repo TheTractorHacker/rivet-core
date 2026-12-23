@@ -11923,14 +11923,17 @@
         "RivetCore\\Security\\Wazuh\\Packages\\WazuhPackageReader": {
             "kind": "final class",
             "implements": [
+                "RivetCore\\Rmm\\Read\\AppDeviceSource",
                 "RivetCore\\Security\\AppsToUpdate\\AppsToUpdateSource"
             ],
             "methods": {
-                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, ?RivetCore\\Contracts\\AccessPolicyInterface $policy = NULL, int $detailRows = 5000)",
+                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, ?RivetCore\\Contracts\\AccessPolicyInterface $policy = NULL, int $detailRows = 5000, ?RivetCore\\Rmm\\Read\\ActiveSelection $active = NULL, ?RivetCore\\Rmm\\Contracts\\RmmAssetNamesInterface $names = NULL, ?Closure $offlineBefore = NULL)",
                 "byApp": "byApp(?int $actorUserId, ?array $visibleClientIds, RivetCore\\Security\\AppsToUpdate\\AppsQuery $query): array",
                 "byDevice": "byDevice(?int $actorUserId, ?array $visibleClientIds, int $clientId, int $deviceId, RivetCore\\Security\\AppsToUpdate\\AppsQuery $query): ?array",
                 "cves": "cves(?int $actorUserId, ?array $visibleClientIds, int $clientId, int $deviceId, string $name, string $type, string $version): ?array",
-                "scope": "scope(?int $actorUserId, ?array $visibleClientIds, ?int $clientId = NULL): array"
+                "devices": "devices(?int $actorUserId, ?array $visibleClientIds, string $key, ?int $clientId, array $options): ?array",
+                "scope": "scope(?int $actorUserId, ?array $visibleClientIds, ?int $clientId = NULL): array",
+                "states": "states(): array"
             }
         },
         "RivetCore\\Security\\Wazuh\\SqlWazuhDeviceDirectory": {
