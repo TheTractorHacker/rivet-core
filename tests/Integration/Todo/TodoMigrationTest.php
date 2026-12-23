@@ -75,8 +75,13 @@ final class TodoMigrationTest extends TestCase
     {
         $this->db->execute('DROP TABLE IF EXISTS rivet_core_migrations');
         $runner = new \RivetCore\Migration\MigrationRunner($this->db, [new Migration0063TodoItems()], new \RivetCore\Tests\Support\FixedClock());
-        $this->assertSame(['0063_todo_items'], $runner->run());
-        $this->assertSame([], $runner->run());
+        try {
+            $this->assertSame(['0063_todo_items'], $runner->run());
+            $this->assertSame([], $runner->run());
+        } finally {
+            // leave no ledger behind: a lone 0063 row would make the next test that runs every migration on this database believe the others were applied
+            $this->db->execute('DROP TABLE IF EXISTS rivet_core_migrations');
+        }
     }
 
     public function testBoardMigrationUpgradesExistingRowsAndIsIdempotent(): void
