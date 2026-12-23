@@ -24,6 +24,8 @@ func TestPowerShellRunsLongScripts(t *testing.T) {
 		"an error ends it":       {long + "throw 'broken'", "", "broken", 1},
 		"the last command fails": {long + "cmd /c exit 3", "", "", 1},
 		"short: the same":        {"cmd /c exit 3", "", "", 1},
+		"ends in a comment":      {long + "Write-Output ok # done", "", "ok", 0},
+		"ends in a continuation": {long + "Write-Output ok `", "", "ok", 0},
 		"not left for children":  {long + "Write-Output \"left: $(@(Get-ChildItem Env:RIVETIT_JOB_SCRIPT_*).Count)\"", "", "left: 0", 0},
 	} {
 		sc, err := BuildScriptCommand(c.script, []byte(c.params))

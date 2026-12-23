@@ -63,7 +63,7 @@ func TestPowerShellScriptsOfEverySizeFit(t *testing.T) {
 			}
 			continue
 		}
-		if carried != script {
+		if carried != script+scriptEnd {
 			t.Errorf("%s: the script changed on the way", name)
 		}
 		if len(command) > 1000 || !strings.HasSuffix(command, ");Remove-Item Env:"+scriptEnv+"*;. $RivetItJob") || strings.Contains(command, script[:20]) {

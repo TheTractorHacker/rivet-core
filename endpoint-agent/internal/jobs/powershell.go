@@ -12,6 +12,10 @@ const (
 
 	// scriptEnv names the environment variables a longer script travels in, numbered from 1.
 	scriptEnv = "RIVETIT_JOB_SCRIPT_"
+
+	// scriptEnd follows a script that is run as a script block: PowerShell exits with 1 when the last command of -EncodedCommand failed, but running a block counts as a
+	// success whatever its last command did. Two line ends, so a comment or a line continuation at the end of the script does not swallow it.
+	scriptEnd = "\n\nif(-not $?){exit 1}"
 )
 
 // powerShellArgs builds the arguments and environment of a PowerShell job. It is platform independent so it is tested on Linux; shell_windows.go uses it.
@@ -30,7 +34,7 @@ func powerShellArgs(script string, params []byte) (args, env []string, err error
 	prelude += pp
 	enc := encodedCommand(prelude + script)
 	if len(enc) > maxEncodedCommandChars {
-		parts := envParts(script)
+		parts := envParts(script + scriptEnd)
 		read := make([]string, len(parts))
 		for i, p := range parts {
 			name := fmt.Sprintf("%s%d", scriptEnv, i+1)
