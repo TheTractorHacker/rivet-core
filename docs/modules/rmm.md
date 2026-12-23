@@ -598,11 +598,13 @@ MeshCentral does not separate clients: one Mesh account reaches every device of 
 | `ScriptActions::cancel` | `rmm.job.approve` | yes | the requester or an administrator withdraws a request; an administrator limited to some clients only a visible one |
 | `ScriptActions::decide` | `rmm.job.approve`, `rmm.software.deploy`, `rmm.patch.manage` | yes | the approval is visible only when its target lies inside the caller's clients (approvalVisible); approving also checks approverScope; (reject) rejecting needs the same visibility as approving; (software) delegates to DeployActions::decideApproval(): every client of the request; (patch) delegates to PatchActions::decideApproval(): every client of the request |
 | `ScriptActions::deleteSchedule` | `rmm.admin` | yes | a schedule of a client the caller cannot see is 404 |
+| `ScriptActions::previewTarget` | `rmm.job.run_saved` | yes | validateFor(): a device or client outside visibleClientIds() does not exist; only visible devices are counted |
 | `ScriptActions::resignScript` | `rmm.admin` | yes (fleet-wide object) | fleetWide() (re-signing rewrites the signature every client's devices verify) |
 | `ScriptActions::retireScript` | `rmm.job.run_script` | yes (fleet-wide object) | fleetWide() |
 | `ScriptActions::runOnDevice` | `rmm.job.run_saved` | yes | device view check (404) before the ability and the script |
 | `ScriptActions::runOnTarget` | `rmm.job.run_saved` | yes | (device) TargetResolver counts only devices inside visibleClientIds(): nothing to run on; (client) TargetResolver counts only devices inside visibleClientIds() |
 | `ScriptActions::saveSchedule` | `rmm.admin` | yes | an existing schedule of a client the caller cannot see is 404; a schedule is scoped by its target; (create) a new schedule may only target devices inside the caller's clients |
+| `ScriptActions::setScheduleOtherRmm` | `rmm.admin` | yes | saveSchedule() with one member: a schedule of a client the caller cannot see is 404 |
 | `ScriptActions::updateScript` | `rmm.job.run_script` | yes (fleet-wide object) | fleetWide(): a caller limited to some clients may not change library scripts (shared by every client) |
 | `SuspensionActions::deviceState` | `rmm.device.view` | yes | DEVICE_VIEW for the device's client -> 404 |
 | `SuspensionActions::get` | `rmm.device.view` | yes | visible(): another client's (or, for a caller limited to some clients, a group's) suspension is 404 |
@@ -729,7 +731,7 @@ Turning it **on** also cancels what automation had already queued for the device
 | A script schedule | when its `include_other_rmm` is on: the default of a new schedule; schedules made before the setting existed stay off |
 | Patch policies and installs, software deployment, enrollment auto-install, a bulk Mesh agent install | no, as before |
 
-The setting is part of what a schedule reaches: changing it needs the permission of any schedule change, is audited, and asks for a new approval when the schedule needs one. `PATCH endpoint_devices/schedules/{id}` with `{"include_other_rmm": true}` (or `ScriptActions::setScheduleOtherRmm($who, $id, true)`) changes only that.
+The setting is part of what a schedule reaches: changing it needs the permission of any schedule change, is audited, and asks for a new approval when the schedule needs one. `PATCH endpoint_devices/schedules/{id}` with `{"include_other_rmm": true}` (or `ScriptActions::setScheduleOtherRmm($who, $id, true)`) changes only that. Like a change of the target it affects the next jobs: jobs the schedule has already queued stay queued.
 
 Counts, always limited to the computers the caller may see: `device_count` (reached), `other_rmm_count` (how many of those another RMM manages) and `skipped_other_rmm` (left out because the setting is off). They are in each schedule of `GET endpoint_devices/schedules` and `GET endpoint_devices/schedules/{id}` (in PHP: `ScheduleService::withReach($rows, $visibleClientIds)`, one query per target type, not per schedule), in the answers of a saved schedule and of a run, and in `POST endpoint_devices/runs/preview` (`ScriptActions::previewTarget()`), which takes the body of a run and queues nothing.
 

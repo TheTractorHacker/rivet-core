@@ -254,6 +254,32 @@ final class ScriptsOtherRmmTest extends AutomationTestCase
         }
     }
 
+    /** A single-device run asked for with include_other_rmm false keeps that choice while it waits. */
+    public function testAWaitingRunOnOneDeviceKeepsTheChoice(): void
+    {
+        $sid = $this->script('Needs approval', ['requires_approval' => true]);
+        $a = $this->h->module->scriptActions();
+        $r = $a->runOnDevice($this->tech, $this->own, ['library_script_id' => $sid, 'include_other_rmm' => false]);
+        $this->assertSame('pending_approval', $r->code, $r->message);
+        $this->h->q("UPDATE endpoint_agent_devices SET device_automation_disabled = 1 WHERE device_id = {$this->own}");
+        $d = $a->decide($this->approver, (int) $r->data['approval_id'], true);
+        $this->assertTrue($d->ok, $d->message);
+        $this->assertSame([0, 0], [$d->data['result']['created'], $this->jobCount($this->own)], 'another RMM took it over meanwhile');
+    }
+
+    /** Switching the setting off behaves like a target change: what is already queued stays, the next slot leaves the computers out. */
+    public function testSwitchingItOffLeavesQueuedJobsLikeATargetChange(): void
+    {
+        $a = $this->h->module->scriptActions();
+        $off = (int) $this->schedule(['name' => 'Off'])['schedule_id'];
+        $moved = (int) $this->schedule(['name' => 'Moved'])['schedule_id'];
+        $this->h->module->housekeeping()->run();
+        $this->assertSame(2, $this->jobCount($this->other));
+        $this->assertTrue($a->setScheduleOtherRmm($this->admin, $off, false)->ok);
+        $this->assertTrue($a->saveSchedule($this->admin, $moved, ['target' => ['type' => 'device', 'id' => $this->own]])->ok);
+        $this->assertSame(['queued', 'queued'], array_column($this->jobs($this->other), 'state'));
+    }
+
     /** The approver's own client scope is checked against the flagged computers too. */
     public function testAnApproverWhoCannotSeeAFlaggedComputerCannotApprove(): void
     {

@@ -323,7 +323,7 @@ final class ScriptActions
             return ActionResult::fail(422, 'invalid', $prep['error']);
         }
         if ($plan['stages'] !== []) {
-            return $this->requestRun($who, $loaded, ['type' => 'device', 'id' => $deviceId], $params, $timeout, 1, $client, $asset, [$deviceId], $ctx, $session, $plan, [$client], true, (int) ($dev['device_automation_disabled'] ?? 0) !== 0 ? 1 : 0);
+            return $this->requestRun($who, $loaded, ['type' => 'device', 'id' => $deviceId], $params, $timeout, 1, $client, $asset, [$deviceId], $ctx, $session, $plan, [$client], $otherRmm, (int) ($dev['device_automation_disabled'] ?? 0) !== 0 ? 1 : 0);
         }
         $r = $this->runner->dispatch($loaded, $dev, $prep, $who->userId, 'manual', ['execution_context' => $ctx, 'user_session' => $session]);
         if (!$r['ok']) {
