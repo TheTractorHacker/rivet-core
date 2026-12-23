@@ -6,7 +6,9 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"strconv"
+	"sync/atomic"
 	"time"
 )
 
@@ -44,14 +46,17 @@ func (c *Client) Instant(ctx context.Context, ticket string, after int64, hold t
 	if c.opt.UserAgent != "" {
 		req.Header.Set("User-Agent", c.opt.UserAgent)
 	}
+	// Only a request that was sent can have been cut while it waited; one that never got through (dial, TLS, proxy CONNECT) says nothing about how long a wait may be.
+	var sent atomic.Bool
+	req = req.WithContext(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{WroteRequest: func(i httptrace.WroteRequestInfo) { sent.Store(i.Err == nil) }}))
 	resp, err := c.waitClient().Do(req)
 	if err != nil {
-		return nil, &APIError{Err: err}
+		return nil, &APIError{Err: err, Sent: sent.Load()}
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, instantBodyMax+1))
 	if err != nil {
-		return nil, &APIError{Err: err}
+		return nil, &APIError{Err: err, Sent: true}
 	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, c.errorFrom(resp, data)

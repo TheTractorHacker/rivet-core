@@ -30,7 +30,62 @@ const (
 	instantPollEvery = 2 * time.Second
 	// jobsPerOffer is how many jobs the server hands out at once; a full answer means there may be more.
 	jobsPerOffer = 5
+	// While waits are kept short, this many undisturbed ones in a row are the reason to try a longer one; twice as many after every setback, up to the limit
+	// (about an hour of 11-second waits).
+	holdCalm    = 10
+	holdCalmMax = 320
 )
+
+// holdLimit is what the agent has learned about how long a request may wait before something on the way ends it. Two cuts in a row shorten the waits; they grow
+// again, one step at a time, when the short ones stay undisturbed. A step that fails goes back at once and the next one is a longer time away, so a proxy that is
+// there to stay costs one cut request now and then, and an outage does not shorten the waits for good.
+type holdLimit struct {
+	limit time.Duration // 0 = none known
+	try   time.Duration // the longer wait being tried, 0 = none
+	cuts  int
+	calm  int // undisturbed waits since the last change
+	need  int // how many it takes for the next step
+}
+
+// ask is how long the next request may wait when the server offers hold.
+func (h *holdLimit) ask(hold time.Duration) time.Duration {
+	if h.limit == 0 {
+		return hold
+	}
+	return min(hold, max(h.limit, h.try))
+}
+
+// answered notes an answer; full: it came after the whole wait, hold: what the server offers.
+func (h *holdLimit) answered(full bool, hold time.Duration) {
+	h.cuts = 0
+	if h.limit == 0 || !full {
+		return
+	}
+	if h.try > 0 {
+		h.limit, h.try, h.calm = h.try, 0, 0
+		if h.limit >= hold {
+			h.limit = 0
+		}
+		return
+	}
+	if h.calm++; h.calm >= h.need {
+		h.try, h.calm = h.limit*2, 0
+	}
+}
+
+// cut notes a request that was ended while it waited.
+func (h *holdLimit) cut(took time.Duration) {
+	h.calm = 0
+	if h.try > 0 {
+		h.try = 0
+		h.need = min(h.need*2, holdCalmMax)
+		return
+	}
+	if h.cuts++; h.cuts >= 2 {
+		h.limit = max(instantHoldMin, took*3/4)
+		h.need = min(max(h.need*2, holdCalm), holdCalmMax)
+	}
+}
 
 // instant is the shared state: the check-in loop sets the ticket, the waiting loop uses it.
 type instant struct {
@@ -44,6 +99,7 @@ type instant struct {
 
 	// test hooks (zero = the constants)
 	retryBase, retryMax, noRoute, pollEvery, minGap, sleepCheck, cutMin time.Duration
+	fullAt                                                              time.Duration // an answer after this long is a whole wait (0 = nine tenths of what was asked)
 	wall                                                                func() time.Time
 }
 
@@ -123,10 +179,10 @@ func (a *Agent) runInstant(ctx context.Context) {
 
 	i := a.inst
 	var after int64
-	failures, cuts, connected := 0, 0, false
-	var holdCap time.Duration // a proxy on the way cuts longer waits (0 = unknown)
+	failures, connected := 0, false
+	var limit holdLimit
 	for ctx.Err() == nil {
-		ticket, hold := i.current()
+		ticket, offered := i.current()
 		c := a.api()
 		if ticket == "" || c == nil {
 			failures = 0
@@ -136,9 +192,7 @@ func (a *Agent) runInstant(ctx context.Context) {
 			}
 			continue
 		}
-		if holdCap > 0 {
-			hold = min(hold, holdCap)
-		}
+		hold := limit.ask(offered)
 		began := time.Now()
 		ans, slept, err := a.waitOnce(ctx, c, ticket, after, hold)
 		if ctx.Err() != nil {
@@ -152,7 +206,12 @@ func (a *Agent) runInstant(ctx context.Context) {
 			if !connected {
 				a.log.Info("instant job delivery is active")
 			}
-			failures, cuts, connected = 0, 0, true
+			failures, connected = 0, true
+			fullAt := i.fullAt
+			if fullAt == 0 {
+				fullAt = hold * 9 / 10
+			}
+			limit.answered(took >= fullAt, offered)
 			if ans.CheckJobs {
 				after = ans.At // the service's own stamp, also when it is lower than the last one: its clock may have been set back
 				i.wantPoll()
@@ -173,14 +232,13 @@ func (a *Agent) runInstant(ctx context.Context) {
 				i.refuse(ticket)
 			case ae != nil && ae.Status >= 300 && ae.Status < 500 && ae.Status != 408 && ae.Status != 429:
 				pause = i.noRoute + a.within(i.noRoute/3)
-			case (ae == nil || ae.Status == 0 || ae.Status == 408 || ae.Status == 504) && took >= i.cutMin && took < hold && hold > instantHoldMin:
+			case ae != nil && (ae.Status == 0 && ae.Sent || ae.Status == 408 || ae.Status == 504) && took >= i.cutMin && took < hold && hold > instantHoldMin:
 				// It was waiting and something on the way ended it before its time. Once is a restarted web server; twice in a row is a proxy with a shorter limit:
-				// ask for shorter waits instead of counting failures.
-				if cuts++; cuts >= 2 {
-					holdCap = max(instantHoldMin, took*3/4)
-				}
+				// ask for shorter waits instead of counting failures, for as long as that is needed (holdLimit).
+				limit.cut(took)
 				pause = a.within(i.retryBase)
 			default:
+				limit.cuts = 0 // not two cuts in a row
 				pause = a.within(min(i.retryBase<<min(failures, 10), i.retryMax))
 				if ae != nil && ae.RetryAfter > 0 {
 					pause = max(pause, ae.RetryAfter+a.within(i.retryBase))

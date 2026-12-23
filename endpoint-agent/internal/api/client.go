@@ -35,6 +35,8 @@ type APIError struct {
 	// module_disabled back-off uses it; everything else keeps the 1 h cap.
 	RetryAfterRaw time.Duration
 	Err           error
+	// Sent: the request went out completely before it failed without an answer (only the waiting request of instant delivery says so).
+	Sent bool
 	// Received is the "received" member of a transfer 409 answer (bytes the server
 	// already holds); nil when the body had none.
 	Received *int64

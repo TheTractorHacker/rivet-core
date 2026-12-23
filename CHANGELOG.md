@@ -40,6 +40,7 @@ All notable changes to RivetCore. Semantic versioning.
   - Automatic installs of approved updates are unchanged.
   - **Edition task:** implement `RmmArchivedClientsInterface`; without it every client counts as active, as before.
 - **Security: the rollback of a company-wide rollout's device can be cancelled (additive).** `POST deployments/{id}/cancel` accepts such a rollback from a person with the company-wide right (also while the host switch is off) and cancels its waiting jobs; before it answered 409 to everybody. Cancelling the rollout itself leaves a rollback running, because it undoes the rollout, and now says so: the rollout answers carry `open_rollbacks` (new `ConfigDeploymentService::openRollbacks()`). **Edition task:** show `open_rollbacks` after a cancel, with a button that cancels each.
+- **Endpoint agent: instant delivery returns to long waits after an outage (no server change).** Two waiting requests cut in a row shorten the waits, for a proxy with a short limit. That stayed until the agent restarted. The waits now grow again, step by step, after at least 10 undisturbed ones; a step that fails goes back at once and the next try comes later each time (up to 320 waits), so a proxy that is there to stay is tried rarely. A connection that never came about (dial, TLS) no longer counts as a cut.
 
 ## 1.0.0-rc.91
 

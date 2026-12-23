@@ -28,7 +28,7 @@ What is signalled: every job that has a user behind it, in every job type. Jobs 
 | | Long poll (chosen) | Server-sent events | WebSocket |
 |---|---|---|---|
 | Proxies that inspect TLS or buffer answers | works: every answer is complete | the message can sit in the proxy's buffer | often blocked, or needs an exception |
-| Idle limits (nginx 60 s, Cloudflare 100 s, others) | an answer comes at least every 55 s; the agent shortens the wait when something cuts it | needs keep-alive messages | needs ping frames |
+| Idle limits (nginx 60 s, Cloudflare 100 s, others) | an answer comes at least every 55 s; the agent shortens the wait when something cuts it, and tries longer ones again after a quiet time | needs keep-alive messages | needs ping frames |
 | Web server configuration | an ordinary location | buffering must be off everywhere on the way | upgrade headers everywhere on the way |
 | Client code | the agent's existing HTTPS client, with its CA file, key pin and proxy settings | a stream parser | a new protocol or library |
 | Cost | about 20 small requests a second per 1,000 agents, none of them to PHP-FPM or the database | none | none |

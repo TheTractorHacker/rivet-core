@@ -3,11 +3,17 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"io"
+	"net"
 	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -426,5 +432,135 @@ func TestInstantShorterWaitsBehindAnImpatientProxy(t *testing.T) {
 		if ws.queries[i] != want {
 			t.Errorf("request %d: %s, want %s", i+1, ws.queries[i], want)
 		}
+	}
+}
+
+// After an outage the waits are long again; a proxy that keeps cutting them is asked less and less often.
+func TestInstantHoldLimitRecoversWithoutFlapping(t *testing.T) {
+	const hold = 50 * time.Second
+	// waits plays n requests against a way that ends a wait after proxy (0 = nothing does) and returns how many were cut.
+	waits := func(h *holdLimit, n int, proxy time.Duration) (cuts int) {
+		for ; n > 0; n-- {
+			if ask := h.ask(hold); proxy > 0 && ask > proxy {
+				h.cut(proxy)
+				cuts++
+			} else {
+				h.answered(true, hold)
+			}
+		}
+		return cuts
+	}
+	var h holdLimit
+	waits(&h, 2, 15*time.Second)
+	if h.ask(hold) != 15*time.Second*3/4 {
+		t.Fatalf("after two cuts: %v", h.ask(hold))
+	}
+	if waits(&h, holdCalm-1, 0); h.ask(hold) != 15*time.Second*3/4 {
+		t.Fatalf("too early: %v", h.ask(hold))
+	}
+	last := h.ask(hold)
+	for i := 0; i < 40; i++ {
+		waits(&h, 1, 0)
+		if now := h.ask(hold); now < last {
+			t.Fatalf("shorter again: %v after %v", now, last)
+		} else {
+			last = now
+		}
+	}
+	if last != hold {
+		t.Fatalf("the outage still shortens the waits: %v", last)
+	}
+
+	h = holdLimit{}
+	waits(&h, 2, 30*time.Second)
+	if cuts := waits(&h, 2000, 30*time.Second); cuts > 11 || cuts < 3 {
+		t.Errorf("a proxy that stays was tried %d times in 2000 waits", cuts)
+	}
+	if h.ask(30*time.Second) > 30*time.Second || h.limit > 30*time.Second {
+		t.Errorf("limit %v", h.limit)
+	}
+	waits(&h, 3*holdCalmMax, 0)
+	if h.ask(hold) != hold {
+		t.Errorf("the proxy is gone: %v", h.ask(hold))
+	}
+
+	// a signal is an early answer: it says nothing about long waits
+	h = holdLimit{}
+	waits(&h, 2, 15*time.Second)
+	for i := 0; i < 100; i++ {
+		h.answered(false, hold)
+	}
+	if h.ask(hold) == hold || h.try != 0 {
+		t.Errorf("signals counted as undisturbed waits: %+v", h)
+	}
+}
+
+// The loop itself: cut twice, then quiet: the server is asked for the whole time again.
+func TestInstantLongWaitsComeBackAfterAnOutage(t *testing.T) {
+	r, ws := instantRig(t)
+	r.a.inst.cutMin, r.a.inst.fullAt = 20*time.Millisecond, time.Nanosecond
+	ws.answer = func(n int, w http.ResponseWriter, _ *http.Request) {
+		if n <= 2 {
+			time.Sleep(40 * time.Millisecond)
+			w.WriteHeader(504)
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]any{"check_jobs": false})
+	}
+	r.startInstant(t)
+	r.a.configureInstant(instantOffer("t"))
+	until(t, "long waits again", func() bool {
+		ws.mu.Lock()
+		defer ws.mu.Unlock()
+		n := len(ws.queries)
+		return n > 3 && strings.HasPrefix(ws.queries[2], "hold=10&") && strings.HasPrefix(ws.queries[n-1], "hold=50&")
+	})
+}
+
+// hangingListener takes its first connections and gives them up during the TLS handshake.
+type hangingListener struct {
+	net.Listener
+	hang atomic.Int32
+}
+
+func (l *hangingListener) Accept() (net.Conn, error) {
+	for {
+		c, err := l.Listener.Accept()
+		if err != nil || l.hang.Add(-1) < 0 {
+			return c, err
+		}
+		time.Sleep(40 * time.Millisecond)
+		c.Close()
+	}
+}
+
+// A server that takes connections and then hangs, or drops packets, never had the request: that is a failure like any other, not a proxy with a short limit.
+func TestInstantConnectionThatNeverStartsIsNotACut(t *testing.T) {
+	r, ws := instantRig(t)
+	r.a.inst.cutMin = 20 * time.Millisecond
+	ts := httptest.NewUnstartedServer(r.s.ts.Config.Handler)
+	front := &hangingListener{Listener: ts.Listener}
+	front.hang.Store(3)
+	ts.Listener = front
+	ts.StartTLS()
+	t.Cleanup(ts.Close)
+	ca := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ts.Certificate().Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := api.New(api.Options{ServerURL: ts.URL, CAFile: ca})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.a.mu.Lock()
+	r.a.client = c
+	r.a.mu.Unlock()
+	r.startInstant(t)
+	r.a.configureInstant(instantOffer("t"))
+	until(t, "the first request that arrives", func() bool { return ws.count() >= 1 })
+	ws.mu.Lock()
+	defer ws.mu.Unlock()
+	if front.hang.Load() >= 0 || ws.queries[0] != "hold=50&after=0" {
+		t.Errorf("asked for %s after an outage", ws.queries[0])
 	}
 }
