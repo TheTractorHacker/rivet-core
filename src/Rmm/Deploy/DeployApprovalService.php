@@ -29,6 +29,14 @@ final class DeployApprovalService
     ) {
     }
 
+    private ?\RivetCore\Rmm\Read\ActiveSelection $active = null;
+
+    /** Which clients are archived. {@see \RivetCore\Rmm\RmmModule} sets it; without it every client is active. @internal */
+    public function setActive(?\RivetCore\Rmm\Read\ActiveSelection $active): void
+    {
+        $this->active = $active;
+    }
+
     /**
      * @param array<string,mixed> $dev
      * @param array<string,mixed> $v
@@ -80,6 +88,12 @@ final class DeployApprovalService
                 $this->sql->run("UPDATE rmm_device_apps SET status = 'queued', reason = ?, updated_at = ? WHERE device_id = ? AND package_id = ? AND status = 'approval'",
                     ['paused: automation is switched off for this device', $this->sql->utcNow(), (int) $dev['device_id'], (int) $v['package_id']]);
                 $out['reason'] = 'automation_disabled';
+            } elseif ($this->active !== null && $this->waitingForAutoInstall((int) $dev['device_id'], (int) $v['package_id']) && ($archived = $this->archived((int) $dev['client_id'])) !== false) {
+                // The same for a client that was archived since. Unknown: asked for again when it is known.
+                $this->sql->run("UPDATE rmm_device_apps SET status = ?, reason = ?, updated_at = ? WHERE device_id = ? AND package_id = ? AND status = 'approval'",
+                    [$archived === true ? 'skipped' : 'queued', $archived === true ? \RivetCore\Rmm\AutoInstall\AutoInstallService::ARCHIVED : 'paused: it cannot be determined whether the client is archived',
+                        $this->sql->utcNow(), (int) $dev['device_id'], (int) $v['package_id']]);
+                $out['reason'] = $archived === true ? 'client_archived' : 'archived_unknown';
             } elseif ($this->argsChanged($request, $dev, $v, (string) $action)) {
                 // CORE-DS-64: a vendor parameter that feeds the install command was changed after the run was asked for; what the second person approved is gone.
                 $out['reason'] = 'parameters_changed';
@@ -122,6 +136,16 @@ final class DeployApprovalService
         }
 
         return !$has || !is_string($request['args_sha256']) || !hash_equals($request['args_sha256'], $now);
+    }
+
+    /** Null: the edition cannot say. */
+    private function archived(int $clientId): ?bool
+    {
+        try {
+            return $this->active?->isArchived($clientId) ?? false;
+        } catch (\Throwable) {
+            return null;
+        }
     }
 
     /** An auto-install plan row of this device and package that is waiting for exactly this kind of approval. */

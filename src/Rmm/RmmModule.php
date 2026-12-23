@@ -1053,7 +1053,12 @@ final class RmmModule
     /** Two-person approval of software runs and assignments. */
     public function deployApprovals(): \RivetCore\Rmm\Deploy\DeployApprovalService
     {
-        return $this->deployApprovals ??= new \RivetCore\Rmm\Deploy\DeployApprovalService($this->sql(), $this->approvals(), $this->deployService(), $this->deployExpectations(), $this->devices(), $this->packageCatalog());
+        if ($this->deployApprovals === null) {
+            $this->deployApprovals = new \RivetCore\Rmm\Deploy\DeployApprovalService($this->sql(), $this->approvals(), $this->deployService(), $this->deployExpectations(), $this->devices(), $this->packageCatalog());
+            $this->deployApprovals->setActive($this->activeSelection());
+        }
+
+        return $this->deployApprovals;
     }
 
     /** Deployment reads: one device, the fleet report. */
@@ -1083,8 +1088,13 @@ final class RmmModule
     /** The software work of the housekeeping pass. */
     public function deployScheduler(): \RivetCore\Rmm\Deploy\DeployScheduler
     {
-        return $this->deployScheduler ??= new \RivetCore\Rmm\Deploy\DeployScheduler($this->sql(), $this->settings(), $this->devices(), $this->deployService(), $this->deployExpectations(),
-            $this->scheduleGate ?? new MaintenanceScheduleGate($this->maintenance(), $this->settings()), $this->autoInstall(), $this->hostedFiles(), $this->dataStores()->deploymentHistory());
+        if ($this->deployScheduler === null) {
+            $this->deployScheduler = new \RivetCore\Rmm\Deploy\DeployScheduler($this->sql(), $this->settings(), $this->devices(), $this->deployService(), $this->deployExpectations(),
+                $this->scheduleGate ?? new MaintenanceScheduleGate($this->maintenance(), $this->settings()), $this->autoInstall(), $this->hostedFiles(), $this->dataStores()->deploymentHistory());
+            $this->deployScheduler->setActive($this->activeSelection(), $this->audit);
+        }
+
+        return $this->deployScheduler;
     }
 
     /** What technicians and administrators do with auto-install (shared by the REST API and the edition's pages). */
@@ -1104,6 +1114,7 @@ final class RmmModule
         if ($this->autoInstall === null) {
             $this->autoInstall = new \RivetCore\Rmm\AutoInstall\AutoInstallService($this->sql(), $this->settings(), $this->deployService(), $this->packageCatalog(), $this->deployExpectations(), $this->packageParams(),
                 $this->deployApprovals(), $this->tenancy, $this->audit);
+            $this->autoInstall->setActive($this->activeSelection());
         }
 
         return $this->autoInstall;

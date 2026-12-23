@@ -17,12 +17,14 @@ final class ArchivedUnknown
 {
     public const SCRIPTS = 2;
     public const PATCHING = 3;
+    public const SOFTWARE = 4;
 
-    /** @param self::SCRIPTS|self::PATCHING $row */
+    private const WHAT = [self::SCRIPTS => 'Script schedules are', self::PATCHING => 'Automatic updates are', self::SOFTWARE => 'Software deployment is'];
+
+    /** @param self::SCRIPTS|self::PATCHING|self::SOFTWARE $row */
     public static function begin(Sql $sql, ?RmmAuditInterface $audit, int $row, \Throwable $why): void
     {
-        $what = $row === self::SCRIPTS ? 'script schedules' : 'automatic updates';
-        error_log("rmm $what (archived clients): " . get_class($why));   // the class only: a database message may quote values
+        error_log('rmm ' . self::WHAT[$row] . ' stopped (archived clients unknown): ' . get_class($why));   // the class only: a database message may quote values
         if ($audit === null) {
             return;
         }
@@ -31,7 +33,7 @@ final class ArchivedUnknown
                 return;   // noted already
             }
             try {
-                $audit->record('Archived Clients Unknown', ucfirst($what) . ' are stopped for ALL clients: it cannot be determined which clients are archived (' . get_class($why) . '). '
+                $audit->record('Archived Clients Unknown', self::WHAT[$row] . ' stopped for ALL clients: it cannot be determined which clients are archived (' . get_class($why) . '). '
                     . 'Every pass tries again; the server\'s error log names each failure.', 0, 0);
             } catch (\Throwable $e) {
                 self::end($sql, $row);   // the next pass tells
@@ -39,11 +41,11 @@ final class ArchivedUnknown
                 throw $e;
             }
         } catch (\Throwable $e) {
-            error_log("rmm $what (archived clients, audit): " . get_class($e));   // for example before migration 0083: the counter still shows it
+            error_log('rmm archived clients unknown (audit): ' . get_class($e));   // for example before migration 0083: the counter still shows it
         }
     }
 
-    /** @param self::SCRIPTS|self::PATCHING $row */
+    /** @param self::SCRIPTS|self::PATCHING|self::SOFTWARE $row */
     public static function end(Sql $sql, int $row): void
     {
         try {

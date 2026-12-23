@@ -385,4 +385,108 @@ final class DeploySchedulerTest extends DeployTestCase
         $this->assertSame('automation_disabled', $this->h->one("SELECT reason FROM endpoint_agent_jobs WHERE job_id = '{$queued[0]['job_id']}'"));
         $this->assertSame(1, (int) $this->h->one("SELECT COUNT(*) FROM endpoint_agent_jobs j JOIN rmm_package_jobs p ON p.job_id = j.job_id WHERE p.source = 'manual' AND j.state = 'queued'"));
     }
+
+    // ------------------------------------------------------------------ archived clients
+
+    /** @return list<string> state and reason of the software jobs of a device, oldest first */
+    private function jobStates(int $device, string $source = 'scheduler'): array
+    {
+        return array_map(static fn (array $r): string => "{$r['type']} {$r['state']} {$r['reason']}", $this->h->rows("SELECT j.type, j.state, j.reason FROM rmm_package_jobs p JOIN endpoint_agent_jobs j ON j.job_id = p.job_id
+            WHERE p.device_id = $device AND p.source = '$source' ORDER BY p.created_at, p.type"));
+    }
+
+    public function testAnArchivedClientGetsNoDetectionAndNoInstallTheOtherClientDoes(): void
+    {
+        [$other, $otherTok] = $this->linked('S2', $this->h->clientB);
+        $this->assign($this->pkg);
+        $this->limits(['software_live_install' => 1]);
+        $this->h->tenancy->archiveClient($this->h->clientA);
+        $r = $this->pass();
+        $this->assertSame([1, 1, 0], [$r['deploy_evaluated'], $r['deploy_detects_queued'], $r['deploy_archived_unknown']]);
+        $this->detectMissing($otherTok, $this->pkg);
+        $this->assertSame(1, $this->pass()['deploy_installs_queued']);
+        $this->assertSame([[], 2], [$this->jobStates($this->dev), count($this->jobStates($other))]);
+
+        // archived between the detection and the install
+        $this->h->tenancy->unarchiveClient($this->h->clientA);
+        $this->assertSame(1, $this->pass()['deploy_detects_queued']);
+        $this->detectMissing($this->tok, $this->pkg);
+        $this->h->tenancy->archiveClient($this->h->clientA);
+        $this->assertSame(0, $this->pass()['deploy_installs_queued']);
+        $this->assertSame(['software_detect succeeded '], $this->jobStates($this->dev));
+    }
+
+    public function testWhatWaitsIsCancelledAPersonsInstallIsNotAndNothingPilesUp(): void
+    {
+        $this->assign($this->pkg);
+        $this->limits(['software_live_install' => 1]);
+        $this->pass();
+        $this->detectMissing($this->tok, $this->pkg);
+        $this->assertSame(1, $this->pass()['deploy_installs_queued']);
+        $this->h->tenancy->archiveClient($this->h->clientA);
+        for ($i = 0; $i < 3; ++$i) {
+            $r = $this->pass();
+            $this->assertSame(0, $r['deploy_detects_queued'] + $r['deploy_installs_queued'] + $r['deploy_dry_runs_queued']);
+        }
+        $this->assertSame(['software_detect succeeded ', 'software_install cancelled client_archived'], $this->jobStates($this->dev));
+        $this->assertSame(0, (int) $this->h->one("SELECT fail_count FROM rmm_package_installs WHERE device_id = {$this->dev}"), 'not a failed attempt');
+
+        // one computer, by hand
+        [$c, $j] = $this->api('POST', [(string) $this->dev, 'deployments', 'run'], $this->admin, ['package_id' => $this->pkg, 'mode' => 'run', 'confirm' => true]);
+        $this->assertSame(202, $c, json_encode($j));
+        $this->pass();
+        $this->assertSame(['software_install queued '], $this->jobStates($this->dev, 'manual'));
+        $this->report($this->tok, $this->offeredOne($this->tok, 'software_install'), 'failed', self::installOut('failed'), 1);
+
+        // active again: one job for what is assigned now
+        $this->h->q("UPDATE rmm_package_installs SET fail_count = 0");
+        $this->h->q("UPDATE rmm_package_jobs SET idem_key = NULL");   // the same install is queued at most once an hour
+        $this->h->tenancy->unarchiveClient($this->h->clientA);
+        $this->assertSame(1, $this->pass()['deploy_installs_queued']);
+        $this->assertSame(0, $this->pass()['deploy_installs_queued']);
+    }
+
+    public function testARunningInstallFinishesWhenTheClientIsArchived(): void
+    {
+        $this->assign($this->pkg);
+        $this->limits(['software_live_install' => 1]);
+        $this->pass();
+        $this->detectMissing($this->tok, $this->pkg);
+        $this->pass();
+        $job = $this->offeredOne($this->tok, 'software_install');
+        $this->h->q("UPDATE endpoint_agent_jobs SET state = 'running', started_at = UTC_TIMESTAMP() WHERE job_id = '{$job['job_id']}'");
+        $this->h->tenancy->archiveClient($this->h->clientA);
+        $this->pass();
+        $this->report($this->tok, $job, 'succeeded', self::installOut('installed'));
+        $this->assertSame('software_install succeeded ', $this->jobStates($this->dev)[1]);
+        $this->assertSame(1, (int) $this->h->one("SELECT installed FROM rmm_package_installs WHERE device_id = {$this->dev}"));
+    }
+
+    public function testUnknownArchivedClientsStopTheDeploymentAndAreShownOnce(): void
+    {
+        $this->assign($this->pkg);
+        $tenancy = new class extends \RivetCore\Testing\InMemoryRmmTenancy {
+            public bool $down = true;
+
+            public function archivedClientIds(): array
+            {
+                return $this->down ? throw new \RuntimeException('no answer') : [];
+            }
+        };
+        $scheduler = $this->h->module->deployScheduler();
+        $scheduler->setActive(new \RivetCore\Rmm\Read\ActiveSelection($tenancy), $this->h->audit);
+        $lines = fn (): array => array_values(array_filter($this->h->audit->records(), static fn (array $r): bool => $r['action'] === 'Archived Clients Unknown'));
+        $log = ini_set('error_log', '/dev/null');
+        for ($i = 0; $i < 3; ++$i) {
+            $r = $this->pass();
+            $this->assertSame([1, 0, 0], [$r['deploy_archived_unknown'], $r['deploy_evaluated'], $r['deploy_detects_queued']]);
+            $this->assertCount(1, $lines());
+        }
+        ini_set('error_log', (string) $log);
+        $this->assertStringContainsString('Software deployment is stopped for ALL clients', $lines()[0]['description']);
+        $tenancy->down = false;
+        $r = $this->pass();
+        $this->assertSame([0, 1], [$r['deploy_archived_unknown'], $r['deploy_detects_queued']]);
+        $this->assertSame(0, (int) $this->h->one('SELECT COUNT(*) FROM rmm_scheduler_watch WHERE id > 1'));
+    }
 }

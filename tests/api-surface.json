@@ -3976,6 +3976,7 @@
         "RivetCore\\Rmm\\AutoInstall\\AutoInstallService": {
             "kind": "final class",
             "constants": {
+                "ARCHIVED": "not installed: the client is archived",
                 "EXPIRE_AFTER_S": 1209600,
                 "MAX_APPS_PER_INSTALLER": 20,
                 "RETRY_AFTER_S": 300,
@@ -3997,12 +3998,14 @@
                 "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Rmm\\Settings\\RmmSettings $settings, RivetCore\\Rmm\\Deploy\\DeployService $service, RivetCore\\Rmm\\Deploy\\PackageCatalog $catalog, RivetCore\\Rmm\\Deploy\\DeployExpectations $expectations, RivetCore\\Rmm\\Deploy\\PackageParams $params, RivetCore\\Rmm\\Deploy\\DeployApprovalService $approvals, RivetCore\\Rmm\\Contracts\\RmmTenancyInterface $tenancy, RivetCore\\Rmm\\Contracts\\RmmAuditInterface $audit)",
                 "advance": "advance(int $batch): array",
                 "deviceApps": "deviceApps(int $deviceId): array",
+                "endForArchived": "endForArchived(RivetCore\\Rmm\\Read\\ActiveSelection $active, array $jobs): void",
                 "onInstallResult": "onInstallResult(int $deviceId, int $packageId, array $parsed, string $mode, bool $lost): void",
                 "packages": "packages(): array",
                 "planDevice": "planDevice(array $dev, ?int $tokenId, string $event): int",
                 "prune": "prune(): int",
                 "recordSelection": "recordSelection(int $tokenId, array $packageIds, int $clientId, int $locationId, int $userId, string $actorName): ?string",
                 "selectable": "selectable(int $clientId, int $locationId, string $os = 'windows'): array",
+                "setActive": "setActive(?RivetCore\\Rmm\\Read\\ActiveSelection $active): void",
                 "setAuto": "setAuto(int $packageId, array $in, int $userId): array",
                 "settingsFor": "settingsFor(int $packageId): array"
             }
@@ -4737,7 +4740,8 @@
                 "clientsOf": "clientsOf(array $request): array",
                 "rejected": "rejected(array $request): void",
                 "requestAssignment": "requestAssignment(array $assignment, string $packageName, int $userId): array",
-                "requestRun": "requestRun(array $dev, array $v, string $action, int $userId, int $maxMinutes): array"
+                "requestRun": "requestRun(array $dev, array $v, string $action, int $userId, int $maxMinutes): array",
+                "setActive": "setActive(?RivetCore\\Rmm\\Read\\ActiveSelection $active): void"
             }
         },
         "RivetCore\\Rmm\\Deploy\\DeployExpectations": {
@@ -4905,7 +4909,8 @@
             "kind": "final class",
             "methods": {
                 "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Rmm\\Settings\\RmmSettings $settings, RivetCore\\Rmm\\Device\\DeviceRepository $devices, RivetCore\\Rmm\\Deploy\\DeployService $service, RivetCore\\Rmm\\Deploy\\DeployExpectations $expectations, ?RivetCore\\Rmm\\Contracts\\ScheduleGateInterface $gate = NULL, ?RivetCore\\Rmm\\AutoInstall\\AutoInstallService $auto = NULL, ?RivetCore\\Rmm\\Deploy\\HostedFiles $hosted = NULL, ?RivetCore\\Rmm\\Store\\DeploymentHistoryStore $history = NULL)",
-                "run": "run(): array"
+                "run": "run(): array",
+                "setActive": "setActive(?RivetCore\\Rmm\\Read\\ActiveSelection $active, ?RivetCore\\Rmm\\Contracts\\RmmAuditInterface $audit = NULL): void"
             }
         },
         "RivetCore\\Rmm\\Deploy\\DeployService": {
