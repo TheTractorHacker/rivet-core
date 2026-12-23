@@ -227,3 +227,15 @@ func (d *secureDir) createExcl(name string, perm os.FileMode) (*os.File, error) 
 
 // removeName unlinks name (a link is removed itself, never followed).
 func (d *secureDir) removeName(name string) error { return unix.Unlinkat(d.fd, name, 0) }
+
+// stillAt reports whether the held file is, now, the file called name in the held directory (same device and inode).
+func (h *heldFile) stillAt(d *secureDir, name string) bool {
+	var st unix.Stat_t
+	if unix.Fstatat(d.fd, name, &st, unix.AT_SYMLINK_NOFOLLOW) != nil {
+		return false
+	}
+	return metaOf(&st).same(h.meta)
+}
+
+// copyAttrsTo: a copy takes no attribute from the source here (there is no read-only attribute to carry).
+func (h *heldFile) copyAttrsTo(out *os.File) {}
