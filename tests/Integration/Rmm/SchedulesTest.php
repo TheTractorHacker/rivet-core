@@ -459,13 +459,23 @@ final class SchedulesTest extends AutomationTestCase
         };
         $this->schedule();
         $m = $this->h->module;
-        $runner = new \RivetCore\Rmm\Scripts\ScheduleRunner($m->sql(), $m->settings(), $m->scripts(), $m->scriptRunner(), new \RivetCore\Rmm\Scripts\TargetResolver($m->sql(), $tenancy, new \RivetCore\Rmm\Read\ActiveSelection($tenancy)), $m->jobExtras());
+        $runner = new \RivetCore\Rmm\Scripts\ScheduleRunner($m->sql(), $m->settings(), $m->scripts(), $m->scriptRunner(), new \RivetCore\Rmm\Scripts\TargetResolver($m->sql(), $tenancy, new \RivetCore\Rmm\Read\ActiveSelection($tenancy)), $m->jobExtras(), audit: $this->h->audit);
+        $lines = fn (): array => array_values(array_filter($this->h->audit->records(), static fn (array $r): bool => $r['action'] === 'Archived Clients Unknown'));
         $log = ini_set('error_log', '/dev/null');
-        $out = $runner->run();
-        ini_set('error_log', (string) $log);
-        $this->assertSame([0, 0], [$out['runs_opened'], $this->jobCount()]);
+        for ($i = 0; $i < 3; ++$i) {
+            $out = $runner->run();
+            $this->assertSame([0, 1, 0], [$out['runs_opened'], $out['archived_unknown'], $this->jobCount()]);
+            $this->assertCount(1, $lines(), 'one line when it begins, not one per pass');
+        }
+        $this->assertStringContainsString('Script schedules are stopped for ALL clients', $lines()[0]['description']);
+        $this->assertStringNotContainsString('no answer', $lines()[0]['description']);
         $tenancy->down = false;
-        $this->assertSame(2, $runner->run()['jobs_created'], 'the time was still due');
+        $out = $runner->run();
+        $this->assertSame([2, 0], [$out['jobs_created'], $out['archived_unknown']], 'the time was still due');
+        $tenancy->down = true;
+        $runner->run();
+        ini_set('error_log', (string) $log);
+        $this->assertCount(2, $lines(), 'it began again');
     }
 
     // ------------------------------------------------------------------ why nobody ran

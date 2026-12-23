@@ -157,6 +157,11 @@ A run on a tag, group, client, site, policy or on all computers leaves them out 
 Nothing piles up: a time or a start that passes while the client is archived is over. The next scheduler pass cancels jobs of a schedule that have not started on such a
 computer (reason `client_archived`). Two things are not taken back: a job that is running, and a bulk run that was queued before the client was archived (it waits
 until it expires; cancel it on the computer). When the archived clients cannot be read, the pass queues nothing and what is due stays due.
+That stops the schedules of ALL clients, so it is shown: housekeeping answers `schedule_archived_unknown` 1 (`patch_archived_unknown` for automatic updates), and one audit line
+"Archived Clients Unknown" is written when it begins.
+
+**Not covered yet: software deployment.** An active assignment of a package still installs, updates and removes software on the computers of an archived client. End the
+assignment, or take the client out of its target.
 
 ## Cost
 

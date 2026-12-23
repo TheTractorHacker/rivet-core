@@ -7,6 +7,7 @@ namespace RivetCore\Rmm\Scripts;
 use RivetCore\Rmm\Contracts\RmmAuditInterface;
 use RivetCore\Rmm\Contracts\ScheduleGateInterface;
 use RivetCore\Rmm\Job\ArchivedClientJobs;
+use RivetCore\Rmm\Job\ArchivedUnknown;
 use RivetCore\Rmm\Job\JobExtras;
 use RivetCore\Rmm\Settings\RmmSettings;
 use RivetCore\Rmm\Support\Sql;
@@ -87,11 +88,11 @@ final class ScheduleRunner
     }
 
     /**
-     * @return array<string,int>
+     * @return array<string,int> `archived_unknown` 1: nothing was done in this pass, because it cannot be determined which clients are archived
      */
     public function run(): array
     {
-        $out = ['due' => 0, 'runs_opened' => 0, 'runs_missed' => 0, 'runs_open' => 0, 'jobs_created' => 0, 'skipped' => 0, 'deferred_by_load' => 0, 'runs_closed' => 0, 'starts' => 0, 'start_jobs' => 0];
+        $out = ['due' => 0, 'runs_opened' => 0, 'runs_missed' => 0, 'runs_open' => 0, 'jobs_created' => 0, 'skipped' => 0, 'deferred_by_load' => 0, 'runs_closed' => 0, 'starts' => 0, 'start_jobs' => 0, 'archived_unknown' => 0];
         $features = $this->settings->features();
         if (!$features['jobs'] || !$features['scripts']) {
             return $out;
@@ -103,10 +104,12 @@ final class ScheduleRunner
             $this->endForArchived($now);
         } catch (\Throwable $e) {
             // Without knowing which clients are archived nothing is queued: what is due stays due for the next pass.
-            error_log('rmm schedules (archived clients): ' . get_class($e));
+            ArchivedUnknown::begin($this->sql, $this->audit, ArchivedUnknown::SCRIPTS, $e);
+            $out['archived_unknown'] = 1;
 
             return $out;
         }
+        ArchivedUnknown::end($this->sql, ArchivedUnknown::SCRIPTS);
         $due = $this->sql->all('SELECT * FROM rmm_schedules WHERE enabled = 1 AND approved_at IS NOT NULL AND next_run_at IS NOT NULL AND next_run_at <= ? ORDER BY next_run_at, schedule_id LIMIT ' . self::PASS_LIMIT,
             [gmdate('Y-m-d H:i:s', $now)]);
         $out['due'] = count($due);

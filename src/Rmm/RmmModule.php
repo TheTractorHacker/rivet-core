@@ -1112,8 +1112,13 @@ final class RmmModule
     /** The patch work of the housekeeping pass. */
     public function patchScheduler(): PatchScheduler
     {
-        return $this->patchScheduler ??= new PatchScheduler($this->sql(), $this->settings(), $this->devices(), $this->patchScans(), $this->patchInstalls(), $this->patchApprovals(), $this->patchCompliance(), $this->patchPolicies(), $this->maintenance(),
-            $this->scheduleGate ?? new MaintenanceScheduleGate($this->maintenance(), $this->settings()), $this->dataStores()->patchHistory(), $this->patchConfigure(), $this->activeSelection());
+        if ($this->patchScheduler === null) {
+            $this->patchScheduler = new PatchScheduler($this->sql(), $this->settings(), $this->devices(), $this->patchScans(), $this->patchInstalls(), $this->patchApprovals(), $this->patchCompliance(), $this->patchPolicies(), $this->maintenance(),
+                $this->scheduleGate ?? new MaintenanceScheduleGate($this->maintenance(), $this->settings()), $this->dataStores()->patchHistory(), $this->patchConfigure(), $this->activeSelection());
+            $this->patchScheduler->setAudit($this->audit);
+        }
+
+        return $this->patchScheduler;
     }
 
     public function checks(): CheckEvaluator

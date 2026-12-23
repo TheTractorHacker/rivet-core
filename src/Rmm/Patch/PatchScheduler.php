@@ -5,9 +5,11 @@ declare(strict_types=1);
 namespace RivetCore\Rmm\Patch;
 
 use RivetCore\Rmm\Alerting\MaintenanceService;
+use RivetCore\Rmm\Contracts\RmmAuditInterface;
 use RivetCore\Rmm\Contracts\ScheduleGateInterface;
 use RivetCore\Rmm\Device\DeviceRepository;
 use RivetCore\Rmm\Job\ArchivedClientJobs;
+use RivetCore\Rmm\Job\ArchivedUnknown;
 use RivetCore\Rmm\Settings\RmmSettings;
 use RivetCore\Rmm\Support\Sql;
 
@@ -54,10 +56,18 @@ final class PatchScheduler
         $this->patchHistory = $history ?? new \RivetCore\Rmm\Store\MariaDb\MariaDbPatchHistoryStore($sql);
     }
 
-    /** @return array<string,int> */
+    private ?RmmAuditInterface $audit = null;
+
+    /** Where a stop of the automatic updates is noted. {@see \RivetCore\Rmm\RmmModule} sets it. @internal */
+    public function setAudit(?RmmAuditInterface $audit): void
+    {
+        $this->audit = $audit;
+    }
+
+    /** @return array<string,int> `patch_archived_unknown` 1: nothing but scans in this pass, because it cannot be determined which clients are archived */
     public function run(): array
     {
-        $out = ['patch_applied' => 0, 'patch_scans_queued' => 0, 'patch_evaluated' => 0, 'patch_approved' => 0, 'patch_installs_queued' => 0, 'patch_dry_runs_queued' => 0, 'patch_install_deferred' => 0, 'patch_pruned' => 0, 'patch_configures_queued' => 0, 'patch_configure_dry_runs_queued' => 0, 'patch_configure_skipped' => 0];
+        $out = ['patch_applied' => 0, 'patch_scans_queued' => 0, 'patch_evaluated' => 0, 'patch_approved' => 0, 'patch_installs_queued' => 0, 'patch_dry_runs_queued' => 0, 'patch_install_deferred' => 0, 'patch_pruned' => 0, 'patch_configures_queued' => 0, 'patch_configure_dry_runs_queued' => 0, 'patch_configure_skipped' => 0, 'patch_archived_unknown' => 0];
         if (!$this->settings->featureOn(PatchProtocol::FEATURE)) {
             return $out;
         }
@@ -73,11 +83,13 @@ final class PatchScheduler
                 $this->active?->forget();
                 $this->cancelForArchived();
             } catch (\Throwable $e) {
-                error_log('rmm patching (archived clients): ' . get_class($e));
+                ArchivedUnknown::begin($this->sql, $this->audit, ArchivedUnknown::PATCHING, $e);
+                $out['patch_archived_unknown'] = 1;
                 $out['patch_pruned'] = $this->prune($limits);
 
                 return $out;
             }
+            ArchivedUnknown::end($this->sql, ArchivedUnknown::PATCHING);
             [$out['patch_evaluated'], $out['patch_approved']] = $this->evaluateDue($batch);
             $r = $this->queueInstalls($limits, $batch);
             $out['patch_installs_queued'] = $r['live'];

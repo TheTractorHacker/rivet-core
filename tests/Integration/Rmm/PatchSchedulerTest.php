@@ -201,6 +201,37 @@ final class PatchSchedulerTest extends PatchTestCase
         $this->assertSame(1, (int) $this->h->one("SELECT COUNT(*) FROM endpoint_agent_jobs WHERE type = 'patch_install' AND device_id = {$this->dev}"));
     }
 
+    public function testUnknownArchivedClientsStopTheInstallsAndAreShownOnce(): void
+    {
+        $this->approvedUpdate();
+        $this->policy(['install_enabled' => true]);
+        $this->limits(['patch_live_install' => 1]);
+        $tenancy = new class extends \RivetCore\Testing\InMemoryRmmTenancy {
+            public bool $down = true;
+
+            public function archivedClientIds(): array
+            {
+                return $this->down ? throw new \RuntimeException('no answer') : [];
+            }
+        };
+        $m = $this->h->module;
+        $scheduler = new \RivetCore\Rmm\Patch\PatchScheduler($m->sql(), $m->settings(), $m->devices(), $m->patchScans(), $m->patchInstalls(), $m->patchApprovals(), $m->patchCompliance(), $m->patchPolicies(),
+            active: new \RivetCore\Rmm\Read\ActiveSelection($tenancy));
+        $scheduler->setAudit($this->h->audit);
+        $lines = fn (): array => array_values(array_filter($this->h->audit->records(), static fn (array $r): bool => $r['action'] === 'Archived Clients Unknown'));
+        $m->settings()->refresh();
+        $log = ini_set('error_log', '/dev/null');
+        for ($i = 0; $i < 3; ++$i) {
+            $this->assertSame([1, 0], [$scheduler->run()['patch_archived_unknown'], $this->installJobs()]);
+            $this->assertCount(1, $lines());
+        }
+        ini_set('error_log', (string) $log);
+        $this->assertStringContainsString('Automatic updates are stopped for ALL clients', $lines()[0]['description']);
+        $tenancy->down = false;
+        $this->assertSame([0, 1], [$scheduler->run()['patch_archived_unknown'], $this->installJobs()]);
+        $this->assertSame(0, (int) $this->h->one('SELECT COUNT(*) FROM rmm_scheduler_watch WHERE id > 1'));
+    }
+
     public function testAWaitingAutomaticInstallAndItsRestartEndWhenTheClientIsArchivedAPersonsInstallDoesNot(): void
     {
         $this->approvedUpdate();

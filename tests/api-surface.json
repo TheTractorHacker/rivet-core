@@ -84,7 +84,8 @@
             "kind": "final class",
             "methods": {
                 "__construct": "__construct(RivetCore\\Database\\DatabaseInterface $database, ?string $key = NULL)",
-                "append": "append(string $insertSql, array $params): int"
+                "append": "append(string $insertSql, array $params): int",
+                "appendIn": "appendIn(string $insertSql, array $params, bool $joined): int"
             }
         },
         "RivetCore\\Audit\\AuditPage": {
@@ -6976,7 +6977,8 @@
             "kind": "final class",
             "methods": {
                 "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Rmm\\Settings\\RmmSettings $settings, RivetCore\\Rmm\\Device\\DeviceRepository $devices, RivetCore\\Rmm\\Patch\\PatchScanService $scans, RivetCore\\Rmm\\Patch\\PatchInstallService $installs, RivetCore\\Rmm\\Patch\\PatchApprovalService $approvals, RivetCore\\Rmm\\Patch\\PatchComplianceService $compliance, RivetCore\\Rmm\\Patch\\PatchPolicyStore $policies, ?RivetCore\\Rmm\\Alerting\\MaintenanceService $maintenance = NULL, ?RivetCore\\Rmm\\Contracts\\ScheduleGateInterface $gate = NULL, ?RivetCore\\Rmm\\Store\\PatchHistoryStore $history = NULL, ?RivetCore\\Rmm\\Patch\\PatchConfigureService $configures = NULL, ?RivetCore\\Rmm\\Read\\ActiveSelection $active = NULL)",
-                "run": "run(): array"
+                "run": "run(): array",
+                "setAudit": "setAudit(?RivetCore\\Rmm\\Contracts\\RmmAuditInterface $audit): void"
             }
         },
         "RivetCore\\Rmm\\Patch\\WindowsUpdatePlan": {
@@ -13974,6 +13976,7 @@
         "RivetCore\\Rmm\\Instant\\InstantShard",
         "RivetCore\\Rmm\\Instant\\InstantTicket",
         "RivetCore\\Rmm\\Job\\ArchivedClientJobs",
+        "RivetCore\\Rmm\\Job\\ArchivedUnknown",
         "RivetCore\\Rmm\\Migration\\AlertingSchema",
         "RivetCore\\Rmm\\Migration\\AutoInstallSchema",
         "RivetCore\\Rmm\\Migration\\BudgetSchema",
