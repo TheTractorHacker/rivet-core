@@ -30,6 +30,9 @@ use RivetCore\Security\SecuritySystemActor;
  */
 final class WazuhScheduledSync
 {
+    /** Time one run may spend on reading the vulnerable-packages lists of all its clients (the rest is read by the next run). */
+    public const PACKAGE_BUDGET_SECONDS = 90;
+
     /** A manual sync of one connection is refused when the connection was synced less than this many seconds ago. */
     public const MANUAL_COOLDOWN_SECONDS = 60;
 
@@ -43,6 +46,8 @@ final class WazuhScheduledSync
         private readonly SecurityFindingStore $findings,
         private readonly ?WazuhSyncStateStore $state = null,
         private readonly int $manualCooldownSeconds = self::MANUAL_COOLDOWN_SECONDS,
+        private readonly ?Packages\PackageSync $packages = null,
+        private readonly int $packageBudgetSeconds = self::PACKAGE_BUDGET_SECONDS,
     ) {
     }
 
@@ -223,6 +228,9 @@ final class WazuhScheduledSync
                 $before = $res['findings'];
                 $complete = true;
                 $kinds = ['vulnerability' => 'ok', 'sca' => 'ok', 'fim' => 'ok'];
+                if ($actor instanceof SecuritySystemActor) {
+                    $this->readPackages($import, $global && $clientId === SecurityIntegrationStore::GLOBAL_CLIENT_ID);   // before the findings, so their text can say which apps need updating
+                }
                 foreach ($import as $client) {
                     // one client of the company-wide connection at a time, never while that client's own run is going on
                     $clientLock = $global && $clientId === SecurityIntegrationStore::GLOBAL_CLIENT_ID ? $this->lockName('0:' . $client) : null;
@@ -318,6 +326,64 @@ final class WazuhScheduledSync
     private function storeFailure(int $scope, \Throwable $e, bool $agentsRead): void
     {
         $this->state?->recordFailure($scope, $e instanceof WazuhException ? $e->getMessage() : ($agentsRead ? 'The Wazuh findings could not be imported.' : 'The Wazuh sync failed.'));
+    }
+
+    /** @var array<int,array{read:int,cut:int,failed:int,left:int,stopped:?string}> client id => what the last run of the package sync did */
+    private array $packageRuns = [];
+
+    /**
+     * What the last runs did with the vulnerable-packages list, per client (for the status page and tests).
+     *
+     * @return array<int,array{read:int,cut:int,failed:int,left:int,stopped:?string}>
+     */
+    public function lastPackageRuns(): array
+    {
+        return $this->packageRuns;
+    }
+
+    /**
+     * Reads the package lists of these clients, all in one run with one time budget and one order (oldest read first over all of them). Only the scheduled
+     * run does this: a person's "sync now" returns at once and the next scheduled run reads (the page says "is being read"). Never breaks the sync: a package list
+     * that cannot be read is shown as it was, with its age.
+     *
+     * @param list<int> $clients
+     */
+    private function readPackages(array $clients, bool $lockClients): void
+    {
+        if ($this->packages === null) {
+            return;
+        }
+        $held = [];
+        try {
+            $sources = [];
+            foreach ($clients as $client) {
+                if ($lockClients) {
+                    // one client of the company-wide connection at a time, never while that client's own run is going on
+                    $name = $this->lockName('0:' . $client);
+                    if (!$this->tryLock($name)) {
+                        continue;
+                    }
+                    $held[] = $name;
+                }
+                $src = $this->provider->packageSource($client);
+                if ($src !== null) {
+                    $sources[$client] = $src;
+                }
+            }
+            if ($sources === []) {
+                return;
+            }
+            // is the agent still the computer the link was made with? asked right before rows are replaced, for that one agent, fresh (never the short cache):
+            // an id that was handed out again after the first read must not store another computer's apps, and no full agent list is read for it
+            $still = fn (int $client, string $agentId, int $deviceId): string => $this->provider->stillReadable($client, $agentId, $deviceId);
+            $this->packageRuns = $this->packages->runAll($sources, hrtime(true) + $this->packageBudgetSeconds * 1_000_000_000, $still) + $this->packageRuns;
+        } catch (\Throwable $e) {
+            error_log('security wazuh packages: ' . get_class($e));
+        } finally {
+            foreach ($held as $name) {
+                $this->sql->run('DO RELEASE_LOCK(?)', [$name]);
+            }
+        }
     }
 
     /**

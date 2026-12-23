@@ -232,6 +232,19 @@ Scans and quarantine actions are signed jobs; these routes only queue them. The 
 
 Also: `POST wazuh/devices/{device_id}/link` refuses a computer whose link is in force (`409`, "Unlink it first"; a hidden or waiting link is what it replaces) and takes the optional `agent_name` the person chose (`409` when the agent with that id has another name now). `PUT security_integrations/{provider}` accepts the `version` the caller read (the connection's `version` is now in every answer); a stale one is `409`. `GET wazuh/suggestions` takes `limit` (1 to 500) and `after_id` and answers `next_after_id` (`null` on the last page).
 
+### Apps that need updating
+
+`GET security_apps` (`security.view`; 404 while the `wazuh` switch is off): per app over the computers the caller may see. Query: `client_id`, `severity` (`low|medium|high|critical`, the minimum), `fix` (`true`: a fix is known or partly known; `false`), `q` (name contains), `sort` (`severity` default, `computers`, `cves`, `score`, `name`), `dir`, `limit` (1 to 100, default 50), `offset`. Sorting and paging are on the server.
+
+```json
+{"total": 137,
+ "items": [{"key": "<40 hex characters>", "name": "Google Chrome", "type": "msi", "computers": 12, "versions": ["124.0.1", "126.0.2"], "fixed_version": "131.0.6778.86", "fix_state": "known", "fixed_versions": [],
+            "cve_count": 41, "cve_count_exact": true, "evaluating_count": 0, "unknown_count": 2, "worst_severity": "critical", "top_score": 9.8, "sources": ["wazuh"], "can_install": false}],
+ "data": {"oldest_read_at": "2026-12-22T01:00:04Z", "newest_read_at": "2026-12-22T09:00:11Z", "computers_total": 300, "computers_read": 75, "computers_not_read": 225, "computers_cut": 2, "computers_not_shown": 1, "being_read": true, "held": false, "cut_reason": "not_understood", "cut_text": "The answer of Wazuh was not understood for some computers; their lists are shown as they were."}}
+```
+
+`GET security_apps/devices/{device_id}?client_id=1` answers the same rows for one computer (one row per app and installed version; plus `cves_cut`, `detected_at`, `read_at`; `data` is that computer's). `GET security_apps/cves?client_id=1&device_id=12&name=Google%20Chrome&type=msi&version=124.0.1` answers `{"name": "Google Chrome", "type": "msi", "version": "124.0.1", "cve_count": 31, "cves": ["CVE-2026-1"], "cves_cut": true}` (the 25 worst; `404` for a computer or app the caller may not see). `cve_count` of the grouped answer is the number of distinct CVEs when `cve_count_exact`, otherwise "at least" the highest number on one computer. See [wazuh.md](wazuh.md) ("Apps that need updating") for where the data comes from, how fixed versions are found and what `data` means. Names and versions come from the computers: they are stored as plain text and the page must escape them. A list instead of a value (`name[]=a`) or a value longer than 400 characters answers `422`. `key` of a row is the stable, URL-safe key of the app (type and name, no version; the same on every computer). The path segment is `SecurityIntegrationApi::APPS` (`FLEET` is unchanged).
+
 `POST wazuh/sync` (`security.manage`), body `{"client_id": 1}`: links agents to the client's devices by host name (see [wazuh.md](wazuh.md); ambiguous and unmatched agents are listed, never linked, never created as devices):
 
 ```json
@@ -387,3 +400,4 @@ See `docs/modules/wazuh.md` ("Suspended links, binding and what a person decided
 Round 3 (see `docs/modules/wazuh.md`, "What is hidden, missing or paused"): `GET wazuh/hidden_links` (administrator, `?client_id=`), `POST wazuh/hidden_links/{device_id}/restore` and `.../discard` (body `client_id`), `POST wazuh/accept_rebuild` (body `client_id`, 0 or none = company-wide; answers `adopted` and `waiting`). `GET security_state/devices` and the overview carry `coverage.hidden`, `findings.hidden` and a device `hidden` object; the Wazuh sync state adds `hidden_links`, `findings_hidden`, `missing_agents`, `kinds` and `hold`. Saving a connection with an outdated `version` answers `409 {"code":"conflict"}`. A run result may carry `skipped`.
 
 Round 4: `POST wazuh/devices/{device_id}/link` (administrator; body `client_id`, `agent_id`) links a computer to an agent by hand, the way out when `restore` or `confirm` answers `409`. `GET wazuh/hidden_links` and `GET wazuh/suggestions` add `current_agent_name`, `current_agent_ip` and `current_agent_state` (`same|different|gone|unknown`).
+

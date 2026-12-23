@@ -721,10 +721,10 @@ final class RmmModule
     {
         $res = $this->wazuhResolver();
         if ($res !== null && !$budgeted) {
-            return $this->wazuhProviderSyncObj ??= new \RivetCore\Security\Wazuh\WazuhProvider($res, $this->wazuhTransport(), new \RivetCore\Security\Wazuh\SqlWazuhDeviceDirectory($this->sql()), $this->clock, null, new \RivetCore\Security\Wazuh\WazuhLinkStore($this->sql()));
+            return $this->wazuhProviderSyncObj ??= new \RivetCore\Security\Wazuh\WazuhProvider($res, $this->wazuhTransport(), new \RivetCore\Security\Wazuh\SqlWazuhDeviceDirectory($this->sql()), $this->clock, null, new \RivetCore\Security\Wazuh\WazuhLinkStore($this->sql()), new \RivetCore\Security\Wazuh\Packages\PackageSummary($this->sql()));
         }
 
-        return $res === null ? null : ($this->wazuhProviderObj ??= new \RivetCore\Security\Wazuh\WazuhProvider($res, $this->wazuhTransport(true), new \RivetCore\Security\Wazuh\SqlWazuhDeviceDirectory($this->sql()), $this->clock, null, new \RivetCore\Security\Wazuh\WazuhLinkStore($this->sql())));
+        return $res === null ? null : ($this->wazuhProviderObj ??= new \RivetCore\Security\Wazuh\WazuhProvider($res, $this->wazuhTransport(true), new \RivetCore\Security\Wazuh\SqlWazuhDeviceDirectory($this->sql()), $this->clock, null, new \RivetCore\Security\Wazuh\WazuhLinkStore($this->sql()), new \RivetCore\Security\Wazuh\Packages\PackageSummary($this->sql())));
     }
 
     /** @param bool $asSystem true for the scheduled pass: no acting user, so no policy question (the sync was authorized when the integration was saved) */
@@ -750,7 +750,7 @@ final class RmmModule
         $m = $this->wazuhManagement($asSystem, false);   // a sync keeps the longer limit, also when a person starts it
         $p = $this->wazuhProvider(false);
 
-        return $m === null || $p === null ? null : new \RivetCore\Security\Wazuh\WazuhScheduledSync($this->sql(), $m, $p, $this->securityFindings(), new \RivetCore\Security\Wazuh\WazuhSyncStateStore($this->sql()), max(0, (int) ($this->options['wazuh_sync_cooldown'] ?? \RivetCore\Security\Wazuh\WazuhScheduledSync::MANUAL_COOLDOWN_SECONDS)));
+        return $m === null || $p === null ? null : new \RivetCore\Security\Wazuh\WazuhScheduledSync($this->sql(), $m, $p, $this->securityFindings(), new \RivetCore\Security\Wazuh\WazuhSyncStateStore($this->sql()), max(0, (int) ($this->options['wazuh_sync_cooldown'] ?? \RivetCore\Security\Wazuh\WazuhScheduledSync::MANUAL_COOLDOWN_SECONDS)), new \RivetCore\Security\Wazuh\Packages\PackageSync(new \RivetCore\Security\Wazuh\Packages\PackageStore($this->sql())));
     }
 
     /**
@@ -910,7 +910,14 @@ final class RmmModule
             fn () => $this->wazuhManagement(),
             ($r = $this->options['security_roles'] ?? null) instanceof \RivetCore\Security\SecurityRoleResolver ? $r : null,
             fn () => $this->wazuhSync(),
+            fn () => $this->wazuhPackageReader(),
         );
+    }
+
+    /** The "apps to update" list of the Wazuh-linked computers (stored data only; `null` while the `wazuh` switch is off). */
+    public function wazuhPackageReader(): ?\RivetCore\Security\Wazuh\Packages\WazuhPackageReader
+    {
+        return $this->settings()->featureOn('wazuh') ? new \RivetCore\Security\Wazuh\Packages\WazuhPackageReader($this->sql(), $this->policy) : null;
     }
 
     /** Configuration management routes (`security_config/...`; 404 while `config_management` is off). */

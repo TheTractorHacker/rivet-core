@@ -8,6 +8,7 @@ use RivetCore\Rmm\Authz\RmmPrincipal;
 use RivetCore\Rmm\Device\DeviceRepository;
 use RivetCore\Rmm\Settings\RmmSettings;
 use RivetCore\Rmm\Support\Sql;
+use RivetCore\Security\AppsToUpdate\AppsQuery;
 use RivetCore\Security\ClamAv\ClamAvService;
 use RivetCore\Security\ClamAv\QuarantineRecord;
 use RivetCore\Security\ClamAv\QuarantineStatus;
@@ -48,6 +49,9 @@ use RivetCore\Security\Wazuh\WazuhManagement;
  *   GET          clamav/scans                               ClamAV job history (device_id, kind, state, limit, offset)
  *   POST         clamav/findings/{id}/quarantine            quarantine the file a finding names (the path is the finding's, never the request's)
  *   POST         clamav/quarantine/{id}/restore|false_positive|delete
+ *   GET          security_apps                              apps that need updating (from the stored Wazuh packages): per app over the computers the caller may see (client_id, severity, fix, q, sort, dir, limit, offset)
+ *   GET          security_apps/devices/{id}                 the same rows for one computer (client_id)
+ *   GET          security_apps/cves                         the CVE ids of one app on one computer (client_id, device_id, name, type, version)
  *   GET          wazuh/agents|groups                        read the manager (client_id)
  *   GET          wazuh/agent_overview                       the agents, their groups and the groups' counts of several clients in one answer, from the list the last sync stored (client_ids=1,2 or none = every client the caller may see; refresh=1 asks the manager live)
  *   POST         wazuh/sync|groups                          link agents to devices, create a group
@@ -72,6 +76,9 @@ final class SecurityIntegrationApi
 
     public const FLEET = ['security_integrations', 'security_findings', 'security_state', 'clamav', 'wazuh'];
 
+    /** First path segment of the apps-to-update list, kept apart from {@see FLEET} so that constant's value is unchanged. */
+    public const APPS = ['security_apps'];
+
     /**
      * @param \Closure():ProviderRegistry $registry
      * @param \Closure():?SecurityIntegrationStore $integrations null when the edition passed no envelope (secrets cannot be sealed)
@@ -81,6 +88,7 @@ final class SecurityIntegrationApi
      * @param \Closure():QuarantineStore $quarantine
      * @param \Closure():?WazuhManagement $wazuh
      * @param \Closure():?\RivetCore\Security\Wazuh\WazuhScheduledSync|null $wazuhSync the Wazuh sync (`POST wazuh/sync_now`)
+     * @param \Closure():?\RivetCore\Security\AppsToUpdate\AppsToUpdateSource|null $apps the "apps to update" list (`security_apps`)
      */
     public function __construct(
         private readonly SecurityHttp $http,
@@ -96,6 +104,7 @@ final class SecurityIntegrationApi
         private readonly \Closure $wazuh,
         private readonly ?\RivetCore\Security\SecurityRoleResolver $roles = null,
         private readonly ?\Closure $wazuhSync = null,
+        private readonly ?\Closure $apps = null,
     ) {
     }
 
@@ -111,6 +120,7 @@ final class SecurityIntegrationApi
             'security_state' => $this->stateRoute($req, $who, $method, $rest),
             'clamav' => $this->clamavRoute($req, $who, $method, $rest),
             'wazuh' => $this->wazuhRoute($req, $who, $method, $rest),
+            'security_apps' => $this->appsRoute($req, $who, $method, $rest),
             default => SecurityHttp::notFound(),
         };
     }
@@ -766,6 +776,66 @@ final class SecurityIntegrationApi
             };
 
             return self::queued($r);
+        });
+    }
+
+    // ------------------------------------------------------------------ apps to update
+
+    /** @param list<string> $rest */
+    private function appsRoute(RmmRequest $req, RmmPrincipal $who, string $method, array $rest): RmmResponse
+    {
+        $f = ['wazuh'];
+        $shape = $rest === [] ? 'list' : ($rest === ['cves'] ? 'cves' : (count($rest) === 2 && $rest[0] === 'devices' && SecurityHttp::id($rest[1]) !== null ? 'device' : ''));
+        if ($shape === '') {
+            return $this->afterGate($who, $f, SecurityHttp::notFound());
+        }
+        if ($method !== 'GET') {
+            return $this->afterGate($who, $f, SecurityHttp::methodNotAllowed());
+        }
+        if (($gate = $this->http->gate($who, $f)) !== null) {
+            return $gate;
+        }
+        $source = $this->apps === null ? null : ($this->apps)();
+        if ($source === null) {
+            return self::notConfigured();
+        }
+        /** @var array<string,mixed> $q a query value can be a list (`type[]=a`) */
+        $q = $req->query;
+        $invalid = SecurityHttp::json(422, ['error' => 'client_id, device_id, severity, fix, sort, dir, limit, offset, q, name, type or version is not valid.', 'code' => 'invalid']);
+        foreach (['client_id', 'device_id', 'severity', 'fix', 'sort', 'dir', 'limit', 'offset', 'q', 'name', 'type', 'version'] as $k) {
+            if (isset($q[$k]) && (!is_string($q[$k]) || strlen($q[$k]) > 400)) {
+                return $invalid;   // a list (type[]=a) or a very long value is not a value
+            }
+        }
+        $num = static fn (string $k): int|false|null => !isset($q[$k]) || $q[$k] === '' ? null : (ctype_digit((string) $q[$k]) && strlen((string) $q[$k]) <= 9 ? (int) $q[$k] : false);
+        $client = $num('client_id');
+        $limit = $num('limit');
+        $offset = $num('offset');
+        $device = $num('device_id');
+        $sev = (string) ($q['severity'] ?? '');
+        $fix = (string) ($q['fix'] ?? '');
+        $sort = (string) ($q['sort'] ?? 'severity');
+        $dir = (string) ($q['dir'] ?? '');
+        if ($client === false || $limit === false || $offset === false || $device === false || ($client !== null && $client <= 0) || ($sev !== '' && !in_array($sev, AppsQuery::SEVERITIES, true))
+            || !in_array($fix, ['', 'true', 'false', '1', '0'], true) || !in_array($sort, AppsQuery::SORTS, true) || !in_array($dir, ['', 'asc', 'desc'], true)
+            || ($shape !== 'list' && $client === null) || ($shape === 'cves' && ($device === null || !isset($q['name']) || $q['name'] === '' || strlen($q['name']) > 400))) {
+            return $invalid;
+        }
+        $query = new AppsQuery($client, $sev === '' ? null : $sev, $fix === '' ? null : in_array($fix, ['true', '1'], true), (string) ($q['q'] ?? ''), $sort, $dir === '' ? null : $dir === 'desc', $limit ?? 50, $offset ?? 0);
+        $visible = $this->http->visibleClients($who);
+
+        return SecurityHttp::guard(function () use ($source, $who, $visible, $shape, $query, $client, $rest, $device, $q): RmmResponse {
+            if ($shape === 'list') {
+                return SecurityHttp::json(200, $source->byApp($who->userId, $visible, $query));
+            }
+            if ($shape === 'device') {
+                $r = $source->byDevice($who->userId, $visible, (int) $client, (int) $rest[1], $query);
+
+                return $r === null ? SecurityHttp::notFound() : SecurityHttp::json(200, $r);
+            }
+            $r = $source->cves($who->userId, $visible, (int) $client, (int) $device, (string) $q['name'], $q['type'] ?? '', $q['version'] ?? '');
+
+            return $r === null ? SecurityHttp::notFound() : SecurityHttp::json(200, $r);
         });
     }
 

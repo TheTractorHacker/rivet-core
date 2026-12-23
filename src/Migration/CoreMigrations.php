@@ -79,6 +79,7 @@ use RivetCore\Security\Migration\Migration0072SecurityConfigJobs;
 use RivetCore\Security\Migration\Migration0073WazuhSyncState;
 use RivetCore\Security\Migration\Migration0075WazuhConnectionHardening;
 use RivetCore\Security\Migration\Migration0080WazuhAgentSnapshot;
+use RivetCore\Security\Migration\Migration0081WazuhVulnerablePackages;
 use RivetCore\Todo\Migration\Migration0065TodoBoard;
 use RivetCore\Webhooks\Migration\Migration0005WebhookDeliveries;
 use RivetCore\Workflow\Migration\Migration0007WorkflowTables;
@@ -171,6 +172,7 @@ final class CoreMigrations
             new Migration0078ClamAvApplyClaims(),
             new Migration0079ConfigRollouts(),
             new Migration0080WazuhAgentSnapshot(),
+            new Migration0081WazuhVulnerablePackages(),
         ];
     }
 }
