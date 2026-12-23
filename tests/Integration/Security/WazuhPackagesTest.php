@@ -474,6 +474,27 @@ final class WazuhPackagesTest extends WazuhHardeningTestCase
         $this->assertSame(0, $this->apps(self::SCOPED, ['client_id' => (string) $this->b])['data']['computers_not_shown'], 'nothing of another client is counted');
     }
 
+    /** The files are new, the database is not updated yet: the package lists do not exist, the findings are read all the same. */
+    public function testFindingsAreImportedWithoutThePackageTables(): void
+    {
+        $this->fleet(1, 1, 1, 'Fixed in 9.9.9', true);
+        $tables = ['security_wazuh_package', 'security_wazuh_package_state'];
+        foreach ($tables as $t) {
+            $this->h->db->execute("RENAME TABLE $t TO {$t}_away");
+        }
+        try {
+            $links = $this->h->module->wazuhManagement(true)->syncAgents(self::SUPER, $this->a);
+            $this->assertNotNull($links);
+            $found = $this->h->module->wazuhProvider()?->queryEvents($this->a, new \DateTimeImmutable('-1 day'));
+            $this->assertNotNull($found, 'read, not "no Indexer or no answer"');
+            $this->assertNotSame([], $found);
+        } finally {
+            foreach ($tables as $t) {
+                $this->h->db->execute("RENAME TABLE {$t}_away TO $t");
+            }
+        }
+    }
+
     public function testASentenceForManyPackagesNeedsLittleMemory(): void
     {
         $this->fleet(1, 1, 1, 'Fixed in 9.9.9', true);

@@ -23,10 +23,30 @@ final class PackageSummary
     }
 
     /**
+     * The sentence is only an addition to a finding: without the stored lists (the files are new and migration 0081 has not run yet) there is none, and the findings are read
+     * as before.
+     *
      * @param array<string,int> $links agent id => device id
      * @return array<string,string> agent id => sentence (only computers with a complete read; none for a computer without anything to update)
      */
     public function texts(int $clientId, array $links): array
+    {
+        try {
+            return $this->read($clientId, $links);
+        } catch (\Throwable $e) {
+            if ($e->getCode() !== 1146 && !str_contains($e->getMessage(), "doesn't exist")) {
+                throw $e;
+            }
+
+            return [];
+        }
+    }
+
+    /**
+     * @param array<string,int> $links
+     * @return array<string,string>
+     */
+    private function read(int $clientId, array $links): array
     {
         if ($links === []) {
             return [];
