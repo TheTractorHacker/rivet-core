@@ -1,0 +1,2 @@
+User bob may run the following commands on d42dfc29cd69:
+    (root) NOPASSWD: /usr/bin/apt-get, PASSWD: /usr/bin/ls

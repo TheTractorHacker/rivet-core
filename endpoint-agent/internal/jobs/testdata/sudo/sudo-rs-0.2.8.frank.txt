@@ -1,0 +1,2 @@
+User frank may run the following commands on b58925341471:
+    (root) /usr/bin/true, /usr/bin/false, /usr/bin/id, /usr/bin/whoami, /usr/bin/uname, /usr/bin/date, /usr/bin/hostname, /usr/bin/df, /usr/bin/free, /usr/bin/uptime, /usr/bin/ls, /usr/bin/stat, /usr/bin/head, /usr/bin/tail, /usr/bin/wc

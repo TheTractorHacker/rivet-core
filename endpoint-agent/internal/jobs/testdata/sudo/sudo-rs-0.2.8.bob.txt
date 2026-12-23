@@ -1,0 +1,2 @@
+User bob may run the following commands on b58925341471:
+    (root) NOPASSWD: /usr/bin/apt-get, PASSWD: /usr/bin/ls

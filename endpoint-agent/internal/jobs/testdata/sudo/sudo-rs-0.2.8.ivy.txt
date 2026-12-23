@@ -1,0 +1,2 @@
+User ivy may run the following commands on b58925341471:
+    (root) /usr/bin/apt-get, /usr/bin/apt, /usr/bin/dpkg

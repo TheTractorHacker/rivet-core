@@ -1,0 +1,8 @@
+Matching Defaults entries for jane on 6db25e00a5b5:
+    env_reset, secure_path=/usr/local/sbin\:/usr/local/bin\:/usr/sbin\:/usr/bin\:/sbin\:/bin
+
+Runas and Command-specific defaults for jane:
+    Defaults!/bin/true authenticate
+
+User jane may run the following commands on 6db25e00a5b5:
+    (env : disk) NOPASSWD: ALL

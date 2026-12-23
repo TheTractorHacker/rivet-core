@@ -1,0 +1,2 @@
+User carol may run the following commands on d42dfc29cd69:
+    (root) CWD=/tmp NOPASSWD: ALL
