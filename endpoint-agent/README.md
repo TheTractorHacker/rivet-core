@@ -91,8 +91,8 @@ Job type `python` (Linux, Python 3): the same file-in-a-private-directory model 
 for a lower-case name that is not a reserved word (`path`, `home`, `if`, `error`, ...), a script variable of the same name defined by a few generated lines at the top of the script.
 A string is NEVER written into those lines (the generated code reads it from the environment: `name="${RIVETIT_PARAM_name-}"` in bash, `$name=$env:RIVETIT_PARAM_name` in PowerShell,
 `os.environ` in Python), so no quoting rule exists to get wrong; an integer or boolean is re-formatted from its parsed value (digits, `true`/`false`, `True`/`False`). A value with a NUL byte
-or more than 20 parameters is not exposed. On Windows `$Params` (the parsed JSON) stays as before; the PowerShell path is unit-tested for its generated code and cross-build-checked, not run on
-a real Windows host in CI. `reboot` uses a transient systemd timer
+or more than 20 parameters is not exposed. On Windows `$Params` (the parsed JSON) stays as before; the PowerShell path runs with Windows PowerShell 5.1 in CI, not as SYSTEM
+through the service. `reboot` uses a transient systemd timer
 (`systemd-run --on-active=Ns systemctl reboot`, which survives an agent restart) and falls back to `shutdown -r +N`.
 
 **Inventory and metrics** (all from `/proc`, `/sys`, `statfs`, no helper programs): `/etc/os-release`, CPU model (`/proc/cpuinfo`, device tree on ARM boards), memory, mounted block
@@ -501,8 +501,16 @@ suspended, assigned, resumed; UNVERIFIED), else `taskkill /T /F` as before. The 
 same kind of container. A job that ends normally keeps what it deliberately left running (as before; `ExecSpec.KillTreeOnExit` turns that
 off for the restricted and user contexts). The unit file does not set `Delegate=yes`: the job cgroups enable no controller, which systemd
 tolerates, and `KillMode=control-group` still kills them with the agent. stdout+stderr are merged and capped at `max_output_bytes` with a
-truncation marker. Concurrency is `max_concurrent_jobs` (default 1 = strictly serial). Scripts longer than ~10,000 characters do not fit
-`-EncodedCommand` (command line limit) and fail with `cannot_launch`.
+truncation marker. Concurrency is `max_concurrent_jobs` (default 1 = strictly serial). A script that does not fit `-EncodedCommand`
+(command line limit, about 11,000 characters with the parameters), or that starts with a `param` block, `using` or a begin/process/end block (after comments and attributes; elsewhere in the script they mean nothing here), travels in
+the process environment (`RIVETIT_JOB_SCRIPT_1`, `_2`, ...) like the parameters: no file is written, the command line only puts the parts together, removes them from the environment
+and runs the text, unchanged, as a script block of its own. Job parameters are passed to a `param` block by name. The exit code is the same in both forms: `exit N` is N, otherwise 1
+when the last command failed, also before a top-level `return` or `break`, and 0 when it did not. **Constrained language mode**
+(WDAC, AppLocker): ordinary scripts run as before. One that starts with `param`, `using` or such a block is started by a second PowerShell as its whole command; with job parameters it
+is refused, because they cannot be handed over there, and so are one with a process block of its own (it would run zero times, on the empty standard input) and a script that does not fit a command line. A refused script ends with exit code 1 and a line that says why; nothing of it runs.
+Output that is not ASCII may be garbled there, because the output encoding cannot be set.
+A script has no file: `$PSScriptRoot`, `$PSCommandPath` and `$MyInvocation.MyCommand.Path` are empty (use the working directory or full paths), and other parts of `$MyInvocation` can differ between
+the two forms. `$PSBoundParameters` holds the job parameters that the `param` block names, not its defaults. `#requires` lines are not checked, as with any script text given to `powershell.exe`. A byte order mark at the start is taken off.
 
 **Redaction** (`internal/jobs/redact.go`) removes, before output leaves the machine: `Bearer`/`Basic` credentials, `password|secret|token|api key|...=value`
 assignments (also with a prefix such as `DB_PASSWORD=`; an unquoted value after a password-like name, `password`, `passwd`, `passphrase`, is masked to the
