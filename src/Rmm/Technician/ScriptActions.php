@@ -251,7 +251,7 @@ final class ScriptActions
     /**
      * Run a library script on one device.
      *
-     * @param array<string,mixed> $in {library_script_id, script_version?, params?, timeout_s?, confirm?}
+     * @param array<string,mixed> $in {library_script_id, script_version?, params?, timeout_s?, confirm?, include_other_rmm? (default true; false refuses a computer managed by another RMM)}
      */
     public function runOnDevice(RmmPrincipal $who, int $deviceId, array $in): ActionResult
     {
@@ -275,8 +275,15 @@ final class ScriptActions
         if (($off = $this->switchesOff()) !== null) {
             return $off;
         }
+        $otherRmm = $this->includeOtherRmm($in);
+        if ($otherRmm === null) {
+            return ActionResult::fail(422, 'invalid', 'include_other_rmm must be true or false.');
+        }
         if ($dev['link_state'] !== 'linked') {
             return ActionResult::fail(409, 'conflict', 'Only a device linked to an asset can receive jobs. Approve it first.');
+        }
+        if (!$otherRmm && (int) ($dev['device_automation_disabled'] ?? 0) !== 0) {
+            return ActionResult::fail(422, 'invalid', 'This computer is managed by another RMM and include_other_rmm is false.');
         }
         if ($this->executionGate !== null && ($s = $this->executionGate->check($dev)) !== null) {
             $this->execAudit()->event(ExecAudit::EVENT_RUN_REFUSED, 'Job Refused (Execution Suspended)', "User {$who->userId} was refused a library script run on device $deviceId: script execution is suspended (suspension #" . (int) $s['suspension_id'] . ')',
@@ -316,7 +323,7 @@ final class ScriptActions
             return ActionResult::fail(422, 'invalid', $prep['error']);
         }
         if ($plan['stages'] !== []) {
-            return $this->requestRun($who, $loaded, ['type' => 'device', 'id' => $deviceId], $params, $timeout, 1, $client, $asset, [$deviceId], $ctx, $session, $plan, [$client]);
+            return $this->requestRun($who, $loaded, ['type' => 'device', 'id' => $deviceId], $params, $timeout, 1, $client, $asset, [$deviceId], $ctx, $session, $plan, [$client], $otherRmm, (int) ($dev['device_automation_disabled'] ?? 0) !== 0 ? 1 : 0);
         }
         $r = $this->runner->dispatch($loaded, $dev, $prep, $who->userId, 'manual', ['execution_context' => $ctx, 'user_session' => $session]);
         if (!$r['ok']) {
@@ -334,9 +341,10 @@ final class ScriptActions
 
     /**
      * Run a library script on a target (device, tag, group, client, site, policy or all). The devices reached are the live linked ones inside the
-     * caller's clients.
+     * caller's clients. Computers managed by another RMM are included, because a person starts the run (`include_other_rmm: false` leaves them out); the answer
+     * says how many (`other_rmm_count` of `device_count`, or `skipped_other_rmm`).
      *
-     * @param array<string,mixed> $in {library_script_id, script_version?, target:{type,id}, params?, timeout_s?, confirm?}
+     * @param array<string,mixed> $in {library_script_id, script_version?, target:{type,id}, params?, timeout_s?, confirm?, include_other_rmm?}
      */
     public function runOnTarget(RmmPrincipal $who, array $in): ActionResult
     {
@@ -379,11 +387,16 @@ final class ScriptActions
             return ActionResult::fail(422, 'invalid', $params);
         }
         $timeout = isset($in['timeout_s']) && is_numeric($in['timeout_s']) ? (int) $in['timeout_s'] : null;
+        $otherRmm = $this->includeOtherRmm($in);
+        if ($otherRmm === null) {
+            return ActionResult::fail(422, 'invalid', 'include_other_rmm must be true or false.');
+        }
         $platforms = \RivetCore\Rmm\Scripts\ScriptLanguage::platforms((string) $script['language']);
-        $count = $this->targets->count($target['type'], $target['id'], $visible, $platforms);
+        $reach = $this->targets->reach($target['type'], $target['id'], $visible, $platforms, $otherRmm);
+        $count = $reach['device_count'];
         $limits = $this->settings->limits();
         if ($count === 0) {
-            return ActionResult::fail(422, 'invalid', 'No device of this target can run that script.');
+            return ActionResult::fail(422, 'invalid', 'No device of this target can run that script.' . ($reach['skipped_other_rmm'] > 0 ? " {$reach['skipped_other_rmm']} managed by another RMM left out (include_other_rmm is false)." : ''));
         }
         if ($count > $limits['bulk_run_max']) {
             return ActionResult::fail(422, 'too_many', "That reaches $count devices; one run is limited to {$limits['bulk_run_max']}.");
@@ -392,29 +405,84 @@ final class ScriptActions
         // CR19: freeze WHICH devices the approver is shown, not only how many; 1.0.0: and the clients they belong to (the approval policy is per client)
         $ids = [];
         $clients = [];
-        foreach ($this->targets->devices($target['type'], $target['id'], $visible, $platforms, 0, $limits['bulk_run_max']) as $d) {
+        foreach ($this->targets->devices($target['type'], $target['id'], $visible, $platforms, 0, $limits['bulk_run_max'], null, $otherRmm) as $d) {
             $ids[] = (int) $d['device_id'];
             $clients[(int) $d['client_id']] = (int) $d['client_id'];
         }
         $clients = array_values($clients);
         $plan = $this->execPolicy()->plan($who->userId, $ctx, $clients, (int) $script['requires_approval'] === 1 || ($threshold > 0 && $count > $threshold));
         if ($plan['stages'] !== []) {
-            return $this->requestRun($who, $loaded, $target, $params, $timeout, $count, 0, 0, $ids, $ctx, $session, $plan, $clients);
+            return $this->requestRun($who, $loaded, $target, $params, $timeout, $count, 0, 0, $ids, $ctx, $session, $plan, $clients, $otherRmm, $reach['other_rmm_count'], $reach['skipped_other_rmm']);
         }
         $ability = $this->execPolicy()->contextAbility($ctx);   // null: a System run while exec_approval_enforcement is off needs the run grant only
         $res = $this->bulk->run($loaded, $target, $params, $timeout, $who->userId, $visible, fn (int $client): bool => $this->authz->allowed($who->userId, RmmAbility::JOB_RUN_SAVED, $client)
-            && ($ability === null || $this->authz->allowed($who->userId, $ability, $client)), 'manual', null, $limits['bulk_run_max'], $ctx, $session);
+            && ($ability === null || $this->authz->allowed($who->userId, $ability, $client)), 'manual', null, $limits['bulk_run_max'], $ctx, $session, $otherRmm);
+        $res['skipped_other_rmm'] = $reach['skipped_other_rmm'];
         $this->selfApproved($who, $plan, $ctx, 0, 0, "library script \"{$script['name']}\" v{$loaded['version']['version']} on target {$target['type']} {$target['id']}", ['target' => $target, 'device_count' => $res['device_count'],
             'script_id' => (int) $script['script_id'], 'script_version' => (int) $loaded['version']['version'], 'body_sha256' => (string) $loaded['version']['body_sha256']]);
         $this->execAudit()->event(ExecAudit::EVENT_RUN_QUEUED, 'Script Run', "{$who->userName} ran library script \"{$script['name']}\" version {$loaded['version']['version']} (sha256 " . substr((string) $loaded['version']['body_sha256'], 0, 16)
-            . ") on target {$target['type']} {$target['id']}" . self::ctxNote($ctx) . ": {$res['created']} job(s) of {$res['device_count']} device(s)" . ($res['skipped_suspended'] > 0 ? ", {$res['skipped_suspended']} skipped (execution suspended)" : ''),
+            . ") on target {$target['type']} {$target['id']}" . self::ctxNote($ctx) . ": {$res['created']} job(s) of {$res['device_count']} device(s)" . self::otherRmmNote($res) . ($res['skipped_suspended'] > 0 ? ", {$res['skipped_suspended']} skipped (execution suspended)" : ''),
             $who->userId, 0, (int) $script['script_id'], 'rmm_script', (int) $script['script_id'], ['trigger' => 'target', 'source' => 'library', 'target' => $target, 'client_ids' => $clients, 'requested_by' => $who->userId,
                 'script_id' => (int) $script['script_id'], 'script_version' => (int) $loaded['version']['version'], 'script_sha256' => (string) $loaded['version']['body_sha256'],
                 'job_type' => \RivetCore\Rmm\Scripts\ScriptLanguage::jobType((string) $script['language']), 'execution_context' => $ctx, 'user_session' => $session, 'destructive' => (int) $script['destructive'] === 1,
-                'self_approved' => $plan['self_approved'], 'device_count' => $res['device_count'], 'created' => $res['created'], 'skipped_denied' => $res['skipped_denied'], 'skipped_error' => $res['skipped_error'],
+                'self_approved' => $plan['self_approved'], 'device_count' => $res['device_count'], 'include_other_rmm' => $otherRmm, 'other_rmm_count' => $res['other_rmm_count'], 'skipped_other_rmm' => $res['skipped_other_rmm'], 'created' => $res['created'], 'skipped_denied' => $res['skipped_denied'], 'skipped_error' => $res['skipped_error'],
                 'skipped_suspended' => $res['skipped_suspended']]);
 
         return ActionResult::ok("{$res['created']} job(s) queued.", 201, 'queued', $res);
+    }
+
+    /**
+     * What a target reaches now, before a run or a schedule: the same permission, target rules and client scope as {@see runOnTarget()}, nothing is queued. With a
+     * script only computers of its platform count.
+     *
+     * @param array<string,mixed> $in {target:{type,id}, library_script_id?, script_version?, include_other_rmm? (default true)}; other members are ignored, so the
+     *        body of a run can be sent as it is
+     * @return ActionResult data: `target`, `include_other_rmm`, `device_count` (computers reached), `other_rmm_count` (how many of those another RMM manages),
+     *         `skipped_other_rmm` (left out because include_other_rmm is false)
+     */
+    public function previewTarget(RmmPrincipal $who, array $in): ActionResult
+    {
+        if (($e = $this->role($who->userId, RmmAbility::JOB_RUN_SAVED)) !== null) {
+            return $e;
+        }
+        $platforms = [];
+        if (isset($in['library_script_id'])) {
+            [$loaded, $res] = $this->loadFor($in);
+            if ($loaded === null) {
+                return $res ?? ActionResult::fail(422, 'invalid', 'Script not found.');
+            }
+            $platforms = \RivetCore\Rmm\Scripts\ScriptLanguage::platforms((string) $loaded['script']['language']);
+        }
+        $visible = $this->authz->visibleClientIds($who->userId);
+        [$target, $terr] = $this->targets->validateFor($in['target'] ?? null, $visible);
+        if ($target === null) {
+            return ActionResult::fail(422, 'invalid', $terr ?? 'Invalid target.');
+        }
+        $otherRmm = $this->includeOtherRmm($in);
+        if ($otherRmm === null) {
+            return ActionResult::fail(422, 'invalid', 'include_other_rmm must be true or false.');
+        }
+
+        return ActionResult::ok('Counted.', 200, 'ok', ['target' => $target, 'include_other_rmm' => $otherRmm] + $this->targets->reach($target['type'], $target['id'], $visible, $platforms, $otherRmm));
+    }
+
+    /**
+     * `include_other_rmm` of a run: absent = true (a person starts it), null = not a boolean.
+     *
+     * @param array<string,mixed> $in
+     */
+    private function includeOtherRmm(array $in): ?bool
+    {
+        $v = array_key_exists('include_other_rmm', $in) ? $in['include_other_rmm'] : true;
+
+        return is_bool($v) ? $v : null;
+    }
+
+    /** @param array{other_rmm_count:int,skipped_other_rmm:int} $reach */
+    private static function otherRmmNote(array $reach): string
+    {
+        return ($reach['other_rmm_count'] > 0 ? ", {$reach['other_rmm_count']} of them managed by another RMM" : '')
+            . ($reach['skipped_other_rmm'] > 0 ? ", {$reach['skipped_other_rmm']} managed by another RMM left out" : '');
     }
 
     /**
@@ -424,8 +492,10 @@ final class ScriptActions
      * @param list<int> $deviceIds the devices the target reached when it was asked for (frozen in the request)
      * @param array{stages:list<string>,self_approved:bool} $plan the approvals the run needs ({@see ExecPolicy::plan()})
      * @param list<int> $clientIds the clients the run reaches (frozen: the approval policy and the approvers' grants are per client)
+     * @param bool $otherRmm whether the run includes computers managed by another RMM (frozen with the target)
      */
-    private function requestRun(RmmPrincipal $who, array $loaded, array $target, array $params, ?int $timeout, int $count, int $client, int $asset, array $deviceIds, string $ctx, ?string $session, array $plan, array $clientIds): ActionResult
+    private function requestRun(RmmPrincipal $who, array $loaded, array $target, array $params, ?int $timeout, int $count, int $client, int $asset, array $deviceIds, string $ctx, ?string $session, array $plan, array $clientIds,
+        bool $otherRmm, int $otherRmmCount, int $skippedOtherRmm = 0): ActionResult
     {
         $err = $this->runner->checkStatic($loaded['schema'], $params, true);
         if ($err !== null) {
@@ -433,16 +503,17 @@ final class ScriptActions
         }
         $script = $loaded['script'];
         $req = ['type' => 'run', 'script_id' => (int) $script['script_id'], 'script_version' => (int) $loaded['version']['version'], 'body_sha256' => (string) $loaded['version']['body_sha256'],
-            'params' => $params === [] ? new \stdClass() : $params, 'timeout_s' => $timeout, 'target' => $target, 'confirmed' => (int) $script['destructive'] === 1, 'device_count' => $count] + ($deviceIds === [] ? [] : ['device_ids' => $deviceIds])
+            'params' => $params === [] ? new \stdClass() : $params, 'timeout_s' => $timeout, 'target' => $target, 'confirmed' => (int) $script['destructive'] === 1, 'device_count' => $count,
+            'include_other_rmm' => $otherRmm] + ($deviceIds === [] ? [] : ['device_ids' => $deviceIds])
             + self::frozenExec($ctx, $session, $plan, $clientIds);
-        $summary = "Run \"{$script['name']}\" v{$loaded['version']['version']} as " . ExecutionContext::label($ctx) . ' on ' . ($target['type'] === 'all' ? 'all devices' : "{$target['type']} {$target['id']}") . " ($count device" . ($count === 1 ? '' : 's') . ')';
+        $summary = "Run \"{$script['name']}\" v{$loaded['version']['version']} as " . ExecutionContext::label($ctx) . ' on ' . ($target['type'] === 'all' ? 'all devices' : "{$target['type']} {$target['id']}") . " ($count device" . ($count === 1 ? '' : 's') . ($otherRmmCount > 0 ? ", $otherRmmCount managed by another RMM" : '') . ')';
         $a = $this->approvals->request('run', $req, $summary, $count, (int) $script['script_id'], (int) $loaded['version']['version'], $who->userId, ['execution_context' => $ctx, 'chain' => ApprovalChain::name($plan['stages'])]);
         $this->requested($who, $a, $summary, $ctx, $plan, $client, $asset, ['script_id' => (int) $script['script_id'], 'script_version' => (int) $loaded['version']['version'],
-            'body_sha256' => (string) $loaded['version']['body_sha256'], 'target' => $target, 'device_count' => $count, 'client_ids' => $clientIds], ' (script sha256 ' . substr((string) $loaded['version']['body_sha256'], 0, 16) . ')');
+            'body_sha256' => (string) $loaded['version']['body_sha256'], 'target' => $target, 'device_count' => $count, 'other_rmm_count' => $otherRmmCount, 'client_ids' => $clientIds], ' (script sha256 ' . substr((string) $loaded['version']['body_sha256'], 0, 16) . ')');
         $this->events?->emitScoped(RmmEvent::APPROVAL_REQUESTED, $client, ['approval_id' => $a['approval_id'], 'kind' => 'run', 'summary' => $summary, 'device_count' => $count, 'requested_by' => $who->userId]);
 
         return ActionResult::ok(self::waitingMessage($plan['stages']), 202, 'pending_approval', ['approval_id' => $a['approval_id'], 'state' => 'pending_approval', 'device_count' => $count,
-            'chain' => $plan['stages'], 'execution_context' => $ctx]);
+            'other_rmm_count' => $otherRmmCount, 'skipped_other_rmm' => $skippedOtherRmm, 'chain' => $plan['stages'], 'execution_context' => $ctx]);
     }
 
     /**
@@ -700,7 +771,7 @@ final class ScriptActions
                 }
             }
             if ($a['kind'] === 'run' && $loaded !== null) {
-                $denied = $this->approverScope($who->userId, $target, $loaded);
+                $denied = $this->approverScope($who->userId, $target, $loaded, ApprovedRunExecutor::includesOtherRmm($req));
                 if ($denied === null && ($why = $this->executor->targetChanged($req, (int) $a['requested_by'], $loaded)) !== null) {
                     return ActionResult::fail(409, 'conflict', $why);   // CORE-DS-44
                 }
@@ -709,7 +780,7 @@ final class ScriptActions
                 if ($sched === null || (int) $sched['approval_id'] !== $approvalId) {
                     return ActionResult::fail(409, 'conflict', 'The schedule was changed or deleted since this was requested.');
                 }
-                $denied = $loaded === null ? null : $this->approverScope($who->userId, $target, $loaded);
+                $denied = $loaded === null ? null : $this->approverScope($who->userId, $target, $loaded, ApprovedRunExecutor::includesOtherRmm($req));
             } else {
                 $denied = null;   // adhoc: one device, checked with the clients below
             }
@@ -784,7 +855,7 @@ final class ScriptActions
         $out = [];
         $cursor = 0;
         for ($i = 0; $i < 40; ++$i) {
-            $page = $this->targets->devices((string) ($t['type'] ?? ''), (int) ($t['id'] ?? 0), null, $platforms, $cursor, 500);
+            $page = $this->targets->devices((string) ($t['type'] ?? ''), (int) ($t['id'] ?? 0), null, $platforms, $cursor, 500, null, ApprovedRunExecutor::includesOtherRmm($req));
             foreach ($page as $d) {
                 $cursor = (int) $d['device_id'];
                 $out[(int) $d['client_id']] = (int) $d['client_id'];
@@ -882,7 +953,7 @@ final class ScriptActions
      * @param array<string,mixed>|null $target
      * @param array{script:array<string,mixed>,version:array<string,mixed>,schema:list<array<string,mixed>>} $loaded
      */
-    private function approverScope(int $userId, ?array $target, array $loaded): ?ActionResult
+    private function approverScope(int $userId, ?array $target, array $loaded, bool $otherRmm): ?ActionResult
     {
         if ($target === null) {
             return ActionResult::fail(409, 'conflict', 'That request has no target.');
@@ -890,14 +961,14 @@ final class ScriptActions
         $platforms = \RivetCore\Rmm\Scripts\ScriptLanguage::platforms((string) $loaded['script']['language']);
         $t = ['type' => (string) $target['type'], 'id' => (int) $target['id']];
         $visible = $this->authz->visibleClientIds($userId);
-        $all = $this->targets->count($t['type'], $t['id'], null, $platforms);
-        if ($visible !== null && $this->targets->count($t['type'], $t['id'], $visible, $platforms) !== $all) {
+        $all = $this->targets->count($t['type'], $t['id'], null, $platforms, $otherRmm);
+        if ($visible !== null && $this->targets->count($t['type'], $t['id'], $visible, $platforms, $otherRmm) !== $all) {
             return ActionResult::fail(403, 'forbidden', 'This request reaches devices outside the ' . 'clients you can access.');
         }
         $cursor = 0;
         $seen = [];
         while (true) {
-            $page = $this->targets->devices($t['type'], $t['id'], $visible, $platforms, $cursor, 500);
+            $page = $this->targets->devices($t['type'], $t['id'], $visible, $platforms, $cursor, 500, null, $otherRmm);
             if ($page === []) {
                 break;
             }
@@ -956,9 +1027,10 @@ final class ScriptActions
         if (isset($approval['script_id']) && ($s = $this->scripts->get((int) $approval['script_id'])) !== null) {
             $platforms = \RivetCore\Rmm\Scripts\ScriptLanguage::platforms((string) $s['language']);
         }
-        $inside = $this->targets->count($type, $id, $visible, $platforms);
+        $other = ApprovedRunExecutor::includesOtherRmm($req);
+        $inside = $this->targets->count($type, $id, $visible, $platforms, $other);
 
-        return $inside === $this->targets->count($type, $id, null, $platforms) ? 2 : ($inside > 0 ? 1 : 0);
+        return $inside === $this->targets->count($type, $id, null, $platforms, $other) ? 2 : ($inside > 0 ? 1 : 0);
     }
 
     // ------------------------------------------------------------------ schedules
@@ -985,8 +1057,8 @@ final class ScriptActions
         // context's ability for every client the target reaches, and the context's approval chain decides whether it waits for approvals.
         $plan = null;
         $clients = [];
-        $needsFn = function (array $loaded, array $target, string $ctx, int $count) use ($who, &$plan, &$clients): bool {
-            $clients = $this->clientsOf(['target' => $target], \RivetCore\Rmm\Scripts\ScriptLanguage::platforms((string) $loaded['script']['language']));
+        $needsFn = function (array $loaded, array $target, string $ctx, int $count, bool $otherRmm) use ($who, &$plan, &$clients): bool {
+            $clients = $this->clientsOf(['target' => $target, 'include_other_rmm' => $otherRmm], \RivetCore\Rmm\Scripts\ScriptLanguage::platforms((string) $loaded['script']['language']));
             foreach ([0, ...$clients] as $c) {
                 $why = $this->execPolicy()->runDenial($who->userId, $ctx, $c);
                 if ($why !== null) {
@@ -1016,19 +1088,19 @@ final class ScriptActions
         $sctx = (string) ($s['execution_context'] ?? ExecutionContext::SYSTEM);
         $ssession = is_string($s['user_session'] ?? null) ? $s['user_session'] : null;
         $this->audit->record($scheduleId === null ? 'Schedule Created' : 'Schedule Updated', "{$who->userName} " . ($scheduleId === null ? 'created' : 'changed') . " schedule \"{$s['name']}\" (#{$s['schedule_id']}): script #{$s['script_id']} v{$s['script_version']} sha256 "
-            . substr((string) $s['body_sha256'], 0, 16) . " on {$s['target']['type']} {$s['target']['id']} ({$r['device_count']} device(s))", 0, (int) $s['script_id']);
-        $data = ['schedule' => $s, 'device_count' => $r['device_count']];
+            . substr((string) $s['body_sha256'], 0, 16) . " on {$s['target']['type']} {$s['target']['id']} ({$r['device_count']} device(s)" . self::otherRmmNote($r) . '); computers managed by another RMM ' . ($s['include_other_rmm'] ? 'included' : 'left out'), 0, (int) $s['script_id']);
+        $data = ['schedule' => $s, 'device_count' => $r['device_count'], 'other_rmm_count' => $r['other_rmm_count'], 'skipped_other_rmm' => $r['skipped_other_rmm']];
         if ($r['needs_approval']) {
             if ($plan['stages'] === []) {
                 $plan['stages'] = [ApprovalChain::STAGE_SECOND];   // the service asked for an approval: at least one other person
             }
             $req = ['type' => 'schedule', 'schedule_id' => (int) $s['schedule_id'], 'script_id' => (int) $s['script_id'], 'script_version' => (int) $s['script_version'], 'body_sha256' => (string) $s['body_sha256'],
-                'params' => $s['params'], 'target' => $s['target'], 'kind' => $s['kind'], 'interval_s' => $s['interval_s'], 'cron' => $s['cron']] + self::frozenExec($sctx, $ssession, $plan, $clients);
-            $summary = "Schedule \"{$s['name']}\" runs script #{$s['script_id']} v{$s['script_version']} as " . ExecutionContext::label($sctx) . " on {$s['target']['type']} {$s['target']['id']} ({$r['device_count']} devices)";
+                'params' => $s['params'], 'target' => $s['target'], 'include_other_rmm' => (bool) $s['include_other_rmm'], 'kind' => $s['kind'], 'interval_s' => $s['interval_s'], 'cron' => $s['cron']] + self::frozenExec($sctx, $ssession, $plan, $clients);
+            $summary = "Schedule \"{$s['name']}\" runs script #{$s['script_id']} v{$s['script_version']} as " . ExecutionContext::label($sctx) . " on {$s['target']['type']} {$s['target']['id']} ({$r['device_count']} devices" . self::otherRmmNote($r) . ')';
             $a = $this->approvals->request('schedule', $req, $summary, $r['device_count'], (int) $s['script_id'], (int) $s['script_version'], $who->userId, ['execution_context' => $sctx, 'chain' => ApprovalChain::name($plan['stages'])]);
             $this->schedules->attachApproval((int) $s['schedule_id'], (int) $a['approval_id']);
             $this->requested($who, $a, $summary, $sctx, $plan, 0, (int) $s['script_id'], ['schedule_id' => (int) $s['schedule_id'], 'script_id' => (int) $s['script_id'], 'script_version' => (int) $s['script_version'],
-                'body_sha256' => (string) $s['body_sha256'], 'target' => $s['target'], 'device_count' => $r['device_count'], 'client_ids' => $clients], '');
+                'body_sha256' => (string) $s['body_sha256'], 'target' => $s['target'], 'device_count' => $r['device_count'], 'include_other_rmm' => (bool) $s['include_other_rmm'], 'other_rmm_count' => $r['other_rmm_count'], 'client_ids' => $clients], '');
             $this->events?->emitScoped(RmmEvent::APPROVAL_REQUESTED, 0, ['approval_id' => $a['approval_id'], 'kind' => 'schedule', 'summary' => $summary, 'device_count' => $r['device_count'], 'requested_by' => $who->userId]);
             $data['approval_id'] = $a['approval_id'];
             $data['state'] = 'pending_approval';
@@ -1044,6 +1116,15 @@ final class ScriptActions
         }
 
         return ActionResult::ok('Saved.', $scheduleId === null ? 201 : 200, 'ok', $data);
+    }
+
+    /**
+     * Only the setting "include computers managed by another RMM" of a schedule: {@see saveSchedule()} with nothing else changed, so the same permission, audit and,
+     * when the schedule then needs one, a new approval.
+     */
+    public function setScheduleOtherRmm(RmmPrincipal $who, int $scheduleId, bool $include): ActionResult
+    {
+        return $this->saveSchedule($who, $scheduleId, ['include_other_rmm' => $include]);
     }
 
     public function deleteSchedule(RmmPrincipal $who, int $scheduleId): ActionResult

@@ -272,10 +272,10 @@ final class DeviceService
 
     /**
      * device_automation_disabled (1.0.0-rc.31): for a device another tool already manages (a second RMM/patch
-     * agent), so RivetCore's own automation never fires on it: scheduled and policy scripts and patch installs
+     * agent), so RivetCore's own automation never fires on it: scripts of schedules without `include_other_rmm` and patch installs
      * ({@see \RivetCore\Rmm\Scripts\TargetResolver}, {@see \RivetCore\Rmm\Patch\PatchScheduler::queueInstalls()}), and since 1.0.0-rc.38 also the software
      * deployment scheduler (detection, install and uninstall by assignment), the enrollment auto-install and the Mesh install after approval.
-     * Monitoring, inventory, patch scanning and a technician's own deliberate "run now" on one device are unaffected.
+     * Monitoring, inventory, patch scanning, a technician's own "run now" (on one device or on a target) and schedules with `include_other_rmm` on are unaffected.
      *
      * rc.38 (security review RC36 M3): turning the switch ON also cancels the jobs that automation already queued for the device
      * (see {@see cancelAutomatedQueued()}), and every flip, either way, writes an audit row naming the user. Setting the value it already has changes
@@ -297,7 +297,7 @@ final class DeviceService
         $by = $userId === null ? 'an administrator' : "user $userId";
         if ($disabled) {
             $n = $this->cancelAutomatedQueued($deviceId);
-            $this->audit->record('Device Automation Disabled', "Automation disabled for device $deviceId by $by: scheduled scripts, patch installs and software deployment no longer run on it" . ($n > 0 ? "; $n queued automated job(s) cancelled" : ''),
+            $this->audit->record('Device Automation Disabled', "Automation disabled for device $deviceId by $by: patch installs, software deployment and schedules that leave out computers managed by another RMM no longer run on it" . ($n > 0 ? "; $n queued automated job(s) cancelled" : ''),
                 (int) $dev['client_id'], (int) ($dev['asset_id'] ?? 0));
         } else {
             $this->audit->record('Device Automation Enabled', "Automation re-enabled for device $deviceId by $by", (int) $dev['client_id'], (int) ($dev['asset_id'] ?? 0));
@@ -340,7 +340,8 @@ final class DeviceService
     }
 
     /**
-     * Cancel the jobs of this device that are still `queued` and were queued by automation: a scheduled script run (a schedule id on the job), a software install,
+     * Cancel the jobs of this device that are still `queued` and were queued by automation: a scheduled script run (a schedule id on the job, unless the schedule
+     * has `include_other_rmm` on), a software install,
      * uninstall or detect from the deployment scheduler or the enrollment auto-install, a patch install from the patch scheduler. A job a technician queued on purpose
      * (single run, bulk run, manual software or patch action, an approved run) stays. A job already `running` is not touched. Returns how many were cancelled.
      */
@@ -349,7 +350,8 @@ final class DeviceService
         $now = $this->sql->utcNow();
         $total = 0;
         foreach ([
-            'SELECT job_id FROM rmm_job_extra WHERE device_id = ? AND schedule_id IS NOT NULL AND schedule_id > 0',
+            // a schedule that includes computers managed by another RMM keeps its jobs: it would queue them on this device now too
+            'SELECT e.job_id FROM rmm_job_extra e LEFT JOIN rmm_schedules s ON s.schedule_id = e.schedule_id WHERE e.device_id = ? AND e.schedule_id > 0 AND COALESCE(s.include_other_rmm, 0) = 0',
             "SELECT job_id FROM rmm_package_jobs WHERE device_id = ? AND source IN ('scheduler','autoinstall')",
             "SELECT job_id FROM rmm_patch_jobs WHERE device_id = ? AND source = 'scheduler'",
         ] as $select) {

@@ -25,18 +25,20 @@ final class BulkRunner
      * @param (\Closure(int):bool)|null $allowed whether the caller may run jobs on a client (null = yes); the caller includes the context's ability in it
      * @param string $context 1.0.0: the execution context of every job ({@see \RivetCore\Rmm\Exec\ExecutionContext}); a device that cannot run it is skipped
      *        as an error, never given a System job instead
-     * @return array{device_count:int,created:int,skipped_denied:int,skipped_error:int,skipped_suspended:int,errors:list<string>} `skipped_suspended`: devices an
-     *         execution suspension reaches (their job was refused, see {@see \RivetCore\Rmm\Suspension\ExecutionGate})
+     * @param bool $includeOtherRmm also run on computers managed by another RMM (`device_automation_disabled`); false leaves them out
+     * @return array{device_count:int,other_rmm_count:int,created:int,skipped_denied:int,skipped_error:int,skipped_suspended:int,errors:list<string>} `skipped_suspended`:
+     *         devices an execution suspension reaches (their job was refused, see {@see \RivetCore\Rmm\Suspension\ExecutionGate}); `other_rmm_count`: how many of
+     *         `device_count` another RMM manages
      */
     public function run(array $loaded, array $target, array $params, ?int $timeoutS, int $userId, ?array $visible, ?\Closure $allowed, string $origin, ?int $approvalId, int $max,
-        string $context = \RivetCore\Rmm\Exec\ExecutionContext::SYSTEM, ?string $userSession = null): array
+        string $context = \RivetCore\Rmm\Exec\ExecutionContext::SYSTEM, ?string $userSession = null, bool $includeOtherRmm = false): array
     {
         $platforms = ScriptLanguage::platforms((string) $loaded['script']['language']);
-        $out = ['device_count' => 0, 'created' => 0, 'skipped_denied' => 0, 'skipped_error' => 0, 'skipped_suspended' => 0, 'errors' => []];
+        $out = ['device_count' => 0, 'other_rmm_count' => 0, 'created' => 0, 'skipped_denied' => 0, 'skipped_error' => 0, 'skipped_suspended' => 0, 'errors' => []];
         $cursor = 0;
         $clientOk = [];
         while ($out['device_count'] < $max) {
-            $page = $this->targets->devices($target['type'], $target['id'], $visible, $platforms, $cursor, min(500, $max - $out['device_count']));
+            $page = $this->targets->devices($target['type'], $target['id'], $visible, $platforms, $cursor, min(500, $max - $out['device_count']), null, $includeOtherRmm);
             if ($page === []) {
                 break;
             }
@@ -44,6 +46,7 @@ final class BulkRunner
                 foreach ($page as $d) {
                     $cursor = (int) $d['device_id'];
                     ++$out['device_count'];
+                    $out['other_rmm_count'] += (int) ($d['device_automation_disabled'] ?? 0) !== 0 ? 1 : 0;
                     $client = (int) $d['client_id'];
                     if ($allowed !== null) {
                         $clientOk[$client] ??= $allowed($client);

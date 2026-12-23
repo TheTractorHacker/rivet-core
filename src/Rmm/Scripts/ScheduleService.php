@@ -24,6 +24,10 @@ use RivetCore\Rmm\Support\Sql;
  * edit that is not material (before 1.0.0 it was, when the script's `requires_approval` flag had been cleared in the meantime): the request it waits for must
  * be decided, or a material change must ask again.
  *
+ * COMPUTERS MANAGED BY ANOTHER RMM (`include_other_rmm`): on for a schedule created since this setting exists, off for the ones that existed before (an update
+ * never widens a schedule). It is part of what the schedule reaches, so changing it is a material change like changing the target: same permission, a new
+ * approval when one is needed. {@see withReach()} adds the counts to schedule rows.
+ *
  * Throws \InvalidArgumentException with a message that is safe to show.
  *
  * @api
@@ -50,11 +54,11 @@ final class ScheduleService
      * Create (`$id` null) or change a schedule.
      *
      * @param array<string,mixed> $in {name, library_script_id, script_version?, params?, target:{type,id}, kind, interval_s | cron, start_in_s?, jitter_s?, overlap?, expires_s?, timeout_s?, enabled?, confirm?,
-     *        execution_context?, user_session?}
-     * @param (\Closure(array{script:array<string,mixed>,version:array<string,mixed>,schema:list<array<string,mixed>>},array{type:string,id:int},string,int):bool)|null $needsApproval
-     *        1.0.0: given the loaded script, the target, the context and the device count, does the schedule need an approval? Null: the rule of before (the
+     *        execution_context?, user_session?, include_other_rmm? (boolean; default true for a new schedule, unchanged for an existing one)}
+     * @param (\Closure(array{script:array<string,mixed>,version:array<string,mixed>,schema:list<array<string,mixed>>},array{type:string,id:int},string,int,bool):bool)|null $needsApproval
+     *        1.0.0: given the loaded script, the target, the context, the device count and `include_other_rmm`, does the schedule need an approval? Null: the rule of before (the
      *        script's `requires_approval` flag or the bulk threshold)
-     * @return array{schedule:array<string,mixed>,device_count:int,needs_approval:bool,material_change:bool}
+     * @return array{schedule:array<string,mixed>,device_count:int,other_rmm_count:int,skipped_other_rmm:int,needs_approval:bool,material_change:bool}
      */
     public function save(?int $id, array $in, int $userId, ?\Closure $needsApproval = null): array
     {
@@ -173,6 +177,10 @@ final class ScheduleService
         if ((int) $script['destructive'] === 1 && empty($in['confirm']) && ($cur === null || (int) $cur['script_id'] !== $scriptId || (int) $cur['script_version'] !== (int) $loaded['version']['version'])) {
             throw new \InvalidArgumentException('This script is destructive: confirm the schedule explicitly (confirm: true).');
         }
+        $otherRmm = array_key_exists('include_other_rmm', $in) ? $in['include_other_rmm'] : ($cur === null || (int) ($cur['include_other_rmm'] ?? 0) === 1);
+        if (!is_bool($otherRmm)) {
+            throw new \InvalidArgumentException('include_other_rmm must be true or false.');
+        }
         $enabled = array_key_exists('enabled', $in) ? (bool) $in['enabled'] : ($cur === null ? true : (int) $cur['enabled'] === 1);
 
         $now = $this->sql->time();
@@ -180,6 +188,7 @@ final class ScheduleService
         $material = $cur === null || (int) $cur['script_id'] !== $scriptId || (int) $cur['script_version'] !== (int) $loaded['version']['version']
             || (string) $cur['body_sha256'] !== $bodyHash || (string) ($cur['params_json'] ?? '{}') !== $params
             || $cur['target_type'] !== $target['type'] || (int) $cur['target_id'] !== $target['id']
+            || ((int) ($cur['include_other_rmm'] ?? 0) === 1) !== $otherRmm   // it decides which computers the target reaches
             // CORE-DS-42 (CORE-30): how often and how long it runs is part of what was approved
             || (string) $cur['kind'] !== (string) $kind || (int) $cur['interval_s'] !== (int) $interval || (string) ($cur['cron_expr'] ?? '') !== (string) $cron
             || (int) $cur['jitter_s'] !== (int) $jitter || (string) $cur['overlap'] !== (string) $overlap || (int) $cur['expires_s'] !== (int) $expires || (int) $cur['timeout_s'] !== (int) $timeout
@@ -198,9 +207,10 @@ final class ScheduleService
             }
         }
 
-        $count = $this->targets->count($target['type'], $target['id'], null, ScriptLanguage::platforms((string) $script['language']));
+        $reach = $this->targets->reach($target['type'], $target['id'], null, ScriptLanguage::platforms((string) $script['language']), $otherRmm);
+        $count = $reach['device_count'];
         $threshold = $this->settings->limits()['approval_bulk_threshold'];
-        $needs = $needsApproval !== null ? (bool) $needsApproval($loaded, $target, $context, $count)
+        $needs = $needsApproval !== null ? (bool) $needsApproval($loaded, $target, $context, $count, $otherRmm)
             : (int) $script['requires_approval'] === 1 || ($threshold > 0 && $count > $threshold);
         if ($cur === null || $material) {
             $approvedAt = $needs ? null : gmdate('Y-m-d H:i:s', $now);
@@ -214,16 +224,16 @@ final class ScheduleService
 
         $t = gmdate('Y-m-d H:i:s', $now);
         if ($cur === null) {
-            $id = $this->sql->insert('INSERT INTO rmm_schedules (name, script_id, script_version, body_sha256, params_json, target_type, target_id, kind, interval_s, cron_expr, jitter_s, overlap, expires_s, timeout_s, enabled, approval_id, approved_at, next_run_at, created_by, created_at, updated_at, execution_context, user_session)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [$name, $scriptId, $loaded['version']['version'], $bodyHash, $params, $target['type'], $target['id'], $kind, $interval, $cron,
-                $jitter, $overlap, $expires, $timeout, $enabled ? 1 : 0, $approvalId, $approvedAt, $next, $userId, $t, $t, $context, $session]);
+            $id = $this->sql->insert('INSERT INTO rmm_schedules (name, script_id, script_version, body_sha256, params_json, target_type, target_id, kind, interval_s, cron_expr, jitter_s, overlap, expires_s, timeout_s, enabled, approval_id, approved_at, next_run_at, created_by, created_at, updated_at, execution_context, user_session, include_other_rmm)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [$name, $scriptId, $loaded['version']['version'], $bodyHash, $params, $target['type'], $target['id'], $kind, $interval, $cron,
+                $jitter, $overlap, $expires, $timeout, $enabled ? 1 : 0, $approvalId, $approvedAt, $next, $userId, $t, $t, $context, $session, $otherRmm ? 1 : 0]);
         } else {
             $this->sql->run('UPDATE rmm_schedules SET name = ?, script_id = ?, script_version = ?, body_sha256 = ?, params_json = ?, target_type = ?, target_id = ?, kind = ?, interval_s = ?, cron_expr = ?, jitter_s = ?,
-                overlap = ?, expires_s = ?, timeout_s = ?, enabled = ?, approval_id = ?, approved_at = ?, next_run_at = ?, updated_at = ?, execution_context = ?, user_session = ? WHERE schedule_id = ?', [$name, $scriptId, $loaded['version']['version'], $bodyHash, $params,
-                $target['type'], $target['id'], $kind, $interval, $cron, $jitter, $overlap, $expires, $timeout, $enabled ? 1 : 0, $approvalId, $approvedAt, $next, $t, $context, $session, $id]);
+                overlap = ?, expires_s = ?, timeout_s = ?, enabled = ?, approval_id = ?, approved_at = ?, next_run_at = ?, updated_at = ?, execution_context = ?, user_session = ?, include_other_rmm = ? WHERE schedule_id = ?', [$name, $scriptId, $loaded['version']['version'], $bodyHash, $params,
+                $target['type'], $target['id'], $kind, $interval, $cron, $jitter, $overlap, $expires, $timeout, $enabled ? 1 : 0, $approvalId, $approvedAt, $next, $t, $context, $session, $otherRmm ? 1 : 0, $id]);
         }
 
-        return ['schedule' => $this->get((int) $id) ?? [], 'device_count' => $count, 'needs_approval' => $needs && $approvedAt === null, 'material_change' => $material];
+        return ['schedule' => $this->get((int) $id) ?? [], 'device_count' => $count, 'other_rmm_count' => $reach['other_rmm_count'], 'skipped_other_rmm' => $reach['skipped_other_rmm'], 'needs_approval' => $needs && $approvedAt === null, 'material_change' => $material];
     }
 
     public function attachApproval(int $scheduleId, int $approvalId): void
@@ -268,6 +278,38 @@ final class ScheduleService
         }
 
         return $out;
+    }
+
+    /**
+     * Schedule rows ({@see get()}, {@see all()}) with what each reaches now: `device_count`, `other_rmm_count` (how many of those another RMM manages) and
+     * `skipped_other_rmm` (computers left out because `include_other_rmm` is off). Only devices of `$visibleClientIds` are counted. A list costs one query for the
+     * script languages and one per target type in it, not one per schedule.
+     *
+     * @param list<array<string,mixed>> $schedules
+     * @param list<int>|null $visibleClientIds the caller's clients (null = the caller sees every client)
+     * @return list<array<string,mixed>>
+     */
+    public function withReach(array $schedules, ?array $visibleClientIds): array
+    {
+        if ($schedules === []) {
+            return [];
+        }
+        $ids = array_values(array_unique(array_map(static fn (array $s): int => (int) $s['script_id'], $schedules)));
+        $language = [];
+        foreach ($this->sql->all('SELECT script_id, language FROM rmm_scripts_v2 WHERE script_id IN (' . implode(',', array_fill(0, count($ids), '?')) . ')', $ids) as $r) {
+            $language[(int) $r['script_id']] = (string) $r['language'];
+        }
+        $targets = [];
+        foreach ($schedules as $k => $s) {
+            $targets[$k] = ['type' => (string) $s['target']['type'], 'id' => (int) $s['target']['id'], 'platforms' => ScriptLanguage::platforms($language[(int) $s['script_id']] ?? ''),
+                'include_other_rmm' => (bool) $s['include_other_rmm']];
+        }
+        $reach = $this->targets->reachMany($targets, $visibleClientIds);
+        foreach ($schedules as $k => $s) {
+            $schedules[$k] = $s + $reach[$k];
+        }
+
+        return $schedules;
     }
 
     /** @return list<array<string,mixed>> newest first */
@@ -324,6 +366,7 @@ final class ScheduleService
             'cron' => (string) $r['cron_expr'], 'jitter_s' => (int) $r['jitter_s'], 'overlap' => (string) $r['overlap'], 'expires_s' => (int) $r['expires_s'], 'timeout_s' => (int) $r['timeout_s'],
             'enabled' => (int) $r['enabled'] === 1, 'approval_id' => $r['approval_id'] === null ? null : (int) $r['approval_id'], 'approved' => $r['approved_at'] !== null,
             'next_run_at' => Sql::iso($r['next_run_at'] === null ? null : (string) $r['next_run_at']), 'last_run_at' => Sql::iso($r['last_run_at'] === null ? null : (string) $r['last_run_at']),
-            'execution_context' => ExecutionContext::ofRow($r), 'user_session' => $r['user_session'] ?? null];
+            'execution_context' => ExecutionContext::ofRow($r), 'user_session' => $r['user_session'] ?? null,
+            'include_other_rmm' => (int) ($r['include_other_rmm'] ?? 0) === 1];
     }
 }

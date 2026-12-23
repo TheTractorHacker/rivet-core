@@ -98,7 +98,7 @@ final class SchedulesTest extends AutomationTestCase
     public function testDeviceAutomationDisabledIsExcludedFromEveryTarget(): void
     {
         $this->h->q("UPDATE endpoint_agent_devices SET device_automation_disabled = 1 WHERE device_id = {$this->d1}");
-        $this->schedule();
+        $this->schedule(['include_other_rmm' => false]);
         $out = $this->hk();
         $this->assertSame(1, $out['schedule_jobs_created'], 'only d2, d1 is excluded');
         $this->assertCount(0, $this->jobs($this->d1));
@@ -108,7 +108,7 @@ final class SchedulesTest extends AutomationTestCase
     /** rc.38 (security review RC36 M3): the switch is retroactive for what automation queued, leaves a technician's own run alone, and is audited either way. */
     public function testTurningAutomationOffCancelsQueuedScheduledJobsKeepsAManualRunAndAuditsBothFlips(): void
     {
-        $this->schedule();
+        $this->schedule(['include_other_rmm' => false]);
         $this->hk();   // one scheduled job on each of d1 and d2
         $manual = $this->h->module->scriptActions()->runOnDevice($this->tech, $this->d1, ['library_script_id' => $this->script['script_id']]);
         $this->assertTrue($manual->ok, $manual->message);
