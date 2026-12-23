@@ -23,6 +23,8 @@ use RivetCore\Rmm\Support\Sql;
  * SUSPENSION. A device an execution suspension reaches ({@see \RivetCore\Rmm\Suspension\ExecutionGate}) gets no job: it is counted in `skipped_gate`, like a
  * maintenance-window skip, and that slot is not run later.
  *
+ * COMPUTERS MANAGED BY ANOTHER RMM are reached only by a schedule whose `include_other_rmm` is on ({@see ScheduleService::save()}).
+ *
  * CAPACITY. A pass creates at most `schedule_batch` jobs per run, divided by 2 at load-shedding level 1 and by 4 at level 2, and nothing at level 3
  * (the runs wait; the window decides whether they still matter when the load drops). Devices are spread over `jitter_s` by a stable hash of the device.
  *
@@ -195,7 +197,7 @@ final class ScheduleRunner
         $exhausted = false;
         while ($st['remaining'] > 0) {
             $pageSize = min(500, max(50, $st['remaining']));
-            $devices = $this->targets->devices((string) $s['target_type'], (int) $s['target_id'], null, $platforms, $st['cursor'], $pageSize, $extra);
+            $devices = $this->targets->devices((string) $s['target_type'], (int) $s['target_id'], null, $platforms, $st['cursor'], $pageSize, $extra, (int) ($s['include_other_rmm'] ?? 0) === 1);
             // One transaction per page: a commit per job would cost a log flush each. A failure rolls the whole page back, markers included, and the next pass redoes it.
             $work = function () use ($devices, $s, $loaded, $params, $slot, $slotTs, $runId, $schedule, &$st): bool {
                 $this->processPage($devices, $s, $loaded, is_array($params) ? $params : [], $slot, $slotTs, $runId, $schedule, $st);

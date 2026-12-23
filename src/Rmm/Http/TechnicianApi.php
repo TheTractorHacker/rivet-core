@@ -56,7 +56,8 @@ use RivetCore\Rmm\Technician\TechnicianActions;
  *          | POST policies/{id}/assignments | DELETE policies/{id}/assignments/{assignment_id}
  *   GET    endpoint_devices/scripts (q, language, tag, include_retired) | POST scripts | GET,PATCH,PUT,DELETE scripts/{id} (DELETE retires; ?body=1 adds the text)
  *          | POST scripts/{id}/restore | POST scripts/{id}/resign | GET scripts/{id}/versions | GET scripts/{id}/versions/{version} | GET scripts/{id}/runs
- *   POST   endpoint_devices/runs                              {library_script_id, script_version?, target:{type,id}, params?, timeout_s?, confirm?}: run on a target
+ *   POST   endpoint_devices/runs                              {library_script_id, script_version?, target:{type,id}, params?, timeout_s?, confirm?, include_other_rmm?}: run on a target
+ *   POST   endpoint_devices/runs/preview                      {target:{type,id}, library_script_id?, include_other_rmm?}: the counts of that run, nothing is queued
  *   GET    endpoint_devices/approvals (state, kind) | GET approvals/{id} | POST approvals/{id}/approve | POST approvals/{id}/reject | POST approvals/{id}/cancel
  *   GET    endpoint_devices/schedules | POST schedules | GET,PATCH,PUT,DELETE schedules/{id} | GET schedules/{id}/history (device_id, limit, offset)
  *   GET    endpoint_devices/fields (scope) | POST fields | PATCH,PUT,DELETE fields/{id} | GET fields/{id}/values/{scope_id}... | PUT fields/{id}/values/{scope_id} {value, client_id?}
@@ -472,6 +473,14 @@ final class TechnicianApi
         $put = $method === 'PATCH' || $method === 'PUT';
 
         if ($kind === 'runs') {
+            if (($seg[1] ?? '') === 'preview' && !isset($seg[2]) && $this->scripts !== null) {
+                if ($method !== 'POST') {
+                    return $noMethod;
+                }
+                [$in, $bad] = $this->jsonBody($req);
+
+                return $bad ?? self::action($this->scripts->previewTarget($who, $in), static fn (ActionResult $r): array => $r->data);
+            }
             if ($method !== 'POST' || isset($seg[1]) || $this->scripts === null) {
                 return isset($seg[1]) || $this->scripts === null ? self::notFound() : $noMethod;
             }
@@ -481,7 +490,8 @@ final class TechnicianApi
             }
             $r = $this->scripts->runOnTarget($who, $in);
             if ($r->ok && $r->code === 'pending_approval') {
-                return self::json(202, ['state' => 'pending_approval', 'approval_id' => $r->data['approval_id'] ?? null, 'device_count' => $r->data['device_count'] ?? null]);
+                return self::json(202, ['state' => 'pending_approval', 'approval_id' => $r->data['approval_id'] ?? null, 'device_count' => $r->data['device_count'] ?? null,
+                    'other_rmm_count' => $r->data['other_rmm_count'] ?? 0, 'skipped_other_rmm' => $r->data['skipped_other_rmm'] ?? 0]);
             }
 
             return $r->ok ? self::json(201, $r->data) : self::failure($r);
@@ -720,7 +730,9 @@ final class TechnicianApi
             if (!isset($seg[1])) {
                 if ($method === 'GET') {
                     // TEN-2: a caller limited to some clients sees the schedules that run on their own clients and devices, not the others'.
-                    return self::json(200, ['data' => array_values(array_filter($svc->all(), fn (array $s): bool => $this->scheduleSeen($uid, $s)))]);
+                    $rows = array_values(array_filter($svc->all(), fn (array $s): bool => $this->scheduleSeen($uid, $s)));
+
+                    return self::json(200, ['data' => $svc->withReach($rows, $this->authz->visibleClientIds($uid))]);
                 }
                 if ($method === 'POST' && $this->scripts !== null) {
                     [$in, $bad] = $this->jsonBody($req);
@@ -737,7 +749,7 @@ final class TechnicianApi
                 if ($method === 'GET') {
                     $s = $svc->get($rid);
 
-                    return $s === null || !$this->scheduleSeen($uid, $s) ? self::json(404, ['error' => 'Schedule not found.', 'code' => 'not_found']) : self::json(200, ['schedule' => $s, 'runs' => $svc->runs($rid, 20)]);
+                    return $s === null || !$this->scheduleSeen($uid, $s) ? self::json(404, ['error' => 'Schedule not found.', 'code' => 'not_found']) : self::json(200, ['schedule' => $svc->withReach([$s], $this->authz->visibleClientIds($uid))[0], 'runs' => $svc->runs($rid, 20)]);
                 }
                 if ($put && $this->scripts !== null) {
                     [$in, $bad] = $this->jsonBody($req);
@@ -854,7 +866,8 @@ final class TechnicianApi
             return self::failure($r);
         }
 
-        return self::json($r->http, ['schedule' => $r->data['schedule'] ?? null, 'device_count' => $r->data['device_count'] ?? null]
+        return self::json($r->http, ['schedule' => $r->data['schedule'] ?? null, 'device_count' => $r->data['device_count'] ?? null,
+            'other_rmm_count' => $r->data['other_rmm_count'] ?? 0, 'skipped_other_rmm' => $r->data['skipped_other_rmm'] ?? 0]
             + ($r->code === 'pending_approval' ? ['state' => 'pending_approval', 'approval_id' => $r->data['approval_id'] ?? null] : []));
     }
 

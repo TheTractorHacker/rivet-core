@@ -1385,7 +1385,7 @@ paths:
         Needs `rmm.job.run_saved` for each client reached. The target is a device, tag, group, client, site, policy (every device it is assigned to) or `all`;
         only live devices linked to an asset, inside the caller's clients, on the script's platform are reached. More devices than the `bulk_run_max` limit
         is 422 `too_many`. A script flagged `requires_approval`, or more devices than the `approval_bulk_threshold` limit, answers 202 and waits for a second
-        person with `rmm.job.approve`; a destructive script needs `confirm`.
+        person with `rmm.job.approve`; a destructive script needs `confirm`. Computers managed by another RMM are included unless `include_other_rmm` is false.
       security: [{userToken: []}]
       requestBody:
         required: true
@@ -1401,6 +1401,8 @@ paths:
                 type: object
                 properties:
                   device_count: {type: integer}
+                  other_rmm_count: {type: integer, description: 'How many of device_count another RMM manages'}
+                  skipped_other_rmm: {type: integer, description: 'Computers left out because include_other_rmm is false'}
                   created: {type: integer}
                   skipped_denied: {type: integer}
                   skipped_error: {type: integer}
@@ -1411,6 +1413,33 @@ paths:
         '403': {$ref: '#/components/responses/Forbidden'}
         '409': {description: 'The `jobs` or `scripts` switch is off (`feature_disabled`), or the whole instance is suspended (`suspended`, with `suspension_id`): nothing is queued and no approval is asked for', content: {application/json: {schema: {$ref: '#/components/schemas/SuspendedError'}}}}
         '422': {description: 'Invalid, no device, `too_many` or `confirmation_required`', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+  /endpoint_devices/runs/preview:
+    post:
+      tags: [Technician]
+      operationId: previewLibraryScriptRun
+      summary: How many computers a target reaches now (nothing is queued)
+      description: |
+        Needs `rmm.job.run_saved`. The same target rules and client scope as `POST endpoint_devices/runs`: only computers the caller may see are counted. With
+        `library_script_id` only computers of the script's platform count. Other members of a run body are ignored.
+      security: [{userToken: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [target]
+              properties:
+                target: {type: object, required: [type], properties: {type: {type: string, enum: [device, tag, group, client, site, policy, all]}, id: {type: integer}}}
+                library_script_id: {type: integer}
+                script_version: {type: integer}
+                include_other_rmm: {type: boolean, default: true}
+      responses:
+        '200': {description: The counts, content: {application/json: {schema: {type: object, properties: {target: {type: object}, include_other_rmm: {type: boolean}, device_count: {type: integer}, other_rmm_count: {type: integer}, skipped_other_rmm: {type: integer}}}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFoundOrDisabled'}
+        '422': {description: Invalid target or script, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
   /endpoint_devices/exec_policy:
     get:
       tags: [Technician]
@@ -1545,7 +1574,7 @@ paths:
           application/json:
             schema: {$ref: '#/components/schemas/ScheduleInput'}
       responses:
-        '201': {description: Saved, content: {application/json: {schema: {type: object, properties: {schedule: {$ref: '#/components/schemas/Schedule'}, device_count: {type: integer}, state: {type: string, const: pending_approval}, approval_id: {type: integer}}}}}}
+        '201': {description: Saved, content: {application/json: {schema: {type: object, properties: {schedule: {$ref: '#/components/schemas/Schedule'}, device_count: {type: integer}, other_rmm_count: {type: integer}, skipped_other_rmm: {type: integer}, state: {type: string, const: pending_approval}, approval_id: {type: integer}}}}}}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '422': {description: Invalid, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
@@ -1566,7 +1595,7 @@ paths:
       tags: [Technician]
       operationId: updateSchedule
       summary: Change a schedule (Phase 2)
-      description: Needs `rmm.admin`; `PUT` is the same. Changing the script version, the parameters or the target withdraws an earlier approval.
+      description: Needs `rmm.admin`; `PUT` is the same. Changing the script version, the parameters, the target or `include_other_rmm` withdraws an earlier approval. `{"include_other_rmm": true}` alone is a valid body and changes only that.
       security: [{userToken: []}]
       requestBody:
         required: true
@@ -4972,6 +5001,8 @@ components:
         state: {type: string, const: pending_approval}
         approval_id: {type: integer}
         device_count: {type: integer}
+        other_rmm_count: {type: integer, description: 'How many of device_count another RMM manages'}
+        skipped_other_rmm: {type: integer, description: 'Computers left out because include_other_rmm is false'}
         chain: {type: array, items: {type: string, enum: [second, final]}, description: '1.0.0. The approvals the request needs, in order'}
         execution_context: {type: string, enum: [system, restricted, current_user], description: '1.0.0'}
     EffectivePolicy:
@@ -5084,6 +5115,7 @@ components:
         params: {type: object}
         timeout_s: {type: integer}
         confirm: {type: boolean}
+        include_other_rmm: {type: boolean, default: true, description: 'Also run on computers managed by another RMM; absent = true, because a person starts the run'}
     Approval:
       type: object
       properties:
@@ -5125,6 +5157,7 @@ components:
         timeout_s: {type: integer}
         enabled: {type: boolean}
         confirm: {type: boolean, description: 'Required for a destructive script'}
+        include_other_rmm: {type: boolean, description: 'Also run on computers managed by another RMM. Default true for a new schedule; schedules made before the setting existed are false'}
     Schedule:
       type: object
       properties:
@@ -5148,6 +5181,10 @@ components:
         approved: {type: boolean}
         next_run_at: {type: [string, 'null'], format: date-time}
         last_run_at: {type: [string, 'null'], format: date-time}
+        include_other_rmm: {type: boolean, description: 'Whether it also runs on computers managed by another RMM'}
+        device_count: {type: integer, description: 'List and detail reads: computers it reaches now, of those the caller may see'}
+        other_rmm_count: {type: integer, description: 'List and detail reads: how many of device_count another RMM manages'}
+        skipped_other_rmm: {type: integer, description: 'List and detail reads: computers left out because include_other_rmm is false'}
     CustomFieldInput:
       type: object
       properties:

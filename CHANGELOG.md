@@ -5,6 +5,13 @@ All notable changes to RivetCore. Semantic versioning.
 
 ## [Unreleased]
 
+- **RMM: scripts run on computers managed by another RMM (additive API; migration `0084_rmm_schedule_other_rmm` adds `rmm_schedules.include_other_rmm`).** Until now `device_automation_disabled` took a computer out of every script target.
+  - *Run now* on any target (device, tag, group, client, site, policy, all) includes these computers. The answers of `POST endpoint_devices/runs` and the new `POST endpoint_devices/runs/preview` (`ScriptActions::previewTarget()`) give `device_count`, `other_rmm_count` and `skipped_other_rmm`. `include_other_rmm: false` in the body leaves them out.
+  - *Schedules* have the setting `include_other_rmm`: on for a new schedule, off for the schedules that exist when the update runs, so an update never widens a schedule. Changing it has the permission, audit and approval of a target change; `PATCH endpoint_devices/schedules/{id}` with only this member is enough (`ScriptActions::setScheduleOtherRmm()`). Schedule list and detail reads carry the three counts, for the computers the caller may see (`ScheduleService::withReach()`).
+  - An approved run of one such computer now queues its job; before, the approval was used up and nothing ran.
+  - Unchanged: patch policies and installs, software deployment, enrollment auto-install and the bulk Mesh install leave these computers out; scope, suspension, platform, approval, limits, switches and signing are as before. `TargetResolver` leaves them out unless a caller asks for them.
+  - Migration numbers 0079 to 0083 are used by later work; the runner records each id, so the gap is safe.
+
 ## 1.0.0-rc.91
 
 **Before you update.** This release is mostly corrections to the Security module, configuration management and the endpoint agent.
