@@ -91,12 +91,9 @@ final class Sql
 
     /**
      * Whether a transaction is open on this connection (the caller's own, or one of ours): what the adapter says when it implements
-     * {@see \RivetCore\Database\TransactionAwareInterface}, otherwise a probe with `SET TRANSACTION READ WRITE`. That statement can be prepared on MariaDB and MySQL, is
-     * refused with error 1568 while a transaction is in progress (the characteristics cannot change then), and is accepted otherwise. True on 1568, false when accepted, null
-     * for any other answer (unknown: the caller must not repeat anything).
-     *
-     * An accepted probe leaves one thing behind: the NEXT transaction of the session is read-write. Every caller of this method opens a transaction of its own right after a
-     * `false`, which uses it up, and the work it opens writes anyway; a session whose default is read-only is back to it for the transaction after that.
+     * {@see \RivetCore\Database\TransactionAwareInterface}, otherwise what the server says: `@@in_transaction` on MariaDB; on MySQL a `SET TRANSACTION` with the access mode the
+     * session has, which is refused with error 1568 while a transaction is in progress and otherwise changes nothing. Null for any other answer (unknown: the caller must not
+     * repeat anything). A read only session stays read only.
      */
     public function inTransaction(): ?bool
     {

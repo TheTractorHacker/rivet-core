@@ -48,7 +48,7 @@ final class FakeDatabase implements DatabaseInterface
         if ($this->failWith) {
             throw $this->failWith;
         }
-        if ($sql === 'SET TRANSACTION READ WRITE') {
+        if ($sql === 'SET TRANSACTION READ WRITE' || str_starts_with($sql, 'SELECT @@')) {
             ++$this->probes;   // the question whether a transaction is open; it changes nothing
 
             return;

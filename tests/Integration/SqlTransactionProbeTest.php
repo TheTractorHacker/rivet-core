@@ -72,7 +72,7 @@ final class SqlTransactionProbeTest extends TestCase
         $sql = new Sql($this->plain, new MutableClock());
         $this->assertFalse($sql->inTransaction());
         $this->plain->transaction(function () use ($sql): void {
-            $this->assertTrue($sql->inTransaction(), 'error 1568 means a transaction is in progress');
+            $this->assertTrue($sql->inTransaction(), 'a transaction is in progress');
             $this->assertTrue($sql->inTransaction(), 'and asking again changes nothing');
         });
         $this->assertFalse($sql->inTransaction(), 'the transaction is over');
@@ -104,25 +104,65 @@ final class SqlTransactionProbeTest extends TestCase
         $this->assertNull((new Sql($broken, new MutableClock()))->inTransaction());
     }
 
-    public function testTheProbeLeavesNothingBehindForTheTransactionsAfterTheNextOne(): void
+    /** Also where the variable of MariaDB is missing, as on MySQL. */
+    #[\PHPUnit\Framework\Attributes\TestWith([false])]
+    #[\PHPUnit\Framework\Attributes\TestWith([true])]
+    public function testAReadOnlySessionStaysReadOnly(bool $withoutVariable): void
     {
-        $sql = new Sql($this->plain, new MutableClock());
-        $this->m->query('SET SESSION TRANSACTION READ ONLY');   // an edition whose connections are read-only by default
-        $this->assertFalse($sql->inTransaction());
-        // the next transaction is the one the caller opens right after the probe: it can write, as the probe says
-        $this->plain->transaction(function (): void {
-            $this->m->query('INSERT INTO rivet_probe_t VALUES (1)');
-        });
-        $this->assertSame('1', (string) $this->m->query('SELECT COUNT(*) FROM rivet_probe_t')->fetch_row()[0]);
-        // and the one after it is read-only again, as the session was set
-        $refused = false;
-        $this->m->begin_transaction();
-        try {
-            $this->m->query('INSERT INTO rivet_probe_t VALUES (2)');
-        } catch (\mysqli_sql_exception) {
-            $refused = true;
+        $db = $this->plain;
+        if ($withoutVariable) {
+            $db = new class($this->plain) implements DatabaseInterface {
+                public function __construct(private readonly DatabaseInterface $inner)
+                {
+                }
+
+                public function fetchOne(string $sql, array $params = []): ?array
+                {
+                    return str_contains($sql, '@@in_transaction') ? throw new \RivetCore\Database\DatabaseException("Unknown system variable 'in_transaction'", 1193) : $this->inner->fetchOne($sql, $params);
+                }
+
+                public function fetchAll(string $sql, array $params = []): array
+                {
+                    return $this->inner->fetchAll($sql, $params);
+                }
+
+                public function execute(string $sql, array $params = []): ExecutionResult
+                {
+                    return $this->inner->execute($sql, $params);
+                }
+
+                public function transaction(callable $callback): mixed
+                {
+                    return $this->inner->transaction($callback);
+                }
+            };
         }
-        $this->m->rollback();
-        $this->assertTrue($refused, 'the session default is back');
+        $sql = new Sql($db, new MutableClock());
+        $write = function (int $n): bool {
+            try {
+                $this->m->query("INSERT INTO rivet_probe_t VALUES ($n)");
+
+                return true;
+            } catch (\mysqli_sql_exception) {
+                return false;
+            }
+        };
+        $this->m->query('SET SESSION TRANSACTION READ ONLY');
+        for ($i = 0; $i < 2; ++$i) {
+            $this->assertFalse($sql->inTransaction());
+            $this->assertFalse($write(1), 'the statement right after the question');
+            $this->assertFalse($sql->inTransaction());
+            $db->transaction(function () use ($sql, $write): void {
+                $this->assertTrue($sql->inTransaction());
+                $this->assertFalse($write(2), 'the next transaction');
+            });
+        }
+        $this->m->query('SET SESSION TRANSACTION READ WRITE');
+        $this->assertFalse($sql->inTransaction());
+        $this->assertTrue($write(3));
+        $db->transaction(function () use ($sql): void {
+            $this->assertTrue($sql->inTransaction());
+        });
+        $this->assertSame('3', (string) $this->m->query('SELECT SUM(a) FROM rivet_probe_t')->fetch_row()[0]);
     }
 }

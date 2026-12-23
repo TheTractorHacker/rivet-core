@@ -80,8 +80,8 @@ final class TransactionGuard
     }
 
     /**
-     * Whether a transaction may be open on the CONNECTION, whoever opened it: another adapter object on the same connection knows only its own. The probe ends nothing: inside
-     * a transaction the server refuses the statement (error 1568) and the transaction goes on. Never ask with a BEGIN, which commits what is open. Any other error counts
+     * Whether a transaction may be open on the CONNECTION, whoever opened it: another adapter object on the same connection knows only its own. The question ends nothing and
+     * changes nothing ({@see probe()}). Never ask with a BEGIN, which commits what is open. Any other error counts
      * as "may be open".
      */
     public static function maybeOpen(DatabaseInterface $db): bool
@@ -102,11 +102,36 @@ final class TransactionGuard
         }
     }
 
-    /** What the server says about the connection: true, false, or null when there is no clear answer. */
+    /** @var \WeakMap<DatabaseInterface,true>|null the databases without `@@in_transaction` (MySQL) */
+    private static ?\WeakMap $noVariable = null;
+
+    /**
+     * What the server says about the connection: true, false, or null when there is no clear answer. MariaDB has a variable for it. MySQL has none: there a statement that sets
+     * the access mode of the next transaction is refused inside one; it repeats the mode the session has, so a read only session stays read only.
+     */
     private static function probe(DatabaseInterface $db): ?bool
     {
+        self::$noVariable ??= new \WeakMap();
+        if (!isset(self::$noVariable[$db])) {
+            try {
+                $v = $db->fetchOne('SELECT @@in_transaction AS in_transaction')['in_transaction'] ?? null;
+                if ($v !== null) {
+                    return (int) $v !== 0;
+                }
+                self::$noVariable[$db] = true;
+            } catch (\Throwable $e) {
+                if (self::has($e, 1193)) {
+                    self::$noVariable[$db] = true;
+                }
+            }
+        }
         try {
-            $db->execute('SET TRANSACTION READ WRITE');
+            $readOnly = (int) ($db->fetchOne('SELECT @@session.transaction_read_only AS read_only')['read_only'] ?? 0) !== 0;
+        } catch (\Throwable) {
+            $readOnly = false;   // a server that does not know the variable; a lost connection fails below too
+        }
+        try {
+            $db->execute('SET TRANSACTION READ ' . ($readOnly ? 'ONLY' : 'WRITE'));
 
             return false;
         } catch (\Throwable $e) {
