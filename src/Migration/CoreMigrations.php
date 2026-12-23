@@ -62,6 +62,7 @@ use RivetCore\Rmm\Migration\Migration0057ExecSuspensions;
 use RivetCore\Rmm\Migration\Migration0058RemoteProvider;
 use RivetCore\Rmm\Migration\Migration0060StorageScan;
 use RivetCore\Rmm\Migration\Migration0064VulnerabilityScanning;
+use RivetCore\Rmm\Migration\Migration0082VulnSoftwareIndex;
 use RivetCore\Reporting\Migration\Migration0047ReportingViews;
 use RivetCore\Reporting\Migration\Migration0061ReportingFeedTokens;
 use RivetCore\Todo\Migration\Migration0063TodoItems;
@@ -173,6 +174,7 @@ final class CoreMigrations
             new Migration0079ConfigRollouts(),
             new Migration0080WazuhAgentSnapshot(),
             new Migration0081WazuhVulnerablePackages(),
+            new Migration0082VulnSoftwareIndex(),
         ];
     }
 }

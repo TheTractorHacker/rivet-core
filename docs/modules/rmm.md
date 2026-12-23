@@ -558,6 +558,7 @@ MeshCentral does not separate clients: one Mesh account reaches every device of 
 | `PatchActions::deleteRing` | `rmm.patch.manage` | yes (fleet-wide object) | writeGate() |
 | `PatchActions::deleteRule` | `rmm.patch.manage` | yes | the rule's client is checked first: 404 |
 | `PatchActions::fleetUpdates` | `rmm.patch.view` | yes | a client filter outside visibleClientIds() is 404 |
+| `PatchActions::updateDevices` | `rmm.patch.view` | yes | (client) a client filter outside visibleClientIds() is 404; (key) the update id is looked up among the rows of the caller's clients only: one that only other clients have answers like one that does not exist |
 | `PatchActions::history` | `rmm.patch.view` | yes | deviceFor() |
 | `PatchActions::configure` | `rmm.patch.manage` | no | deviceFor() |
 | `PatchActions::install` | `rmm.patch.manage`, `rmm.patch.install` | yes | (dry) deviceFor(); (install) deviceFor() |

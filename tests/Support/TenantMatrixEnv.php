@@ -32,6 +32,8 @@ final class TenantMatrixEnv
     public const SHA = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
     public const HOST = 'downloads.example.test';
     public const WIN_UPDATE = '11111111-2222-3333-4444-555555555555';
+    /** A vulnerable application with an open finding on both clients' devices. */
+    public const VULN_APP = 'Matrix Reader';
 
     public RmmHarness $h;
     public InMemoryRmmEvents $bus;
@@ -216,6 +218,9 @@ final class TenantMatrixEnv
         }
         $this->seedPatches($this->devA, $this->tokenA);
         $this->seedPatches($this->devB, $this->tokenB);
+        foreach ([$this->devA, $this->devB] as $dev) {
+            $this->h->q("INSERT INTO rmm_vuln_finding (device_id, software_key, advisory_id, software_name, installed_version, fixed_version, severity, status, first_seen_at, last_seen_at) VALUES ($dev, 'matrix-app', 'MATRIX-1', '" . self::VULN_APP . "', '1.0', '1.1', 'high', 'open', NOW(), NOW())");
+        }
 
         // ---- the objects of client B (every one is the target of a foreign request)
         $b = &$this->b;
@@ -428,6 +433,12 @@ final class TenantMatrixEnv
     public function resetPatches(): void
     {
         $this->h->q("UPDATE rmm_patch_available SET status = 'available', approval_id = NULL, status_by = NULL WHERE update_id = '" . self::WIN_UPDATE . "'");
+    }
+
+    /** The vulnerable application of both devices is open again (a rescan of a device, run by an earlier row, resolves a finding its inventory does not show). */
+    public function resetVulnFindings(): void
+    {
+        $this->h->q("UPDATE rmm_vuln_finding SET status = 'open', fixed_at = NULL WHERE software_name = '" . self::VULN_APP . "'");
     }
 
     public function newScript(): int

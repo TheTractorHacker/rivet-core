@@ -3155,6 +3155,39 @@ paths:
         '404': {$ref: '#/components/responses/NotFoundOrDisabled'}
         '409': {$ref: '#/components/responses/Conflict'}
         '422': {description: '`invalid` or `confirmation_required`', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+  /endpoint_devices/app_devices:
+    get:
+      tags: [Technician]
+      operationId: getAppDevices
+      summary: The computers behind one row of the "apps to update" lists
+      description: |
+        `kind` says which list the row belongs to and `key` is its key there: `update` (the update id of a row of `GET /endpoint_devices/patches`; needs `rmm.device.view` and
+        `rmm.patch.view`), `vulnerability` (the software name of an entry of `top_software` of `GET /endpoint_devices/vulnerabilities`; needs `rmm.device.view` and `rmm.software.view`)
+        or `wazuh` (the key of the security module's apps list; 422 until the edition's security module provides its source). The access is that of the list the row belongs to, in the items
+        and in `total`; only active computers are counted (not retired, not revoked, not of an archived client). A key that only other clients' computers have, a `client_id` outside the
+        caller's clients and an unknown key are the same 404. Computers that cannot take the update now are listed and marked in `blocked_by` (`offline`, `restart_pending`), never left out.
+        States of an update: `available`, `declined`, `scheduled` (approved), `failed`, `installed`, `installed_pending_restart`; of an application: `available` (a fixed version is known), `no_fix`.
+        Without `state` an update's list shows `available`, the state the row of `GET /endpoint_devices/patches` counts, so the number of the row and `total` are the same; `state=all` shows every
+        state and `data.state_counts` has the number of computers in each (the caller's computers, not changed by `q`). `wazuh` is answered only when the `wazuh` switch is on and the caller holds
+        `security.view` on the clients concerned (Core checks both before it asks the source). A caller who sees every client is asking for every client that has computers, not only those with Security rows.
+      security: [{userToken: []}]
+      parameters:
+        - {name: kind, in: query, required: true, schema: {type: string, enum: [update, vulnerability, wazuh]}}
+        - {name: key, in: query, required: true, schema: {type: string, maxLength: 400}}
+        - {name: client_id, in: query, schema: {type: integer}}
+        - {name: state, in: query, description: 'One state of the kind (`all` for an update shows every state; without it an update shows `available`)', schema: {type: string}}
+        - {name: q, in: query, description: Part of the host name (text, never a pattern), schema: {type: string, maxLength: 80}}
+        - {name: sort, in: query, schema: {type: string, enum: [hostname, state, version, last_seen_at], default: hostname}}
+        - {name: dir, in: query, schema: {type: string, enum: [asc, desc], default: asc}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}
+        - {name: offset, in: query, schema: {type: integer, minimum: 0}}
+      responses:
+        '200': {description: "{total, items, data, limit, offset, sort, dir}", content: {application/json: {schema: {$ref: '#/components/schemas/UpdateDeviceList'}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFoundOrDisabled'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '422': {description: '`invalid`: unknown kind (or `wazuh` without a source), a missing key, a bad option', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
   /endpoint_devices/patches:
     get:
       tags: [Technician]
@@ -4312,6 +4345,40 @@ components:
       headers: {Retry-After: {schema: {type: integer}}}
       content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}
   schemas:
+    UpdateDeviceList:
+      type: object
+      description: The computers behind a row of the patch list or of the vulnerable software list. `data.sources` and `can_install` have the meaning they have in the security module's apps list.
+      properties:
+        total: {type: integer}
+        limit: {type: integer}
+        offset: {type: integer}
+        sort: {type: string}
+        dir: {type: string}
+        data:
+          type: object
+          properties:
+            kind: {type: string, enum: [update, vulnerability, wazuh]}
+            key: {type: string}
+            sources: {type: array, items: {type: string}}
+            can_install: {type: boolean}
+            enabled: {type: boolean, description: Patch rows only; whether the patching switch is on}
+            state: {type: string, description: Patch rows only; the state shown (`available` when none was asked, or `all`)}
+            state_counts: {type: object, additionalProperties: {type: integer}, description: Patch rows only; the caller's computers in each state}
+        items:
+          type: array
+          items:
+            type: object
+            properties:
+              device_id: {type: integer}
+              client_id: {type: integer}
+              hostname: {type: string}
+              asset_name: {type: [string, 'null'], description: The display name of the linked asset when the edition provides one}
+              version: {type: string, description: Installed version}
+              target_version: {type: [string, 'null'], description: The update's version, or the version that fixes the application}
+              state: {type: string}
+              blocked_by: {type: [string, 'null'], enum: [offline, restart_pending, null], description: Why the computer cannot take it now}
+              last_seen_at: {type: [string, 'null'], format: date-time}
+              last_checkin_at: {type: [string, 'null'], format: date-time}
     VulnerabilitySeverityCounts:
       type: object
       properties: {critical: {type: integer}, high: {type: integer}, medium: {type: integer}, low: {type: integer}, unknown: {type: integer}}

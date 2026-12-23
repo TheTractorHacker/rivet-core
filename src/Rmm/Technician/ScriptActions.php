@@ -921,6 +921,23 @@ final class ScriptActions
     }
 
     /**
+     * A pending patch request as the person who confirms it sees it: the summary and the number of computers are the ones of now, with the old text kept beside them
+     * and the number of pairs that dropped out (see {@see \RivetCore\Rmm\Patch\PatchActions::confirmationView()}). Any other approval is returned as it is.
+     *
+     * @param array<string,mixed> $approval
+     * @return array<string,mixed>
+     */
+    public function confirmationView(array $approval): array
+    {
+        if ($this->patchActions === null || ($approval['kind'] ?? '') !== \RivetCore\Rmm\Patch\PatchApprovalService::KIND || ($approval['state'] ?? '') !== 'pending_approval') {
+            return $approval;
+        }
+        $req = $this->approvals->requestOf((int) $approval['approval_id']);
+
+        return $req === null ? $approval : $this->patchActions->confirmationView($approval, $req);
+    }
+
+    /**
      * May this user see the approval request? Its summary names a target and a device count, so a caller restricted to some clients sees only their own
      * requests and those whose target lies entirely inside their clients (the same answer, a 404, as for a missing one).
      *

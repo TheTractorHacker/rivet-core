@@ -283,6 +283,9 @@ final class RmmModule
     private ?\RivetCore\Rmm\Vuln\VulnService $vulnService = null;
     private ?\RivetCore\Rmm\Vuln\VulnActions $vulnActions = null;
     private ?\RivetCore\Rmm\Http\VulnApi $vulnApi = null;
+    private ?\RivetCore\Rmm\Read\ActiveSelection $activeSelection = null;
+    private ?\RivetCore\Rmm\Technician\AppDevicesActions $appDevicesActions = null;
+    private ?\RivetCore\Rmm\Http\AppDevicesApi $appDevicesApi = null;
     private ?\RivetCore\Rmm\Http\SecurityApi $securityApi = null;
     private ?\RivetCore\Rmm\Http\SecurityIntegrationApi $securityIntegrationApi = null;
     private ?\RivetCore\Rmm\Http\SecurityConfigApi $securityConfigApi = null;
@@ -304,7 +307,7 @@ final class RmmModule
     private readonly RmmEventsInterface $events;
 
     /**
-     * @param array{vuln_fetcher?:\RivetCore\Rmm\Vuln\Feed\VulnFeedFetcherInterface,binary_dir?:?string,transfer_dir?:?string,allow_insecure_http?:bool,allow_linux?:bool,host_fallback?:?string,integration_name?:string,installer_prefix?:string,max_upload_bytes?:?int,hosted_max_bytes?:?int,client_label?:string,denial_reasons?:array<string,string>,remote_session_policy?:\RivetCore\Rmm\Contracts\RemoteSessionPolicyStoreInterface,escalation?:RmmEscalationInterface,audit_service?:\RivetCore\Audit\AuditService,threshold_resolver?:ThresholdResolverInterface,cache?:\Psr\SimpleCache\CacheInterface,redis?:\RivetCore\Redis\RedisClientProviderInterface,metric_reader?:RmmMetricReaderInterface,starter_packs?:list<string>,retention_floors?:\RivetCore\Rmm\Settings\RetentionFloorsInterface,postgres?:PostgresConnectionInterface|PostgresConfig|\Closure():(PostgresConnectionInterface|PostgresConfig|null)|null,security_envelope?:\RivetCore\Crypto\EnvelopeInterface,security_roles?:\RivetCore\Security\SecurityRoleResolver,config_company_scope?:\RivetCore\Security\Config\ConfigCompanyScope,wazuh_transport?:\RivetCore\Security\Wazuh\WazuhTransport,wazuh_auto_match_by_name?:bool,wazuh_sync_cooldown?:int,wazuh_request_timeout?:int|float,wazuh_request_total?:int|float,wazuh_slow_memory?:int} $options
+     * @param array{app_device_sources?:array<string,\RivetCore\Rmm\Read\AppDeviceSource|\Closure():?\RivetCore\Rmm\Read\AppDeviceSource>, vuln_fetcher?:\RivetCore\Rmm\Vuln\Feed\VulnFeedFetcherInterface,binary_dir?:?string,transfer_dir?:?string,allow_insecure_http?:bool,allow_linux?:bool,host_fallback?:?string,integration_name?:string,installer_prefix?:string,max_upload_bytes?:?int,hosted_max_bytes?:?int,client_label?:string,denial_reasons?:array<string,string>,remote_session_policy?:\RivetCore\Rmm\Contracts\RemoteSessionPolicyStoreInterface,escalation?:RmmEscalationInterface,audit_service?:\RivetCore\Audit\AuditService,threshold_resolver?:ThresholdResolverInterface,cache?:\Psr\SimpleCache\CacheInterface,redis?:\RivetCore\Redis\RedisClientProviderInterface,metric_reader?:RmmMetricReaderInterface,starter_packs?:list<string>,retention_floors?:\RivetCore\Rmm\Settings\RetentionFloorsInterface,postgres?:PostgresConnectionInterface|PostgresConfig|\Closure():(PostgresConnectionInterface|PostgresConfig|null)|null,security_envelope?:\RivetCore\Crypto\EnvelopeInterface,security_roles?:\RivetCore\Security\SecurityRoleResolver,config_company_scope?:\RivetCore\Security\Config\ConfigCompanyScope,wazuh_transport?:\RivetCore\Security\Wazuh\WazuhTransport,wazuh_auto_match_by_name?:bool,wazuh_sync_cooldown?:int,wazuh_request_timeout?:int|float,wazuh_request_total?:int|float,wazuh_slow_memory?:int} $options
      */
     public function __construct(
         private readonly DatabaseInterface $database,
@@ -480,7 +483,7 @@ final class RmmModule
     /** Approve, decline, approval rules and automatic approval. */
     public function patchApprovals(): PatchApprovalService
     {
-        return $this->patchApprovals ??= new PatchApprovalService($this->sql(), $this->patchPolicies(), $this->approvals(), $this->eventPublisher());
+        return $this->patchApprovals ??= new PatchApprovalService($this->sql(), $this->patchPolicies(), $this->approvals(), $this->eventPublisher(), $this->activeSelection());
     }
 
     /** The `patch.compliance` and `patch.install_failed` checks. */
@@ -489,10 +492,16 @@ final class RmmModule
         return $this->patchCompliance ??= new PatchComplianceService($this->sql(), $this->settings(), $this->checks(), $this->patchPolicies());
     }
 
+    /** Which computers a fleet list counts and a bulk decision acts on: active ones (see {@see \RivetCore\Rmm\Read\ActiveSelection}); archived clients when the tenancy adapter says which. */
+    public function activeSelection(): \RivetCore\Rmm\Read\ActiveSelection
+    {
+        return $this->activeSelection ??= new \RivetCore\Rmm\Read\ActiveSelection($this->tenancy instanceof \RivetCore\Rmm\Contracts\RmmArchivedClientsInterface ? $this->tenancy : null);
+    }
+
     /** Patch reads: one device, the fleet's compliance. */
     public function patchReader(): PatchReader
     {
-        return $this->patchReader ??= new PatchReader($this->sql(), $this->settings(), $this->patchPolicies(), $this->tenancy, $this->dataStores()->patchHistory(), $this->patchConfigure());
+        return $this->patchReader ??= new PatchReader($this->sql(), $this->settings(), $this->patchPolicies(), $this->tenancy, $this->dataStores()->patchHistory(), $this->patchConfigure(), $this->assets instanceof RmmAssetNamesInterface ? $this->assets : null, $this->activeSelection());
     }
 
     /** What technicians do with patching (shared by the REST API and the edition's pages). */
@@ -612,7 +621,7 @@ final class RmmModule
     /** The read model of vulnerability findings (per device, client, fleet; scope aware). */
     public function vulnerabilityReader(): \RivetCore\Rmm\Vuln\VulnReadModel
     {
-        return new \RivetCore\Rmm\Vuln\VulnReadModel($this->sql(), $this->settings());
+        return new \RivetCore\Rmm\Vuln\VulnReadModel($this->sql(), $this->settings(), $this->assets instanceof RmmAssetNamesInterface ? $this->assets : null, $this->activeSelection());
     }
 
     /** Read findings, mute, rescan, sync, import: shared by the REST API and the edition's pages. */
@@ -2126,7 +2135,21 @@ final class RmmModule
     /** The technician REST API handler (`endpoint_devices`): the edition authenticates and passes the principal. */
     public function technicianApi(): TechnicianApi
     {
-        return new TechnicianApi($this->authorizer(), $this->technician(), $this->readModel(), $this->inventory(), $this->policyActions(), $this->scriptActions(), $this->fieldActions(), $this->alertingApi(), $this->remoteApi(), $this->starterApi(), $this->patchApi(), $this->deployApi(), $this->changeApi(), $this->autoInstallApi(), $this->hypervisorApi(), $this->execPolicySettings(), $this->suspensionApi(), $this->execAuditApi(), $this->vulnApi(), $this->securityApi(), $this->securityIntegrationApi(), $this->securityConfigApi());
+        return new TechnicianApi($this->authorizer(), $this->technician(), $this->readModel(), $this->inventory(), $this->policyActions(), $this->scriptActions(), $this->fieldActions(), $this->alertingApi(), $this->remoteApi(), $this->starterApi(), $this->patchApi(), $this->deployApi(), $this->changeApi(), $this->autoInstallApi(), $this->hypervisorApi(), $this->execPolicySettings(), $this->suspensionApi(), $this->execAuditApi(), $this->vulnApi(), $this->securityApi(), $this->securityIntegrationApi(), $this->securityConfigApi(), $this->appDevicesApi());
+    }
+
+    /** "The computers behind this row" for the update, vulnerability and (with the option `app_device_sources`) Wazuh lists. */
+    public function appDevicesActions(): \RivetCore\Rmm\Technician\AppDevicesActions
+    {
+        $wazuh = ($this->options['app_device_sources'] ?? [])['wazuh'] ?? null;
+        $wazuh = $wazuh instanceof \Closure ? $wazuh() : $wazuh;
+
+        return $this->appDevicesActions ??= new \RivetCore\Rmm\Technician\AppDevicesActions($this->patchActions(), $this->vulnerabilityActions(), $this->authorizer(), $wazuh === null ? [] : ['wazuh' => $wazuh], $this->sql(), $this->policy, $this->settings());
+    }
+
+    public function appDevicesApi(): \RivetCore\Rmm\Http\AppDevicesApi
+    {
+        return $this->appDevicesApi ??= new \RivetCore\Rmm\Http\AppDevicesApi($this->appDevicesActions());
     }
 
     /** The alerts, maintenance windows, escalation policies and thresholds routes (mounted by {@see technicianApi()}). */

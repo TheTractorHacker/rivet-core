@@ -32,6 +32,7 @@ final class PatchApprovalService
         private readonly PatchPolicyStore $policies,
         private readonly ?ApprovalService $approvals = null,
         private readonly ?RmmEventPublisher $events = null,
+        private readonly ?\RivetCore\Rmm\Read\ActiveSelection $active = null,
     ) {
     }
 
@@ -46,8 +47,10 @@ final class PatchApprovalService
      */
     public function select(array $f, ?array $visible, int $limit = self::MAX_PAIRS + 1): array
     {
-        $where = [];
-        $p = [];
+        // only active computers (not retired, not revoked, not of an archived client): what the page counts is what is approved or declined
+        [$act, $ap] = ($this->active ?? new \RivetCore\Rmm\Read\ActiveSelection())->rows();
+        $where = [$act];
+        $p = $ap;
         if ($visible !== null) {
             if ($visible === []) {
                 return [];
@@ -180,17 +183,18 @@ final class PatchApprovalService
      * Apply an approved two-person request: exactly the pairs frozen in it.
      *
      * @param array<string,mixed> $request the frozen request
-     * @return array{approved:int}
+     * @return array{approved:int,requested:int,dropped:int} `approved` rows changed, `requested` pairs frozen in the request, `dropped` pairs that no longer apply (retired, revoked or archived computer, update gone)
      */
     public function applyApproved(array $request, int $approvalId, int $approverId): array
     {
         $pairs = is_array($request['pairs'] ?? null) ? $request['pairs'] : [];
         $rows = [];
+        [$act, $ap] = ($this->active ?? new \RivetCore\Rmm\Read\ActiveSelection())->rows();   // once, not per pair
         foreach (array_slice($pairs, 0, self::MAX_PAIRS) as $pair) {
             if (!is_array($pair) || count($pair) !== 2 || !is_int($pair[0]) || !is_string($pair[1])) {
                 continue;
             }
-            $r = $this->sql->one('SELECT id, device_id, client_id, update_id, kind, status, title, kb, severity FROM rmm_patch_available WHERE device_id = ? AND update_id = ?', [$pair[0], $pair[1]]);
+            $r = $this->sql->one("SELECT id, device_id, client_id, update_id, kind, status, title, kb, severity FROM rmm_patch_available WHERE device_id = ? AND update_id = ? AND status IN ('available', 'declined', 'failed') AND $act", [$pair[0], $pair[1], ...$ap]);   // the rows {@see confirmation()} counts
             if ($r !== null) {
                 $rows[] = ['id' => (int) $r['id'], 'device_id' => (int) $r['device_id'], 'client_id' => (int) $r['client_id'], 'update_id' => (string) $r['update_id'], 'kind' => (string) $r['kind'],
                     'status' => (string) $r['status'], 'title' => (string) $r['title'], 'kb' => (string) $r['kb'], 'severity' => (string) $r['severity']];
@@ -199,7 +203,50 @@ final class PatchApprovalService
         $n = $this->approve($rows, 'manual', $approverId, $approvalId);
         $this->approvals?->recordResult($approvalId, ['approved' => $n]);
 
-        return ['approved' => $n];
+        return ['approved' => $n, 'requested' => count($pairs), 'dropped' => max(0, min(count($pairs), self::MAX_PAIRS) - count($rows))];
+    }
+
+    /**
+     * What a second person would really approve NOW: the frozen request's pairs that still exist, belong to an active computer (see
+     * {@see \RivetCore\Rmm\Read\ActiveSelection}) and can still be approved. Computers are retired, revoked or archived, and updates installed or gone, between the request and
+     * the confirmation; the summary stored with the request keeps the numbers of the day it was made, so the confirmation shows these (and says how many dropped out).
+     *
+     * @param array<string,mixed> $request the frozen request
+     * @return array{devices:int,updates:int,requested_devices:int,requested_updates:int,dropped:int,summary:string}
+     */
+    public function confirmation(array $request): array
+    {
+        $pairs = [];
+        foreach (array_slice(is_array($request['pairs'] ?? null) ? $request['pairs'] : [], 0, self::MAX_PAIRS) as $pair) {
+            if (is_array($pair) && count($pair) === 2 && is_int($pair[0]) && is_string($pair[1])) {
+                $pairs[$pair[0] . "\0" . $pair[1]] = $pair;
+            }
+        }
+        [$act, $ap] = ($this->active ?? new \RivetCore\Rmm\Read\ActiveSelection())->rows();
+        $devices = [];
+        $updates = [];
+        $current = 0;
+        foreach (array_chunk(array_values($pairs), 100) as $chunk) {
+            $or = implode(' OR ', array_fill(0, count($chunk), '(device_id = ? AND update_id = ?)'));
+            $flat = [];
+            foreach ($chunk as $pair) {
+                array_push($flat, $pair[0], $pair[1]);
+            }
+            foreach ($this->sql->all("SELECT device_id, update_id FROM rmm_patch_available WHERE ($or) AND status IN ('available', 'declined', 'failed') AND $act", [...$flat, ...$ap]) as $r) {
+                $devices[(int) $r['device_id']] = true;
+                $updates[(string) $r['update_id']] = true;
+                ++$current;
+            }
+        }
+        $requestedDevices = count(array_unique(array_map(static fn (array $p): int => $p[0], $pairs)));
+        $requestedUpdates = count(array_unique(array_map(static fn (array $p): string => $p[1], $pairs)));
+        $d = count($devices);
+        $u = count($updates);
+        $dropped = count($pairs) - $current;
+        $summary = "Approve $u update" . ($u === 1 ? '' : 's') . " on $d device" . ($d === 1 ? '' : 's')
+            . ($dropped > 0 ? " (the request named $requestedUpdates on $requestedDevices; $dropped no longer apply: a computer was retired or archived, or the update was installed or is gone)" : '');
+
+        return ['devices' => $d, 'updates' => $u, 'requested_devices' => $requestedDevices, 'requested_updates' => $requestedUpdates, 'dropped' => $dropped, 'summary' => $summary];
     }
 
     /**

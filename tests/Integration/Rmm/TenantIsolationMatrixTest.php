@@ -54,6 +54,8 @@ final class TenantIsolationMatrixTest extends TestCase
         \RivetCore\Rmm\Http\VulnApi::class,
         // configuration deployment (departments and company-wide rollouts): its isolation is CompanyConfigTest::testEveryIdBearingMethodOfTheDeploymentServiceRefusesAPersonOfAnotherDepartment
         \RivetCore\Security\Config\ConfigDeploymentService::class,
+        // the computers behind an update or an app: one route for three lists (its actions have no id parameter; the REST rows below go through it)
+        \RivetCore\Rmm\Http\AppDevicesApi::class,
     ];
 
     private const CONFIG_DEPARTMENT_WHY = 'A department deployment method: SecurityAccess on the department comes first (a department outside the caller\'s list is AccessDenied whatever the id), then every statement filters on client_id, so a deployment id of another department is "no such deployment". Exercised for every such method by CompanyConfigTest::testEveryIdBearingMethodOfTheDeploymentServiceRefusesAPersonOfAnotherDepartment.';
@@ -193,6 +195,12 @@ final class TenantIsolationMatrixTest extends TestCase
     private static function row(string $m, array $ab, string $where, bool $w, \Closure $call, array $o = []): array
     {
         return ['m' => $m, 'ab' => $ab, 'where' => $where, 'w' => $w, 'call' => $call] + $o;
+    }
+
+    /** @return array{q:string,sort:string,dir:string,limit:int,offset:int,state:?string} */
+    private static function appOptions(): array
+    {
+        return \RivetCore\Rmm\Read\UpdateDeviceList::options([], \RivetCore\Rmm\Read\UpdateDeviceList::PATCH_STATES);
     }
 
     /** @return array<string,array<string,mixed>> */
@@ -739,6 +747,17 @@ final class TenantIsolationMatrixTest extends TestCase
                 }),
             $mk('compliance', [A::PATCH_VIEW], 'a client filter outside visibleClientIds() is 404', false, fn (E $e, string $t, RmmPrincipal $p) => fn () => $pa($e)->compliance($p, ['client_id' => $e->client($t)])),
             $mk('fleetUpdates', [A::PATCH_VIEW], 'a client filter outside visibleClientIds() is 404', false, fn (E $e, string $t, RmmPrincipal $p) => fn () => $pa($e)->fleetUpdates($p, 'available', $e->client($t), 10, 0)),
+            $mk('updateDevices#client', [A::PATCH_VIEW], 'a client filter outside visibleClientIds() is 404, the same answer as an update id nobody has', false,
+                fn (E $e, string $t, RmmPrincipal $p) => fn () => $pa($e)->updateDevices($p, E::WIN_UPDATE, $e->client($t), self::appOptions())),
+            $mk('updateDevices#key', [A::PATCH_VIEW], 'the update id is looked up among the rows of the caller\'s clients only: an id that only another client has is the same 404 as one that does not exist', false,
+                function (E $e, string $t, RmmPrincipal $p) use ($pa) {
+                    $key = 'matrix-key-' . $t;
+                    if ($t !== E::MISSING) {
+                        $e->h->q("INSERT IGNORE INTO rmm_patch_available (device_id, client_id, update_id, title, kind, status, first_seen_at, last_seen_at) VALUES ({$e->dev($t)}, {$e->client($t)}, '$key', 'Matrix', 'other', 'available', NOW(), NOW())");
+                    }
+
+                    return fn () => $pa($e)->updateDevices($p, $key, null, self::appOptions());
+                }),
             $mk('savePolicy', [A::PATCH_MANAGE], 'writeGate(): a patch policy is fleet-wide, needs a caller not limited to some clients', true,
                 function (E $e, string $t, RmmPrincipal $p) use ($pa) {
                     $k = $t === E::MISSING ? E::NO_ID : $e->patchPolicyId;
@@ -1340,6 +1359,8 @@ final class TenantIsolationMatrixTest extends TestCase
             ['PatchApi', 'POST', 'patches/decline', ['update_ids' => [E::WIN_UPDATE], 'device_id' => '{dn}'], [A::PATCH_MANAGE], null, '', ['reset' => true]],
             ['PatchApi', 'GET', 'patches/compliance?client_id={client}', null, [A::PATCH_VIEW]],
             ['PatchApi', 'GET', 'patches?client_id={client}', null, [A::PATCH_VIEW]],
+            ['AppDevicesApi', 'GET', 'app_devices?kind=update&state=all&key=' . E::WIN_UPDATE . '&client_id={client}', null, [A::PATCH_VIEW], null, '', ['reset' => true]],
+            ['AppDevicesApi', 'GET', 'app_devices?kind=vulnerability&key=' . rawurlencode(E::VULN_APP) . '&client_id={client}', null, [A::DEVICE_VIEW, A::SOFTWARE_VIEW], null, '', ['resetVuln' => true]],
             ['PatchApi', 'PUT', 'patches/rules/{prule}', ['name' => 'rr', 'after_days' => 2, 'client_id' => '{ownclient}'], [A::PATCH_MANAGE]],
             ['PatchApi', 'DELETE', 'patches/rules/{prule}', null, [A::PATCH_MANAGE]],
             ['PatchApi', 'PUT', 'patch_policies/{ppolicy}', ['name' => 'pp'], [A::PATCH_MANAGE], null, 'fleet-wide', ['ctl' => 'admin']],
@@ -1387,18 +1408,21 @@ final class TenantIsolationMatrixTest extends TestCase
             $name = $api . ' ' . $method . ' ' . $path . ($note !== '' ? " ($note)" : '');
             $m = $api === 'TechnicianApi' ? 'TechnicianApi::handle' : (str_starts_with($path, '{d') ? $api . '::device' : $api . '::fleet');
             $rows[] = self::row($m, $ab, 'REST: ' . ($note !== '' ? $note : 'looked up through the same client scope as the action it calls'), $o['w'] ?? $method !== 'GET',
-                self::rest($method, $path, $body, !empty($o['reset'])), $o + ['rest' => true, 'name' => $name, 'idx' => $i]);
+                self::rest($method, $path, $body, !empty($o['reset']), !empty($o['resetVuln'])), $o + ['rest' => true, 'name' => $name, 'idx' => $i]);
         }
 
         return $rows;
     }
 
     /** @return \Closure(E,string,RmmPrincipal):\Closure():RmmResponse */
-    private static function rest(string $method, string $path, mixed $body, bool $resetPatches = false): \Closure
+    private static function rest(string $method, string $path, mixed $body, bool $resetPatches = false, bool $resetVuln = false): \Closure
     {
-        return function (E $e, string $t, RmmPrincipal $p) use ($method, $path, $body, $resetPatches): \Closure {
+        return function (E $e, string $t, RmmPrincipal $p) use ($method, $path, $body, $resetPatches, $resetVuln): \Closure {
             if ($resetPatches) {
                 $e->resetPatches();
+            }
+            if ($resetVuln) {
+                $e->resetVulnFindings();
             }
             $map = self::restTokens($e, $t, $path . json_encode($body));
             $subst = static function (mixed $v) use ($map, &$subst): mixed {

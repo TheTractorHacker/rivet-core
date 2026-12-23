@@ -107,8 +107,9 @@ final class RemoteSessionStorageTest extends TestCase
                 '0079_config_rollouts',
                 '0080_wazuh_agent_snapshot',
                 '0081_wazuh_vulnerable_packages',
+                '0082_vuln_software_index',
             ],
-            array_slice($ids, -27),
+            array_slice($ids, -28),
             'update this when a later migration is added',
         );
         $this->assertSame($ids, array_values(array_unique($ids)));

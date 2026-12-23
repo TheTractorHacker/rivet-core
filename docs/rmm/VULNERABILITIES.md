@@ -71,7 +71,7 @@ A rule names an advisory, a software name, or both, covers everything, one clien
 
 PHP (an edition's pages): `RmmModule::vulnerabilityReader()` returns `VulnReadModel` (`deviceSummary`, `deviceFindings`, `fleetSummary`, `clientSummary`, `topAdvisories`, `topSoftware`, `advisoryDetail`, `ageing`, `feed`, `mutes`); every method takes the client ids the caller may see (null = all, empty = none; pass what `RmmAuthorizer::visibleClientIds()` answers). `RmmModule::vulnerabilityActions()` returns `VulnActions` (the same reads behind the ability checks, plus `addMute`, `deleteMute`, `rescan`, `syncNow`, `importBundle`; each returns an `ActionResult`).
 
-REST (additive, documented in `docs/rmm/openapi-device.yaml`): `GET endpoint_devices/vulnerabilities`, `.../vulnerabilities/advisories/{id}`, `.../vulnerabilities/mutes`, `GET endpoint_devices/{id}/vulnerabilities`, `POST endpoint_devices/{id}/vulnerabilities/rescan`. Writes of rules over REST are a later slice.
+REST (additive, documented in `docs/rmm/openapi-device.yaml`): `GET endpoint_devices/vulnerabilities`, `.../vulnerabilities/advisories/{id}`, `GET endpoint_devices/app_devices?kind=vulnerability&key=` (the computers behind one entry of `top_software`: paged, searchable, sorted, same scope), `.../vulnerabilities/mutes`, `GET endpoint_devices/{id}/vulnerabilities`, `POST endpoint_devices/{id}/vulnerabilities/rescan`. Writes of rules over REST are a later slice.
 
 ### Abilities (no new `RmmAbility` constants)
 
