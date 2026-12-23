@@ -731,6 +731,75 @@ final class ScheduleAtStartTest extends AutomationTestCase
         }
     }
 
+    /** @return array<int,string> device id => token: K-1, K-2 and more, up to $n */
+    private function kiosks(int $n): array
+    {
+        $all = [$this->d1 => $this->t1, $this->d2 => $this->t2];
+        for ($i = 3; $i <= $n; ++$i) {
+            [$id, $token] = $this->device("K-$i");
+            $all[$id] = $token;
+        }
+
+        return $all;
+    }
+
+    /** Fast Startup, and the network went away before the computers did: the first request of the morning is the undelivered one of last night, with older samples. */
+    #[\PHPUnit\Framework\Attributes\TestWith([3, 1])]
+    #[\PHPUnit\Framework\Attributes\TestWith([4, 0])]
+    #[\PHPUnit\Framework\Attributes\TestWith([4, 2])]
+    #[\PHPUnit\Framework\Attributes\TestWith([4, 4])]
+    public function testAnUndeliveredCheckinOfLastNightIsNoSignOfAnOutage(int $computers, int $late): void
+    {
+        $all = $this->kiosks($computers);
+        $this->schedule();
+        foreach ($all as $token) {
+            $this->ci($token, 500000);
+        }
+        $this->pass(36000);
+        foreach (array_slice($all, 0, $late) as $token) {
+            $this->ci($token, 500240, [35940, 35880, 35820, 35780], 35760);
+        }
+        foreach (array_slice($all, $late) as $token) {
+            $this->ci($token, 536000);
+        }
+        $this->pass(300);
+        foreach ($all as $token) {
+            $this->ci($token, 536300);
+        }
+        $this->hk();
+        $this->assertSame($computers, $this->started(array_keys($all)));
+        $this->assertSame(0, (int) $this->h->one("SELECT COUNT(*) FROM rmm_schedule_runs WHERE run_trigger = 'held'"));
+    }
+
+    /** The other side: the server could not be reached, every computer ran on and also sends its old request first. One agent lost its backlog: that is no start. */
+    public function testAnOutageWithUndeliveredCheckinsStartsNothing(): void
+    {
+        $all = $this->kiosks(12);
+        $this->schedule();
+        foreach ($all as $token) {
+            $this->ci($token, 500000);
+        }
+        $this->pass(7200);
+        $tokens = array_values($all);
+        $lost = array_pop($tokens);
+        $this->ci($lost, 507200);
+        $this->assertSame(1, $this->starts());
+        foreach ($tokens as $token) {
+            $this->ci($token, 500300, [7140, 7080, 7020, 6960], 6900);
+        }
+        for ($i = 0; $i < 4; ++$i) {   // the old requests are in, the next check-ins are not
+            $this->setClock(60);
+            $this->hk();
+        }
+        $this->setClock(60);
+        foreach ($tokens as $token) {
+            $this->ci($token, 507500, range(6900, 300, 300));
+        }
+        $this->pass(3600);
+        $this->assertSame([0, 0], [$this->starts(), (int) $this->h->one('SELECT COUNT(*) FROM endpoint_agent_jobs')]);
+        $this->assertSame(1, (int) $this->h->one("SELECT SUM(held_back) FROM rmm_schedule_runs WHERE run_trigger = 'held'"));
+    }
+
     public function testASmallFleetThatWasSwitchedOffTogetherIsDecidedAfterTwentyMinutes(): void
     {
         $this->schedule();

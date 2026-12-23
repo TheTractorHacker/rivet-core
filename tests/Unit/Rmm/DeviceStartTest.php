@@ -83,6 +83,20 @@ final class DeviceStartTest extends TestCase
         $this->assertNull($this->detect(self::T0 + 36060, 28800 + 36060, buffered: range(self::T0 + 600, self::T0 + 36000, 600), prev: $prev));
     }
 
+    /** Only samples that reach over the silence prove that the computer was running; the undelivered check-in of last night has older samples of its own. */
+    public function testAnOldCheckinWithABacklogProvesNothing(): void
+    {
+        $look = static fn (array $prev, int $now, int $collected, array $older): ?string => DeviceStart::look($prev + ['uptime' => 28800], $now, $collected, 28800 + $collected - self::T0,
+            static fn (): array => $older, 900, 900)['kind'] ?? null;
+        $first = ['last_checkin' => self::T0, 'last_collected' => self::T0];
+        $old = range(self::T0 + 60, self::T0 + 240, 60);
+        $this->assertNull($look($first, self::T0 + 36000, self::T0 + 300, $old));
+        $second = ['last_checkin' => self::T0 + 36000, 'last_collected' => self::T0 + 300];
+        $this->assertSame(DeviceStart::GAP, $look($second, self::T0 + 36300, self::T0 + 36300, []), 'switched off: the next check-in shows the hole');
+        $this->assertSame(DeviceStart::UP, $look($second, self::T0 + 36300, self::T0 + 36300, range(self::T0 + 360, self::T0 + 36240, 600)), 'an outage: the next check-in brings the proof');
+        $this->assertSame(DeviceStart::UP, $look($first, self::T0 + 36000, self::T0 + 35990, range(self::T0 + 60, self::T0 + 35930, 600)), 'a backlog that reaches the present');
+    }
+
     public function testAChangedDeviceClockIsNotAStart(): void
     {
         $this->assertNull($this->detect(self::T0 + 60, 28860, collected: self::T0 + 60 + 800), 'the device clock jumped forward');

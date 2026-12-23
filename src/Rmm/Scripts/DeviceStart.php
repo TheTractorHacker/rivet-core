@@ -102,7 +102,8 @@ final class DeviceStart
             return ['kind' => self::GAP, 'since' => max($times[$i - 1], $times[$i] - self::TOLERANCE_S), 'silent_from' => $times[$i - 1], 'silent_until' => $times[$i]];
         }
 
-        return $older === [] ? null : $up;
+        // The samples prove it only when they reach over the silence. A check-in that could not be delivered before a shutdown arrives first and ends where the silence began: the next one tells.
+        return $older === [] || $now - $collected >= $gapMin ? null : $up;
     }
 
     /**

@@ -46,6 +46,7 @@ The second rule exists because Windows Fast Startup keeps the uptime running thr
 - **A lost connection** normally does not count: the agent keeps sampling and sends its newest samples when it is back (at most 99 besides the latest, fewer when they
   are large). A computer that was off comes back with only a few minutes of samples. A backlog of more than two check-in intervals and a sample (at least 15 minutes, at
   most 75 collect intervals) means that it was running, so the silence is no start. A backlog from before a shutdown is recognised by its times and does not count.
+  The same goes for a check-in that could not be delivered before the shutdown and arrives first in the morning: it proves nothing, the next check-in decides.
   A lost connection **can** count when the agent has no such backlog: its buffer was lost, or its service did not run. It is also the other way round: a computer
   that starts (Fast Startup) without a connection and stays offline for longer than that is not recognised, because its backlog looks the same.
 - **Time in which the server was away** does not count as silence. The scheduler notes each of its passes; a pause of more than 10 minutes is an absence, and the last 50
@@ -82,6 +83,8 @@ cannot be taken back.
 - The start runs at once when half of the computers that fell silent together (at least three, or all of them) are back and none was running. Otherwise it waits up to 20
   minutes for the others: an agent retries at most every 15. With housekeeping every 10 minutes the decision comes after 20 to 30 minutes. A waiting start is kept for at
   least an hour, so it is not lost.
+- A computer that has only delivered an old check-in so far is back but undecided: it counts neither as running nor as switched on until its next check-in. With check-ins
+  more than 5 minutes apart the wait for it is longer (at most 55 minutes).
 - An outage of fewer computers, for example of one site, is left to the backlog rule.
 - A proven restart is never held back, so a power cut runs the schedule everywhere.
 
