@@ -42,6 +42,10 @@ final class ScheduleRunner
 {
     /** Schedules turned into runs, and runs advanced, per pass. */
     private const PASS_LIMIT = 50;
+    /** Why a start got no job (the first part of `rmm_schedule_runs.hold_event`): @internal, the texts are in {@see ScheduleService} */
+    public const HOLD_OUTAGE = 'outage';
+    public const HOLD_AWAY = 'away';
+    public const HOLD_EXPIRED = 'expired';
     /** Device starts worked per pass. */
     private const STARTS_LIMIT = 500;
     /** The shortest time between two start runs of one schedule on one device, whatever the device reports. */
@@ -190,31 +194,32 @@ final class ScheduleRunner
         $rows = $this->sql->all('SELECT st.*, d.client_id FROM rmm_device_starts st LEFT JOIN endpoint_agent_devices d ON d.device_id = st.device_id ORDER BY st.checked_at IS NOT NULL, st.checked_at, st.device_id, st.kind LIMIT ' . self::STARTS_LIMIT);
         $real = [DeviceStart::BOOT => [], DeviceStart::GAP => []];
         $waiting = [DeviceStart::BOOT => [], DeviceStart::GAP => []];
-        $held = [];
+        $held = $later = [];
         foreach ($rows as $row) {
             $id = (int) $row['device_id'];
-            $verdict = $row['kind'] === DeviceStart::BOOT ? FleetSilence::OK : $this->silence($row, $away, $fleet, $now);
-            if ($verdict === FleetSilence::OK) {
+            // A start that is cleared once (it now waits for a maintenance window, say) is not judged again and asks no question in place of another.
+            $verdict = $row['kind'] === DeviceStart::BOOT || (int) $row['cleared'] === 1 ? FleetSilence::OK : $this->silence($row, $away, $fleet, $now);
+            if ($verdict === FleetSilence::LATER) {
+                $later[$row['kind'] . $id] = true;
+            } elseif ($verdict === FleetSilence::OK) {
                 $real[$row['kind']][$id] = $row;
             } elseif ($verdict === FleetSilence::WAIT) {
                 $waiting[$row['kind']][$id] = true;
-            } elseif ($verdict === FleetSilence::OUTAGE) {
-                $held[$id] = $row;
+            } else {
+                $held[$id] = ['row' => $row, 'reason' => $verdict === FleetSilence::OUTAGE ? self::HOLD_OUTAGE : self::HOLD_AWAY,
+                    'time' => $verdict === FleetSilence::OUTAGE ? Sql::ts((string) $row['silent_from']) : self::awaySince($row, $away)];
             }
         }
         if ($held !== []) {
-            $this->sql->transaction(function () use ($schedules, $held, $now): bool {
-                $this->holdBack($schedules, $held, $now);
-
-                return true;
-            });
+            $this->sql->transaction(fn (): bool => $this->holdBack($schedules, $held, $now));
         }
         // Proven restarts first: their job then covers a silence of the same computer.
         foreach ($real as $kind => $starts) {
             $out['starts'] += count($starts);
             foreach ($starts === [] ? [] : $schedules as $s) {
                 // A schedule that fails does not hold up the others; its starts are tried again until its window closes.
-                $r = $this->guarded(fn (): array => $this->startRun($s, $starts, $batch, $now), ['created' => 0, 'skipped' => 0, 'waiting' => array_fill_keys(array_keys($starts), true)]);
+                $r = $this->guarded(fn (): array => $this->startRun($s, $starts, $batch, $now), ['created' => 0, 'skipped' => 0, 'waiting' => array_fill_keys(array_keys($starts), true), 'expired' => []]);
+                $this->guarded(fn (): bool => $this->sql->transaction(fn (): bool => $this->holdBack([$s], $r['expired'], $now)), false);
                 $out['created'] += $r['created'];
                 $out['skipped'] += $r['skipped'];
                 $waiting[$kind] += $r['waiting'];
@@ -223,8 +228,11 @@ final class ScheduleRunner
         // A start is done with when no schedule still wants it. The time in the condition keeps a newer start that arrived meanwhile.
         foreach ($rows as $row) {
             $key = [(int) $row['device_id'], $row['kind'], $row['detected_at']];
+            if (isset($later[$row['kind'] . $key[0]])) {
+                continue;
+            }
             if (isset($waiting[$row['kind']][$key[0]])) {
-                $this->sql->run('UPDATE rmm_device_starts SET checked_at = ? WHERE device_id = ? AND kind = ? AND detected_at = ?', [gmdate('Y-m-d H:i:s', $now), ...$key]);
+                $this->sql->run('UPDATE rmm_device_starts SET checked_at = ?, cleared = ? WHERE device_id = ? AND kind = ? AND detected_at = ?', [gmdate('Y-m-d H:i:s', $now), isset($real[$row['kind']][$key[0]]) ? 1 : 0, ...$key]);
             } else {
                 $this->sql->run('DELETE FROM rmm_device_starts WHERE device_id = ? AND kind = ? AND detected_at = ?', $key);
             }
@@ -252,39 +260,92 @@ final class ScheduleRunner
     }
 
     /**
-     * Make starts that were held back visible: one run record with the trigger `held` per schedule and event, and one audit line per event. The computers of one event
-     * arrive over several passes, so a record of the last while is counted up.
+     * When the server's absence that explains a silence began (the latest one in it).
+     *
+     * @param array<string,mixed> $row
+     * @param list<array{0:int,1:int}> $away
+     */
+    private static function awaySince(array $row, array $away): int
+    {
+        $since = 0;
+        foreach ($away as [$a, $b]) {
+            if ($b > Sql::ts((string) $row['silent_from']) && $a < Sql::ts((string) $row['silent_until'])) {
+                $since = $a;
+            }
+        }
+
+        return $since;
+    }
+
+    /**
+     * Make starts that end without a job visible: one run record with the trigger `held` per schedule and event, and one audit line per event. An event is a reason and
+     * a time (when the silence, or the server's absence, began); its computers arrive over several passes, so a record of the last while is counted up.
      *
      * @param list<array<string,mixed>> $schedules
-     * @param array<int,array<string,mixed>> $held device id => row of rmm_device_starts
+     * @param array<int,array{row:array<string,mixed>,reason:string,time:int}> $held device id => why it gets no job
      */
-    private function holdBack(array $schedules, array $held, int $now): void
+    private function holdBack(array $schedules, array $held, int $now): bool
     {
+        if ($held === []) {
+            return false;
+        }
         $at = gmdate('Y-m-d H:i:s', $now);
-        $recent = gmdate('Y-m-d H:i:s', $now - 2 * FleetSilence::RETURN_S);
-        $known = $this->sql->one("SELECT run_id FROM rmm_schedule_runs WHERE run_trigger = 'held' AND started_at >= ? LIMIT 1", [$recent]) !== null;
-        $seen = [];
-        foreach ($schedules as $s) {
-            $ids = array_keys(array_filter($held, static fn (array $row): bool => (string) $row['detected_at'] >= (string) $s['approved_at']));
-            $language = $this->sql->val('SELECT language FROM rmm_scripts_v2 WHERE script_id = ?', [$s['script_id']]);
-            if ($ids === [] || !is_string($language)) {
-                continue;
+        $runs = $this->sql->all("SELECT run_id, schedule_id, hold_event, held_back, clients_json FROM rmm_schedule_runs WHERE run_trigger = 'held' AND started_at >= ? ORDER BY run_id",
+            [gmdate('Y-m-d H:i:s', $now - 2 * FleetSilence::RETURN_S)]);
+        $known = array_fill_keys(array_column($runs, 'hold_event'), true);
+        $events = [];
+        uasort($held, static fn (array $a, array $b): int => $a['time'] <=> $b['time']);
+        foreach ($held as $id => $h) {
+            $key = $h['reason'] . ':' . $h['time'];
+            foreach ([...array_keys($known), ...array_keys($events)] as $k) {
+                [$reason, $time] = explode(':', (string) $k) + [1 => '0'];
+                if ($reason === $h['reason'] && abs((int) $time - $h['time']) <= intdiv((int) $h['row']['gap_min_s'] * 2, 3)) {
+                    $key = (string) $k;
+                    break;
+                }
             }
-            $devices = $this->targets->devices((string) $s['target_type'], (int) $s['target_id'], null, ScriptLanguage::platforms($language), 0, self::STARTS_LIMIT,
-                ['d.device_id IN (' . implode(',', array_fill(0, count($ids), '?')) . ')', $ids]);
-            if ($devices === []) {
-                continue;
+            $events[$key][$id] = $h['row'];
+        }
+        foreach ($events as $event => $rows) {
+            $seen = [];
+            foreach ($schedules as $s) {
+                $ids = array_keys(array_filter($rows, static fn (array $row): bool => (string) $row['detected_at'] >= (string) $s['approved_at']));
+                $language = $this->sql->val('SELECT language FROM rmm_scripts_v2 WHERE script_id = ?', [$s['script_id']]);
+                $devices = $ids === [] || !is_string($language) ? [] : $this->targets->devices((string) $s['target_type'], (int) $s['target_id'], null, ScriptLanguage::platforms($language), 0, self::STARTS_LIMIT,
+                    ['d.device_id IN (' . implode(',', array_fill(0, count($ids), '?')) . ')', $ids]);
+                if ($devices === []) {
+                    continue;
+                }
+                $run = array_values(array_filter($runs, static fn (array $r): bool => (int) $r['schedule_id'] === (int) $s['schedule_id'] && $r['hold_event'] === $event))[0] ?? null;
+                $clients = $run === null ? [] : (array) json_decode((string) $run['clients_json'], true);
+                foreach ($devices as $d) {
+                    $seen[(int) $d['device_id']] = true;
+                    $clients[(int) $d['client_id']]['held_back'] = (int) ($clients[(int) $d['client_id']]['held_back'] ?? 0) + 1;
+                }
+                if ($run === null) {
+                    $this->sql->run("INSERT IGNORE INTO rmm_schedule_runs (schedule_id, slot_at, run_trigger, hold_event, state, held_back, clients_json, started_at, finished_at) VALUES (?, ?, 'held', ?, 'done', ?, ?, ?, ?)",
+                        [$s['schedule_id'], $at, $event, count($devices), json_encode($clients), $at, $at]);
+                    $runId = (int) $this->sql->val("SELECT run_id FROM rmm_schedule_runs WHERE schedule_id = ? AND slot_at = ? AND run_trigger = 'held' AND hold_event = ?", [$s['schedule_id'], $at, $event]);
+                } else {
+                    $runId = (int) $run['run_id'];
+                    $this->sql->run('UPDATE rmm_schedule_runs SET held_back = held_back + ?, clients_json = ?, finished_at = ? WHERE run_id = ?', [count($devices), json_encode($clients), $at, $runId]);
+                }
+                if (str_starts_with((string) $event, self::HOLD_EXPIRED)) {
+                    foreach ($devices as $d) {   // another schedule may still wait for the same start: this one is done with it
+                        $this->extras->markHandled(JobExtras::idemKey((int) $s['schedule_id'], self::startSlot($rows[(int) $d['device_id']]), (int) $d['device_id']), (int) $d['device_id'], (int) $s['schedule_id'], $runId);
+                    }
+                }
             }
-            $seen += array_flip(array_map('intval', array_column($devices, 'device_id')));
-            if ($this->sql->run("UPDATE rmm_schedule_runs SET held_back = held_back + ?, finished_at = ? WHERE schedule_id = ? AND run_trigger = 'held' AND started_at >= ? ORDER BY run_id DESC LIMIT 1",
-                [count($devices), $at, $s['schedule_id'], $recent]) === 0) {
-                $this->sql->run("INSERT IGNORE INTO rmm_schedule_runs (schedule_id, slot_at, run_trigger, state, held_back, started_at, finished_at) VALUES (?, ?, 'held', 'done', ?, ?, ?)", [$s['schedule_id'], $at, count($devices), $at, $at]);
+            if ($seen !== [] && !isset($known[$event])) {
+                $this->audit?->record('Starts Held Back', count($seen) . ' computer(s) so far: script schedules that run at a start were not started, because ' . match (explode(':', (string) $event)[0]) {
+                    self::HOLD_AWAY => 'the server was away during the silence',
+                    self::HOLD_EXPIRED => 'the start waited too long (maintenance window, load)',
+                    default => 'the computers came back together after a silence, which looks like an outage',
+                } . '. The run records of the schedules count them.', 0, 0);
             }
         }
-        if ($seen !== [] && !$known) {
-            $this->audit?->record('Starts Held Back', 'Computers came back together after a silence, which looks like an outage (' . count($seen) . ' so far). Script schedules that run at a start were not started for them; '
-                . 'the run records of the schedules count them.', 0, 0);
-        }
+
+        return true;
     }
 
     /**
@@ -292,17 +353,17 @@ final class ScheduleRunner
      *
      * @param array<string,mixed> $s
      * @param array<int,array<string,mixed>> $starts device id => row of rmm_device_starts
-     * @return array{created:int,skipped:int,waiting:array<int,true>} waiting: asked again in the next pass
+     * @return array{created:int,skipped:int,waiting:array<int,true>,expired:array<int,array{row:array<string,mixed>,reason:string,time:int}>} waiting: asked again in the next pass
      */
     private function startRun(array $s, array $starts, int $batch, int $now): array
     {
-        $out = ['created' => 0, 'skipped' => 0, 'waiting' => []];
+        $out = ['created' => 0, 'skipped' => 0, 'waiting' => [], 'expired' => []];
         $sid = (int) $s['schedule_id'];
         $window = max((int) $s['expires_s'], self::START_WINDOW_S);
-        // Nothing older than the approval, and nothing past the schedule's window.
+        // Nothing older than the approval; what is past the schedule's window ends here, with a record.
         $keys = [];
         foreach ($starts as $id => $row) {
-            if ((string) $row['detected_at'] >= (string) $s['approved_at'] && $now - Sql::ts((string) $row['detected_at']) <= $window) {
+            if ((string) $row['detected_at'] >= (string) $s['approved_at']) {
                 $keys[$id] = JobExtras::idemKey($sid, self::startSlot($row), $id);
             }
         }
@@ -312,6 +373,12 @@ final class ScheduleRunner
         $in = static fn (array $v): string => implode(',', array_fill(0, count($v), '?'));
         foreach ($this->sql->all('SELECT device_id FROM rmm_job_extra WHERE idem_key IN (' . $in($keys) . ')', array_values($keys)) as $r) {
             unset($keys[(int) $r['device_id']]);   // an earlier pass did it
+        }
+        foreach (array_keys($keys) as $id) {
+            if ($now - Sql::ts((string) $starts[$id]['detected_at']) > $window) {
+                $out['expired'][$id] = ['row' => $starts[$id], 'reason' => self::HOLD_EXPIRED, 'time' => 0];   // one event, however long each of them waited
+                unset($keys[$id]);
+            }
         }
         $loaded = $keys === [] ? null : $this->pinned($s);
         if ($loaded === null) {
@@ -335,7 +402,7 @@ final class ScheduleRunner
         $params = json_decode((string) ($s['params_json'] ?? '{}'), true);
         $schedule = ScheduleService::row($s);
         [$st, $deferred] = $this->runner->batch(fn (): array => $this->sql->transaction(function () use ($s, $sid, $work, $starts, $loaded, $params, $schedule, $now): array {
-            $deferred = [];
+            $deferred = $clients = [];
             $st = ['cursor' => 0, 'remaining' => count($work), 'deferred' => false, 'targeted' => 0, 'created' => 0, 'overlap' => 0, 'gate' => 0, 'other' => 0, 'denied' => 0];
             $slot = gmdate('Y-m-d H:i:s', $now);
             $this->sql->run("INSERT IGNORE INTO rmm_schedule_runs (schedule_id, slot_at, run_trigger, state, started_at, finished_at) VALUES (?, ?, 'start', 'done', ?, ?)", [$sid, $slot, $slot, $slot]);
@@ -343,13 +410,19 @@ final class ScheduleRunner
             foreach ($work as [$d, $covered]) {
                 $id = (int) $d['device_id'];
                 $st['deferred'] = false;
+                $before = $st;
                 $this->processPage([$d], $s, $loaded, is_array($params) ? $params : [], self::startSlot($starts[$id]), Sql::ts((string) $starts[$id]['detected_at']), $runId, $schedule, $st, $covered);
+                foreach (['created' => 'jobs_created', 'overlap' => 'skipped_overlap', 'gate' => 'skipped_gate', 'other' => 'skipped_other'] as $k => $name) {
+                    if ($st[$k] > $before[$k]) {
+                        $clients[(int) $d['client_id']][$name] = ($clients[(int) $d['client_id']][$name] ?? 0) + 1;
+                    }
+                }
                 if ($st['deferred']) {
                     $deferred[$id] = true;   // a maintenance window: asked again until the schedule's window closes
                 }
             }
-            $this->sql->run('UPDATE rmm_schedule_runs SET targeted = targeted + ?, jobs_created = jobs_created + ?, skipped_overlap = skipped_overlap + ?, skipped_gate = skipped_gate + ?, skipped_other = skipped_other + ? WHERE run_id = ?',
-                [$st['targeted'], $st['created'], $st['overlap'], $st['gate'], $st['other'], $runId]);
+            $this->sql->run('UPDATE rmm_schedule_runs SET targeted = targeted + ?, jobs_created = jobs_created + ?, skipped_overlap = skipped_overlap + ?, skipped_gate = skipped_gate + ?, skipped_other = skipped_other + ?, clients_json = ? WHERE run_id = ?',
+                [$st['targeted'], $st['created'], $st['overlap'], $st['gate'], $st['other'], json_encode($clients), $runId]);
             if ($st['targeted'] === 0) {
                 $this->sql->run('DELETE FROM rmm_schedule_runs WHERE run_id = ? AND targeted = 0', [$runId]);   // only deferred devices: no empty run record every minute
             } elseif ($st['created'] > 0) {

@@ -31,6 +31,8 @@ final class FleetSilence
     public const OK = 'ok';
     public const WAIT = 'wait';
     public const OUTAGE = 'outage';
+    /** Not asked in this pass: the caller leaves the start as it is, so it comes first in the next one. */
+    public const LATER = 'later';
     public const MIN_DEVICES = 3;
     public const RETURN_S = 1200;
     public const MAX_QUESTIONS = 50;
@@ -42,7 +44,7 @@ final class FleetSilence
     {
     }
 
-    /** @return self::OK|self::WAIT|self::OUTAGE */
+    /** @return self::OK|self::WAIT|self::OUTAGE|self::LATER */
     public function verdict(int $clientId, int $from, int $back, int $gapMin, int $now): string
     {
         // Rounded, so the computers of one outage share one question.
@@ -51,7 +53,7 @@ final class FleetSilence
         $key = "$from:$back:$gapMin";
         if (!isset($this->seen[$key])) {
             if (count($this->seen) >= self::MAX_QUESTIONS) {
-                return self::WAIT;   // the next pass goes on with the ones not asked yet
+                return self::LATER;
             }
             $third = intdiv(max(1, $back - $from), 3);
             $this->seen[$key] = $this->count($from, min(intdiv($gapMin * 2, 3), $third), $back - min(self::RETURN_S, $third), $back + self::RETURN_S, $gapMin);

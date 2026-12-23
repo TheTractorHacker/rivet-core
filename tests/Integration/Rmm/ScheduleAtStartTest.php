@@ -722,6 +722,130 @@ final class ScheduleAtStartTest extends AutomationTestCase
         $this->assertSame([120, 0], [$this->started($ids), $this->starts()]);
     }
 
+    /** A maintenance window for the computers of one client. */
+    private function gate(?int $deferClient = null): object
+    {
+        $gate = new class($deferClient) implements ScheduleGateInterface {
+            public function __construct(public ?int $client)
+            {
+            }
+
+            public function decide(array $device, array $schedule, int $slotTimestamp): string
+            {
+                return (int) $device['client_id'] === $this->client ? self::DEFER : self::RUN;
+            }
+        };
+        $this->h->module->setScheduleGate($gate);
+
+        return $gate;
+    }
+
+    public function testNobodyIsStarvedByTheCapOnTheQuestions(): void
+    {
+        $this->gate($this->h->clientA);   // a maintenance window for all of client A
+        $this->schedule(['target' => ['type' => 'all']]);
+        $this->quiet();
+        $this->fleet(array_fill(0, 60, 60), 7200, 700);   // sixty that wait for it, each with a question of its own, and all with lower ids
+        $this->fleetPass(120);
+        [$late] = $this->fleet([60], 100000, 0, $this->h->clientB);
+        $this->fleetPass(120);
+        $this->assertSame(1, $this->started([$late]));
+        // the same when all of them arrive in one pass
+        $this->quiet();
+        $this->fleet(array_fill(0, 60, 60), 7200, 700);
+        [$late] = $this->fleet([60], 100000, 0, $this->h->clientB);
+        $this->fleetPass(60);
+        $this->assertSame([0, 11], [$this->started([$late]), (int) $this->h->one('SELECT COUNT(*) FROM rmm_device_starts WHERE checked_at IS NULL')], 'not asked yet, and left as they are');
+        $this->fleetPass(60);
+        $this->assertSame(1, $this->started([$late]));
+        // a start that was cleared asks nothing again
+        $this->assertSame(60, (int) $this->h->one('SELECT COUNT(*) FROM rmm_device_starts WHERE cleared = 1'));
+        $before = $this->h->counting->statements;
+        $this->h->module->scheduleRunner()->run();
+        $with = $this->h->counting->statements - $before;
+        $this->h->q('UPDATE rmm_device_starts SET cleared = 0');
+        $before = $this->h->counting->statements;
+        $this->h->module->scheduleRunner()->run();
+        $this->assertGreaterThan($with, $this->h->counting->statements - $before);
+    }
+
+    public function testAStartThatWaitedTooLongLeavesATrace(): void
+    {
+        $this->gate($this->h->clientA);
+        $short = (int) $this->schedule(['expires_s' => 600])['schedule_id'];
+        $long = (int) $this->schedule(['name' => 'Patient', 'expires_s' => 86400])['schedule_id'];
+        $this->quiet();
+        $this->ci($this->t1, 90000);
+        $this->ci($this->t2, 90000);
+        $this->setClock(120);
+        $this->ci($this->t1, 20);
+        $this->ci($this->t2, 20);
+        $this->pass(6000);
+        $svc = $this->h->module->schedules();
+        $runs = $svc->runs($short);
+        $this->assertSame([1, 'held', 2], [count($runs), $runs[0]['trigger'], $runs[0]['held_back']], 'once, although the other schedule still waits');
+        $this->assertSame('Not started: 2 computers waited too long, for example for a maintenance window. The scheduled times are not affected.', $svc->startNotice($short)['text'] ?? '');
+        $this->assertSame([[], 2], [$svc->runs($long), $this->starts()]);
+        $this->assertCount(1, array_filter($this->h->audit->records(), static fn (array $r): bool => $r['action'] === 'Starts Held Back'));
+    }
+
+    public function testASilenceTheServersAbsenceExplainsLeavesATrace(): void
+    {
+        $id = (int) $this->schedule()['schedule_id'];
+        $this->ci($this->t1, 1000);
+        $this->setClock(7200);
+        $this->ci($this->t1, 8200);
+        $this->hk();
+        $this->assertSame('Not started: 1 computer came back after a silence in which the server was away. The scheduled times are not affected.', $this->h->module->schedules()->startNotice($id)['text'] ?? '');
+    }
+
+    public function testAViewerLimitedToSomeClientsSeesOnlyTheirCounts(): void
+    {
+        $id = (int) $this->schedule(['target' => ['type' => 'all']])['schedule_id'];
+        $get = function (\RivetCore\Rmm\Authz\RmmPrincipal $who) use ($id): array {
+            [$c, $j] = $this->h->tech('GET', ['schedules', (string) $id], $who);
+            $this->assertSame(200, $c);
+
+            return [$j['start_notice']['computers'] ?? null, array_map(static fn (array $r): array => [$r['trigger'], $r['jobs_created'], $r['held_back']], $j['runs']), $j['start_notice']['text'] ?? ''];
+        };
+        // six of A held back: the viewer of B learns nothing
+        $this->quiet();
+        $this->fleet(array_fill(0, 6, 30), 36000);
+        $this->fleetPass(120);
+        $this->assertSame([6, [['held', 0, 6]]], array_slice($get($this->admin), 0, 2));
+        $this->assertSame([null, [], ''], $get($this->scoped));
+        // six of A and one of B: one
+        $this->quiet();
+        $this->fleet(array_fill(0, 6, 30), 36000);
+        $this->fleet([30], 36000, 0, $this->h->clientB);
+        $this->fleetPass(120);
+        $this->assertSame([7, [['held', 0, 7]]], array_slice($get($this->admin), 0, 2));
+        $this->assertSame([1, [['held', 0, 1]], 'Not started: 1 computer came back after a silence, which looks like an outage. The scheduled times are not affected.'], $get($this->scoped));
+        // jobs of a start: only the own ones, and no record without one
+        $this->quiet();
+        $this->fleet([30, 30, ...array_fill(0, 8, null)], 36000);
+        $this->fleetPass(60);
+        $this->assertSame([[['start', 2, 0]], []], [$get($this->admin)[1], $get($this->scoped)[1]]);
+        $this->quiet();
+        $this->fleet([30, 30, ...array_fill(0, 8, null)], 36000);
+        $this->fleet([30, null, null], 36000, 0, $this->h->clientB);
+        $this->fleetPass(60);
+        $this->assertSame([[['start', 3, 0]], [['start', 1, 0]]], [$get($this->admin)[1], $get($this->scoped)[1]]);
+    }
+
+    public function testEachEventHasItsOwnLineAndRecord(): void
+    {
+        $id = (int) $this->schedule(['target' => ['type' => 'all']])['schedule_id'];
+        $this->quiet();
+        // two groups that went at different times and are back within minutes; each is the larger part of what was there at its time
+        $this->fleet(array_fill(0, 5, 30), 36000);
+        $this->fleet(array_fill(0, 5, 300), 20000);
+        $this->fleetPass(1800);
+        $runs = $this->h->module->schedules()->runs($id);
+        $this->assertSame([5, 5], array_column($runs, 'held_back'));
+        $this->assertCount(2, array_filter($this->h->audit->records(), static fn (array $r): bool => $r['action'] === 'Starts Held Back'));
+    }
+
     public function testASchedulerThatRunsEveryTenMinutesStillStartsAfterTheWait(): void
     {
         $this->schedule(['expires_s' => 60]);

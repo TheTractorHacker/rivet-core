@@ -288,33 +288,92 @@ final class ScheduleService
     /** @return list<array<string,mixed>> newest first */
     public function runs(int $scheduleId, int $limit = 50): array
     {
+        return $this->runsFor($scheduleId, null, $limit);
+    }
+
+    /**
+     * {@see runs()} for a viewer limited to some clients: the records of computer starts (`start` and `held`) count only the computers of those clients, and a record
+     * without one of them is left out. The counts of timed runs are for the whole target, as always.
+     *
+     * @param list<int>|null $visibleClientIds null = every client
+     * @return list<array<string,mixed>> newest first
+     */
+    public function runsFor(int $scheduleId, ?array $visibleClientIds, int $limit = 50): array
+    {
         $out = [];
         $limit = max(1, min(200, $limit));
-        foreach ($this->sql->all("SELECT * FROM rmm_schedule_runs WHERE schedule_id = ? ORDER BY run_id DESC LIMIT $limit", [$scheduleId]) as $r) {
+        $read = $visibleClientIds === null ? $limit : 200;
+        foreach ($this->sql->all("SELECT * FROM rmm_schedule_runs WHERE schedule_id = ? ORDER BY run_id DESC LIMIT $read", [$scheduleId]) as $r) {
+            $r = self::limited($r, $visibleClientIds);
+            if ($r === null) {
+                continue;
+            }
+            $held = (int) ($r['held_back'] ?? 0);
             $out[] = ['run_id' => (int) $r['run_id'], 'slot_at' => Sql::iso((string) $r['slot_at']), 'trigger' => (string) ($r['run_trigger'] ?? 'time'), 'state' => (string) $r['state'], 'jobs_created' => (int) $r['jobs_created'],
                 'skipped_overlap' => (int) $r['skipped_overlap'], 'skipped_gate' => (int) $r['skipped_gate'], 'skipped_other' => (int) $r['skipped_other'],
                 'started_at' => Sql::iso((string) $r['started_at']), 'finished_at' => Sql::iso($r['finished_at'] === null ? null : (string) $r['finished_at']),
-                'held_back' => (int) ($r['held_back'] ?? 0), 'note' => (int) ($r['held_back'] ?? 0) > 0 ? self::heldText((int) $r['held_back']) : ''];
+                'held_back' => $held, 'note' => $held > 0 ? self::heldText($held, (string) $r['hold_event']) : ''];
+            if (count($out) >= $limit) {
+                break;
+            }
         }
 
         return $out;
     }
 
     /**
-     * What a schedule page shows about starts that were held back in the last seven days ({@see FleetSilence}): the latest time it happened, or null.
+     * What a schedule page shows about starts that got no job in the last seven days (an outage, see {@see FleetSilence}, the server's absence, or a wait that was too
+     * long): the latest time it happened, or null.
      *
+     * @param list<int>|null $visibleClientIds only computers of these clients count (null = all)
      * @return array{at:string,computers:int,text:string}|null
      */
-    public function startNotice(int $scheduleId): ?array
+    public function startNotice(int $scheduleId, ?array $visibleClientIds = null): ?array
     {
-        $r = $this->sql->one("SELECT started_at, held_back FROM rmm_schedule_runs WHERE schedule_id = ? AND run_trigger = 'held' AND started_at >= ? ORDER BY run_id DESC LIMIT 1", [$scheduleId, $this->sql->utcAt(-7 * 86400)]);
+        foreach ($this->sql->all("SELECT * FROM rmm_schedule_runs WHERE schedule_id = ? AND run_trigger = 'held' AND started_at >= ? ORDER BY run_id DESC LIMIT 200", [$scheduleId, $this->sql->utcAt(-7 * 86400)]) as $r) {
+            $r = self::limited($r, $visibleClientIds);
+            if ($r !== null) {
+                return ['at' => (string) Sql::iso((string) $r['started_at']), 'computers' => (int) $r['held_back'], 'text' => self::heldText((int) $r['held_back'], (string) $r['hold_event'])];
+            }
+        }
 
-        return $r === null ? null : ['at' => (string) Sql::iso((string) $r['started_at']), 'computers' => (int) $r['held_back'], 'text' => self::heldText((int) $r['held_back'])];
+        return null;
     }
 
-    private static function heldText(int $n): string
+    /**
+     * A run record as a viewer limited to some clients may see it, or null when none of their computers is in it.
+     *
+     * @param array<string,mixed> $r
+     * @param list<int>|null $visible
+     * @return array<string,mixed>|null
+     */
+    private static function limited(array $r, ?array $visible): ?array
     {
-        return 'Not started: ' . ($n === 1 ? '1 computer came back together with others' : "$n computers came back together") . ' after a silence, which looks like an outage. The scheduled times are not affected.';
+        if ($visible === null || !in_array($r['run_trigger'] ?? 'time', ['start', 'held'], true)) {
+            return $r;
+        }
+        $by = json_decode((string) ($r['clients_json'] ?? ''), true);
+        $any = false;
+        foreach (['jobs_created', 'skipped_overlap', 'skipped_gate', 'skipped_other', 'held_back'] as $k) {
+            $r[$k] = 0;
+            foreach ($visible as $client) {
+                $r[$k] += is_array($by) ? (int) ($by[$client][$k] ?? 0) : 0;
+            }
+            $any = $any || $r[$k] > 0;
+        }
+
+        return $any ? $r : null;
+    }
+
+    private static function heldText(int $n, string $event): string
+    {
+        $who = $n === 1 ? '1 computer' : "$n computers";
+
+        return 'Not started: ' . match (explode(':', $event)[0]) {
+            ScheduleRunner::HOLD_AWAY => "$who came back after a silence in which the server was away.",
+            ScheduleRunner::HOLD_EXPIRED => "$who waited too long, for example for a maintenance window.",
+            default => $n === 1 ? '1 computer came back after a silence, which looks like an outage.' : "$n computers came back together after a silence, which looks like an outage.",
+        } . ' The scheduled times are not affected.';
     }
 
     /**

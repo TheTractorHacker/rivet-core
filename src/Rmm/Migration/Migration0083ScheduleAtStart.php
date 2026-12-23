@@ -11,7 +11,8 @@ use RivetCore\Migration\MigrationInterface;
  * Script schedules that also run when a computer starts, and a named time zone for cron schedules (docs/rmm/SCRIPT_SCHEDULES.md):
  *
  *  - `rmm_schedules.on_start` (default 0) and `timezone` (default `UTC`): every existing schedule keeps running exactly as before;
- *  - `rmm_schedule_runs.run_trigger` (default `time`, or `start`, `held`) and `held_back` (computers whose start was held back), and the unique key of a slot includes it, so a start run never takes the place of a timed
+ *  - `rmm_schedule_runs.run_trigger` (default `time`, or `start`, `held`) `held_back` (computers whose start was not run), `hold_event` (why, and which event) and
+ *    `clients_json` (the counts per client, for a viewer limited to some clients), and the unique key of a slot includes it, so a start run never takes the place of a timed
  *    slot of the same second;
  *  - `endpoint_agent_settings.start_schedules` (default 0): a copy of "is there an active start schedule", so a check-in learns it from the row it reads anyway;
  *  - `rmm_device_starts`: starts the scheduler has not worked yet, at most one row per device and kind;
@@ -28,6 +29,8 @@ final class Migration0083ScheduleAtStart implements MigrationInterface
         ['rmm_schedules', 'timezone', "varchar(64) NOT NULL DEFAULT 'UTC'"],
         ['rmm_schedule_runs', 'run_trigger', "varchar(8) NOT NULL DEFAULT 'time'"],
         ['rmm_schedule_runs', 'held_back', 'int(11) NOT NULL DEFAULT 0'],
+        ['rmm_schedule_runs', 'hold_event', "varchar(32) NOT NULL DEFAULT ''"],
+        ['rmm_schedule_runs', 'clients_json', 'mediumtext DEFAULT NULL'],
         ['endpoint_agent_settings', 'start_schedules', 'tinyint(1) NOT NULL DEFAULT 0'],
     ];
 
@@ -44,7 +47,7 @@ final class Migration0083ScheduleAtStart implements MigrationInterface
             }
         }
         if (!Migration0015EndpointAgentConverge::hasIndex($database, 'rmm_schedule_runs', 'uniq_slot_trigger')) {
-            $database->execute('ALTER TABLE `rmm_schedule_runs` ADD UNIQUE KEY `uniq_slot_trigger` (`schedule_id`,`slot_at`,`run_trigger`)');
+            $database->execute('ALTER TABLE `rmm_schedule_runs` ADD UNIQUE KEY `uniq_slot_trigger` (`schedule_id`,`slot_at`,`run_trigger`,`hold_event`)');
         }
         if (Migration0015EndpointAgentConverge::hasIndex($database, 'rmm_schedule_runs', 'uniq_slot')) {
             $database->execute('ALTER TABLE `rmm_schedule_runs` DROP INDEX `uniq_slot`');
@@ -57,6 +60,7 @@ final class Migration0083ScheduleAtStart implements MigrationInterface
   `silent_from` datetime NOT NULL,
   `silent_until` datetime NOT NULL,
   `gap_min_s` int(11) NOT NULL,
+  `cleared` tinyint(1) NOT NULL DEFAULT 0,
   `checked_at` datetime DEFAULT NULL,
   PRIMARY KEY (`device_id`,`kind`),
   KEY `idx_checked` (`checked_at`)

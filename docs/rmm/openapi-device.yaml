@@ -5154,7 +5154,7 @@ components:
         on_start: {type: boolean}
     ScheduleStartNotice:
       type: [object, 'null']
-      description: '`start_notice` of GET schedules/{id}: starts that were held back in the last seven days because they looked like an outage'
+      description: '`start_notice` of GET schedules/{id}: starts that were held back in the last seven days (only computers of clients the caller may see)'
       properties:
         at: {type: string, format: date-time}
         computers: {type: integer}

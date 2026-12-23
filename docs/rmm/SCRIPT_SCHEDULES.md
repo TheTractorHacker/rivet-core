@@ -77,10 +77,21 @@ cannot be taken back.
 - An outage of fewer computers, for example of one site, is left to the backlog rule.
 - A proven restart is never held back, so a power cut runs the schedule everywhere.
 
-**What a person sees.** Each schedule gets one run record per event with `trigger: held` and `held_back` (the number of computers); `note` holds a sentence to show.
-`GET schedules/{id}` returns the latest one of the last seven days as `start_notice` (`at`, `computers`, `text`, or null); in PHP `ScheduleService::startNotice()`.
-The text is, for example: "Not started: 6 computers came back together after a silence, which looks like an outage. The scheduled times are not affected." The audit
-log gets one line per event ("Starts Held Back").
+**What a person sees.** No start ends without a record. Beside the runs that queue or skip jobs, each schedule gets one run record per event with `trigger: held` and
+`held_back` (the number of computers); `note` holds a sentence to show:
+
+| Why | Text |
+|---|---|
+| Looks like an outage | Not started: 6 computers came back together after a silence, which looks like an outage. The scheduled times are not affected. |
+| The server was away during the silence | Not started: 2 computers came back after a silence in which the server was away. The scheduled times are not affected. |
+| The start waited longer than allowed | Not started: 2 computers waited too long, for example for a maintenance window. The scheduled times are not affected. |
+
+`GET schedules/{id}` returns the latest one of the last seven days as `start_notice` (`at`, `computers`, `text`, or null); in PHP
+`ScheduleService::startNotice($id, $visibleClientIds)`. The audit log gets one line per event ("Starts Held Back"). An event is a reason and the time the silence (or
+the server's absence) began; its computers may come back over 40 minutes.
+
+A viewer limited to some clients sees only the computers of those clients in the records of starts (`start` and `held`) and in `start_notice`, and no record or notice
+when none of theirs is in it: use `ScheduleService::runsFor($id, $visibleClientIds)`, as the REST route does. The counts of timed runs are for the whole target, as before.
 
 ## What happens then
 
@@ -109,7 +120,8 @@ A check-in learns from the settings row it reads anyway whether there is an acti
 memory, keeps `uptime_s` in the device's last metrics, and writes one row only when the computer has started. A scheduler pass costs three small statements more
 (four with an active start schedule); the pass that queues the job of one started computer took 23 in all. `tests/Integration/Rmm/ScheduleAtStartTest.php` pins these counts. The fleet question is one statement for all
 computers whose silence began and ended at the same time, about 30 ms with 5,000 computers and 1.5 million check-in rows. Times are rounded to
-5 minutes for a silence of an hour or more, and a pass asks at most 50 of these questions; the rest follows in the next pass.
+5 minutes for a silence of an hour or more, and a pass asks at most 50 of these questions; the computers not
+asked about come first in the next pass, and a start that is cleared once (it now waits for a maintenance window) asks no more.
 
 ## Not tested
 

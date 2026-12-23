@@ -8357,6 +8357,9 @@
         "RivetCore\\Rmm\\Scripts\\ScheduleRunner": {
             "kind": "final class",
             "constants": {
+                "HOLD_AWAY": "away",
+                "HOLD_EXPIRED": "expired",
+                "HOLD_OUTAGE": "outage",
                 "START_DISTANCE_S": 900
             },
             "methods": {
@@ -8386,9 +8389,10 @@
                 "history": "history(int $scheduleId, ?int $deviceId = NULL, int $limit = 100, int $offset = 0, ?array $visibleClientIds = NULL): array",
                 "row": "static row(array $r): array",
                 "runs": "runs(int $scheduleId, int $limit = 50): array",
+                "runsFor": "runsFor(int $scheduleId, ?array $visibleClientIds, int $limit = 50): array",
                 "save": "save(?int $id, array $in, int $userId, ?Closure $needsApproval = NULL): array",
                 "setEnabled": "setEnabled(int $scheduleId, bool $enabled): bool",
-                "startNotice": "startNotice(int $scheduleId): ?array"
+                "startNotice": "startNotice(int $scheduleId, ?array $visibleClientIds = NULL): ?array"
             }
         },
         "RivetCore\\Rmm\\Scripts\\ScriptLanguage": {

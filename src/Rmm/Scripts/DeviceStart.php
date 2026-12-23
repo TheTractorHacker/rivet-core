@@ -98,7 +98,7 @@ final class DeviceStart
         $at = static fn (int $t): string => gmdate('Y-m-d H:i:s', max(1, $t));
         $sql->run("INSERT INTO rmm_device_starts (device_id, kind, detected_at, since_at, silent_from, silent_until, gap_min_s) VALUES (?, ?, ?, ?, ?, ?, ?)
             ON DUPLICATE KEY UPDATE detected_at = VALUES(detected_at), since_at = VALUES(since_at), silent_from = VALUES(silent_from),
-            silent_until = VALUES(silent_until), gap_min_s = VALUES(gap_min_s), checked_at = NULL",
+            silent_until = VALUES(silent_until), gap_min_s = VALUES(gap_min_s), cleared = 0, checked_at = NULL",
             [$deviceId, $start['kind'], $sql->utcNow(), $at($start['since']), $at($start['silent_from']), $at($start['silent_until']), $gapMin]);
     }
 }
