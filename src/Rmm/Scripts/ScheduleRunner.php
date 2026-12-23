@@ -73,6 +73,9 @@ final class ScheduleRunner
     ) {
     }
 
+    /** The previous passes could not determine the archived clients ({@see ArchivedUnknown}); read together with the scheduler's own row. */
+    private bool $archivedWasUnknown = false;
+
     /** @var (\Closure(int,int,string):bool)|null */
     private ?\Closure $grantCheck = null;
 
@@ -109,7 +112,9 @@ final class ScheduleRunner
 
             return $out;
         }
-        ArchivedUnknown::end($this->sql, ArchivedUnknown::SCRIPTS);
+        if ($this->archivedWasUnknown) {
+            ArchivedUnknown::end($this->sql, ArchivedUnknown::SCRIPTS);
+        }
         $due = $this->sql->all('SELECT * FROM rmm_schedules WHERE enabled = 1 AND approved_at IS NOT NULL AND next_run_at IS NOT NULL AND next_run_at <= ? ORDER BY next_run_at, schedule_id LIMIT ' . self::PASS_LIMIT,
             [gmdate('Y-m-d H:i:s', $now)]);
         $out['due'] = count($due);
@@ -227,7 +232,9 @@ final class ScheduleRunner
      */
     private function watch(int $now): array
     {
-        $w = $this->sql->one('SELECT * FROM rmm_scheduler_watch WHERE id = 1');
+        $rows = array_column($this->sql->all('SELECT * FROM rmm_scheduler_watch WHERE id IN (1, ?)', [ArchivedUnknown::SCRIPTS]), null, 'id');
+        $w = $rows[1] ?? null;
+        $this->archivedWasUnknown = isset($rows[ArchivedUnknown::SCRIPTS]);
         $last = Sql::ts($w['last_pass_at'] ?? null);
         $away = [];
         $stored = json_decode((string) ($w['away_json'] ?? '[]'), true);
