@@ -75,7 +75,7 @@ class WebhookDispatcher
      * $options (optional, also readable from WebhookSubscription::$options; these win) selects a platform format:
      *   format          a PayloadFormatter format (json, slack, discord, ntfy, template, ...); the body and Content-Type come from it
      *   format_options  options for the formatter (chat_id, template, app_name, ...)
-     *   template, template_encoding   shortcuts for the "template" format
+     *   template, template_encoding, template_markup   shortcuts for the "template" format
      *   method          POST (default) or PUT
      *   extraHeaders    array<string,string> added to the request (Authentication::headers() + Destination headers); validated
      * The signatures cover the exact bytes sent. A URL containing {txn} gets a per-message id (hash of the body). A bad
@@ -175,7 +175,7 @@ class WebhookDispatcher
         try {
             $format = (string) ($opts['format'] ?? 'json');
             $fo = is_array($opts['format_options'] ?? null) ? $opts['format_options'] : [];
-            foreach (['template', 'template_encoding'] as $k) {
+            foreach (['template', 'template_encoding', 'template_markup'] as $k) {
                 if (isset($opts[$k])) {
                     $fo[$k] = $opts[$k];
                 }
