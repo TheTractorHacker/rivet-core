@@ -122,6 +122,11 @@ schedule, computer in the target and on the right platform, script text hash, ri
 A start run is one record per schedule and pass with `trigger: start`; a pass without starts writes none. Audit lines, run records and logs hold the schedule, version
 and hash, never the script text.
 
+## Computers managed by another RMM
+
+`include_other_rmm` (on for a new schedule, off for one from before 1.0.0-rc.92) decides about the times and the starts alike: with it off, a start of such a computer runs
+nothing. See docs/modules/rmm.md.
+
 ## When nobody ran
 
 `GET schedules/{id}` has `last_result` beside `runs` (null when the schedule never ran): the latest run, `can_run` (computers of the target that can run the script now) and
@@ -134,7 +139,7 @@ the moment of the run. A viewer limited to some clients gets numbers for the com
 | `not_enrolled` | retired or revoked |
 | `not_linked` | waits for approval, was rejected, or has no asset |
 | `archived_client` | the client is archived |
-| `automation_disabled` | automation is switched off: managed by another RMM |
+| `automation_disabled` | managed by another RMM, and the run or schedule does not include such computers (`include_other_rmm`) |
 | `wrong_os` | the script is not for its operating system |
 | `suspended` | script execution is suspended there |
 | `agent_too_old` | the agent did not announce the job type or the execution context |

@@ -85,6 +85,17 @@ final class ApprovedRunExecutor
         return static fn (int $client): bool => $authz->allowed($requesterId, $run, $client) && ($ability === null || $authz->allowed($requesterId, $ability, $client));
     }
 
+    /**
+     * Whether a run or schedule request froze "also on computers managed by another RMM". A request made before that existed froze nothing and reaches what its
+     * approver was shown: none of them.
+     *
+     * @param array<string,mixed> $request
+     */
+    public static function includesOtherRmm(array $request): bool
+    {
+        return ($request['include_other_rmm'] ?? false) === true;
+    }
+
     private ?\RivetCore\Rmm\Exec\ExecPolicy $execPolicy = null;
 
     private ?\RivetCore\Rmm\Exec\ExecAudit $execAudit = null;
@@ -145,14 +156,15 @@ final class ApprovedRunExecutor
         $t = $request['target'];
         $visible = $this->tenancy === null ? null : $this->tenancy->visibleClientIds($requesterId);
         $platforms = ScriptLanguage::platforms((string) $loaded['script']['language']);
-        $now = $this->targets->count((string) ($t['type'] ?? 'device'), (int) ($t['id'] ?? 0), $visible, $platforms);
+        $other = self::includesOtherRmm($request);
+        $now = $this->targets->count((string) ($t['type'] ?? 'device'), (int) ($t['id'] ?? 0), $visible, $platforms, $other);
         if ($now > $request['device_count']) {
             return "The target now reaches $now devices; the request was made for {$request['device_count']}. Ask again so the approver sees the real number.";
         }
         // CR19: the same number is not the same devices. Every device the target reaches now must be one the approver was shown.
         if (is_array($request['device_ids'] ?? null)) {
             $frozen = array_flip(array_map('intval', $request['device_ids']));
-            foreach ($this->targets->devices((string) ($t['type'] ?? 'device'), (int) ($t['id'] ?? 0), $visible, $platforms, 0, max(1, $request['device_count'] + 1)) as $d) {
+            foreach ($this->targets->devices((string) ($t['type'] ?? 'device'), (int) ($t['id'] ?? 0), $visible, $platforms, 0, max(1, $request['device_count'] + 1), null, $other) as $d) {
                 if (!isset($frozen[(int) $d['device_id']])) {
                     return 'The devices of the target changed after the request was made (device ' . (int) $d['device_id'] . ' was not among those the approver saw). Ask again.';
                 }
@@ -195,13 +207,13 @@ final class ApprovedRunExecutor
 
             return $res;
         }
-        $res = $this->bulk->run($loaded, $target, $params, $timeout, $requester, $visible, $allowed, 'approval', $id, $this->settings->limits()['bulk_run_max'], $context, $session);
+        $res = $this->bulk->run($loaded, $target, $params, $timeout, $requester, $visible, $allowed, 'approval', $id, $this->settings->limits()['bulk_run_max'], $context, $session, self::includesOtherRmm($request));
         $this->approvals->recordResult($id, $res);
-        $this->runAudit(\RivetCore\Rmm\Exec\ExecAudit::EVENT_RUN_QUEUED, 'Approved Run Queued', "Approved request #$id queued {$res['created']} job(s) of {$res['device_count']} device(s) for script \"{$loaded['script']['name']}\" version {$loaded['version']['version']}"
+        $this->runAudit(\RivetCore\Rmm\Exec\ExecAudit::EVENT_RUN_QUEUED, 'Approved Run Queued', "Approved request #$id queued {$res['created']} job(s) of {$res['device_count']} device(s)" . ($res['other_rmm_count'] > 0 ? " ({$res['other_rmm_count']} managed by another RMM)" : '') . " for script \"{$loaded['script']['name']}\" version {$loaded['version']['version']}"
             . ($res['skipped_suspended'] > 0 ? "; {$res['skipped_suspended']} device(s) skipped: script execution is suspended there" : ''), $approval, 0, (int) $loaded['script']['script_id'],
             ['source' => 'library', 'target' => $target, 'client_ids' => is_array($request['client_ids'] ?? null) ? $request['client_ids'] : [], 'device_ids' => is_array($request['device_ids'] ?? null) ? $request['device_ids'] : [],
                 'script_id' => (int) $loaded['script']['script_id'], 'script_version' => (int) $loaded['version']['version'], 'script_sha256' => (string) $loaded['version']['body_sha256'],
-                'job_type' => ScriptLanguage::jobType((string) $loaded['script']['language']), 'execution_context' => $context, 'user_session' => $session, 'device_count' => $res['device_count'], 'created' => $res['created'],
+                'job_type' => ScriptLanguage::jobType((string) $loaded['script']['language']), 'execution_context' => $context, 'user_session' => $session, 'device_count' => $res['device_count'], 'other_rmm_count' => $res['other_rmm_count'], 'created' => $res['created'],
                 'skipped_denied' => $res['skipped_denied'], 'skipped_error' => $res['skipped_error'], 'skipped_suspended' => $res['skipped_suspended']]);
 
         return $res;

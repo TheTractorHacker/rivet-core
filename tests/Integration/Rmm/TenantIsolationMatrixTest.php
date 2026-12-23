@@ -479,6 +479,16 @@ final class TenantIsolationMatrixTest extends TestCase
             $mk('saveSchedule#create', [A::ADMIN], 'a new schedule may only target devices inside the caller\'s clients', true,
                 fn (E $e, string $t, RmmPrincipal $p) => fn () => $sa($e)->saveSchedule($p, null, ['name' => 'N' . random_int(1, 1 << 30), 'library_script_id' => $e->scriptId, 'target' => ['type' => 'client', 'id' => $e->client($t)],
                     'kind' => 'interval', 'interval_s' => 3600, 'start_in_s' => 0]), ['refuse' => [403, 404, 422]]),
+            $mk('setScheduleOtherRmm', [A::ADMIN], 'saveSchedule() with one member: a schedule of a client the caller cannot see is 404', true,
+                function (E $e, string $t, RmmPrincipal $p) use ($sa) {
+                    $s = $e->get($t, 'schedule');
+
+                    return fn () => $sa($e)->setScheduleOtherRmm($p, $s, false);
+                }),
+            $mk('previewTarget#device', [A::JOB_RUN_SAVED], 'validateFor(): a device outside visibleClientIds() does not exist', false,
+                fn (E $e, string $t, RmmPrincipal $p) => fn () => $sa($e)->previewTarget($p, ['target' => ['type' => 'device', 'id' => $e->dev($t)]]), ['refuse' => [403, 404, 422]]),
+            $mk('previewTarget#client', [A::JOB_RUN_SAVED], 'validateFor(): a client outside visibleClientIds() does not exist', false,
+                fn (E $e, string $t, RmmPrincipal $p) => fn () => $sa($e)->previewTarget($p, ['target' => ['type' => 'client', 'id' => $e->client($t)]]), ['refuse' => [403, 404, 422]]),
             $mk('deleteSchedule', [A::ADMIN], 'a schedule of a client the caller cannot see is 404', true,
                 function (E $e, string $t, RmmPrincipal $p) use ($sa) {
                     $s = $e->get($t, 'schedule');

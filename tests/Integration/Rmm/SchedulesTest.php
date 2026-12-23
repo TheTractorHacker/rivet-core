@@ -98,7 +98,7 @@ final class SchedulesTest extends AutomationTestCase
     public function testDeviceAutomationDisabledIsExcludedFromEveryTarget(): void
     {
         $this->h->q("UPDATE endpoint_agent_devices SET device_automation_disabled = 1 WHERE device_id = {$this->d1}");
-        $this->schedule();
+        $this->schedule(['include_other_rmm' => false]);
         $out = $this->hk();
         $this->assertSame(1, $out['schedule_jobs_created'], 'only d2, d1 is excluded');
         $this->assertCount(0, $this->jobs($this->d1));
@@ -108,7 +108,7 @@ final class SchedulesTest extends AutomationTestCase
     /** rc.38 (security review RC36 M3): the switch is retroactive for what automation queued, leaves a technician's own run alone, and is audited either way. */
     public function testTurningAutomationOffCancelsQueuedScheduledJobsKeepsAManualRunAndAuditsBothFlips(): void
     {
-        $this->schedule();
+        $this->schedule(['include_other_rmm' => false]);
         $this->hk();   // one scheduled job on each of d1 and d2
         $manual = $this->h->module->scriptActions()->runOnDevice($this->tech, $this->d1, ['library_script_id' => $this->script['script_id']]);
         $this->assertTrue($manual->ok, $manual->message);
@@ -506,18 +506,21 @@ final class SchedulesTest extends AutomationTestCase
     public function testARunThatReachesNobodySaysWhyWithNumbers(): void
     {
         $group = $this->mixedGroup();
-        $in = ['library_script_id' => $this->script['script_id'], 'target' => ['type' => 'group', 'id' => $group]];
+        $in = ['library_script_id' => $this->script['script_id'], 'target' => ['type' => 'group', 'id' => $group], 'include_other_rmm' => false];
         $r = $this->h->module->scriptActions()->runOnTarget($this->admin, $in);
-        $this->assertSame([422, 'invalid', 'No device of this target can run that script.'], [$r->http, $r->code, $r->message], 'code and message as before');
+        $this->assertSame([422, 'invalid', 'No device of this target can run that script. 3 managed by another RMM left out (include_other_rmm is false).'], [$r->http, $r->code, $r->message], 'code and message as before');
         $this->assertSame(['not_enrolled' => 2, 'not_linked' => 1, 'archived_client' => 1, 'automation_disabled' => 3, 'wrong_os' => 1], self::counts($r->data['reasons']));
-        $this->assertSame('No computer of this target can run the script: 2 are no longer enrolled, 1 is not linked to an asset, 1 belongs to an archived client, 3 have automation switched off (managed by another RMM), 1 has an operating system this script is not for.', $r->data['detail']);
+        $this->assertSame('No computer of this target can run the script: 2 are no longer enrolled, 1 is not linked to an asset, 1 belongs to an archived client, 3 are managed by another RMM, 1 has an operating system this script is not for.', $r->data['detail']);
 
         // a person of client B hears of the one computer there and nothing of the others
         $r = $this->h->module->scriptActions()->runOnTarget($this->scoped, $in);
         $this->assertSame([422, ['automation_disabled' => 1]], [$r->http, self::counts($r->data['reasons'])]);
         $this->h->q("DELETE gd FROM rmm_group_devices gd JOIN endpoint_agent_devices d ON d.device_id = gd.device_id WHERE d.client_id = {$this->h->clientB}");
         $r = $this->h->module->scriptActions()->runOnTarget($this->scoped, $in);
-        $this->assertSame([422, [], 'No computer of this target can run the script.'], [$r->http, $r->data['reasons'], $r->data['detail']], 'no number and no hint');
+        $this->assertSame([422, [], 'No computer of this target can run the script.', 'No device of this target can run that script.'], [$r->http, $r->data['reasons'], $r->data['detail'], $r->message], 'no number and no hint');
+        // included, as a run is by default, they run and are no reason
+        $why = $this->h->module->targets()->explain('group', $group, null, ['linux'], 'shell', 'system', false, true);
+        $this->assertSame([2, '', false], [$why['can_run'], $why['text'], isset(self::counts($why['reasons'])['automation_disabled'])]);
     }
 
     public function testSuspendedComputersAndOldAgentsAreNamedWhenNothingWasQueued(): void
@@ -537,7 +540,7 @@ final class SchedulesTest extends AutomationTestCase
 
     public function testTheScheduleSaysWhyNobodyRan(): void
     {
-        $s = $this->schedule(['target' => ['type' => 'group', 'id' => $this->mixedGroup()]]);
+        $s = $this->schedule(['target' => ['type' => 'group', 'id' => $this->mixedGroup()], 'include_other_rmm' => false]);
         $id = (int) $s['schedule_id'];
         $svc = $this->h->module->schedules();
         $this->assertNull($svc->lastResult($id), 'it never ran');

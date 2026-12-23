@@ -8434,6 +8434,7 @@
                 "execute": "execute(array $approval, array $request, array $loaded, ?Closure $allowed = NULL): array",
                 "executeAdhoc": "executeAdhoc(array $approval, array $request, ?Closure $allowed = NULL): array",
                 "frozenContext": "static frozenContext(array $request): array",
+                "includesOtherRmm": "static includesOtherRmm(array $request): bool",
                 "requesterGrant": "requesterGrant(array $request, int $requesterId): ?Closure",
                 "resume": "resume(): int",
                 "setExecAudit": "setExecAudit(?RivetCore\\Rmm\\Exec\\ExecAudit $audit): void",
@@ -8445,7 +8446,7 @@
             "kind": "final class",
             "methods": {
                 "__construct": "__construct(RivetCore\\Rmm\\Scripts\\TargetResolver $targets, RivetCore\\Rmm\\Scripts\\ScriptRunner $runner, ?RivetCore\\Rmm\\Support\\Sql $sql = NULL)",
-                "run": "run(array $loaded, array $target, array $params, ?int $timeoutS, int $userId, ?array $visible, ?Closure $allowed, string $origin, ?int $approvalId, int $max, string $context = 'system', ?string $userSession = NULL): array"
+                "run": "run(array $loaded, array $target, array $params, ?int $timeoutS, int $userId, ?array $visible, ?Closure $allowed, string $origin, ?int $approvalId, int $max, string $context = 'system', ?string $userSession = NULL, bool $includeOtherRmm = false): array"
             }
         },
         "RivetCore\\Rmm\\Scripts\\CronSchedule": {
@@ -8529,7 +8530,8 @@
                 "runsFor": "runsFor(int $scheduleId, ?array $visibleClientIds, int $limit = 50): array",
                 "save": "save(?int $id, array $in, int $userId, ?Closure $needsApproval = NULL): array",
                 "setEnabled": "setEnabled(int $scheduleId, bool $enabled): bool",
-                "startNotice": "startNotice(int $scheduleId, ?array $visibleClientIds = NULL): ?array"
+                "startNotice": "startNotice(int $scheduleId, ?array $visibleClientIds = NULL): ?array",
+                "withReach": "withReach(array $schedules, ?array $visibleClientIds): array"
             }
         },
         "RivetCore\\Rmm\\Scripts\\ScriptLanguage": {
@@ -8601,8 +8603,8 @@
                         "belong to an archived client"
                     ],
                     "automation_disabled": [
-                        "has automation switched off (managed by another RMM)",
-                        "have automation switched off (managed by another RMM)"
+                        "is managed by another RMM",
+                        "are managed by another RMM"
                     ],
                     "wrong_os": [
                         "has an operating system this script is not for",
@@ -8631,10 +8633,12 @@
                 "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, ?RivetCore\\Rmm\\Contracts\\RmmTenancyInterface $tenancy = NULL, ?RivetCore\\Rmm\\Read\\ActiveSelection $active = NULL)",
                 "active": "active(): ?RivetCore\\Rmm\\Read\\ActiveSelection",
                 "archived": "archived(): ?array",
-                "count": "count(string $type, int $id, ?array $visibleClientIds, array $platforms = [], ?array $extra = NULL): int",
-                "devices": "devices(string $type, int $id, ?array $visibleClientIds, array $platforms, int $afterDeviceId, int $limit, ?array $extra = NULL): array",
-                "explain": "explain(string $type, int $id, ?array $visibleClientIds, array $platforms, string $jobType, string $context = 'system', bool $schedule = false): array",
-                "ofArchived": "ofArchived(string $type, int $id, array $platforms, int $afterDeviceId, int $limit, array $extra): array",
+                "count": "count(string $type, int $id, ?array $visibleClientIds, array $platforms = [], bool $includeOtherRmm = false): int",
+                "devices": "devices(string $type, int $id, ?array $visibleClientIds, array $platforms, int $afterDeviceId, int $limit, ?array $extra = NULL, bool $includeOtherRmm = false): array",
+                "explain": "explain(string $type, int $id, ?array $visibleClientIds, array $platforms, string $jobType, string $context = 'system', bool $schedule = false, bool $includeOtherRmm = false): array",
+                "ofArchived": "ofArchived(string $type, int $id, array $platforms, int $afterDeviceId, int $limit, array $extra, bool $includeOtherRmm = false): array",
+                "reach": "reach(string $type, int $id, ?array $visibleClientIds, array $platforms, bool $includeOtherRmm, bool $schedule = false): array",
+                "reachMany": "reachMany(array $targets, ?array $visibleClientIds): array",
                 "scheduled": "scheduled(): array",
                 "validate": "validate(mixed $in): array",
                 "validateFor": "validateFor(mixed $in, ?array $visibleClientIds): array"
@@ -10495,6 +10499,7 @@
                 "execAudit": "execAudit(): RivetCore\\Rmm\\Exec\\ExecAudit",
                 "execPolicy": "execPolicy(): RivetCore\\Rmm\\Exec\\ExecPolicy",
                 "pinned": "pinned(array $req): array",
+                "previewTarget": "previewTarget(RivetCore\\Rmm\\Authz\\RmmPrincipal $who, array $in): RivetCore\\Rmm\\Technician\\ActionResult",
                 "requestAdhoc": "requestAdhoc(RivetCore\\Rmm\\Authz\\RmmPrincipal $who, array $dev, string $jobType, string $script, string $source, int $savedId, array $params, ?int $timeout, bool $destructive, string $ctx, ?string $session, array $plan): RivetCore\\Rmm\\Technician\\ActionResult",
                 "resignScript": "resignScript(RivetCore\\Rmm\\Authz\\RmmPrincipal $who, int $scriptId): RivetCore\\Rmm\\Technician\\ActionResult",
                 "retireScript": "retireScript(RivetCore\\Rmm\\Authz\\RmmPrincipal $who, int $scriptId, bool $retire = true): RivetCore\\Rmm\\Technician\\ActionResult",
@@ -10505,6 +10510,7 @@
                 "setDeployActions": "setDeployActions(?RivetCore\\Rmm\\Deploy\\DeployActions $deploy): void",
                 "setExecutionGate": "setExecutionGate(?RivetCore\\Rmm\\Suspension\\ExecutionGate $gate): void",
                 "setPatchActions": "setPatchActions(?RivetCore\\Rmm\\Patch\\PatchActions $patches): void",
+                "setScheduleOtherRmm": "setScheduleOtherRmm(RivetCore\\Rmm\\Authz\\RmmPrincipal $who, int $scheduleId, bool $include): RivetCore\\Rmm\\Technician\\ActionResult",
                 "unsupported": "static unsupported(string $ctx): RivetCore\\Rmm\\Technician\\ActionResult",
                 "updateScript": "updateScript(RivetCore\\Rmm\\Authz\\RmmPrincipal $who, int $scriptId, array $in): RivetCore\\Rmm\\Technician\\ActionResult"
             }
@@ -14021,6 +14027,7 @@
         "RivetCore\\Rmm\\Migration\\Migration0064VulnerabilityScanning",
         "RivetCore\\Rmm\\Migration\\Migration0082VulnSoftwareIndex",
         "RivetCore\\Rmm\\Migration\\Migration0083ScheduleAtStart",
+        "RivetCore\\Rmm\\Migration\\Migration0084ScheduleOtherRmm",
         "RivetCore\\Rmm\\Migration\\MsiTemplateSchema",
         "RivetCore\\Rmm\\Migration\\PatchSchema",
         "RivetCore\\Rmm\\Migration\\RemotePolicySchema",
@@ -14257,7 +14264,8 @@
         "0080_wazuh_agent_snapshot",
         "0081_wazuh_vulnerable_packages",
         "0082_vuln_software_index",
-        "0083_rmm_schedule_at_start"
+        "0083_rmm_schedule_at_start",
+        "0084_rmm_schedule_other_rmm"
     ],
     "tables": {
         "audit_chain_checkpoint": {

@@ -24,6 +24,8 @@ use RivetCore\Rmm\Support\Sql;
  * SUSPENSION. A device an execution suspension reaches ({@see \RivetCore\Rmm\Suspension\ExecutionGate}) gets no job: it is counted in `skipped_gate`, like a
  * maintenance-window skip, and that slot is not run later.
  *
+ * COMPUTERS MANAGED BY ANOTHER RMM are reached only by a schedule whose `include_other_rmm` is on ({@see ScheduleService::save()}).
+ *
  * CAPACITY. A pass creates at most `schedule_batch` jobs per run, divided by 2 at load-shedding level 1 and by 4 at level 2, and nothing at level 3
  * (the runs wait; the window decides whether they still matter when the load drops). Devices are spread over `jitter_s` by a stable hash of the device.
  *
@@ -175,12 +177,22 @@ final class ScheduleRunner
         $sid = (int) $s['schedule_id'];
         $cursor = 0;
         do {
-            $page = $this->targets->ofArchived((string) $s['target_type'], (int) $s['target_id'], $platforms, $cursor, 500, [self::NOT_HANDLED, [$sid, $slot]]);
+            $page = $this->targets->ofArchived((string) $s['target_type'], (int) $s['target_id'], $platforms, $cursor, 500, [self::NOT_HANDLED, [$sid, $slot]], self::otherRmm($s));
             foreach ($page as $id) {
                 $this->extras->markHandled(JobExtras::idemKey($sid, $slot, $id), $id, $sid, $runId);
                 $cursor = $id;
             }
         } while (count($page) === 500);
+    }
+
+    /**
+     * Whether the schedule, at its times and at a start, also runs on computers managed by another RMM.
+     *
+     * @param array<string,mixed> $s
+     */
+    private static function otherRmm(array $s): bool
+    {
+        return (int) ($s['include_other_rmm'] ?? 0) === 1;
     }
 
     /** No job and no mark yet for (schedule id, slot) on the device under alias d. */
@@ -368,7 +380,7 @@ final class ScheduleRunner
                 $ids = array_keys(array_filter($rows, static fn (array $row): bool => (string) $row['detected_at'] >= (string) $s['approved_at']));
                 $language = $this->sql->val('SELECT language FROM rmm_scripts_v2 WHERE script_id = ?', [$s['script_id']]);
                 $devices = $ids === [] || !is_string($language) ? [] : $this->targets->devices((string) $s['target_type'], (int) $s['target_id'], null, ScriptLanguage::platforms($language), 0, self::STARTS_LIMIT,
-                    ['d.device_id IN (' . implode(',', array_fill(0, count($ids), '?')) . ')', $ids]);
+                    ['d.device_id IN (' . implode(',', array_fill(0, count($ids), '?')) . ')', $ids], self::otherRmm($s));
                 if ($devices === []) {
                     continue;
                 }
@@ -442,7 +454,7 @@ final class ScheduleRunner
         }
         $platforms = ScriptLanguage::platforms((string) $loaded['script']['language']);
         $active = $this->targets->scheduled();
-        $devices = $this->targets->devices((string) $s['target_type'], (int) $s['target_id'], null, $platforms, 0, self::STARTS_LIMIT, ['d.device_id IN (' . $in($keys) . ') AND ' . $active[0], [...array_keys($keys), ...$active[1]]]);
+        $devices = $this->targets->devices((string) $s['target_type'], (int) $s['target_id'], null, $platforms, 0, self::STARTS_LIMIT, ['d.device_id IN (' . $in($keys) . ') AND ' . $active[0], [...array_keys($keys), ...$active[1]]], self::otherRmm($s));
         $work = [];
         foreach ($devices as $d) {
             $id = (int) $d['device_id'];
@@ -645,7 +657,7 @@ final class ScheduleRunner
         $exhausted = false;
         while ($st['remaining'] > 0) {
             $pageSize = min(500, max(50, $st['remaining']));
-            $devices = $this->targets->devices((string) $s['target_type'], (int) $s['target_id'], null, $platforms, $st['cursor'], $pageSize, $extra);
+            $devices = $this->targets->devices((string) $s['target_type'], (int) $s['target_id'], null, $platforms, $st['cursor'], $pageSize, $extra, self::otherRmm($s));
             // One transaction per page: a commit per job would cost a log flush each. A failure rolls the whole page back, markers included, and the next pass redoes it.
             $work = function () use ($devices, $s, $loaded, $params, $slot, $slotTs, $runId, $schedule, &$st): bool {
                 $this->processPage($devices, $s, $loaded, is_array($params) ? $params : [], $slot, $slotTs, $runId, $schedule, $st);

@@ -135,6 +135,39 @@ final class ScheduleAtStartTest extends AutomationTestCase
         $this->assertCount(2, $this->jobs($this->d1), 'a new start runs again');
     }
 
+    /** A computer managed by another RMM starts only the schedules that include such computers, also when it is archived and active again in between. */
+    public function testAStartFollowsTheSettingForComputersManagedByAnotherRmm(): void
+    {
+        $on = (int) $this->schedule(['name' => 'With'])['schedule_id'];
+        $off = (int) $this->schedule(['name' => 'Without', 'include_other_rmm' => false])['schedule_id'];
+        $this->h->q("UPDATE endpoint_agent_devices SET device_automation_disabled = 1 WHERE device_id = {$this->d1}");
+        $of = fn (int $device): array => array_map(intval(...), array_column($this->h->rows("SELECT e.schedule_id FROM rmm_job_extra e JOIN endpoint_agent_jobs j ON j.job_id = e.job_id WHERE e.device_id = $device ORDER BY e.schedule_id"), 'schedule_id'));
+        $start = function (): void {
+            foreach ([$this->t1, $this->t2] as $t) {
+                $this->ci($t, 90000);
+            }
+            $this->pass(1200);
+            $this->h->q('DELETE FROM endpoint_agent_jobs');
+            $this->h->q('DELETE FROM rmm_job_extra');
+            foreach ([$this->t1, $this->t2] as $t) {
+                $this->ci($t, 20);
+            }
+            $this->hk();
+        };
+        $start();
+        $this->assertSame([[$on], [$on, $off]], [$of($this->d1), $of($this->d2)]);
+        // switched over: the next start follows
+        $a = $this->h->module->scriptActions();
+        $this->assertTrue($a->setScheduleOtherRmm($this->admin, $on, false)->ok);
+        $this->assertTrue($a->setScheduleOtherRmm($this->admin, $off, true)->ok);
+        $start();
+        $this->assertSame([[$off], [$on, $off]], [$of($this->d1), $of($this->d2)]);
+        // the archived client wins over the setting
+        $this->h->tenancy->archiveClient($this->h->clientA);
+        $start();
+        $this->assertSame([[], []], [$of($this->d1), $of($this->d2)]);
+    }
+
     public function testFastStartupIsAStartAndAShortNetworkDropIsNot(): void
     {
         $this->schedule();
