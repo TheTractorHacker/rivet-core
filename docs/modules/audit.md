@@ -74,7 +74,9 @@ Filters (all optional, AND-ed): `eventType` (exact, or a group prefix: `settings
 
 ## Errors inside a transaction
 
-A failed audit write is tolerated by most callers, with one exception. When the error ended the caller's open transaction (a deadlock, a row that changed since the snapshot, a lost connection), `log()` throws `Database\TransactionLostException`. Everything written in that transaction is gone and the next statement would be committed on its own, so let this exception pass and start the whole unit again. Never catch it inside the transaction. An adapter should implement `Database\TransactionAwareInterface`; without it Core finds out with a probe.
+A failed audit write is tolerated by most callers, with one exception. When the error ended the caller's open transaction (a deadlock, a row that changed since the snapshot, a lost connection), `log()` throws `Database\TransactionLostException`. Everything written in that transaction is gone and the next statement would be committed on its own, so let this exception pass and start the whole unit again. Never catch it inside the transaction.
+
+`log()` never starts a transaction inside one that is open on the connection, and it notices a lost one, whichever adapter object (or plain `BEGIN`) opened it. Core asks the server before each write with `SET TRANSACTION READ WRITE`, which is refused inside a transaction and changes nothing there. The question is left out when the adapter implements `Database\TransactionAwareInterface` and says that a transaction is open. So the audit service may have its own adapter object on the module's connection; giving it the same object is still simpler. An audit service on a separate connection writes on its own, also when the caller rolls back.
 
 Inside a transaction that Core opened, `afterLog` runs after the commit. In a transaction you opened yourself it runs when the event is written.
 

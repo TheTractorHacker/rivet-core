@@ -85,10 +85,10 @@ final class AuditService
             $userAgent === null ? null : mb_substr($userAgent, 0, self::USER_AGENT_MAX),
             self::clampNullable($this->request->requestId(), self::REQUEST_ID_MAX),
         ];
-        $open = TransactionGuard::known($this->database);
+        $open = TransactionGuard::maybeOpen($this->database);   // on the connection, whichever adapter object opened it
         if ($this->chain !== null) {
             try {
-                $this->chain->append($sql, $params);
+                $this->chain->appendIn($sql, $params, $open);
             } catch (\Throwable $e) {
                 $this->rethrowIfLost($e, $open);
                 // The event must not be lost because the chain could not be extended: store it unchained (the verifier reports it).
@@ -146,7 +146,7 @@ final class AuditService
     }
 
     /** @param array{string,?int,?string,?string,string,?string,mixed} $event */
-    private function fanOut(array $event, ?bool $open): void
+    private function fanOut(array $event, bool $open): void
     {
         if ($this->afterLog === null) {
             return;
@@ -159,7 +159,7 @@ final class AuditService
     }
 
     /** @param list<mixed> $params */
-    private function store(string $sql, array $params, ?bool $open): void
+    private function store(string $sql, array $params, bool $open): void
     {
         try {
             $this->database->execute($sql, $params);
@@ -171,7 +171,7 @@ final class AuditService
     }
 
     /** An audit failure is tolerated, a transaction the database has ended is not: the caller would go on in autocommit and report success for work that is gone. */
-    private function rethrowIfLost(\Throwable $e, ?bool $open): void
+    private function rethrowIfLost(\Throwable $e, bool $open): void
     {
         try {
             TransactionGuard::rethrowIfLost($e, $this->database, $open);

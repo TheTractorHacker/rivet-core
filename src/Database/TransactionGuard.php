@@ -76,49 +76,41 @@ final class TransactionGuard
     /** Whether a transaction is open: {@see known()}, else the probe described at {@see \RivetCore\Rmm\Support\Sql::inTransaction()}. */
     public static function open(DatabaseInterface $db): ?bool
     {
-        $known = self::known($db);
-        if ($known !== null) {
-            return $known;
+        return self::known($db) ?? self::probe($db);
+    }
+
+    /**
+     * Whether a transaction may be open on the CONNECTION, whoever opened it: another adapter object on the same connection knows only its own. The probe ends nothing: inside
+     * a transaction the server refuses the statement (error 1568) and the transaction goes on. Never ask with a BEGIN, which commits what is open. Any other error counts
+     * as "may be open".
+     */
+    public static function maybeOpen(DatabaseInterface $db): bool
+    {
+        return self::known($db) === true || self::probe($db) !== false;
+    }
+
+    /**
+     * Handles an error of a write whose failure is otherwise tolerated: throws {@see TransactionLostException} when it ended the transaction that was open.
+     *
+     * @param bool $wasOpen {@see maybeOpen()} from before the work
+     */
+    public static function rethrowIfLost(\Throwable $e, DatabaseInterface $db, bool $wasOpen): void
+    {
+        // The server is asked again: the error may come from another connection (a webhook, a rule), and then the transaction is still there.
+        if ($wasOpen && self::ended($e, $db) && self::probe($db) !== true) {
+            throw TransactionLostException::of($e);
         }
+    }
+
+    /** What the server says about the connection: true, false, or null when there is no clear answer. */
+    private static function probe(DatabaseInterface $db): ?bool
+    {
         try {
             $db->execute('SET TRANSACTION READ WRITE');
 
             return false;
         } catch (\Throwable $e) {
             return self::has($e, 1568) ? true : null;
-        }
-    }
-
-    /**
-     * Handles an error of a write whose failure is otherwise tolerated: throws {@see TransactionLostException} when it ended a transaction the caller has open.
-     *
-     * @param bool|null $wasOpen {@see known()} from before the work
-     */
-    public static function rethrowIfLost(\Throwable $e, DatabaseInterface $db, ?bool $wasOpen): void
-    {
-        if ($wasOpen !== false && self::ended($e, $db) && ($wasOpen === true || self::joined($db))) {
-            throw TransactionLostException::of($e);
-        }
-    }
-
-    /**
-     * For an adapter that does not say it: after the error, does the adapter still think a transaction is open? Its transaction() then only calls the callback, without a
-     * BEGIN, so the probe is accepted; otherwise it opens one and the probe is refused.
-     */
-    private static function joined(DatabaseInterface $db): bool
-    {
-        try {
-            return $db->transaction(static function () use ($db): bool {
-                try {
-                    $db->execute('SET TRANSACTION READ WRITE');
-
-                    return true;
-                } catch (\Throwable $e) {
-                    return !self::has($e, 1568);
-                }
-            });
-        } catch (\Throwable) {
-            return true;
         }
     }
 
