@@ -87,6 +87,10 @@ final class DeviceStart
         if (max($now - $prev['last_checkin'], $prev['last_checkin'] - $prev['last_collected']) < $gapMin) {
             return null;
         }
+        // Told by the device's own clock, so one that is always behind does not look like a late delivery: at least one of the two has to have passed the silence.
+        if (max($now - $prev['last_checkin'], $collected - $prev['last_collected']) < $gapMin) {
+            return null;
+        }
         $older = array_values(array_filter($buffered(), static fn (int $t): bool => $t > $prev['last_collected'] && $t < $collected));
         sort($older);
         $times = [$prev['last_collected'], ...$older, $collected];
@@ -103,7 +107,10 @@ final class DeviceStart
         }
 
         // The samples prove it only when they reach over the silence. A check-in that could not be delivered before a shutdown arrives first and ends where the silence began: the next one tells.
-        return $older === [] || $now - $collected >= $gapMin ? null : $up;
+        // A clock that is always behind is no late delivery: then the samples moved on as far as the server's time did.
+        $late = min($now - $collected, ($now - $prev['last_checkin']) - ($collected - $prev['last_collected']));
+
+        return $older === [] || $late >= $gapMin ? null : $up;
     }
 
     /**

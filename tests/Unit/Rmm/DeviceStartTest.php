@@ -97,6 +97,18 @@ final class DeviceStartTest extends TestCase
         $this->assertSame(DeviceStart::UP, $look($first, self::T0 + 36000, self::T0 + 35990, range(self::T0 + 60, self::T0 + 35930, 600)), 'a backlog that reaches the present');
     }
 
+    /** A device clock 20 minutes behind, never corrected. */
+    public function testAClockThatIsAlwaysBehindChangesNothing(): void
+    {
+        $behind = 1200;
+        $look = static fn (int $passed, array $older): ?string => DeviceStart::look(['last_checkin' => self::T0, 'last_collected' => self::T0 - $behind, 'uptime' => 28800], self::T0 + $passed, self::T0 + $passed - $behind,
+            28800 + $passed, static fn (): array => array_map(static fn (int $t): int => $t - $behind, $older), 900, 900)['kind'] ?? null;
+        $this->assertNull($look(300, range(self::T0 + 60, self::T0 + 240, 60)), 'an ordinary check-in is no sign of a silence');
+        $this->assertSame(DeviceStart::UP, $look(7200, range(self::T0 + 300, self::T0 + 6900, 300)), 'an outage');
+        $this->assertSame(DeviceStart::GAP, $look(36000, []), 'switched off');
+        $this->assertSame(DeviceStart::GAP, $look(36000, [self::T0 + 35940]), 'switched off, the first sample is in the backlog');
+    }
+
     public function testAChangedDeviceClockIsNotAStart(): void
     {
         $this->assertNull($this->detect(self::T0 + 60, 28860, collected: self::T0 + 60 + 800), 'the device clock jumped forward');
