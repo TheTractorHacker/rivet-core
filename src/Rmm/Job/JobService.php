@@ -856,14 +856,11 @@ final class JobService
         $now = $this->sql->utcNow();
         $ackBefore = gmdate('Y-m-d H:i:s', $this->sql->time() - (int) $cfg['job_ack_timeout_s']);
         $scope = $deviceId === null ? '' : ' AND device_id = ?';
-        $busyScope = $deviceId === null ? '' : ' AND device_id = ?';   // a per-device sweep reads only that device's rows (no fleet-wide scan or locks)
         $extra = $deviceId === null ? [] : [$deviceId];
-        // One device: the three updates below lock its queued rows through the index even when nothing is due (the usual case), which deadlocks with a report (see offer()). Look first,
-        // without a lock; the condition covers all three.
-        $due = $deviceId === null || $this->sql->one("SELECT 1 AS x FROM endpoint_agent_jobs WHERE device_id = ? AND state = 'queued' AND (expires_at <= ? OR (offered_count >= 1 AND last_offered_at <= ?)) LIMIT 1",
-            [$deviceId, $now, $ackBefore]) !== null;
-        if ($due) {
-            $changed += $this->sweepQueued($scope, $busyScope, $extra, $now, $ackBefore, $cfg);
+        if ($deviceId === null) {
+            $changed += $this->sweepQueued('', '', [], $now, $ackBefore, $cfg);
+        } else {
+            $changed += $this->sweepQueuedOf($deviceId, $now, $ackBefore, $cfg);
         }
         // Running past its deadline plus grace with no result.
         $rows = $this->sql->all("SELECT job_id, destructive, timeout_s, started_at FROM endpoint_agent_jobs WHERE state = 'running'$scope", $extra);
@@ -882,22 +879,47 @@ final class JobService
     }
 
     /**
-     * The queued jobs of {@see sweep()} that ended without running.
+     * {@see sweepQueued()} for one device, which runs with every poll. LOCK ORDER as in {@see offer()}: what is due is read without a lock (usually nothing) and changed by primary
+     * key, so a report of the same job, which locks the row first and its index entry second, cannot deadlock with it. The conditions are checked again under the lock.
      *
-     * @param list<int> $extra
      * @param array<string,mixed> $cfg
      */
-    private function sweepQueued(string $scope, string $busyScope, array $extra, string $now, string $ackBefore, array $cfg): int
+    private function sweepQueuedOf(int $deviceId, string $now, string $ackBefore, array $cfg): int
+    {
+        $ids = array_column($this->sql->all("SELECT job_id FROM endpoint_agent_jobs WHERE device_id = ? AND state = 'queued' AND (expires_at <= ? OR (offered_count >= 1 AND last_offered_at <= ?)) ORDER BY job_id",
+            [$deviceId, $now, $ackBefore]), 'job_id');
+        if ($ids === []) {
+            return 0;
+        }
+        $busy = $this->sql->one("SELECT 1 AS x FROM endpoint_agent_jobs WHERE device_id = ? AND (state = 'running' OR started_at > ?) LIMIT 1", [$deviceId, $this->sql->utcAt(-180)]) !== null;
+        $changed = 0;
+        foreach (array_chunk($ids, 500) as $chunk) {
+            $changed += $this->sweepQueued(' AND job_id IN (' . implode(',', array_fill(0, count($chunk), '?')) . ')', ' FORCE INDEX (PRIMARY)', $chunk, $now, $ackBefore, $cfg, $busy);
+        }
+
+        return $changed;
+    }
+
+    /**
+     * The queued jobs of {@see sweep()} that ended without running.
+     *
+     * @param list<string> $extra the parameters of $scope
+     * @param bool|null $busy whether the one device of the scope is working on another job (null: every device, looked up in the statement)
+     * @param array<string,mixed> $cfg
+     */
+    private function sweepQueued(string $scope, string $index, array $extra, string $now, string $ackBefore, array $cfg, ?bool $busy = null): int
     {
         $changed = 0;
         // a fenced job keeps its own reason, so a later result is still recognised as one that ran during a suspension
-        $changed += $this->sql->run("UPDATE endpoint_agent_jobs SET state = 'expired', reason = IF(reason = ?, 'expired_while_fenced', 'expired_before_run'), finished_at = ? WHERE state = 'queued' AND expires_at <= ?$scope",
+        $changed += $this->sql->run("UPDATE endpoint_agent_jobs$index SET state = 'expired', reason = IF(reason = ?, 'expired_while_fenced', 'expired_before_run'), finished_at = ? WHERE state = 'queued' AND expires_at <= ?$scope",
             [\RivetCore\Rmm\Suspension\SuspensionStore::JOB_REASON_DELIVERED, $now, $now, ...$extra]);
-        // Destructive, offered, no running report: it may or may not have executed. Never retried.
-        $changed += $this->sql->run("UPDATE endpoint_agent_jobs SET state = 'failed', reason = 'result_lost', finished_at = ? WHERE state = 'queued' AND destructive = 1 AND offered_count >= 1 AND last_offered_at <= ? AND (reason IS NULL OR reason <> ?)
-            AND device_id NOT IN (SELECT device_id FROM (SELECT DISTINCT device_id FROM endpoint_agent_jobs WHERE (state = 'running' OR started_at > ?)$busyScope) busy_now)$scope",
-            [$now, $ackBefore, \RivetCore\Rmm\Suspension\SuspensionStore::JOB_REASON_DELIVERED, $this->sql->utcAt(-180), ...$extra, ...$extra]);
-        $changed += $this->sql->run("UPDATE endpoint_agent_jobs SET state = 'failed', reason = 'never_started', finished_at = ? WHERE state = 'queued' AND destructive = 0 AND offered_count >= ? AND last_offered_at <= ? AND (reason IS NULL OR reason <> ?)$scope",
+        // Destructive, offered, no running report: it may or may not have executed. Never retried. A device that works on another job has not got to it yet.
+        if ($busy !== true) {
+            $changed += $this->sql->run("UPDATE endpoint_agent_jobs$index SET state = 'failed', reason = 'result_lost', finished_at = ? WHERE state = 'queued' AND destructive = 1 AND offered_count >= 1 AND last_offered_at <= ? AND (reason IS NULL OR reason <> ?)"
+                . ($busy === null ? ' AND device_id NOT IN (SELECT device_id FROM (SELECT DISTINCT device_id FROM endpoint_agent_jobs WHERE (state = \'running\' OR started_at > ?)) busy_now)' : '') . $scope,
+                [$now, $ackBefore, \RivetCore\Rmm\Suspension\SuspensionStore::JOB_REASON_DELIVERED, ...($busy === null ? [$this->sql->utcAt(-180)] : []), ...$extra]);
+        }
+        $changed += $this->sql->run("UPDATE endpoint_agent_jobs$index SET state = 'failed', reason = 'never_started', finished_at = ? WHERE state = 'queued' AND destructive = 0 AND offered_count >= ? AND last_offered_at <= ? AND (reason IS NULL OR reason <> ?)$scope",
             [$now, (int) $cfg['job_max_attempts'], $ackBefore, \RivetCore\Rmm\Suspension\SuspensionStore::JOB_REASON_DELIVERED, ...$extra]);
 
         return $changed;
