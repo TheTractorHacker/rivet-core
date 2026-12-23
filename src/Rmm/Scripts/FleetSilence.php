@@ -10,8 +10,10 @@ use RivetCore\Rmm\Support\Sql;
  * Was a silence one computer that was off, or an outage between the fleet and the server that the scheduler cannot see (web server, certificate, firewall, internet)?
  * Asked only for a start whose sole evidence is the silence.
  *
- * An outage looks like this: the computers that were there fall silent within minutes of each other and come back within minutes of each other. A start is held back
- * when this is true for the whole installation AND for the computer's own client:
+ * An outage looks like this: the computers that were there fall silent within minutes of each other, come back within minutes of each other, and show that they were
+ * RUNNING meanwhile: an agent without a connection keeps sampling and brings the backlog. Computers that are switched off and on together (a power timer, the closing time
+ * of a shop) bring none, so they are never taken for an outage, however many they are. A start is held back when at least a third of the computers that came back brought that
+ * proof ({@see DeviceStart::UP}) and the silence and the return were common, for the whole installation AND for the computer's own client:
  *
  *  - installation: at least {@see MIN_DEVICES} computers and at least half of those the server heard when the silence began. Three, because two computers are often
  *    switched on together; half, because an outage that reaches fewer still leaves each computer's own backlog as proof ({@see DeviceStart});
@@ -22,7 +24,8 @@ use RivetCore\Rmm\Support\Sql;
  *    because a missed start is made up for by the next time or start and a script that runs on every computer after an outage cannot be taken back.
  *
  * An agent retries at most every 15 minutes, so the return is known for certain only {@see RETURN_S} after the first one: until then a start waits, but only when
- * enough computers did fall silent together. One question is asked once per pass for all computers with the same times, and at most {@see MAX_QUESTIONS} in a pass.
+ * enough computers did fall silent together and it is still open: when half of them (at least {@see MIN_DEVICES}, or all) are back and none was running, they were switched on.
+ * One question is asked once per pass for all computers with the same times, and at most {@see MAX_QUESTIONS} in a pass.
  *
  * @internal
  */
@@ -37,7 +40,7 @@ final class FleetSilence
     public const RETURN_S = 1200;
     public const MAX_QUESTIONS = 50;
 
-    /** @var array<string,array<int,array{there:int,silent:int,returned:int}>> times => client => computers */
+    /** @var array<string,array<int,array{there:int,silent:int,returned:int,up:int}>> times => client => computers */
     private array $seen = [];
 
     public function __construct(private readonly Sql $sql)
@@ -58,15 +61,20 @@ final class FleetSilence
             $third = intdiv(max(1, $back - $from), 3);
             $this->seen[$key] = $this->count($from, min(intdiv($gapMin * 2, 3), $third), $back - min(self::RETURN_S, $third), $back + self::RETURN_S, $gapMin);
         }
-        if (self::together($this->seen[$key], $clientId, 'returned')) {
+        $seen = $this->seen[$key];
+        [$silent, $returned, $up] = [array_sum(array_column($seen, 'silent')), array_sum(array_column($seen, 'returned')), array_sum(array_column($seen, 'up'))];
+        if ($up * 3 >= $returned && $up > 0 && self::together($seen, $clientId, 'returned')) {
             return self::OUTAGE;
         }
+        if ($up === 0 && $returned >= min($silent, max(self::MIN_DEVICES, intdiv($silent + 1, 2)))) {
+            return self::OK;   // back, and none of them was running: switched on
+        }
 
-        return $now < $back + self::RETURN_S && self::together($this->seen[$key], $clientId, 'silent') ? self::WAIT : self::OK;
+        return $now < $back + self::RETURN_S && self::together($seen, $clientId, 'silent') ? self::WAIT : self::OK;
     }
 
     /**
-     * @param array<int,array{there:int,silent:int,returned:int}> $clients
+     * @param array<int,array{there:int,silent:int,returned:int,up:int}> $clients
      * @param 'silent'|'returned' $what
      */
     private static function together(array $clients, int $clientId, string $what): bool
@@ -85,17 +93,19 @@ final class FleetSilence
         return count(array_filter($clients, $half)) * 2 > count($clients);
     }
 
-    /** @return array<int,array{there:int,silent:int,returned:int}> per client: computers heard when the silence began, those not heard after it began, and those of them heard again around the return */
+    /** @return array<int,array{there:int,silent:int,returned:int,up:int}> per client: computers heard when the silence began, those not heard after it began, those of them heard again around the return, and those of these that were running */
     private function count(int $from, int $around, int $backFrom, int $backUntil, int $gapMin): array
     {
         $at = static fn (int $t): string => gmdate('Y-m-d H:i:s', $t);
         $heard = 'SELECT DISTINCT device_id FROM endpoint_agent_checkins WHERE received_at';
         $out = [];
-        foreach ($this->sql->all("SELECT d.client_id, COUNT(*) AS there, COALESCE(SUM(m.device_id IS NULL), 0) AS silent, COALESCE(SUM(m.device_id IS NULL AND b.device_id IS NOT NULL), 0) AS returned
+        foreach ($this->sql->all("SELECT d.client_id, COUNT(*) AS there, COALESCE(SUM(m.device_id IS NULL), 0) AS silent, COALESCE(SUM(m.device_id IS NULL AND b.device_id IS NOT NULL), 0) AS returned,
+                COALESCE(SUM(m.device_id IS NULL AND b.device_id IS NOT NULL AND u.device_id IS NOT NULL), 0) AS up
             FROM ($heard BETWEEN ? AND ?) t JOIN endpoint_agent_devices d ON d.device_id = t.device_id LEFT JOIN ($heard > ? AND received_at < ?) m ON m.device_id = t.device_id
-            LEFT JOIN ($heard BETWEEN ? AND ?) b ON b.device_id = t.device_id GROUP BY d.client_id",
-            [$at($from - $around), $at($from + $around), $at($from + $around), $at(min($from + $around + $gapMin, $backFrom)), $at($backFrom), $at($backUntil)]) as $r) {
-            $out[(int) $r['client_id']] = ['there' => (int) $r['there'], 'silent' => (int) $r['silent'], 'returned' => (int) $r['returned']];
+            LEFT JOIN ($heard BETWEEN ? AND ?) b ON b.device_id = t.device_id
+            LEFT JOIN rmm_device_starts u ON u.device_id = t.device_id AND u.kind = 'up' AND u.detected_at BETWEEN ? AND ? GROUP BY d.client_id",
+            [$at($from - $around), $at($from + $around), $at($from + $around), $at(min($from + $around + $gapMin, $backFrom)), $at($backFrom), $at($backUntil), $at($backFrom), $at($backUntil)]) as $r) {
+            $out[(int) $r['client_id']] = ['there' => (int) $r['there'], 'silent' => (int) $r['silent'], 'returned' => (int) $r['returned'], 'up' => (int) $r['up']];
         }
 
         return $out;

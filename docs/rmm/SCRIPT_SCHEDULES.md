@@ -51,15 +51,22 @@ The second rule exists because Windows Fast Startup keeps the uptime running thr
 - **Time in which the server was away** does not count as silence. The scheduler notes each of its passes; a pause of more than 10 minutes is an absence, and the last 50
   are remembered. An edition must therefore run housekeeping at least every 10 minutes, or only restarts are recognised.
 - **An outage the scheduler does not see** (web server, certificate, firewall, internet) is recognised by the fleet as a second safety net, see the next section.
-- **A small fleet that is switched off and on together with Fast Startup looks like such an outage and is not started.** Kiosks that make up half of all computers are
-  an example. Turn Fast Startup off on them (`powercfg /h off`, or the policy "Require use of fast startup" disabled): each power-on is then a proven restart, which needs
-  none of these rules. This is the recommended setting wherever a start must not be missed.
+- **Computers that are switched off and on together are started**, however many or few they are: four kiosks on a power timer that are the whole fleet, or a shop that
+  opens in the morning, also with Fast Startup. None of them was running during the silence, so it was no outage. A real restart (power timer, "Restart", Fast Startup
+  switched off with `powercfg /h off`) is proven by the uptime and needs no such question at all. This is the recommended setting wherever a start must not be missed.
+- The order does not matter: a computer that is off when the first start schedule is made is recognised when it comes back, because each check-in keeps the uptime whether
+  or not there is a start schedule. The one exception is a computer whose last check-in was before the update to this version.
 - The first check-in after the enrollment is not a start: the computer was on already when the agent was installed. Use "run now" for the first time.
 
 ## Outage or closing time
 
-A start whose only evidence is the silence is held back when the computers fell silent together (within about 10 minutes with default intervals) and came back together
-(within 20 minutes), and this is true for **both**:
+A running agent without a connection keeps sampling and brings the backlog when it is back. That is what tells an outage from a closing time. A start whose only evidence is
+the silence is held back when all three are true:
+
+1. **They were running:** at least a third of the computers that came back brought such a backlog. (Those have no start of their own anyway; the question is only about an
+   agent that lost its backlog.) When nobody was running, nobody is held back.
+2. **They fell silent together** (within about 10 minutes with default intervals) **and came back together** (within 20 minutes).
+3. **It was common**, at both levels:
 
 | Level | Rule |
 |---|---|
@@ -68,12 +75,13 @@ A start whose only evidence is the silence is held back when the computers fell 
 | The computer's own client, with one or two computers there | too small to judge by itself: more than half of the **other** clients were silent (each: at least half of its computers) |
 
 In an edition for a single company the departments take the place of the clients. So one client or department that closes together does not hold back the others. An
-outage reaches many clients, a closing time only one: that is why the other clients decide for a small one. When the only other client was silent as well, the two
-cases look the same. The start is then held back, because a missed start is made up for by the next time or start, while a script that runs everywhere after an outage
+outage reaches many clients, a closing time only one: that is why the other clients decide for a small one. When the only other client was silent as well, the
+start is held back, because a missed start is made up for by the next time or start, while a script that runs everywhere after an outage
 cannot be taken back.
 
-- When enough computers fell silent together but have not come back yet, the start waits up to 20 minutes: an agent retries at most every 15. With housekeeping
-  every 10 minutes the decision comes after 20 to 30 minutes. A waiting start is kept for at least an hour, so it is not lost.
+- The start runs at once when half of the computers that fell silent together (at least three, or all of them) are back and none was running. Otherwise it waits up to 20
+  minutes for the others: an agent retries at most every 15. With housekeeping every 10 minutes the decision comes after 20 to 30 minutes. A waiting start is kept for at
+  least an hour, so it is not lost.
 - An outage of fewer computers, for example of one site, is left to the backlog rule.
 - A proven restart is never held back, so a power cut runs the schedule everywhere.
 
@@ -144,8 +152,9 @@ until it expires; cancel it on the computer). When the archived clients cannot b
 
 ## Cost
 
-A check-in learns from the settings row it reads anyway whether there is an active start schedule. Without one it does nothing more. With one it compares values already in
-memory, keeps `uptime_s` in the device's last metrics, and writes one row only when the computer has started. A scheduler pass costs three small statements more
+A check-in learns from the settings row it reads anyway whether there is an active start schedule. `uptime_s` is kept in the device's last metrics either way, in the same
+statement. Without a start schedule it does nothing more. With one it compares values already in memory and writes one row only when the computer has started, or comes back
+from a long silence in which it was running. A scheduler pass costs three small statements more
 (four with an active start schedule); the pass that queues the job of one started computer took 23 in all. `tests/Integration/Rmm/ScheduleAtStartTest.php` pins these counts. The fleet question is one statement for all
 computers whose silence began and ended at the same time, about 30 ms with 5,000 computers and 1.5 million check-in rows. Times are rounded to
 5 minutes for a silence of an hour or more, and a pass asks at most 50 of these questions; the computers not

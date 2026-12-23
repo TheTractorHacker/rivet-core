@@ -363,12 +363,13 @@ final class CheckinService
         $offset = $announce['clock_offset'] ?? null;
         if ($newer) {
             $clean = $metrics === null ? null : self::cleanMetrics($metrics);
+            $uptime = self::intOrNull($metrics['uptime_s'] ?? $inventory['uptime_s'] ?? null);
             if (isset($announce['start'])) {
-                $uptime = self::intOrNull($metrics['uptime_s'] ?? $inventory['uptime_s'] ?? null);
                 $this->noteStart($dev, $collected->getTimestamp(), $uptime, $buffered, $cfg, ...$announce['start']);
-                if ($clean !== null && $uptime !== null) {
-                    $clean['uptime_s'] = $uptime;   // the next check-in compares with it
-                }
+            }
+            if ($clean !== null && $uptime !== null) {
+                // The next check-in compares with it. Kept without a start schedule too: a computer that is off when the first one is made is then still recognised as restarted.
+                $clean['uptime_s'] = $uptime;
             }
             $metricsJson = $clean === null ? null : json_encode($clean);
             $this->sql->run('UPDATE endpoint_agent_devices SET last_checkin_at = ?, last_ip = ?, agent_version = ?, last_collected_at = ?, last_seq = GREATEST(last_seq, ?),
@@ -418,7 +419,8 @@ final class CheckinService
     }
 
     /**
-     * Note that the computer has started since its previous check-in ({@see DeviceStart}). Works on the rows already in memory; one statement, and only for a start.
+     * Note that the computer has started since its previous check-in ({@see DeviceStart}), or that it was running during a silence. Works on the rows already in memory; one
+     * statement, and only for one of these.
      *
      * @param array<string,mixed> $dev the device row as the previous check-in left it
      * @param array<mixed> $buffered
@@ -442,7 +444,7 @@ final class CheckinService
 
             return $out;
         };
-        $start = DeviceStart::detect(['last_checkin' => Sql::ts($dev['last_checkin_at']), 'last_collected' => Sql::ts($dev['last_collected_at']), 'uptime' => self::intOrNull(is_array($last) ? ($last['uptime_s'] ?? null) : null)],
+        $start = DeviceStart::look(['last_checkin' => Sql::ts($dev['last_checkin_at']), 'last_collected' => Sql::ts($dev['last_collected_at']), 'uptime' => self::intOrNull(is_array($last) ? ($last['uptime_s'] ?? null) : null)],
             $this->sql->time(), $collected, $uptime, $times, $freshMax, $gapMin);
         if ($start !== null) {
             DeviceStart::record($this->sql, (int) $dev['device_id'], $start, $gapMin);

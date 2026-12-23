@@ -247,7 +247,7 @@ final class ScheduleRunner
     {
         $out = ['starts' => 0, 'created' => 0, 'skipped' => 0];
         $fleet = new FleetSilence($this->sql);
-        $rows = $this->sql->all('SELECT st.*, d.client_id FROM rmm_device_starts st LEFT JOIN endpoint_agent_devices d ON d.device_id = st.device_id ORDER BY st.checked_at IS NOT NULL, st.checked_at, st.device_id, st.kind LIMIT ' . self::STARTS_LIMIT);
+        $rows = $this->sql->all('SELECT st.*, d.client_id FROM rmm_device_starts st LEFT JOIN endpoint_agent_devices d ON d.device_id = st.device_id WHERE st.kind <> \'up\' ORDER BY st.checked_at IS NOT NULL, st.checked_at, st.device_id, st.kind LIMIT ' . self::STARTS_LIMIT);
         $real = [DeviceStart::BOOT => [], DeviceStart::GAP => []];
         $waiting = [DeviceStart::BOOT => [], DeviceStart::GAP => []];
         $held = $later = [];

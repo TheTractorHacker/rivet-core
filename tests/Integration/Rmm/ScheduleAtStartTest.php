@@ -79,7 +79,7 @@ final class ScheduleAtStartTest extends AutomationTestCase
 
     private function starts(): int
     {
-        return (int) $this->h->one('SELECT COUNT(*) FROM rmm_device_starts');
+        return (int) $this->h->one("SELECT COUNT(*) FROM rmm_device_starts WHERE kind <> 'up'");
     }
 
     public function testARebootRunsTheScriptOnThatComputerOnly(): void
@@ -465,7 +465,7 @@ final class ScheduleAtStartTest extends AutomationTestCase
         };
         $this->ci($this->t1, 1000);
         $without = $cost(1060);
-        $this->assertArrayNotHasKey('uptime_s', json_decode((string) $this->h->one("SELECT last_metrics_json FROM endpoint_agent_devices WHERE device_id = {$this->d1}"), true), 'and the stored row is as before');
+        $this->assertSame(1060, json_decode((string) $this->h->one("SELECT last_metrics_json FROM endpoint_agent_devices WHERE device_id = {$this->d1}"), true)['uptime_s'], 'kept without a schedule, in the same statement');
         $this->schedule();
         $cost(1120);
         $this->assertSame($without, $cost(1180), 'no statement for a computer that keeps running');
@@ -547,9 +547,10 @@ final class ScheduleAtStartTest extends AutomationTestCase
      * A fleet by its rows: every computer checked in every five minutes until $from, and (unless it stays away) again from $back on. The scheduler never noticed a thing.
      *
      * @param list<int|null> $spread seconds after now at which computer n comes back; null = it was there all the time
+     * @param bool $ran an outage: the computers were running, and three of four agents bring the backlog that shows it (the first, fifth ... lost it: the worst case)
      * @return list<int>
      */
-    private function fleet(array $spread, int $silence, int $drop = 0, ?int $client = null): array
+    private function fleet(array $spread, int $silence, int $drop = 0, ?int $client = null, bool $ran = false): array
     {
         $now = $this->h->clock->now()->getTimestamp();
         $sql = static fn (int $t): string => "'" . gmdate('Y-m-d H:i:s', $t) . "'";
@@ -568,14 +569,14 @@ final class ScheduleAtStartTest extends AutomationTestCase
             }
             $this->h->q('INSERT INTO endpoint_agent_checkins (device_id, seq, received_at) VALUES ' . implode(',', $rows));
             if ($back !== null) {
-                $this->fleetBack[$id] = [$now + $back, $last];
+                $this->fleetBack[$id] = [$now + $back, $last, $ran && $n % 4 !== 0];
             }
         }
 
         return $ids;
     }
 
-    /** @var array<int,array{0:int,1:int}> */
+    /** @var array<int,array{0:int,1:int,2:bool}> */
     private array $fleetBack = [];
 
     /** Let $seconds pass with a scheduler pass a minute; the computers of the fleet come back when their time has come. */
@@ -584,11 +585,11 @@ final class ScheduleAtStartTest extends AutomationTestCase
         for ($i = 0; $i < $seconds; $i += $step) {
             $this->setClock($step);
             $now = $this->h->clock->now()->getTimestamp();
-            foreach ($this->fleetBack as $id => [$back, $last]) {
+            foreach ($this->fleetBack as $id => [$back, $last, $up]) {
                 if ($back <= $now) {
                     [$at, $from] = [gmdate('Y-m-d H:i:s', $now), gmdate('Y-m-d H:i:s', $last)];
                     $this->h->q("INSERT INTO endpoint_agent_checkins (device_id, seq, received_at) VALUES ($id, 1000, '$at')");
-                    $this->h->q("INSERT INTO rmm_device_starts (device_id, kind, detected_at, since_at, silent_from, silent_until, gap_min_s) VALUES ($id, '$kind', '$at', '$at', '$from', '$at', 900)");
+                    $this->h->q("INSERT INTO rmm_device_starts (device_id, kind, detected_at, since_at, silent_from, silent_until, gap_min_s) VALUES ($id, '" . ($up ? 'up' : $kind) . "', '$at', '$at', '$from', '$at', 900)");
                     unset($this->fleetBack[$id]);
                 }
             }
@@ -604,7 +605,7 @@ final class ScheduleAtStartTest extends AutomationTestCase
         foreach ([5, 200] as $n) {
             foreach ([7200, 28800, 259200] as $silence) {
                 $this->h->q("UPDATE rmm_scheduler_watch SET away_json = '[]'");   // the scheduler ran all the time
-                $this->fleet(array_map(static fn (): int => mt_rand(0, 900), range(1, $n)), $silence);   // no backlog: the worst case
+                $this->fleet(array_map(static fn (): int => mt_rand(0, 900), range(1, $n)), $silence, ran: true);
                 $this->fleetPass(3000);
                 $this->assertSame(0, $this->starts(), "$n computers, $silence s");
                 $this->assertSame(0, (int) $this->h->one('SELECT COUNT(*) FROM endpoint_agent_jobs'), "$n computers, $silence s");
@@ -640,6 +641,63 @@ final class ScheduleAtStartTest extends AutomationTestCase
         $this->assertSame(10, (int) $this->h->one('SELECT COUNT(*) FROM endpoint_agent_jobs'));
     }
 
+    /** Four kiosks on a power timer, or with Fast Startup, are the whole fleet: they are off and on at the same minute every day. That is a start, not an outage. */
+    public function testASmallFleetThatIsSwitchedOnTogetherStartsAtOnce(): void
+    {
+        $this->schedule();
+        foreach ([[0, 0, 0, 0], [0, 10, 20, 90], array_fill(0, 30, 30)] as $times) {
+            $this->quiet();
+            $ids = $this->fleet($times, 36000);
+            $this->fleetPass(180);
+            $this->assertSame(count($ids), $this->started($ids), count($ids) . ' computers');
+        }
+        // one stays off today: decided after twenty minutes at the latest
+        $this->quiet();
+        $ids = $this->fleet([0, 0, 90000], 36000);
+        $this->fleetPass(1500);
+        $this->assertSame(2, $this->started($ids));
+    }
+
+    /** From the check-ins: the computers are off when the first start schedule is made, or are switched off after it. */
+    public function testComputersThatWereOffWhenTheScheduleWasMadeAreRecognisedToo(): void
+    {
+        [$d3, $t3] = $this->device('K-3');
+        [$d4, $t4] = $this->device('K-4');
+        $all = [$this->d1 => $this->t1, $this->d2 => $this->t2, $d3 => $t3, $d4 => $t4];
+        foreach (['a power timer: a real restart' => 45, 'Fast Startup: the uptime runs on' => null] as $how => $fresh) {
+            foreach (['schedule first' => true, 'off first' => false] as $order => $scheduleFirst) {
+                foreach ([60, 36000] as $off) {
+                    if ($fresh === null && $off === 60) {
+                        continue;   // too short to see, as documented
+                    }
+                    $this->h->q('DELETE FROM rmm_schedules');
+                    $this->hk();
+                    $this->pass(300);
+                    foreach ($all as $token) {
+                        $this->ci($token, 500000);
+                    }
+                    if ($scheduleFirst) {
+                        $this->schedule(['name' => "$how $order $off"]);
+                        $this->pass(300);
+                        foreach ($all as $token) {
+                            $this->ci($token, 500300);
+                        }
+                    }
+                    $this->pass($off);
+                    if (!$scheduleFirst) {
+                        $this->schedule(['name' => "$how $order $off"]);
+                    }
+                    $this->h->q('DELETE FROM endpoint_agent_jobs');
+                    foreach ($all as $token) {
+                        $this->ci($token, $fresh ?? 500300 + $off);
+                    }
+                    $this->hk();
+                    $this->assertSame(4, $this->started(array_keys($all)), "$how, $order, off for $off s");
+                }
+            }
+        }
+    }
+
     public function testASmallFleetThatWasSwitchedOffTogetherIsDecidedAfterTwentyMinutes(): void
     {
         $this->schedule();
@@ -673,21 +731,26 @@ final class ScheduleAtStartTest extends AutomationTestCase
     {
         $this->schedule(['target' => ['type' => 'all']]);
         [$a, $b, $c] = [$this->h->clientA, $this->h->clientB, 77];
-        // six of A and the kiosk of B come back together, the server of C was there all night
+        // the site of A loses its connection, the kiosk of B is switched on at the same time, the server of C was there all night
         $this->quiet();
-        $of = [$this->fleet([0, 30, 60, 90, 120, 150], 36000, 0, $a), $this->fleet([60], 36000, 0, $b), $this->fleet([null], 36000, 0, $c)];
+        $of = [$this->fleet([0, 30, 60, 90, 120, 150], 36000, 0, $a, true), $this->fleet([60], 36000, 0, $b), $this->fleet([null], 36000, 0, $c)];
         $this->fleetPass(240);
         $this->assertSame([0, 1], [$this->started($of[0]), $this->started($of[1])], 'without a delay for B');
         // a department of its own size is judged by its own computers
         $this->quiet();
-        $of = [$this->fleet(array_fill(0, 8, 30), 36000, 0, $a), $this->fleet([30, null, null], 36000, 0, $b)];
+        $of = [$this->fleet(array_fill(0, 8, 30), 36000, 0, $a, true), $this->fleet([30, null, null], 36000, 0, $b)];
         $this->fleetPass(240);
         $this->assertSame([0, 1], [$this->started($of[0]), $this->started($of[1])]);
-        // only these two clients and both silent: nothing tells it from an outage
+        // only these two clients and both silent: an outage, as the computers of A show
         $this->quiet();
-        $of = [$this->fleet([0, 30, 60, 90, 120, 150], 36000, 0, $a), $this->fleet([60], 36000, 0, $b)];
+        $of = [$this->fleet([0, 30, 60, 90, 120, 150], 36000, 0, $a, true), $this->fleet([60], 36000, 0, $b)];
         $this->fleetPass(2400);
         $this->assertSame([0, 0, 0], [$this->started($of[0]), $this->started($of[1]), $this->starts()]);
+        // the same times, but nobody was running: both simply open in the morning
+        $this->quiet();
+        $of = [$this->fleet([0, 30, 60, 90, 120, 150], 36000, 0, $a), $this->fleet([60], 36000, 0, $b)];
+        $this->fleetPass(240);
+        $this->assertSame([6, 1], [$this->started($of[0]), $this->started($of[1])], 'without a delay');
     }
 
     public function testATotalOutageStartsNothingForSmallClientsEither(): void
@@ -698,7 +761,7 @@ final class ScheduleAtStartTest extends AutomationTestCase
         $late = static fn (int $n): array => array_map(static fn (): int => mt_rand(0, 900), range(1, $n));
         $all = [];
         foreach ([[6, $this->h->clientA], [1, $this->h->clientB], [2, 71], [1, 72], [1, 73]] as [$n, $client]) {
-            $all = [...$all, ...$this->fleet($late($n), 28800, 0, $client)];
+            $all = [...$all, ...$this->fleet($late($n), 28800, 0, $client, $n > 1)];
         }
         $this->fleet([null, null], 28800, 0, 74);   // a client in the same building as the server never lost it
         $this->fleetPass(3000);
@@ -711,21 +774,21 @@ final class ScheduleAtStartTest extends AutomationTestCase
         $two = (int) $this->schedule(['name' => 'Other', 'target' => ['type' => 'all']])['schedule_id'];
         $none = (int) $this->schedule(['name' => 'Elsewhere', 'target' => ['type' => 'client', 'id' => $this->h->clientB]])['schedule_id'];
         $this->quiet();
-        $this->fleet([0, 0, 60, 120, 600, 700], 36000);
+        $this->fleet([0, 0, 60, 120, 600, 700], 36000, ran: true);
         $this->fleetPass(2400);
         $svc = $this->h->module->schedules();
         foreach ([$one, $two] as $id) {
             $runs = $svc->runs($id);
             $this->assertCount(1, $runs);
-            $this->assertSame(['held', 6, 0], [$runs[0]['trigger'], $runs[0]['held_back'], $runs[0]['jobs_created']]);
-            $this->assertSame('Not started: 6 computers came back together after a silence, which looks like an outage. The scheduled times are not affected.', $runs[0]['note']);
+            $this->assertSame(['held', 2, 0], [$runs[0]['trigger'], $runs[0]['held_back'], $runs[0]['jobs_created']]);
+            $this->assertSame('Not started: 2 computers came back together after a silence, which looks like an outage. The scheduled times are not affected.', $runs[0]['note']);
         }
         $this->assertSame([[], null], [$svc->runs($none), $svc->startNotice($none)]);
         $lines = array_values(array_filter($this->h->audit->records(), static fn (array $r): bool => $r['action'] === 'Starts Held Back'));
         $this->assertCount(1, $lines, 'one line for the event');
         $this->assertStringNotContainsString('secret-key-93af', (string) json_encode($lines));
         [$c, $j] = $this->h->tech('GET', ['schedules', (string) $one], $this->viewer);
-        $this->assertSame([200, 6, $runs[0]['note']], [$c, $j['start_notice']['computers'], $j['start_notice']['text']]);
+        $this->assertSame([200, 2, $runs[0]['note']], [$c, $j['start_notice']['computers'], $j['start_notice']['text']]);
         // a week later the page no longer mentions it
         $this->setClock(8 * 86400);
         $this->assertNull($svc->startNotice($one));
@@ -829,18 +892,18 @@ final class ScheduleAtStartTest extends AutomationTestCase
 
             return [$j['start_notice']['computers'] ?? null, array_map(static fn (array $r): array => [$r['trigger'], $r['jobs_created'], $r['held_back']], $j['runs']), $j['start_notice']['text'] ?? ''];
         };
-        // six of A held back: the viewer of B learns nothing
+        // an outage at the site of A: the viewer of B learns nothing
         $this->quiet();
-        $this->fleet(array_fill(0, 6, 30), 36000);
+        $this->fleet(array_fill(0, 6, 30), 36000, ran: true);
         $this->fleetPass(120);
-        $this->assertSame([6, [['held', 0, 6]]], array_slice($get($this->admin), 0, 2));
+        $this->assertSame([2, [['held', 0, 2]]], array_slice($get($this->admin), 0, 2), 'the two whose agents lost the backlog; the others were running');
         $this->assertSame([null, [], ''], $get($this->scoped));
-        // six of A and one of B: one
+        // the site of A and one of B: one
         $this->quiet();
-        $this->fleet(array_fill(0, 6, 30), 36000);
+        $this->fleet(array_fill(0, 6, 30), 36000, ran: true);
         $this->fleet([30], 36000, 0, $this->h->clientB);
         $this->fleetPass(120);
-        $this->assertSame([7, [['held', 0, 7]]], array_slice($get($this->admin), 0, 2));
+        $this->assertSame([3, [['held', 0, 3]]], array_slice($get($this->admin), 0, 2));
         $this->assertSame([1, [['held', 0, 1]], 'Not started: 1 computer came back after a silence, which looks like an outage. The scheduled times are not affected.'], $get($this->scoped));
         // jobs of a start: only the own ones, and no record without one
         $this->quiet();
@@ -859,11 +922,11 @@ final class ScheduleAtStartTest extends AutomationTestCase
         $id = (int) $this->schedule(['target' => ['type' => 'all']])['schedule_id'];
         $this->quiet();
         // two groups that went at different times and are back within minutes; each is the larger part of what was there at its time
-        $this->fleet(array_fill(0, 5, 30), 36000);
-        $this->fleet(array_fill(0, 5, 300), 20000);
+        $this->fleet(array_fill(0, 5, 30), 36000, ran: true);
+        $this->fleet(array_fill(0, 5, 300), 20000, ran: true);
         $this->fleetPass(1800);
         $runs = $this->h->module->schedules()->runs($id);
-        $this->assertSame([5, 5], array_column($runs, 'held_back'));
+        $this->assertSame([2, 2], array_column($runs, 'held_back'));
         $this->assertCount(2, array_filter($this->h->audit->records(), static fn (array $r): bool => $r['action'] === 'Starts Held Back'));
     }
 

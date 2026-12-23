@@ -25,6 +25,8 @@ final class DeviceStart
 {
     public const BOOT = 'boot';
     public const GAP = 'gap';
+    /** Not a start: the computer was running during the silence, its backlog shows it. Noted as evidence for {@see FleetSilence}, never run. */
+    public const UP = 'up';
     /** A boot time has to be this much newer to count: delivery delays, rounding and small clock corrections stay below it. */
     public const TOLERANCE_S = 120;
     /** The shortest silence that can be a start (three check-in or collect intervals when those are longer). */
@@ -55,6 +57,20 @@ final class DeviceStart
      */
     public static function detect(array $prev, int $now, int $collected, ?int $uptime, \Closure $buffered, int $freshMax, int $gapMin): ?array
     {
+        $seen = self::look($prev, $now, $collected, $uptime, $buffered, $freshMax, $gapMin);
+
+        return $seen === null || $seen['kind'] === self::UP ? null : $seen;
+    }
+
+    /**
+     * {@see detect()}, and {@see UP} for a computer that comes back after a silence with the proof that it was running.
+     *
+     * @param array{last_checkin:int,last_collected:int,uptime:?int} $prev
+     * @param \Closure():list<int> $buffered
+     * @return array{kind:string,since:int,silent_from:int,silent_until:int}|null
+     */
+    public static function look(array $prev, int $now, int $collected, ?int $uptime, \Closure $buffered, int $freshMax, int $gapMin): ?array
+    {
         if ($prev['last_checkin'] <= 0 || $prev['last_collected'] <= 0) {
             return null;   // the first check-in after the enrollment: the computer was on already when the agent was installed
         }
@@ -74,18 +90,19 @@ final class DeviceStart
         $older = array_values(array_filter($buffered(), static fn (int $t): bool => $t > $prev['last_collected'] && $t < $collected));
         sort($older);
         $times = [$prev['last_collected'], ...$older, $collected];
+        $up = ['kind' => self::UP, 'since' => $prev['last_collected'], 'silent_from' => $prev['last_collected'], 'silent_until' => $now];
         for ($i = count($times) - 1; $i > 0; --$i) {
             if ($times[$i] - $times[$i - 1] < $gapMin) {
                 continue;
             }
             if ($collected - $times[$i] > $freshMax) {
-                return null;   // it has been running for a while: the hole is where the agent dropped its oldest samples
+                return $up;   // it has been running for a while: the hole is where the agent dropped its oldest samples
             }
 
             return ['kind' => self::GAP, 'since' => max($times[$i - 1], $times[$i] - self::TOLERANCE_S), 'silent_from' => $times[$i - 1], 'silent_until' => $times[$i]];
         }
 
-        return null;
+        return $older === [] ? null : $up;
     }
 
     /**
