@@ -176,6 +176,15 @@
       "raw": "https://raw.githubusercontent.com/TheTractorHacker/rivet-core/main/docs/rmm/STORAGE_TAB.md"
     },
     {
+      "id": "instant-jobs",
+      "title": "Instant job delivery",
+      "summary": "A queued job starts on an online device within seconds: the waiting connection, the always-on service, its limits, what an edition and an administrator add, measurements",
+      "path": "docs/rmm/INSTANT_JOBS.md",
+      "status": "current",
+      "github": "https://github.com/TheTractorHacker/rivet-core/blob/main/docs/rmm/INSTANT_JOBS.md",
+      "raw": "https://raw.githubusercontent.com/TheTractorHacker/rivet-core/main/docs/rmm/INSTANT_JOBS.md"
+    },
+    {
       "id": "vulnerabilities",
       "title": "RMM application vulnerability scanning (Core engine)",
       "summary": "The vulnerability_scan sub-switch (off by default): OSV and CISA KEV feed cache with ETag sync and offline signed bundles, version comparators (dpkg, rpm, apk, semver, windows), the matcher and its confidence levels, findings lifecycle, mute and accept-risk rules, the nightly step, the read model, the read-only REST routes, accuracy limits and what an edition must add",

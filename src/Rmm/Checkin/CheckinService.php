@@ -90,6 +90,14 @@ final class CheckinService
     ) {
     }
 
+    private ?\RivetCore\Rmm\Instant\InstantDelivery $instant = null;
+
+    /** Instant job delivery, so that a check-in can hand a connected agent its ticket. {@see \RivetCore\Rmm\RmmModule::checkin()} sets it. @internal */
+    public function setInstantDelivery(?\RivetCore\Rmm\Instant\InstantDelivery $instant): void
+    {
+        $this->instant = $instant;
+    }
+
     /**
      * @param array<string,mixed> $dev the authenticated device row
      * @param array<string,mixed> $body the decoded request body
@@ -273,6 +281,13 @@ final class CheckinService
                 $offered[] = \RivetCore\Rmm\Hypervisor\HypervisorProtocol::CAP;
                 $out['config']['hypervisor'] = $hvConfig;
             }
+        }
+        // Instant job delivery, additive: only a linked device whose agent announced `instant:jobs`, while the `instant_jobs` sub-switch is on and the always-on process was seen.
+        // The ticket says which device connects and nothing else. Every other response is byte-identical to before.
+        if (($features[\RivetCore\Rmm\Instant\InstantProtocol::FEATURE] ?? false) && $this->instant !== null && $dev['link_state'] === 'linked'
+            && in_array(\RivetCore\Rmm\Instant\InstantProtocol::CAP, $this->capsOf($dev, $announce['caps']) ?? [], true) && ($instant = $this->instant->offer((int) $dev['device_id'], $interval)) !== null) {
+            $offered[] = \RivetCore\Rmm\Instant\InstantProtocol::CAP;
+            $out['instant'] = $instant;
         }
         if ($offered !== []) {
             sort($offered, SORT_STRING);

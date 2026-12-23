@@ -33,6 +33,7 @@ type Config struct {
 	DisableLogs       bool   `json:"disable_logs,omitempty"`          // local kill switch: never collect or ship logs
 	DisableChange     bool   `json:"disable_change,omitempty"`        // local kill switch: never watch the registry, files, groups or tasks; change:monitor is not announced
 	DisableHypervisor bool   `json:"disable_hypervisor,omitempty"`    // local kill switch: never collect Proxmox/Hyper-V data; "hypervisor" is not announced
+	DisableInstant    bool   `json:"disable_instant,omitempty"`       // local kill switch: no waiting connection for instant job delivery; "instant:jobs" is not announced
 	// ChangeExtraRoots adds absolute folders a signed change-monitoring file watch may read
 	// (a local administrator's decision; the server can never widen the agent's own list).
 	ChangeExtraRoots []string `json:"change_extra_roots,omitempty"`

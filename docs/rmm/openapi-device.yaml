@@ -293,6 +293,26 @@ paths:
         '426': {$ref: '#/components/responses/TlsRequired'}
         '429': {$ref: '#/components/responses/RateLimited'}
         '503': {$ref: '#/components/responses/ModuleDisabled'}
+  /agent_instant:
+    get:
+      tags: [Device]
+      operationId: agentInstantWait
+      summary: Wait for "check for jobs now" (instant job delivery, `instant_jobs` switch)
+      description: |
+        Answered by the always-on service behind the web server (docs/rmm/INSTANT_JOBS.md), never by PHP-FPM. Authenticated with the ticket of the latest check-in response
+        (`instant.ticket`), which is good for nothing else. The answer names no job: the agent then asks `agent_jobs`. Without the service the path is a 404 and jobs arrive at the check-in.
+      security: [{instantTicket: []}]
+      parameters:
+        - {name: hold, in: query, required: false, schema: {type: integer, minimum: 10, maximum: 55}}
+        - {name: after, in: query, required: false, description: 'The `at` of the last signal received', schema: {type: integer, minimum: 0}}
+      responses:
+        '200':
+          description: A signal, or nothing within the hold time
+          content: {application/json: {schema: {type: object, required: [check_jobs], properties: {check_jobs: {type: boolean}, at: {type: integer}, retry_s: {type: integer}}}}}
+        '401': {description: 'The ticket is damaged, expired or refused; the next check-in brings a new one', content: {application/json: {schema: {type: object, properties: {error: {type: string}, code: {type: string}}}}}}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '503': {description: 'No free place; `Retry-After` is set', content: {application/json: {schema: {type: object, properties: {error: {type: string}, code: {type: string}}}}}}
+
   /agent_changes:
     post:
       tags: [Device]
@@ -4294,6 +4314,10 @@ components:
       type: http
       scheme: bearer
       description: The per-device credential issued by POST /agent_enroll (256 random bits as 64 hex characters, only its SHA-256 stored, rotatable and revocable). Not a user token.
+    instantTicket:
+      type: http
+      scheme: bearer
+      description: The `instant.ticket` of a check-in response (device id, issue and expiry time, HMAC). Accepted by /agent_instant only.
     userToken:
       type: http
       scheme: bearer
@@ -4849,6 +4873,7 @@ components:
           type: array
           items: {type: string, enum: [policies, software_inventory]}
           description: 'Additive. `software_inventory` (Phase 1): only for a device that announced it while the `inventory_software` sub-switch is on; the agent sends `software` only after it has seen it. `policies` (Phase 2): only for a device that announced it while the `policies` sub-switch is on; `config.policy` accompanies it'
+        instant: {type: object, description: 'Only with the feature `instant:jobs`', properties: {ticket: {type: string}, hold_s: {type: integer}}}
         resync:
           type: array
           items: {type: string, enum: [software]}

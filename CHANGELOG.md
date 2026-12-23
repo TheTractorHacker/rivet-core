@@ -25,6 +25,8 @@ All notable changes to RivetCore. Semantic versioning.
   - *Starts that get no job* are visible (outage, the server's absence, waited too long): a run record with `trigger` `held`, `held_back` and `note`, `start_notice` in `GET schedules/{id}` (`ScheduleService::startNotice()`), and one audit line per event. A viewer limited to some clients gets only the counts of those clients (new `ScheduleService::runsFor()`).
   - Runs and history show `trigger` (`time` or `start`). The unique key of `rmm_schedule_runs` now includes it (`uniq_slot_trigger` replaces `uniq_slot`). New tables `rmm_device_starts` and `rmm_scheduler_watch`, new column `endpoint_agent_settings.start_schedules`.
   - **Edition task:** offer both fields in the schedule form, show `start_notice.text` on the schedule page, run migration 0083, and run housekeeping at least every 10 minutes. See docs/rmm/SCRIPT_SCHEDULES.md. Not tried on a real Windows computer yet.
+- **Instant job delivery (optional, off by default).** A job a person queues starts on an online device within about 2 seconds instead of at the next check-in. New `instant_jobs` switch, module option `instant_dir`, `RmmModule::instantDelivery()` (status line for the settings page) and the always-on service `scripts/rmm-instant-hub.php`; needs the next agent version, a service and one web route. If any of them is missing, jobs arrive at the check-in as before. No migration. Apache is not supported for it. [docs/rmm/INSTANT_JOBS.md](docs/rmm/INSTANT_JOBS.md)
+- **Jobs: a poll and a report of the same device no longer deadlock.** The offer and the per-device sweep lock job rows by primary key, in the order a report uses. Before, one of the two could get a 500 and was repeated by the agent.
 
 ## 1.0.0-rc.91
 

@@ -17,6 +17,9 @@ final class ApiTagsEndpointTest extends TestCase
     /** Internal by design, one by one: the PostgreSQL store implementations and helpers (the port, the config, the adapter, the breaker, the migrator, the exceptions and the fault record are @api). */
     private const INTERNAL_CLASSES = [
         'RivetCore\\Rmm\\Scripts\\DeviceStart', 'RivetCore\\Rmm\\Scripts\\FleetSilence',   // how a computer start is recognised, for the check-in and the scheduler only
+        // the always-on process of instant job delivery and what it shares with the web side (docs/rmm/INSTANT_JOBS.md); editions use InstantDelivery
+        'RivetCore\\Rmm\\Instant\\InstantFiles', 'RivetCore\\Rmm\\Instant\\InstantHub', 'RivetCore\\Rmm\\Instant\\InstantProtocol', 'RivetCore\\Rmm\\Instant\\InstantShard',
+        'RivetCore\\Rmm\\Instant\\InstantTicket',
         // application vulnerability scanning: the engine's parts (the @api ones are VulnService, VulnReadModel, VulnActions, VulnApi, Versions, VersionComparator, the feed fetcher interface and its two implementations, FeedBundle, FeedResponse)
         'RivetCore\\Rmm\\Vuln\\AliasTable', 'RivetCore\\Rmm\\Vuln\\Ecosystem', 'RivetCore\\Rmm\\Vuln\\Feed\\FeedLoader', 'RivetCore\\Rmm\\Vuln\\Feed\\FeedSync', 'RivetCore\\Rmm\\Vuln\\Feed\\FeedUrls',
         'RivetCore\\Rmm\\Vuln\\Matcher', 'RivetCore\\Rmm\\Vuln\\MuteRules', 'RivetCore\\Rmm\\Vuln\\OsvParser', 'RivetCore\\Rmm\\Vuln\\OsvRanges', 'RivetCore\\Rmm\\Vuln\\Severity', 'RivetCore\\Rmm\\Vuln\\VulnStore',

@@ -1,0 +1,37 @@
+# Instant job delivery (docs/rmm/INSTANT_JOBS.md). A sample: the edition's installer fills in the names and paths.
+[Unit]
+Description=Instant job delivery for the RMM agents (local sockets only)
+After=network.target
+
+[Service]
+Type=simple
+# The user PHP-FPM runs as: both sides use the directory below. Never root.
+User=www-data
+Group=www-data
+ExecStart=/usr/bin/php /var/www/rivetit/vendor/rivet/rivet-core/scripts/rmm-instant-hub.php --dir=/run/rivetit-instant
+Restart=always
+RestartSec=2
+KillMode=mixed
+TimeoutStopSec=10
+RuntimeDirectory=rivetit-instant
+RuntimeDirectoryMode=0750
+# Keeps the ticket key over a restart, so the agents come back at once and not at their next check-in.
+RuntimeDirectoryPreserve=yes
+
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=true
+LockPersonality=true
+CapabilityBoundingSet=
+IPAddressDeny=any
+MemoryMax=512M
+
+[Install]
+WantedBy=multi-user.target

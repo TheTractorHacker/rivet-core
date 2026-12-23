@@ -34,6 +34,7 @@ type Executor struct {
 	Collect     func(ctx context.Context) (string, error) // "collect" job body
 	Secrets     func() []string                           // literals to redact
 	OnRevoked   func(err error)                           // called on a 401 revoked from the report endpoint
+	OnDone      func()                                    // called after a job has left the executor (ended or refused); must not block
 	Concurrency int
 	Now         func() time.Time
 	Backoff     api.Backoff
@@ -193,6 +194,9 @@ func (e *Executor) worker() {
 			e.mu.Lock()
 			delete(e.active, j.JobID)
 			e.mu.Unlock()
+			if e.OnDone != nil {
+				e.OnDone()
+			}
 		}
 	}
 }

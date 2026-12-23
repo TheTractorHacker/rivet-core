@@ -50,6 +50,12 @@ final class WriteBehind
         }
     }
 
+    /** A control transaction is open: what must follow the commit goes through {@see defer()}. */
+    public function inTransaction(): bool
+    {
+        return $this->depth > 0;
+    }
+
     public function open(): bool
     {
         return $this->depth > 0 && count($this->queue) < self::CAP;

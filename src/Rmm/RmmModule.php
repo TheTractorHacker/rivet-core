@@ -157,6 +157,7 @@ final class RmmModule
     private ?RmmSettings $settings = null;
     private ?DeviceRepository $devices = null;
     private ?JobService $jobs = null;
+    private ?\RivetCore\Rmm\Instant\InstantDelivery $instantDelivery = null;
     private ?CheckEvaluator $checks = null;
     private ?RmmLinker $linker = null;
     private ?UpdateService $updates = null;
@@ -307,7 +308,7 @@ final class RmmModule
     private readonly RmmEventsInterface $events;
 
     /**
-     * @param array{app_device_sources?:array<string,\RivetCore\Rmm\Read\AppDeviceSource|\Closure():?\RivetCore\Rmm\Read\AppDeviceSource>, vuln_fetcher?:\RivetCore\Rmm\Vuln\Feed\VulnFeedFetcherInterface,binary_dir?:?string,transfer_dir?:?string,allow_insecure_http?:bool,allow_linux?:bool,host_fallback?:?string,integration_name?:string,installer_prefix?:string,max_upload_bytes?:?int,hosted_max_bytes?:?int,client_label?:string,denial_reasons?:array<string,string>,remote_session_policy?:\RivetCore\Rmm\Contracts\RemoteSessionPolicyStoreInterface,escalation?:RmmEscalationInterface,audit_service?:\RivetCore\Audit\AuditService,threshold_resolver?:ThresholdResolverInterface,cache?:\Psr\SimpleCache\CacheInterface,redis?:\RivetCore\Redis\RedisClientProviderInterface,metric_reader?:RmmMetricReaderInterface,starter_packs?:list<string>,retention_floors?:\RivetCore\Rmm\Settings\RetentionFloorsInterface,postgres?:PostgresConnectionInterface|PostgresConfig|\Closure():(PostgresConnectionInterface|PostgresConfig|null)|null,security_envelope?:\RivetCore\Crypto\EnvelopeInterface,security_roles?:\RivetCore\Security\SecurityRoleResolver,config_company_scope?:\RivetCore\Security\Config\ConfigCompanyScope,wazuh_transport?:\RivetCore\Security\Wazuh\WazuhTransport,wazuh_auto_match_by_name?:bool,wazuh_sync_cooldown?:int,wazuh_request_timeout?:int|float,wazuh_request_total?:int|float,wazuh_slow_memory?:int} $options
+     * @param array{app_device_sources?:array<string,\RivetCore\Rmm\Read\AppDeviceSource|\Closure():?\RivetCore\Rmm\Read\AppDeviceSource>, vuln_fetcher?:\RivetCore\Rmm\Vuln\Feed\VulnFeedFetcherInterface,binary_dir?:?string,transfer_dir?:?string,instant_dir?:?string,allow_insecure_http?:bool,allow_linux?:bool,host_fallback?:?string,integration_name?:string,installer_prefix?:string,max_upload_bytes?:?int,hosted_max_bytes?:?int,client_label?:string,denial_reasons?:array<string,string>,remote_session_policy?:\RivetCore\Rmm\Contracts\RemoteSessionPolicyStoreInterface,escalation?:RmmEscalationInterface,audit_service?:\RivetCore\Audit\AuditService,threshold_resolver?:ThresholdResolverInterface,cache?:\Psr\SimpleCache\CacheInterface,redis?:\RivetCore\Redis\RedisClientProviderInterface,metric_reader?:RmmMetricReaderInterface,starter_packs?:list<string>,retention_floors?:\RivetCore\Rmm\Settings\RetentionFloorsInterface,postgres?:PostgresConnectionInterface|PostgresConfig|\Closure():(PostgresConnectionInterface|PostgresConfig|null)|null,security_envelope?:\RivetCore\Crypto\EnvelopeInterface,security_roles?:\RivetCore\Security\SecurityRoleResolver,config_company_scope?:\RivetCore\Security\Config\ConfigCompanyScope,wazuh_transport?:\RivetCore\Security\Wazuh\WazuhTransport,wazuh_auto_match_by_name?:bool,wazuh_sync_cooldown?:int,wazuh_request_timeout?:int|float,wazuh_request_total?:int|float,wazuh_slow_memory?:int} $options
      */
     public function __construct(
         private readonly DatabaseInterface $database,
@@ -367,6 +368,15 @@ final class RmmModule
         return $this->settings;
     }
 
+    /**
+     * Instant job delivery (docs/rmm/INSTANT_JOBS.md, `instant_jobs` switch, default off): its state for a status page. Needs the module option `instant_dir`, the directory
+     * the application shares with the always-on process `scripts/rmm-instant-hub.php`.
+     */
+    public function instantDelivery(): \RivetCore\Rmm\Instant\InstantDelivery
+    {
+        return $this->instantDelivery ??= new \RivetCore\Rmm\Instant\InstantDelivery($this->options['instant_dir'] ?? null, $this->settings(), $this->sql(), $this->writeBehind);
+    }
+
     /** The effective module switch (state file first, database second), see {@see RmmState}. */
     public function state(): RmmState
     {
@@ -397,6 +407,8 @@ final class RmmModule
             $this->jobs->setExecOutcomes($this->execOutcomes());   // 1.0.0: a script job's reported outcome goes to the execution audit trail at once
             // Execution hardening P2: the emergency suspension of script execution is enforced when a job is created and when it is offered.
             $this->jobs->setExecutionGate($this->executionGate());
+            // Instant delivery: tell a connected agent at once that a person queued a job for it (nothing happens while the switch is off).
+            $this->jobs->onJobQueued(fn (int $deviceId) => $this->instantDelivery()->signal($deviceId));
             // Phase 4: a finished patch job is applied as soon as its report arrives (the patch services are only built when one does).
             $this->jobs->onJobFinished(function (array $dev, string $jobId, string $type, string $state): void {
                 if (PatchProtocol::isPatchJob($type) && $this->settings()->featureOn(PatchProtocol::FEATURE)) {
@@ -1268,6 +1280,7 @@ final class RmmModule
                     $this->meshAfterApproval()->plan($dev, $tokenId);
                 }
             });
+            $this->enrollment->onCredentialEnded(fn (int $deviceId) => $this->instantDelivery()->drop($deviceId));
             $this->enrollment->onApproved(function (int $deviceId, int $userId): array {
                 // One approval for the device and its own pending Mesh node (a person's approval only); then the "install after approval" plan moves on.
                 $mesh = $this->meshAgents()->approveWithDevice($deviceId, $userId);
@@ -1285,6 +1298,7 @@ final class RmmModule
     public function deviceService(): DeviceService
     {
         $service = new DeviceService($this->sql(), $this->devices(), $this->settings(), $this->jobs(), $this->checks(), $this->linker(), $this->bridge, $this->assets, $this->tenancy, $this->audit, $this->enrollment(), $this->cache(), $this->dataStores());
+        $service->onCredentialEnded(fn (int $deviceId) => $this->instantDelivery()->drop($deviceId));
         $service->setStorageScans($this->storageScans());   // a retired device keeps no path listings
 
         return $service;
@@ -1292,10 +1306,13 @@ final class RmmModule
 
     public function checkin(): CheckinService
     {
-        return new CheckinService($this->sql(), $this->settings(), $this->devices(), $this->checks(), $this->jobs(), $this->updates(), $this->linker(), $this->assets, $this->metrics,
+        $checkin = new CheckinService($this->sql(), $this->settings(), $this->devices(), $this->checks(), $this->jobs(), $this->updates(), $this->linker(), $this->assets, $this->metrics,
             function (array $work): void {
                 $this->ingestQueue()->enqueue($work);
             }, $this->deviceState(), $this->software(), $this->eventPublisher(), $this->effectivePolicy(), $this->remoteSettings(), $this->meshAgents(), $this->changeSettings(), $this->meshAfterApproval(), $this->hypervisorSettings(), $this->hypervisorService());
+        $checkin->setInstantDelivery($this->instantDelivery());
+
+        return $checkin;
     }
 
     /** Capabilities, presence and software bookkeeping of a device (table rmm_device_state). */
