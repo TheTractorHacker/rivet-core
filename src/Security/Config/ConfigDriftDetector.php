@@ -7,7 +7,6 @@ namespace RivetCore\Security\Config;
 use RivetCore\Contracts\AccessPolicyInterface;
 use RivetCore\Rmm\Support\Sql;
 use RivetCore\Security\SecurityAbility;
-use RivetCore\Security\SecurityAccess;
 use RivetCore\Security\SecurityAudit;
 
 /**
@@ -24,7 +23,7 @@ final class ConfigDriftDetector
     public const IGNORED = 'ignored';
     public const RESOLVED = 'resolved';
 
-    private readonly SecurityAccess $access;
+    private readonly ConfigAccess $access;
     private readonly ConfigGate $gate;
 
     public function __construct(
@@ -32,9 +31,10 @@ final class ConfigDriftDetector
         ?ConfigGate $gate = null,
         private readonly SecurityAudit $audit = new SecurityAudit(),
         ?AccessPolicyInterface $policy = null,
+        ?ConfigCompanyScope $company = null,
     ) {
         $this->gate = $gate ?? ConfigGate::closed();
-        $this->access = new SecurityAccess($policy);
+        $this->access = new ConfigAccess($policy, $company);
     }
 
     /**
@@ -118,6 +118,11 @@ final class ConfigDriftDetector
     {
         $this->gate->require();
         $this->access->require($actor->userId, SecurityAbility::CONFIG_DEPLOY, $clientId);
+        // a drift on a company-wide profile is the company's to decide: a department only sees it
+        $owner = $this->sql->val('SELECT p.client_id FROM security_config_drift d JOIN security_config_profile p ON p.id = d.profile_id WHERE d.client_id = ? AND d.id = ?', [$clientId, $driftId]);
+        if ($owner !== null && $owner !== false && (int) $owner === 0) {
+            $this->access->requireCompany($actor->userId, SecurityAbility::CONFIG_DEPLOY);
+        }
         if (!in_array($decision, [self::ACCEPTED, self::IGNORED], true)) {
             throw new \InvalidArgumentException('A decision is accepted or ignored.');
         }
@@ -133,13 +138,16 @@ final class ConfigDriftDetector
     {
         $this->gate->require();
         $this->access->require($actorUserId, SecurityAbility::VIEW, $clientId);
-        $sql = 'SELECT id, device_id, profile_id, revision_id, expected_hash, reported_hash, status, first_seen, last_seen FROM security_config_drift WHERE client_id = ?';
+        // a department never reads the profile, revision or expected hash of a company-wide profile through its own list (as in the deployment list); `company` says that one applies
+        $sql = 'SELECT d.id, d.device_id, CASE WHEN p.client_id = 0 THEN NULL ELSE d.profile_id END AS profile_id, CASE WHEN p.client_id = 0 THEN NULL ELSE d.revision_id END AS revision_id,
+            CASE WHEN p.client_id = 0 THEN NULL ELSE d.expected_hash END AS expected_hash, d.reported_hash, d.status, d.first_seen, d.last_seen, (p.client_id = 0) AS company
+            FROM security_config_drift d LEFT JOIN security_config_profile p ON p.id = d.profile_id WHERE d.client_id = ?';
         $p = [$clientId];
         if ($status !== null) {
-            $sql .= ' AND status = ?';
+            $sql .= ' AND d.status = ?';
             $p[] = $status;
         }
 
-        return $this->sql->all($sql . ' ORDER BY last_seen DESC, id DESC LIMIT ' . max(1, min(500, $limit)), $p);
+        return array_map(static fn (array $r): array => ['company' => (int) $r['company'] === 1] + $r, $this->sql->all($sql . ' ORDER BY d.last_seen DESC, d.id DESC LIMIT ' . max(1, min(500, $limit)), $p));
     }
 }

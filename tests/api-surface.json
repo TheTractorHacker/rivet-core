@@ -5692,7 +5692,7 @@
                 ]
             },
             "methods": {
-                "__construct": "__construct(RivetCore\\Rmm\\Http\\SecurityHttp $http, RivetCore\\Security\\Config\\ConfigProfileStore $profiles, RivetCore\\Security\\Config\\ConfigApprovalService $approvals, RivetCore\\Security\\Config\\ConfigDeploymentService $deployments, RivetCore\\Security\\Config\\ConfigDriftDetector $drift, ?RivetCore\\Security\\SecurityRoleResolver $roles = NULL, ?RivetCore\\Security\\Config\\ConfigAgentDispatcher $agent = NULL)",
+                "__construct": "__construct(RivetCore\\Rmm\\Http\\SecurityHttp $http, RivetCore\\Security\\Config\\ConfigProfileStore $profiles, RivetCore\\Security\\Config\\ConfigApprovalService $approvals, RivetCore\\Security\\Config\\ConfigDeploymentService $deployments, RivetCore\\Security\\Config\\ConfigDriftDetector $drift, ?RivetCore\\Security\\SecurityRoleResolver $roles = NULL, ?RivetCore\\Security\\Config\\ConfigAgentDispatcher $agent = NULL, ?RivetCore\\Security\\Config\\ConfigCompanyScope $company = NULL)",
                 "fleet": "fleet(RivetCore\\Rmm\\Http\\RmmRequest $req, RivetCore\\Rmm\\Authz\\RmmPrincipal $who, array $seg): RivetCore\\Rmm\\Http\\RmmResponse"
             }
         },
@@ -7909,6 +7909,7 @@
                 "clientLabel": "clientLabel(): string",
                 "configAgent": "configAgent(): RivetCore\\Security\\Config\\ConfigAgentDispatcher",
                 "configApprovals": "configApprovals(): RivetCore\\Security\\Config\\ConfigApprovalService",
+                "configCompany": "configCompany(): ?RivetCore\\Security\\Config\\ConfigCompanyScope",
                 "configDeployments": "configDeployments(): RivetCore\\Security\\Config\\ConfigDeploymentService",
                 "configDrift": "configDrift(): RivetCore\\Security\\Config\\ConfigDriftDetector",
                 "configProfiles": "configProfiles(): RivetCore\\Security\\Config\\ConfigProfileStore",
@@ -10937,13 +10938,14 @@
                 "REJECTED": "rejected"
             },
             "methods": {
-                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, ?RivetCore\\Security\\Config\\ConfigGate $gate = NULL, RivetCore\\Security\\SecurityAudit $audit = RivetCore\\Security\\SecurityAudit, ?RivetCore\\Contracts\\AccessPolicyInterface $policy = NULL)",
+                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, ?RivetCore\\Security\\Config\\ConfigGate $gate = NULL, RivetCore\\Security\\SecurityAudit $audit = RivetCore\\Security\\SecurityAudit, ?RivetCore\\Contracts\\AccessPolicyInterface $policy = NULL, ?RivetCore\\Security\\Config\\ConfigCompanyScope $company = NULL)",
                 "approve": "approve(RivetCore\\Security\\Config\\ConfigActor $actor, int $clientId, int $revisionId, string $reason = ''): void",
                 "approvePendingByPublishing": "approvePendingByPublishing(RivetCore\\Security\\Config\\ConfigActor $author, RivetCore\\Security\\Config\\ConfigRevision $rev, array $editors, bool $reviewed): bool",
                 "closeForDeletedProfile": "closeForDeletedProfile(RivetCore\\Security\\Config\\ConfigActor $actor, int $clientId, int $profileId): int",
                 "isDeployable": "isDeployable(int $clientId, int $revisionId): bool",
                 "open": "open(RivetCore\\Security\\Config\\ConfigActor $author, RivetCore\\Security\\Config\\ConfigRevision $rev, array $editors = [], bool $reviewed = false): string",
                 "outcome": "outcome(RivetCore\\Security\\Config\\ConfigActor $author, string $layer, int $clientId, array $editors, bool $reviewed): array",
+                "ownerOf": "ownerOf(int $clientId, int $revisionId): int",
                 "policy": "policy(int $clientId): RivetCore\\Security\\Config\\ApprovalPolicy",
                 "profileExists": "profileExists(int $clientId, int $revisionId): bool",
                 "record": "record(int $clientId, int $revisionId): ?array",
@@ -10967,10 +10969,23 @@
                 "PROFILE_CREATED": "security.config.profile_created",
                 "PROFILE_DELETED": "security.config.profile_deleted",
                 "PROFILE_UPDATED": "security.config.profile_updated",
-                "REVISION_PUBLISHED": "security.config.revision_published"
+                "REVISION_PUBLISHED": "security.config.revision_published",
+                "ROLLOUT_CREATED": "security.config.rollout_created",
+                "ROLLOUT_PROMOTED": "security.config.rollout_promoted",
+                "ROLLOUT_TEST_ADDED": "security.config.rollout_test_device_added",
+                "ROLLOUT_TEST_REMOVED": "security.config.rollout_test_device_removed"
             },
             "methods": {
                 "all": "static all(): array"
+            }
+        },
+        "RivetCore\\Security\\Config\\ConfigCompanyScope": {
+            "kind": "interface",
+            "methods": {
+                "departmentsOf": "departmentsOf(array $deviceIds): array",
+                "devices": "devices(int $limit): array",
+                "enabled": "enabled(): bool",
+                "holdsAllDepartments": "holdsAllDepartments(int $userId): bool"
             }
         },
         "RivetCore\\Security\\Config\\ConfigConflict": {
@@ -10988,23 +11003,35 @@
                 "MAX_DEVICES": 1000
             },
             "methods": {
-                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Security\\Config\\ConfigProfileStore $profiles, RivetCore\\Security\\Config\\ConfigApprovalService $approvals, RivetCore\\Security\\ProviderRegistry $providers, Closure $deviceScope, ?RivetCore\\Security\\Config\\ConfigGate $gate = NULL, RivetCore\\Security\\SecurityAudit $audit = RivetCore\\Security\\SecurityAudit, ?RivetCore\\Contracts\\AccessPolicyInterface $policy = NULL, ?Closure $deviceContext = NULL)",
+                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Security\\Config\\ConfigProfileStore $profiles, RivetCore\\Security\\Config\\ConfigApprovalService $approvals, RivetCore\\Security\\ProviderRegistry $providers, Closure $deviceScope, ?RivetCore\\Security\\Config\\ConfigGate $gate = NULL, RivetCore\\Security\\SecurityAudit $audit = RivetCore\\Security\\SecurityAudit, ?RivetCore\\Contracts\\AccessPolicyInterface $policy = NULL, ?Closure $deviceContext = NULL, ?RivetCore\\Security\\Config\\ConfigCompanyScope $company = NULL)",
+                "addTestDevice": "addTestDevice(RivetCore\\Security\\Config\\ConfigActor $actor, int $rolloutId, int $deviceId): void",
                 "advance": "advance(int $clientId, int $deploymentId, int $deviceId, RivetCore\\Security\\Config\\DeploymentState $to, string $error = ''): void",
                 "aggregate": "static aggregate(RivetCore\\Security\\Config\\DeploymentState $stored, array $counts): RivetCore\\Security\\Config\\DeploymentState",
                 "cancel": "cancel(RivetCore\\Security\\Config\\ConfigActor $actor, int $clientId, int $deploymentId): void",
+                "cancelRollout": "cancelRollout(RivetCore\\Security\\Config\\ConfigActor $actor, int $rolloutId): void",
+                "companyEnabled": "companyEnabled(): bool",
                 "create": "create(RivetCore\\Security\\Config\\ConfigActor $actor, int $clientId, int $revisionId, array $deviceIds, array $testDeviceIds = [], ?DateTimeImmutable $scheduledAt = NULL): int",
+                "createRollout": "createRollout(RivetCore\\Security\\Config\\ConfigActor $actor, int $revisionId, array $deviceIds, array $testDeviceIds = [], ?DateTimeImmutable $scheduledAt = NULL): array",
                 "devices": "devices(?int $actorUserId, int $clientId, int $deploymentId): array",
+                "overriddenLayer": "overriddenLayer(RivetCore\\Security\\Config\\ConfigRevision $rev, int $deviceId): ?string",
                 "page": "page(?int $actorUserId, int $clientId, ?RivetCore\\Security\\Config\\DeploymentState $state, int $limit, int $offset): array",
-                "plan": "plan(int $clientId, int $deploymentId, int $deviceId): array",
+                "plan": "plan(int $clientId, int $deploymentId, int $deviceId, ?int $actorUserId = NULL): array",
                 "promote": "promote(RivetCore\\Security\\Config\\ConfigActor $actor, int $clientId, int $deploymentId): void",
+                "promoteRollout": "promoteRollout(RivetCore\\Security\\Config\\ConfigActor $actor, int $rolloutId): void",
                 "recordAgentReports": "recordAgentReports(int $clientId, int $deploymentId, int $deviceId, array $outputs): RivetCore\\Security\\Config\\DeploymentState",
                 "recordRollback": "recordRollback(int $clientId, int $deploymentId, int $deviceId, string $reportedHash): void",
                 "recordVerification": "recordVerification(int $clientId, int $deploymentId, int $deviceId, string $reportedHash, bool $healthy, string $detail = ''): RivetCore\\Security\\Config\\DeploymentState",
                 "releaseDue": "releaseDue(int $clientId): int",
+                "removeTestDevice": "removeTestDevice(RivetCore\\Security\\Config\\ConfigActor $actor, int $rolloutId, int $deviceId, string $reason): void",
                 "requestRollback": "requestRollback(RivetCore\\Security\\Config\\ConfigActor $actor, int $clientId, int $deploymentId, int $deviceId): int",
                 "retry": "retry(RivetCore\\Security\\Config\\ConfigActor $actor, int $clientId, int $deploymentId, int $deviceId): void",
+                "retryRolloutDevice": "retryRolloutDevice(RivetCore\\Security\\Config\\ConfigActor $actor, int $rolloutId, int $deviceId): void",
+                "rollbackRolloutDevice": "rollbackRolloutDevice(RivetCore\\Security\\Config\\ConfigActor $actor, int $rolloutId, int $deviceId): array",
+                "rolloutStatus": "rolloutStatus(RivetCore\\Security\\Config\\ConfigActor $actor, int $rolloutId, bool $evenWhenOff = false): array",
                 "start": "start(RivetCore\\Security\\Config\\ConfigActor $actor, int $clientId, int $deploymentId): RivetCore\\Security\\Config\\DeploymentState",
+                "startRollout": "startRollout(RivetCore\\Security\\Config\\ConfigActor $actor, int $rolloutId): array",
                 "status": "status(?int $actorUserId, int $clientId, int $deploymentId): array",
+                "uncovered": "uncovered(RivetCore\\Security\\Config\\ConfigActor $actor, int $profileId, int $limit = 5000): array",
                 "unreachedDevices": "unreachedDevices(RivetCore\\Security\\Config\\ConfigRevision $rev, int $clientId, array $devices): array"
             }
         },
@@ -11028,7 +11055,7 @@
                 "RESOLVED": "resolved"
             },
             "methods": {
-                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, ?RivetCore\\Security\\Config\\ConfigGate $gate = NULL, RivetCore\\Security\\SecurityAudit $audit = RivetCore\\Security\\SecurityAudit, ?RivetCore\\Contracts\\AccessPolicyInterface $policy = NULL)",
+                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, ?RivetCore\\Security\\Config\\ConfigGate $gate = NULL, RivetCore\\Security\\SecurityAudit $audit = RivetCore\\Security\\SecurityAudit, ?RivetCore\\Contracts\\AccessPolicyInterface $policy = NULL, ?RivetCore\\Security\\Config\\ConfigCompanyScope $company = NULL)",
                 "list": "list(?int $actorUserId, int $clientId, ?string $status = 'open', int $limit = 100): array",
                 "report": "report(int $clientId, int $deviceId, int $profileId, string $reportedHash): ?int",
                 "reportAgentFiles": "reportAgentFiles(int $clientId, int $deviceId, int $profileId, array $outputs): ?int",
@@ -11090,8 +11117,17 @@
             "kind": "final class",
             "constants": {
                 "CLIENT": "client",
+                "COMPANY": "company",
                 "DEVICE": "device",
                 "GROUP": "group",
+                "ORDER": {
+                    "company": 0,
+                    "client": 1,
+                    "site": 2,
+                    "group": 3,
+                    "os": 4,
+                    "device": 5
+                },
                 "OS": "os",
                 "OS_TOKENS": [
                     "windows",
@@ -11139,15 +11175,17 @@
                 "MAX_LIST": 500
             },
             "methods": {
-                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Security\\ProviderRegistry $providers, RivetCore\\Security\\Config\\ConfigApprovalService $approvals, ?RivetCore\\Security\\Config\\ConfigGate $gate = NULL, RivetCore\\Security\\SecurityAudit $audit = RivetCore\\Security\\SecurityAudit, ?RivetCore\\Contracts\\AccessPolicyInterface $policy = NULL)",
+                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Security\\ProviderRegistry $providers, RivetCore\\Security\\Config\\ConfigApprovalService $approvals, ?RivetCore\\Security\\Config\\ConfigGate $gate = NULL, RivetCore\\Security\\SecurityAudit $audit = RivetCore\\Security\\SecurityAudit, ?RivetCore\\Contracts\\AccessPolicyInterface $policy = NULL, ?RivetCore\\Security\\Config\\ConfigCompanyScope $company = NULL)",
                 "approvalQueue": "approvalQueue(?int $actorUserId, int $clientId, ?string $approval, int $limit, int $offset): array",
+                "companyApplies": "companyApplies(?int $actorUserId, int $clientId): array",
                 "create": "create(RivetCore\\Security\\Config\\ConfigActor $actor, int $clientId, string $provider, string $name, RivetCore\\Security\\Config\\ConfigFormat $format, string $layer, string $layerRef, string $body, int $schemaVersion = 1): RivetCore\\Security\\Config\\ConfigProfile",
                 "delete": "delete(RivetCore\\Security\\Config\\ConfigActor $actor, int $clientId, int $id): bool",
                 "get": "get(?int $actorUserId, int $clientId, int $id): ?RivetCore\\Security\\Config\\ConfigProfile",
                 "list": "list(?int $actorUserId, int $clientId, ?string $provider = NULL, int $limit = 100): array",
                 "publish": "publish(RivetCore\\Security\\Config\\ConfigActor $actor, int $clientId, int $id, ?string $expectedHash = NULL): RivetCore\\Security\\Config\\ConfigRevision",
                 "publishOutcome": "publishOutcome(RivetCore\\Security\\Config\\ConfigActor $actor, int $clientId, int $id, bool $withHash = true): string",
-                "revision": "revision(int $clientId, int $revisionId): ?RivetCore\\Security\\Config\\ConfigRevision",
+                "requireCompanyRight": "requireCompanyRight(?int $actorUserId, string $ability, bool $evenWhenOff = false): void",
+                "revision": "revision(int $clientId, int $revisionId, bool $withCompany = false): ?RivetCore\\Security\\Config\\ConfigRevision",
                 "revisions": "revisions(?int $actorUserId, int $clientId, int $profileId, int $limit = 50): array",
                 "updateBody": "updateBody(RivetCore\\Security\\Config\\ConfigActor $actor, int $clientId, int $id, string $body): RivetCore\\Security\\Config\\ConfigProfile",
                 "validate": "validate(RivetCore\\Security\\Config\\ConfigActor $actor, int $clientId, int $id): array"
@@ -13739,10 +13777,13 @@
         "RivetCore\\Security\\ClamAv\\Migration\\Migration0076ClamAvFindingDetail",
         "RivetCore\\Security\\ClamAv\\Migration\\Migration0077ClamAvApplyAttempts",
         "RivetCore\\Security\\ClamAv\\Migration\\Migration0078ClamAvApplyClaims",
+        "RivetCore\\Security\\Config\\ConfigAccess",
+        "RivetCore\\Security\\Config\\ConfigCompanyGuard",
         "RivetCore\\Security\\Config\\ConfigEditorSchema",
         "RivetCore\\Security\\Config\\ConfigSchema",
         "RivetCore\\Security\\Config\\Migration0069ConfigManagement",
         "RivetCore\\Security\\Config\\Migration0074ConfigEditors",
+        "RivetCore\\Security\\Config\\Migration0079ConfigRollouts",
         "RivetCore\\Security\\Migration\\Migration0066SecurityFoundation",
         "RivetCore\\Security\\Migration\\Migration0070SecurityDashboard",
         "RivetCore\\Security\\Migration\\Migration0071SecurityWiring",
@@ -13857,7 +13898,8 @@
         "0075_wazuh_connection_hardening",
         "0076_clamav_finding_detail",
         "0077_clamav_apply_attempts",
-        "0078_clamav_apply_claims"
+        "0078_clamav_apply_claims",
+        "0079_config_rollouts"
     ],
     "tables": {
         "audit_chain_checkpoint": {

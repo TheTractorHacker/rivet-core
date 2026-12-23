@@ -27,12 +27,16 @@ final class ConfigAudit
     public const DEVICE_STATE_CHANGED = 'security.config.device_state_changed';
     public const DRIFT_DETECTED = 'security.config.drift_detected';
     public const DRIFT_RESOLVED = 'security.config.drift_resolved';
+    public const ROLLOUT_CREATED = 'security.config.rollout_created';
+    public const ROLLOUT_PROMOTED = 'security.config.rollout_promoted';
+    public const ROLLOUT_TEST_REMOVED = 'security.config.rollout_test_device_removed';
+    public const ROLLOUT_TEST_ADDED = 'security.config.rollout_test_device_added';
 
     /** @return list<string> */
     public static function all(): array
     {
         return [self::PROFILE_CREATED, self::PROFILE_UPDATED, self::PROFILE_DELETED, self::REVISION_PUBLISHED, self::APPROVAL_REQUESTED, self::APPROVAL_APPROVED,
             self::APPROVAL_REJECTED, self::APPROVAL_POLICY_CHANGED, self::DEPLOYMENT_CREATED, self::DEPLOYMENT_STATE_CHANGED, self::DEVICE_STATE_CHANGED,
-            self::DRIFT_DETECTED, self::DRIFT_RESOLVED];
+            self::DRIFT_DETECTED, self::DRIFT_RESOLVED, self::ROLLOUT_CREATED, self::ROLLOUT_PROMOTED, self::ROLLOUT_TEST_REMOVED, self::ROLLOUT_TEST_ADDED];
     }
 }

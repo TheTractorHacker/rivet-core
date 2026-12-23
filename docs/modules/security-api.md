@@ -340,6 +340,29 @@ A service refusal is mapped as in Conventions; anything else (a database error) 
 
 `tests/Integration/Security/SecurityWiringApiTest.php` (scratch database): every route family with its switch off, the sub-switch rule, secrets write-only, tenant isolation (a user limited to one client, ids of another client), ability denial per route, the ClamAV flow (scan, cancel, status report through the finished-job listener, a missed report applied by housekeeping, quarantine actions), the Wazuh flow against `FakeWazuhServer` (sync, groups, scheduled findings and health, throttling), and the approval rule through the API (super admin exempt, technician needs a manager, author never approves their own, policy change).
 
+## Company-wide routes (off unless the host switches them on)
+
+Only while the host passes a `ConfigCompanyScope` that is enabled; otherwise `404 disabled`. The person needs the Security ability on the company as a whole AND access to all
+departments (a person limited to departments, to nothing, or to a list of only `0` or `-1` gets `403`, the same answer for an id that exists and one that does not). No `client_id`.
+
+| Route | Ability | Body | Result |
+|---|---|---|---|
+| `GET\|POST company/profiles`, `GET\|PUT\|PATCH\|DELETE company/profiles/{id}`, `POST company/profiles/{id}/validate\|publish`, `GET company/profiles/{id}/publish_outcome\|revisions` | as the department routes | as the department routes (layer is always `company`) | as the department routes, `client_id` 0 |
+| `GET company/revisions`, `GET company/revisions/{id}`, `POST company/revisions/{id}/approve\|reject` | `security.view`, `config.approve` | | as the department routes |
+| `POST company/rollouts` | `config.deploy` | `{"revision_id", "device_ids", "test_device_ids", "scheduled_at"}` | `201 {"rollout_id", "deployments": [{"client_id", "deployment_id", "devices"}], "skipped": [{"device_id", "reason"}], "rollout"}`; `409` when nothing is left to deploy |
+| `GET company/rollouts/{id}` | `security.view` | | `{"id", "deployments": [{"client_id", "deployment_id", "state", "counts"}]}` |
+| `POST company/rollouts/{id}/start\|promote\|cancel` | `config.deploy` | | the rollout; `409` for a promote before the test devices succeeded |
+| `POST company/rollouts/{id}/retry\|rollback\|remove_test\|add_test` | `config.deploy` | `{"device_id"}`; `remove_test` also `{"reason"}` (the last test device is refused: add another first or cancel) | the rollout (`rollback`: `201 {"rollback_deployment_id", "rollout"}`) |
+| `GET company/coverage?profile_id=` | `security.view` | | `{"items": [{"device_id", "client_id", "reason"}]}` |
+| `GET\|PUT\|PATCH company/approval_policy` | `security.view`, `security.manage` | | the policy of the company (client 0) |
+| `GET company_applies?client_id=` | `security.view` on the department | | `{"items": [{"profile_id", "name", "provider", "revision", "published_at"}]}`: that a company profile applies to the department, no text |
+
+A department's own `start`, `promote`, `cancel`, `retry` and `rollback` of a deployment that belongs to a company-wide revision answer `409`. A company revision id given to a
+department route (a revision, an approval, a new deployment) answers exactly like an id that does not exist, and the department's list of deployments shows a company-wide one
+without the revision's hash or profile id (`company` is true instead). With the host switch off only `POST company/rollouts/{id}/cancel` and `.../rollback` are answered (for the
+person with the company-wide right); every other company route is `404 disabled`.
+
+
 ## Wazuh hardening, round 2
 
 See `docs/modules/wazuh.md` ("Suspended links, binding and what a person decided"). In short: links the migration cannot vouch for are suspended with their findings hidden, not deleted; incomplete agent or Indexer answers change nothing; `GET wazuh/suggestions?state=pending|rejected`; `POST wazuh/sync` and `POST wazuh/sync_now` answer `429 {"code":"busy"}` while another run holds the connection or within the 60 second cooldown; an inherited company-wide connection shows only `scope`, `provider` and `enabled` to non-super-admins.
