@@ -120,6 +120,7 @@ final class TenantIsolationMatrixTest extends TestCase
         'PatchApprovalService::requestSecond' => 'Service layer: called with rows PatchActions::approve() already scoped.',
         'PatchApprovalService::autoApprove' => 'Server-side rule engine (scheduler), no principal; it works device by device on the rules of the device\'s own client.',
         'PatchInstallService::queue' => 'Service layer: PatchActions::install() resolves the device, the client scope and the ability first (matrix rows).',
+        'PatchInstallService::rebootJobId' => 'Pure text: derives the id of a restart from the id of its install job; reads nothing.',
         'PatchInstallService::applyJob' => 'Agent-facing: applies the report of a job to the device that authenticated.',
         // ---- the Mesh install after approval: server side, system principal
         'RemoteActions::installMeshAgentAfterApproval' => 'Server-side (MeshAfterApproval), no principal: the administrator\'s tick-box on the installer was the decision; it takes the device row of the device that was just approved.',

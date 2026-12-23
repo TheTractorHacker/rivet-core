@@ -651,6 +651,7 @@ MeshCentral does not separate clients: one Mesh account reaches every device of 
 | `PatchApprovalService::requestSecond` | n/a | no (not client-scoped) | Service layer: called with rows PatchActions::approve() already scoped. |
 | `PatchApprovalService::autoApprove` | n/a | no (not client-scoped) | Server-side rule engine (scheduler), no principal; it works device by device on the rules of the device's own client. |
 | `PatchInstallService::queue` | n/a | no (not client-scoped) | Service layer: PatchActions::install() resolves the device, the client scope and the ability first (matrix rows). |
+| `PatchInstallService::rebootJobId` | n/a | no (not client-scoped) | Pure text: derives the id of a restart from the id of its install job; reads nothing. |
 | `PatchInstallService::applyJob` | n/a | no (not client-scoped) | Agent-facing: applies the report of a job to the device that authenticated. |
 | `RemoteActions::installMeshAgentAfterApproval` | n/a | no (not client-scoped) | Server-side (MeshAfterApproval), no principal: the administrator's tick-box on the installer was the decision; it takes the device row of the device that was just approved. |
 | `ScriptActions::requestAdhoc` | n/a | no (not client-scoped) | Called only by TechnicianActions::submitJob() (in the matrix) after deviceFor() resolved the device inside the caller's clients and the run and context abilities were checked for that client; $savedId names the edition's saved script whose body submitJob() already read and which is frozen in the request. |
