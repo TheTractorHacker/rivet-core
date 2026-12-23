@@ -304,7 +304,7 @@ final class ScheduleAtStartTest extends AutomationTestCase
     {
         [$b, $tb] = $this->device('B-1', $this->h->clientB);
         [$l, $tl] = $this->device('L-1', null, 'linux');
-        $this->schedule();
+        $this->schedule(['include_other_rmm' => false]);
         $this->h->q("UPDATE endpoint_agent_devices SET device_automation_disabled = 1 WHERE device_id = {$this->d2}");
         foreach ([$tb, $tl, $this->t2, $this->t1] as $t) {
             $this->ci($t, 90000);
@@ -314,7 +314,7 @@ final class ScheduleAtStartTest extends AutomationTestCase
             $this->ci($t, 20);
         }
         $this->assertSame(1, $this->hk()['schedule_start_jobs']);
-        $this->assertSame([[], [], [], ['queued']], [$this->states($b), $this->states($l), $this->states($this->d2), $this->states($this->d1)], 'another client, another platform, automation off, and the one it is for');
+        $this->assertSame([[], [], [], ['queued']], [$this->states($b), $this->states($l), $this->states($this->d2), $this->states($this->d1)], 'another client, another platform, managed by another RMM and not included, and the one it is for');
         $this->assertSame(0, $this->starts());
     }
 
