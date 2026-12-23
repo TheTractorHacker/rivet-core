@@ -684,7 +684,8 @@ final class SecurityIntegrationApi
         $scanned = $r['scanned_files'] === null ? null : (int) $r['scanned_files'];
         $infected = $r['infected_files'] === null ? null : (int) $r['infected_files'];
         $state = is_string($r['state'] ?? null) ? $r['state'] : null;
-        $summary = $kind === 'scan' && $scanned !== null ? sprintf('%d files scanned, %d infected', $scanned, $infected ?? 0) : (is_string($r['result'] ?? null) ? (string) $r['result'] : ($state ?? ''));
+        // an applied scan always has a number of infected files; how many files were looked at is not reported by clamdscan
+        $summary = $kind === 'scan' && $infected !== null ? ($scanned === null ? 'number of files not reported' : "$scanned files scanned") . ", $infected infected" : (is_string($r['result'] ?? null) ? (string) $r['result'] : ($state ?? ''));
 
         return ['id' => (string) $r['job_id'], 'device_id' => (int) $r['device_id'], 'kind' => $kind, 'source' => (string) $r['source'], 'state' => $state, 'result' => $r['result'] ?? null,
             'requested_at' => $utc($r['created_at'] ?? null), 'started_at' => $utc($r['started_at'] ?? null), 'finished_at' => $utc($r['finished_at'] ?? $r['ended_at'] ?? null),

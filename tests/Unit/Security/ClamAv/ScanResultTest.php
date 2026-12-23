@@ -39,6 +39,16 @@ final class ScanResultTest extends TestCase
         $this->assertSame('unreadable', ScanResult::fromReport('{"ok":true,"findings":"x"}'));
     }
 
+    public function testANumberOfFilesTheScannerDidNotStateIsNotZero(): void
+    {
+        foreach (['{"ok":true,"scanner":"clamdscan","findings":[]}' => false, '{"ok":true,"scanner":"clamdscan","scanned_files":0,"findings":[]}' => false,
+            '{"ok":true,"scanner":"clamscan","scanned_files":0,"findings":[]}' => true, '{"ok":true,"scanner":"clamscan","scanned_files":7,"findings":[]}' => true] as $report => $reported) {
+            $r = ScanResult::fromReport($report);
+            $this->assertInstanceOf(ScanResult::class, $r);
+            $this->assertSame([$reported, 'clean'], [$r->scannedReported, $r->state()], $report);
+        }
+    }
+
     public function testBadTimesAndCountsAreDropped(): void
     {
         $r = ScanResult::fromReport('{"ok":true,"scanned_files":-5,"infected_files":"9","started_at":"yesterday","findings":[]}');

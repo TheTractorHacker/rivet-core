@@ -200,7 +200,7 @@ Scans and quarantine actions are signed jobs; these routes only queue them. The 
 ]}
 ```
 
-`source` is `manual`, `schedule` and so on as recorded; `state` is the job's state (`null` if the job row is gone); `result` is what the agent's report was applied as (`completed`, `cancelled`, `error`, ... or `null` until it is applied); `scanned_files` and `infected_files` are `null` until a scan report is applied; `finished_at` is the job's finish time, else the report's end time; `summary` is `"<n> files scanned, <m> infected"` for an applied scan and otherwise the result or the job state. No path, threat name or scan output is in this list (the findings and the quarantine list hold those).
+`source` is `manual`, `schedule` and so on as recorded; `state` is the job's state (`null` if the job row is gone); `result` is what the agent's report was applied as (`completed`, `cancelled`, `error`, ... or `null` until it is applied); `scanned_files` and `infected_files` are `null` until a scan report is applied, and `scanned_files` stays `null` when the scanner does not say how many files it looked at (every scan through a running clamd: show "not reported", never 0); `finished_at` is the job's finish time, else the report's end time; `summary` is `"<n> files scanned, <m> infected"` (or `"number of files not reported, <m> infected"`) for an applied scan and otherwise the result or the job state. No path, threat name or scan output is in this list (the findings and the quarantine list hold those).
 
 ## Wazuh
 

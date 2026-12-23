@@ -642,7 +642,7 @@ final class ClamAvService
             }
         } else {
             $result = $r->state();
-            $scanned = $r->scannedFiles;
+            $scanned = $r->scannedReported ? $r->scannedFiles : null;
             $infected = $r->infectedFiles;
             $detailError = null;
             foreach ($r->findings as $f) {

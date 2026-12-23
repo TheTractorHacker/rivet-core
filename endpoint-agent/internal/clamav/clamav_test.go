@@ -383,3 +383,38 @@ func TestHandlersCoverEveryJob(t *testing.T) {
 		}
 	}
 }
+
+// clamdscan prints a summary without the number of files: the report leaves it out instead of saying 0.
+func TestScanWithoutANumberOfFilesSaysNothingAboutIt(t *testing.T) {
+	d := binDir(t, "clamscan")
+	for name, c := range map[string]struct {
+		out  string
+		want any
+	}{
+		"clamdscan":    {summaryHeader + "\nInfected files: 0\nTime: 37.901 sec (0 m 37 s)\n", nil},
+		"clamscan":     {summaryHeader + "\nScanned files: 60\nInfected files: 0\n", 60.0},
+		"clamscan, 0":  {summaryHeader + "\nScanned files: 0\nInfected files: 0\n", 0.0},
+		"not a number": {summaryHeader + "\nScanned files: many\nInfected files: 0\n", nil},
+		"no summary":   {"", nil},
+	} {
+		r := &fakeRunner{fn: func(string, []string) (string, string, int, error) { return c.out, "", 0, nil }}
+		if m := decode(t, engine(t, r, d).Scan(context.Background(), raw(`{"paths":"/x"}`), 1<<16)); m["scanned_files"] != c.want || m["ok"] != true {
+			t.Errorf("%s: scanned_files %v, want %v", name, m["scanned_files"], c.want)
+		}
+	}
+}
+
+// The daemon is down: clamdscan names the cause on stdout while stderr only says that the walk was aborted.
+func TestScanErrorNamesTheCause(t *testing.T) {
+	d := binDir(t, "clamscan")
+	for name, c := range map[string]struct{ out, err, want string }{
+		"daemon away":  {"ERROR: Could not connect to clamd on LocalSocket /run/clamav/clamd.ctl: No such file or directory\n", "LibClamAV Error: File tree walk aborted.\n", "Could not connect to clamd"},
+		"on stderr":    {"", "LibClamAV Warning: x\nERROR: Can't open database\n", "Can't open database"},
+		"no such line": {"", "LibClamAV Error: File tree walk aborted.\n", "walk aborted"},
+	} {
+		r := &fakeRunner{fn: func(string, []string) (string, string, int, error) { return c.out, c.err, 2, nil }}
+		if res := engine(t, r, d).Scan(context.Background(), raw(`{"paths":"/x"}`), 1<<16); res.OK || !strings.Contains(res.Output, c.want) {
+			t.Errorf("%s: %+v", name, res)
+		}
+	}
+}

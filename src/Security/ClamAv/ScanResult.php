@@ -42,6 +42,8 @@ final class ScanResult
         public readonly ?\DateTimeImmutable $endedAt,
         public readonly bool $findingsAmbiguous = false,
         public readonly string $verification = '',
+        /** false: the scanner did not say how many files it looked at ({@see $scannedFiles} is 0 and means nothing); clamdscan never says it */
+        public readonly bool $scannedReported = true,
     ) {
     }
 
@@ -120,7 +122,9 @@ final class ScanResult
 
         $verification = is_string($raw['verification'] ?? null) && in_array($raw['verification'], self::VERIFICATION, true) ? $raw['verification'] : '';
 
-        return new self($scanner, $scanned, max($infected, count($findings)), $errors, ($raw['truncated'] ?? false) === true, $findings, self::time($raw['started_at'] ?? null), self::time($raw['ended_at'] ?? null), self::flag($raw['findings_ambiguous'] ?? null) || $bad || $skipped || $dropped, $verification);
+        return new self($scanner, $scanned, max($infected, count($findings)), $errors, ($raw['truncated'] ?? false) === true, $findings, self::time($raw['started_at'] ?? null), self::time($raw['ended_at'] ?? null), self::flag($raw['findings_ambiguous'] ?? null) || $bad || $skipped || $dropped, $verification,
+            // an agent from before it left the number out sends 0 for clamdscan
+            isset($raw['scanned_files']) && !($scanner === 'clamdscan' && $scanned === 0));
     }
 
     /** `infected` when the scan counts a detection or says its list is ambiguous; `clean` only when neither. */

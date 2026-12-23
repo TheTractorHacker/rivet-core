@@ -217,6 +217,10 @@ final class SecurityRoutesRc87Test extends TestCase
             [$done['kind'], $done['state'], $done['result'], $done['device_id'], $done['scanned_files'], $done['infected_files'], $done['started_at'], $done['finished_at'], $done['summary']]);
         $this->assertSame('queued', $r['items'][0]['state']);
         $this->assertNull($r['items'][0]['scanned_files']);
+        // a scan whose scanner did not say how many files it looked at
+        $this->h->db->execute('UPDATE clamav_job SET scanned_files = NULL WHERE job_id = ?', [$jobs[0]]);
+        [, $r] = $this->call(self::VIEWER, 'GET', ['clamav', 'scans'], ['client_id' => (string) $this->a]);
+        $this->assertSame([null, 1, 'number of files not reported, 1 infected'], [$r['items'][2]['scanned_files'], $r['items'][2]['infected_files'], $r['items'][2]['summary']]);
 
         // paging
         [, $p1] = $this->call(self::VIEWER, 'GET', ['clamav', 'scans'], ['client_id' => (string) $this->a, 'limit' => '2']);
