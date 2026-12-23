@@ -138,10 +138,13 @@ final class ConfigDriftDetector
     {
         $this->gate->require();
         $this->access->require($actorUserId, SecurityAbility::VIEW, $clientId);
-        // a department never reads the profile, revision or expected hash of a company-wide profile through its own list (as in the deployment list); `company` says that one applies
-        $sql = 'SELECT d.id, d.device_id, CASE WHEN p.client_id = 0 THEN NULL ELSE d.profile_id END AS profile_id, CASE WHEN p.client_id = 0 THEN NULL ELSE d.revision_id END AS revision_id,
-            CASE WHEN p.client_id = 0 THEN NULL ELSE d.expected_hash END AS expected_hash, d.reported_hash, d.status, d.first_seen, d.last_seen, (p.client_id = 0) AS company
-            FROM security_config_drift d LEFT JOIN security_config_profile p ON p.id = d.profile_id WHERE d.client_id = ?';
+        // a department reads the profile, revision and expected hash only of a revision that is its own. The owner is decided by the revision the drift row names (a revision
+        // stays when its profile is deleted, so a deleted company profile still counts as the company's); when the owner cannot be told (no such revision) nothing is shown.
+        // `company` says that the baseline is a company-wide one.
+        $own = 'r.client_id = d.client_id';
+        $sql = 'SELECT d.id, d.device_id, CASE WHEN ' . $own . ' THEN d.profile_id ELSE NULL END AS profile_id, CASE WHEN ' . $own . ' THEN d.revision_id ELSE NULL END AS revision_id,
+            CASE WHEN ' . $own . ' THEN d.expected_hash ELSE NULL END AS expected_hash, d.reported_hash, d.status, d.first_seen, d.last_seen, (r.client_id = 0) AS company
+            FROM security_config_drift d LEFT JOIN security_config_revision r ON r.id = d.revision_id WHERE d.client_id = ?';
         $p = [$clientId];
         if ($status !== null) {
             $sql .= ' AND d.status = ?';

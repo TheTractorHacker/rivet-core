@@ -1865,6 +1865,12 @@
                 "insertId": "readonly ?int"
             }
         },
+        "RivetCore\\Database\\TransactionAwareInterface": {
+            "kind": "interface",
+            "methods": {
+                "inTransaction": "inTransaction(): ?bool"
+            }
+        },
         "RivetCore\\Documents\\DbDocumentTemplateStore": {
             "kind": "final class",
             "implements": [
@@ -10098,6 +10104,7 @@
                 "all": "all(string $sql, array $params = []): array",
                 "clock": "clock(): RivetCore\\Contracts\\ClockInterface",
                 "database": "database(): RivetCore\\Database\\DatabaseInterface",
+                "inTransaction": "inTransaction(): ?bool",
                 "insert": "insert(string $sql, array $params = []): int",
                 "iso": "static iso(?string $utc): ?string",
                 "isoNow": "isoNow(): string",
@@ -13779,6 +13786,7 @@
         "RivetCore\\Security\\ClamAv\\Migration\\Migration0078ClamAvApplyClaims",
         "RivetCore\\Security\\Config\\ConfigAccess",
         "RivetCore\\Security\\Config\\ConfigCompanyGuard",
+        "RivetCore\\Security\\Config\\ConfigDeadlock",
         "RivetCore\\Security\\Config\\ConfigEditorSchema",
         "RivetCore\\Security\\Config\\ConfigSchema",
         "RivetCore\\Security\\Config\\Migration0069ConfigManagement",

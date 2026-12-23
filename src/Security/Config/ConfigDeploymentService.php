@@ -34,6 +34,7 @@ final class ConfigDeploymentService
 
     /** True while a company-wide rollout method (which has checked the company-wide right) drives the department deployments of the rollout. */
     private bool $viaRollout = false;
+    private int $txDepth = 0;
     private readonly ConfigGate $gate;
 
     /**
@@ -256,12 +257,17 @@ final class ConfigDeploymentService
         });
     }
 
-    /** Cancels what has not reached a device yet; a device that is already working finishes and reports. */
+    /**
+     * Cancels what has not reached a device yet; a device that is already working finishes and reports.
+     * A deadlock (or error 1020) is repeated up to four times when this call opens the transaction; inside a transaction the caller already opened it is NOT repeated and the exception goes up (see {@see atomically()}, which also says what an audit event's fan-out does on a repeated attempt).
+     */
     public function cancel(ConfigActor $actor, int $clientId, int $deploymentId): void
     {
         $this->gate->require();
         $this->requireDeploy($actor, $clientId, $deploymentId);
-        $this->sql->transaction(function () use ($actor, $clientId, $deploymentId): void {
+        $this->atomically(function () use ($actor, $clientId, $deploymentId): void {
+            // the device rows first, in the order of their key (the dispatcher takes the device row before it writes anything that points at the deployment), then the deployment
+            $this->sql->all('SELECT device_id FROM security_config_deployment_device WHERE client_id = ? AND deployment_id = ? ORDER BY device_id FOR UPDATE', [$clientId, $deploymentId]);
             $dep = $this->deployment($clientId, $deploymentId);
             $this->moveDeployment($clientId, $deploymentId, DeploymentState::from((string) $dep['state']), DeploymentState::Canceled, $actor->userId, $actor->role);
             $this->moveDevices($clientId, $deploymentId, null, DeploymentState::Canceled, $actor->userId, true);
@@ -324,6 +330,8 @@ final class ConfigDeploymentService
     /**
      * The agent moves a device along: queued, downloading, validating, applying, verifying, offline, failed. Never `successful` (that needs the verification record)
      * and never a person's states. `$error` is required for `failed`.
+     *
+     * A deadlock (or error 1020) is repeated up to four times when this call opens the transaction; inside a transaction the caller already opened it is NOT repeated and the exception goes up (see {@see atomically()}, which also says what an audit event's fan-out does on a repeated attempt).
      */
     public function advance(int $clientId, int $deploymentId, int $deviceId, DeploymentState $to, string $error = ''): void
     {
@@ -334,7 +342,8 @@ final class ConfigDeploymentService
         if ($to === DeploymentState::Failed && trim($error) === '') {
             throw new \InvalidArgumentException('A failure needs a reason.');
         }
-        $this->sql->transaction(function () use ($clientId, $deploymentId, $deviceId, $to, $error): void {
+        $this->atomically(function () use ($clientId, $deploymentId, $deviceId, $to, $error): void {
+            $this->sql->one('SELECT state FROM security_config_deployment_device WHERE client_id = ? AND deployment_id = ? AND device_id = ? FOR UPDATE', [$clientId, $deploymentId, $deviceId]);   // the same key and order as the dispatcher
             $dep = $this->deployment($clientId, $deploymentId);
             $running = $dep['state'] === DeploymentState::Queued->value;
             // a canceled deployment lets a device that was already working finish and report, but starts nothing new
@@ -963,6 +972,8 @@ final class ConfigDeploymentService
      * full rollout; add another with {@see addTestDevice()} first, or cancel the rollout. Not allowed while the device is working, after it succeeded, after the
      * rollout was promoted or canceled. A device whose job was already sent keeps it, and its report is recorded; one that was queued but not sent goes back to
      * waiting for the release. Audited with the reason.
+     *
+     * A deadlock (or error 1020) is repeated up to four times when this call opens the transaction; inside a transaction the caller already opened it is NOT repeated and the exception goes up (see {@see atomically()}, which also says what an audit event's fan-out does on a repeated attempt).
      */
     public function removeTestDevice(ConfigActor $actor, int $rolloutId, int $deviceId, string $reason): void
     {
@@ -972,12 +983,16 @@ final class ConfigDeploymentService
         if (mb_strlen($reason) < 3 || mb_strlen($reason) > 200) {
             throw new \InvalidArgumentException('A reason of 3 to 200 characters is required.');
         }
-        $this->sql->transaction(function () use ($actor, $rolloutId, $deviceId, $reason): void {
+        // find the row without a lock and BEFORE the transaction (a read inside it would fix the snapshot a locked read of a changed row then fails against), then lock it by
+        // its own key, the dispatcher's key and order; a join with FOR UPDATE would lock through another index first. A rollout's device never changes deployment.
+        $found = $this->sql->one("SELECT dd.client_id, dd.deployment_id FROM security_config_deployment_device dd JOIN security_config_deployment d ON d.id = dd.deployment_id WHERE d.rollout_id = ? AND dd.device_id = ? AND dd.wave = 'test'", [$rolloutId, $deviceId])
+            ?? throw new \InvalidArgumentException('No such test device in this rollout.');
+        $this->atomically(function () use ($actor, $rolloutId, $deviceId, $reason, $found): void {
             $ro = $this->sql->one('SELECT promoted_at FROM security_config_rollout WHERE id = ? FOR UPDATE', [$rolloutId]) ?? throw new \InvalidArgumentException('No such rollout.');
             if ($ro['promoted_at'] !== null) {
                 throw new ConfigConflict('This rollout is already promoted.');
             }
-            $row = $this->sql->one("SELECT dd.client_id, dd.deployment_id, dd.state, d.state AS dep_state FROM security_config_deployment_device dd JOIN security_config_deployment d ON d.id = dd.deployment_id WHERE d.rollout_id = ? AND dd.device_id = ? AND dd.wave = 'test' FOR UPDATE", [$rolloutId, $deviceId])
+            $row = $this->sql->one("SELECT dd.client_id, dd.deployment_id, dd.state, d.state AS dep_state FROM security_config_deployment_device dd JOIN security_config_deployment d ON d.id = dd.deployment_id WHERE dd.client_id = ? AND dd.deployment_id = ? AND dd.device_id = ? AND dd.wave = 'test' FOR UPDATE", [(int) $found['client_id'], (int) $found['deployment_id'], $deviceId])
                 ?? throw new \InvalidArgumentException('No such test device in this rollout.');
             $state = DeploymentState::from((string) $row['state']);
             if (DeploymentState::from((string) $row['dep_state']) === DeploymentState::Canceled) {
@@ -1034,13 +1049,23 @@ final class ConfigDeploymentService
         });
     }
 
-    /** Cancels what has not reached a device yet in every department deployment of the rollout. */
+    /**
+     * Cancels what has not reached a device yet in every department deployment of the rollout.
+     * A deadlock (or error 1020) is repeated up to four times when this call opens the transaction; inside a transaction the caller already opened it is NOT repeated and the exception goes up (see {@see atomically()}, which also says what an audit event's fan-out does on a repeated attempt).
+     */
     public function cancelRollout(ConfigActor $actor, int $rolloutId): void
     {
         $this->gate->require();
         $this->access->requireCompany($actor->userId, SecurityAbility::CONFIG_DEPLOY, true);   // ending what runs stays possible when the host switch goes off
         $kids = $this->children($rolloutId, false);
-        $this->sql->transaction(function () use ($actor, $kids): void {
+        $this->atomically(function () use ($actor, $kids): void {
+            // every device row of every deployment that will be cancelled is locked first, in one order (department, deployment, device), before anything is read inside the
+            // transaction: a read fixes the snapshot, and a locked read of a row that another connection changed since then fails on MariaDB 11.6 and later (error 1020)
+            $open = array_values(array_filter($kids, static fn (array $k): bool => !DeploymentState::from($k['state'])->isTerminal()));
+            usort($open, static fn (array $a, array $b): int => [$a['client_id'], $a['deployment_id']] <=> [$b['client_id'], $b['deployment_id']]);
+            foreach ($open as $k) {
+                $this->sql->all('SELECT device_id FROM security_config_deployment_device WHERE client_id = ? AND deployment_id = ? ORDER BY device_id FOR UPDATE', [$k['client_id'], $k['deployment_id']]);
+            }
             $this->rolling(function () use ($actor, $kids): void {
                 foreach ($kids as $k) {
                     if (!DeploymentState::from($k['state'])->isTerminal()) {
@@ -1182,6 +1207,40 @@ final class ConfigDeploymentService
     public function companyEnabled(): bool
     {
         return $this->access->companyEnabled();
+    }
+
+    /**
+     * A transaction that is done again, up to four times in all, when the database picked it as the victim of a deadlock or refused it for a row changed since its snapshot (see {@see ConfigDeadlock}; it was rolled back whole, nothing is
+     * half done). Only the call that opens the transaction repeats it: inside any transaction that is already open (this service's own outer one, or the caller's, found
+     * with {@see Sql::inTransaction()}) the work joins it and a deadlock goes up as an exception, because nothing can be repeated there without losing the caller's writes.
+     * Side effects that run when an audit event is written (the fan-out to webhooks, automation rules and chat of an {@see \RivetCore\Audit\AuditService} with an
+     * `afterLog`) happen when the event is written, inside the transaction and once per attempt; without a job queue that fan-out runs inline, so an attempt that is
+     * rolled back and repeated can announce its events twice.
+     *
+     * @template T
+     * @param callable(): T $f
+     * @return T
+     */
+    private function atomically(callable $f): mixed
+    {
+        if ($this->txDepth > 0 || $this->sql->inTransaction() !== false) {   // true: open; null: cannot tell, so nothing is repeated either
+            // inside a transaction that is not ours to restart (this service's own outer one, or the caller's): the work joins it and a deadlock goes up as the error it is.
+            // Doing the work again would run it outside the transaction the database already rolled back, and report a success that lost the caller's own writes.
+            return $this->sql->transaction($f);
+        }
+        for ($try = 1;; $try++) {
+            $this->txDepth++;
+            try {
+                return $this->sql->transaction($f);
+            } catch (\Throwable $e) {
+                if ($try >= 4 || !ConfigDeadlock::is($e)) {
+                    throw $e;
+                }
+            } finally {
+                $this->txDepth--;
+            }
+            usleep(random_int(5000, 40000) * $try);
+        }
     }
 
     private function rolling(callable $f): mixed

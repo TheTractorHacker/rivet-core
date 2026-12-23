@@ -1138,6 +1138,122 @@ final class CompanyConfigTest extends TestCase
         $this->assertStringNotContainsString('"profile_id":' . $co->profileId . ',', (string) json_encode($j));
     }
 
+    public function testTheDepartmentsDriftListKeepsHidingACompanyBaselineAfterItsProfileIsDeletedAndShowsNothingWhenTheOwnerCannotBeTold(): void
+    {
+        $co = $this->companyRevision();
+        $own = $this->deptRevision($this->a, 'Own');
+        [$a1, $a2] = [$this->device($this->a, 'a1'), $this->device($this->a, 'a2')];
+        $svc = $this->h->module->configDeployments();
+        $made = $svc->createRollout($this->actor(self::SUPER), $co->id, [$a1]);
+        $this->go($made['rollout_id']);
+        $this->agentSucceeds($a1, $co->contentHash);
+        $this->deployDept($this->a, $own, $a2);
+        $this->agentSucceeds($a2, $own->contentHash);
+        $drift = $this->h->module->configDrift();
+        $this->assertNotNull($drift->report($this->a, $a1, $co->profileId, str_repeat('a', 64)));
+        $this->assertNotNull($drift->report($this->a, $a2, $own->profileId, str_repeat('b', 64)));
+
+        // the company's profile is deleted for good (the revisions stay): the row must not turn into one that shows the hash and the ids
+        $this->h->db->execute('DELETE FROM security_config_profile WHERE id = ?', [$co->profileId]);
+        $by = array_column($drift->list(self::LIM_A, $this->a), null, 'device_id');
+        $this->assertTrue($by[$a1]['company']);
+        $this->assertNull($by[$a1]['expected_hash']);
+        $this->assertNull($by[$a1]['profile_id']);
+        $this->assertNull($by[$a1]['revision_id']);
+        $this->assertSame($own->contentHash, $by[$a2]['expected_hash'], 'the department\'s own baseline is still shown');
+
+        // and a row whose revision is gone too: the owner cannot be told, so nothing of the baseline is shown
+        $this->h->db->execute('DELETE FROM security_config_revision WHERE id = ?', [$own->id]);
+        $by = array_column($drift->list(self::LIM_A, $this->a), null, 'device_id');
+        $this->assertNull($by[$a2]['expected_hash']);
+        $this->assertNull($by[$a2]['profile_id']);
+        $this->assertNull($by[$a2]['revision_id']);
+        $this->assertFalse($by[$a2]['company']);
+        $this->assertSame(str_repeat('b', 64), $by[$a2]['reported_hash']);
+        [$s, $j] = $this->call('GET', ['security_config', 'drift'], ['client_id' => (string) $this->a, 'status' => 'all'], null, self::LIM_A);
+        $this->assertSame(200, $s);
+        $this->assertStringNotContainsString($co->contentHash, (string) json_encode($j));
+        $this->assertStringNotContainsString($own->contentHash, (string) json_encode($j));
+    }
+
+    public function testDispatchingRemovingATestDeviceAdvancingAndCancellingAtOnceNeverEndInADeadlock(): void
+    {
+        $co = $this->companyRevision();
+        $script = dirname(__DIR__, 2) . '/Support/company_rollout_child.php';
+        $svc = $this->h->module->configDeployments();
+        $su = $this->actor(self::SUPER);
+        $bad = [];
+        $rounds = 12;
+        for ($i = 0; $i < $rounds; ++$i) {
+            $d = [$this->device($this->a, 'a' . $i), $this->device($this->a, 'x' . $i), $this->device($this->b, 'b' . $i), $this->device($this->b, 'y' . $i)];
+            $ro = $svc->createRollout($su, $co->id, $d, [$d[0], $d[2]])['rollout_id'];
+            $svc->startRollout($su, $ro);
+            $go = microtime(true) + 1.5;
+            $procs = [];
+            $ini = php_ini_loaded_file();
+            foreach ([['dispatch', $d[0]], ['remove', $d[0]], ['advance', $d[0]], ['advance', $d[2]], ['cancel', $d[0]], ['remove', $d[2]]] as [$op, $dev]) {
+                $args = $op === 'remove' ? ['remove', (string) $ro, (string) $dev] : [$op, (string) $ro, (string) $dev];
+                $pipes = [];
+                $p = proc_open(array_merge([PHP_BINARY], $ini === false ? [] : ['-c', $ini], [$script, (string) $co->id, implode(',', $d), sprintf('%.3f', $go)], $args), [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, null, null);
+                $this->assertIsResource($p);
+                $procs[] = [$p, $pipes, $op];
+            }
+            foreach ($procs as [$p, $pipes, $op]) {
+                $out = trim((string) stream_get_contents($pipes[1])) . '|' . trim((string) stream_get_contents($pipes[2]));
+                fclose($pipes[1]);
+                fclose($pipes[2]);
+                proc_close($p);
+                if (!preg_match('/^(done|removed|refused|conflict)/', $out)) {
+                    $bad[] = $op . ': ' . $out;
+                }
+            }
+        }
+        $this->assertSame([], $bad, 'every answer is a clean one, no connection was chosen as the victim of a deadlock and left with an error');
+    }
+
+    public function testADeadlockIsRepeatedOnlyWhereTheServiceOpenedTheTransactionAndGoesUpInsideACallersOwn(): void
+    {
+        $svc = $this->h->module->configDeployments();
+        $atomically = new \ReflectionMethod($svc, 'atomically');
+        $victim = static function (int &$tries): \Closure {
+            return static function () use (&$tries): string {
+                if (++$tries === 1) {
+                    throw new \RuntimeException('Deadlock found when trying to get lock; try restarting transaction', 1213);
+                }
+
+                return 'done';
+            };
+        };
+        $tries = 0;
+        $this->assertSame('done', $atomically->invoke($svc, $victim($tries)));
+        $this->assertSame(2, $tries, 'a transaction the service opened is done again');
+        // the caller already has a transaction open: the database rolled all of it back, so a second try would run outside it and report success for lost writes
+        $tries = 0;
+        try {
+            $this->h->db->transaction(function () use ($atomically, $svc, $victim, &$tries): void {
+                $atomically->invoke($svc, $victim($tries));
+            });
+            $this->fail('the deadlock must reach the caller');
+        } catch (\RuntimeException $e) {
+            $this->assertSame(1213, $e->getCode());
+        }
+        $this->assertSame(1, $tries, 'and nothing was repeated');
+        $this->assertFalse((new \ReflectionMethod($this->h->module->sql(), 'inTransaction'))->invoke($this->h->module->sql()), 'the probe leaves nothing open');
+    }
+
+    public function testADeadlockIsRecognisedByCodeStateOrWording(): void
+    {
+        $this->assertTrue(\RivetCore\Security\Config\ConfigDeadlock::is(new \RuntimeException('x', 1213)));
+        $this->assertTrue(\RivetCore\Security\Config\ConfigDeadlock::is(new \RuntimeException('wrapped', 0, new \RuntimeException('Deadlock found when trying to get lock; try restarting transaction'))));
+        $this->assertTrue(\RivetCore\Security\Config\ConfigDeadlock::is(new class ('x') extends \RuntimeException {
+            public function getSqlState(): string
+            {
+                return '40001';
+            }
+        }));
+        $this->assertFalse(\RivetCore\Security\Config\ConfigDeadlock::is(new \RuntimeException('Duplicate entry', 1062)));
+    }
+
     public function testMigration0079UpgradesADatabaseWithTheOlderShapeAndTheTablesAreEmptyAfterwards(): void
     {
         $m = new Migration0079ConfigRollouts();
