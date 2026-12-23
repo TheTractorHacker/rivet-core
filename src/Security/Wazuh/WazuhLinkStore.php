@@ -255,10 +255,10 @@ final class WazuhLinkStore
         return $r !== null && ($agent === null || !self::identityDiffers((string) $r['agent_name'], (string) $r['agent_registered'], $agent));
     }
 
-    /** Runs the steps as one database transaction. */
+    /** Runs the steps as one database transaction, again after a deadlock when nobody else opened one: the steps write to the database only. */
     public function atomically(callable $steps): void
     {
-        $this->sql->transaction($steps);
+        \RivetCore\Database\TransactionGuard::run($this->sql->database(), $steps, $this->audit?->service());
     }
 
     /** The link of an agent that is gone from the manager is replaced by a person's choice: ended, nothing resolved, no rejection stored. */

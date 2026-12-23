@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace RivetCore\Security\Config;
 
+use RivetCore\Database\TransactionGuard;
 use RivetCore\Contracts\AccessPolicyInterface;
 use RivetCore\Rmm\Support\Sql;
 use RivetCore\Security\SecurityAbility;
@@ -49,7 +50,7 @@ final class ConfigDriftDetector
             throw new \InvalidArgumentException('A drift report needs a client, a device, a profile and a SHA-256 hash.');
         }
 
-        return $this->sql->transaction(function () use ($clientId, $deviceId, $profileId, $reported): ?int {
+        return TransactionGuard::run($this->sql->database(), function () use ($clientId, $deviceId, $profileId, $reported): ?int {
             $base = $this->sql->one('SELECT revision_id, content_hash FROM security_config_applied WHERE client_id = ? AND device_id = ? AND profile_id = ?', [$clientId, $deviceId, $profileId]);
             if ($base === null) {
                 return null;
@@ -90,7 +91,7 @@ final class ConfigDriftDetector
             }
 
             return $status === self::OPEN ? $id : null;
-        });
+        }, $this->audit->service());
     }
 
     /**

@@ -72,6 +72,12 @@ $reader->actors();   // [1, 7, 9]
 
 Filters (all optional, AND-ed): `eventType` (exact, or a group prefix: `settings` matches `settings` and `settings.*`), `actorUserId` (> 0), `entityType`, `entityId`, `from`/`to` (`YYYY-MM-DD`, where `to` means end of that day, or `YYYY-MM-DD HH:MM:SS`; invalid values are ignored), `search` (free text over summary, event type, entity id, IP and metadata; `%`, `_` and `\` are escaped).
 
+## Errors inside a transaction
+
+A failed audit write is tolerated by most callers, with one exception. When the error ended the caller's open transaction (a deadlock, a row that changed since the snapshot, a lost connection), `log()` throws `Database\TransactionLostException`. Everything written in that transaction is gone and the next statement would be committed on its own, so let this exception pass and start the whole unit again. Never catch it inside the transaction. An adapter should implement `Database\TransactionAwareInterface`; without it Core finds out with a probe.
+
+Inside a transaction that Core opened, `afterLog` runs after the commit. In a transaction you opened yourself it runs when the event is written.
+
 ## Configuration
 
 There are no settings keys. Behaviour is fixed by constants:

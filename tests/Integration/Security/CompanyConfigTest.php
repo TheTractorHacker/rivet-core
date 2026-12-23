@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace RivetCore\Tests\Integration\Security;
 
 use PHPUnit\Framework\TestCase;
+use RivetCore\Audit\AuditChainWriter;
+use RivetCore\Audit\AuditService;
 use RivetCore\Contracts\AccessDenied;
 use RivetCore\Contracts\AccessPolicyInterface;
 use RivetCore\Crypto\Envelope;
@@ -25,6 +27,8 @@ use RivetCore\Security\Config\ConfigRevision;
 use RivetCore\Security\Config\Migration0079ConfigRollouts;
 use RivetCore\Security\SecurityRoleResolver;
 use RivetCore\Testing\FakeWazuhServer;
+use RivetCore\Support\NullRequestContext;
+use RivetCore\Tests\Support\AuditInterference;
 use RivetCore\Tests\Support\RmmHarness;
 
 /**
@@ -52,6 +56,10 @@ final class CompanyConfigTest extends TestCase
     /** @var array<string,true> */
     private array $reported = [];
 
+    private AuditInterference $auditDb;
+    /** @var list<string> what the audit service handed to webhooks and rules */
+    private array $announced = [];
+
     protected function setUp(): void
     {
         if (!getenv('RIVETCORE_TEST_DB_NAME') || !str_contains((string) getenv('RIVETCORE_TEST_DB_NAME'), 'scratch')) {
@@ -68,8 +76,14 @@ final class CompanyConfigTest extends TestCase
                 };
             }
         };
-        $this->h = new RmmHarness(options: ['security_envelope' => new Envelope(KeyRing::single(random_bytes(32), 'k1')), 'security_roles' => $roles, 'wazuh_transport' => new FakeWazuhServer(),
+        $this->auditDb = new AuditInterference();
+        $this->announced = [];
+        $audit = new AuditService($this->auditDb, new NullRequestContext(), function (string $type, ?int $by, ?string $entity, ?string $id, string $action, ?string $summary): void {
+            $this->announced[] = $type . ' ' . $entity . '#' . $id . ' ' . $summary;
+        }, new AuditChainWriter($this->auditDb));
+        $this->h = new RmmHarness(options: ['audit_service' => $audit, 'security_envelope' => new Envelope(KeyRing::single(random_bytes(32), 'k1')), 'security_roles' => $roles, 'wazuh_transport' => new FakeWazuhServer(),
             'config_company_scope' => $this->scope = new DbCompanyScope()], policy: $this->policy);
+        $this->auditDb->connect($this->h->mysqli, $this->h->db);
         $this->scope->db = $this->h->db;
         (new MigrationRunner($this->h->db, CoreMigrations::all(), $this->h->clock))->run();
         foreach (['security_job_run', 'security_config_job', 'security_config_profile', 'security_config_revision', 'security_config_approval', 'security_config_deployment', 'security_config_deployment_device', 'security_config_applied',
@@ -220,6 +234,160 @@ final class CompanyConfigTest extends TestCase
     {
         $this->h->module->configDeployments()->startRollout($this->actor(self::SUPER), $rollout);
         $this->h->module->configAgent()->dispatchQueued();
+    }
+
+    // ------------------------------------------------------------------ an audit write finds that the transaction is gone
+
+    /** @return iterable<string,array{string}> */
+    public static function lostTransactions(): iterable
+    {
+        yield 'another connection wrote an audit row' => [AuditInterference::MODE_OTHER];
+        yield 'deadlock victim' => [AuditInterference::MODE_DEADLOCK];
+    }
+
+    private function interfere(string $mode, int $times = 1): void
+    {
+        $this->auditDb->mode = $mode;
+        $this->auditDb->times = $times;
+        $this->announced = [];
+        $this->marker = (int) $this->h->db->fetchOne('SELECT COALESCE(MAX(audit_id), 0) AS id FROM audit_events')['id'];
+    }
+
+    private int $marker = 0;
+
+    /** Webhooks and rules heard of every event that is in the trail, once, and of nothing else. */
+    private function assertAnnouncedOnce(): void
+    {
+        $this->assertGreaterThan(0, $this->auditDb->hits, 'the interference happened');
+        $stored = array_map(static fn (array $r): string => $r['event_type'] . ' ' . $r['entity_type'] . '#' . $r['entity_id'] . ' ' . $r['summary'],
+            $this->h->db->fetchAll("SELECT event_type, entity_type, entity_id, summary FROM audit_events WHERE audit_id > ? AND event_type <> 'test.other' ORDER BY audit_id", [$this->marker]));
+        $this->assertSame($stored, $this->announced);
+        $this->assertSame([], $this->h->db->fetchAll('SELECT audit_id FROM audit_events WHERE audit_id > ? AND row_hash IS NULL', [$this->marker]), 'every row is in the chain');
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('lostTransactions')]
+    public function testARolloutKeepsItsRecordAndItsTestWaveWhenTheAuditWriteLosesTheTransaction(string $mode): void
+    {
+        $rev = $this->companyRevision();
+        [$a1, $a2, $b1, $b2] = [$this->device($this->a, 'a1'), $this->device($this->a, 'a2'), $this->device($this->b, 'b1'), $this->device($this->b, 'b2')];
+        $svc = $this->h->module->configDeployments();
+        $this->interfere($mode);
+        $made = $svc->createRollout($this->actor(self::SUPER), $rev->id, [$a1, $a2, $b1, $b2], [$a1]);
+        $this->assertAnnouncedOnce();
+        $this->assertSame(['canary' => 1], array_map(intval(...), $this->h->db->fetchOne('SELECT canary FROM security_config_rollout WHERE id = ?', [$made['rollout_id']]) ?? []));
+        $this->assertCount(2, $this->h->db->fetchAll('SELECT id FROM security_config_deployment WHERE rollout_id = ?', [$made['rollout_id']]));
+        $this->assertCount(2, $this->h->db->fetchAll('SELECT id FROM security_config_deployment'), 'nothing of the first attempt is left');
+        $this->interfere($mode);
+        $svc->startRollout($this->actor(self::SUPER), $made['rollout_id']);
+        $this->assertAnnouncedOnce();
+        $this->interfere($mode);
+        $this->h->module->configAgent()->dispatchQueued();
+        $this->assertSame([$a1], array_values(array_unique(array_map(static fn (array $j): int => (int) $j['device_id'], $this->jobs()))), 'only the test device is sent anything');
+        $this->assertCount(2, $this->jobs(), 'one job per file, once');
+        $this->assertAnnouncedOnce();
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('lostTransactions')]
+    public function testCancellingARolloutCancelsEverythingWhenTheAuditWriteLosesTheTransaction(string $mode): void
+    {
+        $rev = $this->companyRevision();
+        $devices = [$this->device($this->a, 'a1'), $this->device($this->b, 'b1')];
+        $svc = $this->h->module->configDeployments();
+        $made = $svc->createRollout($this->actor(self::SUPER), $rev->id, $devices);
+        $svc->startRollout($this->actor(self::SUPER), $made['rollout_id']);
+        $this->interfere($mode);
+        $svc->cancelRollout($this->actor(self::SUPER), $made['rollout_id']);
+        $this->assertAnnouncedOnce();
+        $this->assertSame(['canceled', 'canceled'], array_column($this->h->db->fetchAll('SELECT state FROM security_config_deployment ORDER BY id'), 'state'));
+        $this->assertSame(['canceled', 'canceled'], array_column($this->h->db->fetchAll('SELECT state FROM security_config_deployment_device ORDER BY device_id'), 'state'));
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('lostTransactions')]
+    public function testAnAgentReportIsRecordedAndNothingIsSentTwiceWhenTheAuditWriteLosesTheTransaction(string $mode): void
+    {
+        $rev = $this->companyRevision();
+        $dev = $this->device($this->a, 'a1');
+        $svc = $this->h->module->configDeployments();
+        $made = $svc->createRollout($this->actor(self::SUPER), $rev->id, [$dev]);
+        $dep = $made['deployments'][0]['deployment_id'];
+        $this->go($made['rollout_id']);
+        $this->interfere($mode);
+        $this->agentSucceeds($dev, $rev->contentHash);
+        $this->assertAnnouncedOnce();
+        $this->assertSame('successful', $this->state($dep, $dev));
+        $this->h->module->configAgent()->dispatchQueued();
+        $this->assertCount(2, $this->jobs());
+    }
+
+    public function testAReportTheDatabaseNeverTookIsRecordedByTheNextPass(): void
+    {
+        $rev = $this->companyRevision();
+        $dev = $this->device($this->a, 'a1');
+        $svc = $this->h->module->configDeployments();
+        $made = $svc->createRollout($this->actor(self::SUPER), $rev->id, [$dev]);
+        $dep = $made['deployments'][0]['deployment_id'];
+        $this->go($made['rollout_id']);
+        $this->interfere(AuditInterference::MODE_DEADLOCK, 4);   // every attempt of the first step
+        $log = ini_set('error_log', '/dev/null');
+        try {
+            $this->agentSucceeds($dev, $rev->contentHash);
+        } finally {
+            ini_set('error_log', (string) $log);
+        }
+        $this->assertSame(4, $this->auditDb->hits);
+        $this->assertSame('queued', $this->state($dep, $dev));
+        $this->h->module->configAgent()->dispatchQueued();
+        $this->assertCount(2, $this->jobs(), 'the jobs are out: nothing is sent again');
+        $this->assertSame(1, $this->h->module->configAgent()->sweep());
+        $this->assertSame('successful', $this->state($dep, $dev));
+        $this->assertAnnouncedOnce();
+    }
+
+    public function testInsideACallersTransactionALostAuditWriteGoesUpAndNothingIsWritten(): void
+    {
+        $rev = $this->companyRevision();
+        $dev = $this->device($this->a, 'a1');
+        $this->interfere(AuditInterference::MODE_DEADLOCK);
+        try {
+            $this->h->db->transaction(function () use ($rev, $dev): void {
+                $this->h->db->execute("INSERT INTO rmm_tags (name) VALUES ('caller')");
+                $this->h->module->configDeployments()->createRollout($this->actor(self::SUPER), $rev->id, [$dev]);
+            });
+            $this->fail('the caller went on although its transaction was gone');
+        } catch (\RivetCore\Database\TransactionLostException $e) {
+            $this->assertSame(1213, $e->getCode());
+        }
+        $this->assertSame([], $this->h->db->fetchAll('SELECT id FROM security_config_deployment'));
+        $this->assertSame([], $this->h->db->fetchAll("SELECT tag_id FROM rmm_tags WHERE name = 'caller'"));
+        $this->assertSame([], $this->announced);
+    }
+
+    public function testAProfileIsPublishedOnceWhenTheAuditWriteLosesTheTransaction(): void
+    {
+        $this->companyRevision();   // the chain is in use
+        $profiles = $this->h->module->configProfiles();
+        $p = $profiles->create($this->actor(self::SUPER), 0, 'clamav', 'Second', ConfigFormat::Json, ConfigLayer::COMPANY, '', self::BODY);
+        $this->interfere(AuditInterference::MODE_DEADLOCK, 2);
+        $rev = $profiles->publish($this->actor(self::SUPER), 0, $p->id);
+        $this->assertAnnouncedOnce();
+        $this->assertSame(1, $rev->number);
+        $this->assertCount(1, $this->h->db->fetchAll('SELECT id FROM security_config_revision WHERE profile_id = ?', [$rev->profileId]));
+    }
+
+    public function testADeploymentWhoseRolloutRecordIsMissingIsNotTreatedAsOneWithoutTestDevices(): void
+    {
+        $rev = $this->companyRevision();
+        $svc = $this->h->module->configDeployments();
+        $made = $svc->createRollout($this->actor(self::SUPER), $rev->id, [$this->device($this->a, 'a1'), $dev = $this->device($this->b, 'b1')], [$dev]);
+        $this->h->db->execute('DELETE FROM security_config_rollout');
+        try {
+            $svc->startRollout($this->actor(self::SUPER), $made['rollout_id']);
+            $this->fail('started without knowing about the test wave');
+        } catch (\RivetCore\Security\Config\ConfigConflict $e) {
+            $this->assertStringContainsString('missing', $e->getMessage());
+        }
+        $svc->cancelRollout($this->actor(self::SUPER), $made['rollout_id']);
+        $this->assertSame(['canceled'], array_column($this->h->db->fetchAll('SELECT DISTINCT state FROM security_config_deployment'), 'state'));
     }
 
     // ------------------------------------------------------------------ the switch

@@ -16,18 +16,6 @@ final class ConfigDeadlock
 {
     public static function is(\Throwable $e): bool
     {
-        for ($i = 0; $e !== null && $i < 6; $i++, $e = $e->getPrevious()) {
-            if ($e->getCode() === 1213 || $e->getCode() === '40001') {
-                return true;
-            }
-            if (method_exists($e, 'getSqlState') && $e->getSqlState() === '40001') {
-                return true;
-            }
-            if (stripos($e->getMessage(), 'deadlock found') !== false || ($e->getCode() === 1020 && stripos($e->getMessage(), 'changed since last read') !== false)) {
-                return true;
-            }
-        }
-
-        return false;
+        return \RivetCore\Database\TransactionGuard::repeatable($e);
     }
 }

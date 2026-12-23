@@ -100,22 +100,7 @@ final class Sql
      */
     public function inTransaction(): ?bool
     {
-        if ($this->db instanceof \RivetCore\Database\TransactionAwareInterface && ($known = $this->db->inTransaction()) !== null) {
-            return $known;
-        }
-        try {
-            $this->db->execute('SET TRANSACTION READ WRITE');
-
-            return false;
-        } catch (\Throwable $e) {
-            for ($i = 0; $e !== null && $i < 4; $i++, $e = $e->getPrevious()) {
-                if ($e->getCode() === 1568) {
-                    return true;
-                }
-            }
-
-            return null;
-        }
+        return \RivetCore\Database\TransactionGuard::open($this->db);
     }
 
     public function time(): int

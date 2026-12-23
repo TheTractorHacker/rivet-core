@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace RivetCore\Security\Config;
 
+use RivetCore\Database\TransactionGuard;
 use RivetCore\Contracts\AccessPolicyInterface;
 use RivetCore\Rmm\Support\Sql;
 use RivetCore\Security\ProviderRegistry;
@@ -71,7 +72,7 @@ final class ConfigProfileStore
         $this->gate->require();
         $this->access->require($actor->userId, SecurityAbility::CONFIG_EDIT, $clientId);
         $this->checkSize($body);
-        $this->sql->transaction(function () use ($actor, $clientId, $id, $body): void {
+        TransactionGuard::run($this->sql->database(), function () use ($actor, $clientId, $id, $body): void {
             $row = $this->sql->one('SELECT * FROM security_config_profile WHERE client_id = ? AND id = ? FOR UPDATE', [$clientId, $id]);
             if ($row === null) {
                 throw new \InvalidArgumentException('No such profile for this client.');
@@ -81,7 +82,7 @@ final class ConfigProfileStore
             $this->seedLegacyRevisionEditors($clientId, $row);   // and before updated_by is overwritten
             $this->sql->run("UPDATE security_config_profile SET body = ?, status = 'draft', updated_by = ?, updated_at = ? WHERE client_id = ? AND id = ?", [$body, $actor->userId, $now, $clientId, $id]);
             $this->noteEditor($clientId, $id, $actor, $now);
-        });
+        }, $this->audit->service());
         $this->audit->record(ConfigAudit::PROFILE_UPDATED, $actor->userId, 'security_config_profile', $id, 'Configuration profile edited.', ['client_id' => $clientId]);
 
         return $this->mustGet($clientId, $id);
@@ -96,7 +97,7 @@ final class ConfigProfileStore
         $this->gate->require();
         $this->access->require($actor->userId, SecurityAbility::CONFIG_EDIT, $clientId);
 
-        return $this->sql->transaction(function () use ($actor, $clientId, $id): bool {
+        return TransactionGuard::run($this->sql->database(), function () use ($actor, $clientId, $id): bool {
             $n = $this->sql->run('DELETE FROM security_config_profile WHERE client_id = ? AND id = ?', [$clientId, $id]);
             if ($n > 0) {
                 $this->sql->run('DELETE FROM security_config_editor WHERE client_id = ? AND profile_id = ? AND revision_id = 0', [$clientId, $id]);
@@ -105,7 +106,7 @@ final class ConfigProfileStore
             }
 
             return $n > 0;
-        });
+        }, $this->audit->service());
     }
 
     /**
@@ -147,7 +148,7 @@ final class ConfigProfileStore
             throw new \InvalidArgumentException('The reviewed hash is 64 lower-case hex characters.');
         }
 
-        return $this->sql->transaction(function () use ($actor, $clientId, $id, $expectedHash): ConfigRevision {
+        return TransactionGuard::run($this->sql->database(), function () use ($actor, $clientId, $id, $expectedHash): ConfigRevision {
             $row = $this->sql->one('SELECT * FROM security_config_profile WHERE client_id = ? AND id = ? FOR UPDATE', [$clientId, $id]) ?? throw new \InvalidArgumentException('No such profile for this client.');
             $p = self::hydrateProfile($row);
             if ($expectedHash !== null && !hash_equals($p->contentHash(), $expectedHash)) {
@@ -180,7 +181,7 @@ final class ConfigProfileStore
             $this->approvals->open($actor, $rev, $editors, $expectedHash !== null);
 
             return $rev;
-        });
+        }, $this->audit->service());
     }
 
     /** Records `$actor` as an editor of the open draft of a profile (their latest role stands). */

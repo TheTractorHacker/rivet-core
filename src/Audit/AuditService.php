@@ -6,6 +6,8 @@ namespace RivetCore\Audit;
 
 use RivetCore\Contracts\RequestContextInterface;
 use RivetCore\Database\DatabaseInterface;
+use RivetCore\Database\TransactionGuard;
+use RivetCore\Database\TransactionLostException;
 
 /**
  * Append-only structured audit trail. Nothing here reads, updates or deletes
@@ -38,9 +40,11 @@ final class AuditService
     /**
      * @param (\Closure(string,?int,?string,?string,string,?string,array<string,mixed>):void)|null $afterLog called after a row is recorded
      *        with (eventType, actorUserId, entityType, entityId, action, summary, metadata); lets an edition fan the event out to
-     *        webhooks and automation rules. Whatever it does or throws, the audit write and the caller are unaffected.
+     *        webhooks and automation rules. Whatever it does or throws, the audit write and the caller are unaffected. Inside a transaction that Core opened it is called
+     *        after the commit (and not at all after a rollback).
      * @param AuditChainWriter|null $chain when given, every row is added to the tamper-evident hash chain (ERR-04, needs migration
-     *        0048); without it rows are plain, exactly as before. If the chain cannot be extended the row is still stored, unchained.
+     *        0048); without it rows are plain, exactly as before. If the chain cannot be extended the row is still stored, unchained; only an
+     *        error that ended the caller's open transaction goes up, as {@see TransactionLostException}.
      */
     public function __construct(
         private DatabaseInterface $database,
@@ -81,25 +85,102 @@ final class AuditService
             $userAgent === null ? null : mb_substr($userAgent, 0, self::USER_AGENT_MAX),
             self::clampNullable($this->request->requestId(), self::REQUEST_ID_MAX),
         ];
+        $open = TransactionGuard::known($this->database);
         if ($this->chain !== null) {
             try {
                 $this->chain->append($sql, $params);
             } catch (\Throwable $e) {
+                $this->rethrowIfLost($e, $open);
                 // The event must not be lost because the chain could not be extended: store it unchained (the verifier reports it).
                 error_log('rivetcore audit chain not extended (' . $e::class . ' ' . $e->getCode() . '); the event was stored unchained');
-                $this->database->execute($sql, $params);
+                $this->store($sql, $params, $open);
             }
         } else {
-            $this->database->execute($sql, $params);
+            $this->store($sql, $params, $open);
         }
 
         if ($this->afterLog !== null) {
-            try {
-                // the redacted copy: the fan-out leaves the database's trust boundary (webhooks, automation rules)
-                ($this->afterLog)($eventType, $actorUserId, $entityType, $entityId === null ? null : (string) $entityId, $action, $summary, self::redact($metadata));
-            } catch (\Throwable) {
-                // fan-out is best effort
+            // the redacted copy: the fan-out leaves the database's trust boundary (webhooks, automation rules)
+            $event = [$eventType, $actorUserId, $entityType, $entityId === null ? null : (string) $entityId, $action, $summary, self::redact($metadata)];
+            if ($this->holds > 0) {
+                $this->held[] = $event;
+            } else {
+                $this->fanOut($event, $open);
             }
+        }
+    }
+
+    /** How many transactions of Core hold the fan-out back. */
+    private int $holds = 0;
+    /** @var list<array{string,?int,?string,?string,string,?string,mixed}> */
+    private array $held = [];
+    /** @var (\Closure(TransactionLostException):void)|null */
+    private ?\Closure $onLost = null;
+
+    /**
+     * Core opened a transaction: the fan-out of events written from now on waits for {@see release()}, so an attempt that is rolled back (and perhaps repeated) announces
+     * nothing and a committed one announces each event once.
+     *
+     * @internal
+     * @param (\Closure(TransactionLostException):void)|null $onLost told when an audit write finds that the database ended the transaction
+     */
+    public function hold(?\Closure $onLost = null): void
+    {
+        ++$this->holds;
+        $this->onLost ??= $onLost;
+    }
+
+    /** @internal The transaction of the matching {@see hold()} ended. */
+    public function release(bool $committed): void
+    {
+        $this->holds = max(0, $this->holds - 1);
+        if ($this->holds > 0) {
+            return;
+        }
+        $held = $this->held;
+        $this->held = [];
+        $this->onLost = null;
+        foreach ($committed ? $held : [] as $event) {
+            $this->fanOut($event, false);
+        }
+    }
+
+    /** @param array{string,?int,?string,?string,string,?string,mixed} $event */
+    private function fanOut(array $event, ?bool $open): void
+    {
+        if ($this->afterLog === null) {
+            return;
+        }
+        try {
+            ($this->afterLog)(...$event);
+        } catch (\Throwable $e) {
+            $this->rethrowIfLost($e, $open);   // otherwise the fan-out is best effort
+        }
+    }
+
+    /** @param list<mixed> $params */
+    private function store(string $sql, array $params, ?bool $open): void
+    {
+        try {
+            $this->database->execute($sql, $params);
+        } catch (\Throwable $e) {
+            $this->rethrowIfLost($e, $open);
+
+            throw $e;
+        }
+    }
+
+    /** An audit failure is tolerated, a transaction the database has ended is not: the caller would go on in autocommit and report success for work that is gone. */
+    private function rethrowIfLost(\Throwable $e, ?bool $open): void
+    {
+        try {
+            TransactionGuard::rethrowIfLost($e, $this->database, $open);
+        } catch (TransactionLostException $lost) {
+            if ($this->onLost !== null) {
+                ($this->onLost)($lost);
+            }
+
+            throw $lost;
         }
     }
 

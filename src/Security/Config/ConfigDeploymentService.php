@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace RivetCore\Security\Config;
 
+use RivetCore\Database\TransactionGuard;
 use RivetCore\Contracts\AccessPolicyInterface;
 use RivetCore\Rmm\Support\Sql;
 use RivetCore\Security\DeployStep;
@@ -103,7 +104,7 @@ final class ConfigDeploymentService
             $at = gmdate('Y-m-d H:i:s', $scheduledAt->getTimestamp());
         }
 
-        return $this->sql->transaction(fn (): int => $this->insertDeployment($actor, $clientId, $rev, $devices, $tests, $at, null));
+        return $this->atomically(fn (): int => $this->insertDeployment($actor, $clientId, $rev, $devices, $tests, $at, null));
     }
 
     /**
@@ -181,7 +182,7 @@ final class ConfigDeploymentService
     /** @param bool|null $companyHasTest whether the rollout this deployment belongs to has a test wave anywhere (null: look at this deployment only) */
     private function startOne(ConfigActor $actor, int $clientId, int $deploymentId, ?bool $companyHasTest): DeploymentState
     {
-        return $this->sql->transaction(function () use ($actor, $clientId, $deploymentId, $companyHasTest): DeploymentState {
+        return $this->atomically(function () use ($actor, $clientId, $deploymentId, $companyHasTest): DeploymentState {
             $dep = $this->deployment($clientId, $deploymentId);
             $from = DeploymentState::from((string) $dep['state']);
             if (!in_array($from, [DeploymentState::Draft, DeploymentState::AwaitingApproval], true)) {
@@ -219,15 +220,19 @@ final class ConfigDeploymentService
         $rows = $this->sql->all("SELECT id, rollout_id FROM security_config_deployment WHERE client_id = ? AND state = 'scheduled' AND scheduled_at <= ? ORDER BY id LIMIT 200", [$clientId, $this->sql->utcNow()]);
         foreach ($rows as $r) {
             $id = (int) $r['id'];
-            $this->sql->transaction(function () use ($clientId, $id, $r, &$n): void {
-                $this->moveDeployment($clientId, $id, DeploymentState::Scheduled, DeploymentState::Queued, null, 'system');
-                // a department deployment of a rollout waits for the test wave of the whole company, not only of its own devices
-                $hasTest = $r['rollout_id'] !== null
-                    ? $this->canary((int) $r['rollout_id'])
-                    : (int) $this->sql->val("SELECT COUNT(*) FROM security_config_deployment_device WHERE client_id = ? AND deployment_id = ? AND wave = 'test'", [$clientId, $id]) > 0;
-                $this->moveDevices($clientId, $id, $hasTest ? 'test' : null, DeploymentState::Queued, null);
+            try {
+                $this->atomically(function () use ($clientId, $id, $r): void {
+                    $this->moveDeployment($clientId, $id, DeploymentState::Scheduled, DeploymentState::Queued, null, 'system');
+                    // a department deployment of a rollout waits for the test wave of the whole company, not only of its own devices
+                    $hasTest = $r['rollout_id'] !== null
+                        ? $this->canary((int) $r['rollout_id'])
+                        : (int) $this->sql->val("SELECT COUNT(*) FROM security_config_deployment_device WHERE client_id = ? AND deployment_id = ? AND wave = 'test'", [$clientId, $id]) > 0;
+                    $this->moveDevices($clientId, $id, $hasTest ? 'test' : null, DeploymentState::Queued, null);
+                });
                 $n++;
-            });
+            } catch (ConfigConflict $e) {
+                error_log('security config release: deployment ' . $id . ': ' . $e->getMessage());   // it stays scheduled; the others go on
+            }
         }
 
         return $n;
@@ -238,7 +243,7 @@ final class ConfigDeploymentService
     {
         $this->gate->require();
         $this->requireDeploy($actor, $clientId, $deploymentId);
-        $this->sql->transaction(function () use ($actor, $clientId, $deploymentId): void {
+        $this->atomically(function () use ($actor, $clientId, $deploymentId): void {
             $dep = $this->deployment($clientId, $deploymentId);
             if ($dep['state'] !== DeploymentState::Queued->value || $dep['promoted_at'] !== null) {
                 throw new \LogicException('Only a started deployment that is not promoted yet can be promoted.');
@@ -279,7 +284,7 @@ final class ConfigDeploymentService
     {
         $this->gate->require();
         $this->requireDeploy($actor, $clientId, $deploymentId);
-        $this->sql->transaction(function () use ($actor, $clientId, $deploymentId, $deviceId): void {
+        $this->atomically(function () use ($actor, $clientId, $deploymentId, $deviceId): void {
             $dep = $this->deployment($clientId, $deploymentId);
             if ($dep['state'] !== DeploymentState::Queued->value) {
                 throw new \LogicException('Only a started deployment can retry a device.');
@@ -305,7 +310,7 @@ final class ConfigDeploymentService
         $this->gate->require();
         $this->requireDeploy($actor, $clientId, $deploymentId);
 
-        return $this->sql->transaction(function () use ($actor, $clientId, $deploymentId, $deviceId): int {
+        return $this->atomically(function () use ($actor, $clientId, $deploymentId, $deviceId): int {
             $row = $this->deviceRow($clientId, $deploymentId, $deviceId);
             $state = DeploymentState::from((string) $row['state']);
             if (!in_array($state, [DeploymentState::Successful, DeploymentState::Failed], true)) {
@@ -357,7 +362,7 @@ final class ConfigDeploymentService
             }
             // a row that was never sent anything waits for the release; a row whose job WAS sent is always recorded (a test device taken out of the group while its job
             // was on its way still reports, and that result counts)
-            if ($this->waitsForRelease($dep, $row) && !$this->wasSent($clientId, $deploymentId, $deviceId)) {
+            if (!$this->wasSent($clientId, $deploymentId, $deviceId) && $this->waitsForRelease($dep, $row)) {
                 throw new \LogicException('The main wave is not released yet.');
             }
             $this->setDevice($clientId, $deploymentId, $deviceId, $to, $error, null);
@@ -372,7 +377,7 @@ final class ConfigDeploymentService
     {
         $this->gate->require();
 
-        return $this->sql->transaction(function () use ($clientId, $deploymentId, $deviceId, $reportedHash, $healthy, $detail): DeploymentState {
+        return $this->atomically(function () use ($clientId, $deploymentId, $deviceId, $reportedHash, $healthy, $detail): DeploymentState {
             $dep = $this->deployment($clientId, $deploymentId);
             $rev = $this->profiles->revision($clientId, (int) $dep['revision_id'], true) ?? throw new \LogicException('The deployment\'s revision is missing.');
             $row = $this->deviceRow($clientId, $deploymentId, $deviceId);
@@ -412,7 +417,7 @@ final class ConfigDeploymentService
     public function recordRollback(int $clientId, int $deploymentId, int $deviceId, string $reportedHash): void
     {
         $this->gate->require();
-        $this->sql->transaction(function () use ($clientId, $deploymentId, $deviceId, $reportedHash): void {
+        $this->atomically(function () use ($clientId, $deploymentId, $deviceId, $reportedHash): void {
             $row = $this->deviceRow($clientId, $deploymentId, $deviceId);
             if ($row['state'] !== DeploymentState::Failed->value) {
                 throw new \LogicException('Only a failed device records a rollback (it is ' . $row['state'] . ').');
@@ -737,7 +742,7 @@ final class ConfigDeploymentService
             $at = gmdate('Y-m-d H:i:s', $scheduledAt->getTimestamp());
         }
 
-        $made = $this->sql->transaction(function () use ($actor, $rev, $devices, $tests, $at, $byDept): array {
+        $made = $this->atomically(function () use ($actor, $rev, $devices, $tests, $at, $byDept): array {
             $this->sql->one('SELECT id FROM security_config_profile WHERE client_id = 0 AND id = ? FOR UPDATE', [$rev->profileId])
                 ?? throw new \LogicException('The profile of this revision was deleted; the revision will not be deployed.');
             $skipped = [];
@@ -912,7 +917,7 @@ final class ConfigDeploymentService
         $this->access->requireCompany($actor->userId, SecurityAbility::CONFIG_DEPLOY);
         $kids = $this->children($rolloutId, false);
         $hasTest = $this->canary($rolloutId);   // test devices were asked for: only they go now, whatever happened to the group since
-        $this->sql->transaction(function () use ($actor, $kids, $hasTest): void {
+        $this->atomically(function () use ($actor, $kids, $hasTest): void {
             $this->rolling(function () use ($actor, $kids, $hasTest): void {
                 foreach ($kids as $k) {
                     $this->startOne($actor, $k['client_id'], $k['deployment_id'], $hasTest);
@@ -932,7 +937,7 @@ final class ConfigDeploymentService
     {
         $this->gate->require();
         $this->access->requireCompany($actor->userId, SecurityAbility::CONFIG_DEPLOY);
-        $this->sql->transaction(function () use ($actor, $rolloutId): void {
+        $this->atomically(function () use ($actor, $rolloutId): void {
             $ro = $this->sql->one('SELECT promoted_at FROM security_config_rollout WHERE id = ? FOR UPDATE', [$rolloutId]) ?? throw new \InvalidArgumentException('No such rollout.');
             if ($ro['promoted_at'] !== null) {
                 throw new ConfigConflict('This rollout is already promoted.');
@@ -1024,7 +1029,7 @@ final class ConfigDeploymentService
     {
         $this->gate->require();
         $this->access->requireCompany($actor->userId, SecurityAbility::CONFIG_DEPLOY);
-        $this->sql->transaction(function () use ($actor, $rolloutId, $deviceId): void {
+        $this->atomically(function () use ($actor, $rolloutId, $deviceId): void {
             $ro = $this->sql->one('SELECT promoted_at FROM security_config_rollout WHERE id = ? FOR UPDATE', [$rolloutId]) ?? throw new \InvalidArgumentException('No such rollout.');
             if ($ro['promoted_at'] !== null) {
                 throw new ConfigConflict('This rollout is already promoted.');
@@ -1166,7 +1171,10 @@ final class ConfigDeploymentService
     /** Whether test devices were asked for when the rollout was made (or added since): the main wave then waits for a real success. */
     private function canary(int $rolloutId): bool
     {
-        return (int) $this->sql->val('SELECT canary FROM security_config_rollout WHERE id = ?', [$rolloutId]) === 1;
+        $row = $this->sql->one('SELECT canary FROM security_config_rollout WHERE id = ?', [$rolloutId])
+            ?? throw new ConfigConflict('The record of this rollout is missing, so it is unknown whether test devices come first. Cancel it and make a new one.');
+
+        return (int) $row['canary'] === 1;
     }
 
     /**
@@ -1210,12 +1218,11 @@ final class ConfigDeploymentService
     }
 
     /**
-     * A transaction that is done again, up to four times in all, when the database picked it as the victim of a deadlock or refused it for a row changed since its snapshot (see {@see ConfigDeadlock}; it was rolled back whole, nothing is
+     * A transaction that is done again, up to four times in all, when the database picked it as the victim of a deadlock or refused it for a row changed since its snapshot (see {@see TransactionGuard}; it was rolled back whole, nothing is
      * half done). Only the call that opens the transaction repeats it: inside any transaction that is already open (this service's own outer one, or the caller's, found
      * with {@see Sql::inTransaction()}) the work joins it and a deadlock goes up as an exception, because nothing can be repeated there without losing the caller's writes.
-     * Side effects that run when an audit event is written (the fan-out to webhooks, automation rules and chat of an {@see \RivetCore\Audit\AuditService} with an
-     * `afterLog`) happen when the event is written, inside the transaction and once per attempt; without a job queue that fan-out runs inline, so an attempt that is
-     * rolled back and repeated can announce its events twice.
+     * The fan-out of the audit events (webhooks, automation rules and chat of an {@see \RivetCore\Audit\AuditService} with an `afterLog`) waits for the commit, so an attempt
+     * that is rolled back announces nothing. A transaction of the caller holds nothing back: there the fan-out runs when the event is written.
      *
      * @template T
      * @param callable(): T $f
@@ -1223,23 +1230,14 @@ final class ConfigDeploymentService
      */
     private function atomically(callable $f): mixed
     {
-        if ($this->txDepth > 0 || $this->sql->inTransaction() !== false) {   // true: open; null: cannot tell, so nothing is repeated either
-            // inside a transaction that is not ours to restart (this service's own outer one, or the caller's): the work joins it and a deadlock goes up as the error it is.
-            // Doing the work again would run it outside the transaction the database already rolled back, and report a success that lost the caller's own writes.
-            return $this->sql->transaction($f);
+        if ($this->txDepth > 0) {
+            return $this->sql->transaction($f);   // inside this service's own transaction: only the outermost call repeats
         }
-        for ($try = 1;; $try++) {
-            $this->txDepth++;
-            try {
-                return $this->sql->transaction($f);
-            } catch (\Throwable $e) {
-                if ($try >= 4 || !ConfigDeadlock::is($e)) {
-                    throw $e;
-                }
-            } finally {
-                $this->txDepth--;
-            }
-            usleep(random_int(5000, 40000) * $try);
+        $this->txDepth++;
+        try {
+            return TransactionGuard::run($this->sql->database(), $f, $this->audit->service());
+        } finally {
+            $this->txDepth--;
         }
     }
 

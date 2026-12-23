@@ -327,7 +327,7 @@ final class RmmModule
         ?RmmEventsInterface $events = null,
     ) {
         $this->writeBehind = new WriteBehind();
-        $this->tracked = new TrackedDatabase($this->database, $this->writeBehind);
+        $this->tracked = new TrackedDatabase($this->database, $this->writeBehind, $this->structuredAudit());
         $this->audit = $audit ?? new NullRmmAudit();
         $this->baseMetrics = $metrics ?? new NullRmmMetricSink();
         $this->metrics = $this->routedMetrics($this->baseMetrics);

@@ -110,6 +110,8 @@ final class ExecutionGate
             $this->audit->record('Job Cancelled (Execution Suspended)', count($jobIds) . ' queued script job(s) of device ' . (int) $dev['device_id'] . ' cancelled at delivery by suspension #'
                 . (int) $suspension['suspension_id'] . ' (' . $suspension['scope_type'] . '): ' . implode(', ', array_slice($jobIds, 0, 5)) . (count($jobIds) > 5 ? ', ...' : ''),
                 (int) $dev['client_id'], (int) ($dev['asset_id'] ?? 0));
+        } catch (\RivetCore\Database\TransactionLostException $e) {
+            throw $e;   // the caller's transaction is gone: it must not go on
         } catch (\Throwable $e) {
             error_log('rmm execution suspension: delivery audit not written (' . get_class($e) . ')');   // the agent's poll is never failed by the audit
         }

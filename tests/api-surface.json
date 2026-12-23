@@ -120,7 +120,9 @@
             "kind": "final class",
             "methods": {
                 "__construct": "__construct(RivetCore\\Database\\DatabaseInterface $database, RivetCore\\Contracts\\RequestContextInterface $request, ?Closure $afterLog = NULL, ?RivetCore\\Audit\\AuditChainWriter $chain = NULL)",
-                "log": "log(string $eventType, ?int $actorUserId, ?string $entityType, mixed $entityId, string $action, ?string $summary = NULL, array $metadata = []): void"
+                "hold": "hold(?Closure $onLost = NULL): void",
+                "log": "log(string $eventType, ?int $actorUserId, ?string $entityType, mixed $entityId, string $action, ?string $summary = NULL, array $metadata = []): void",
+                "release": "release(bool $committed): void"
             }
         },
         "RivetCore\\Automation\\AutomationExecutor": {
@@ -1869,6 +1871,17 @@
             "kind": "interface",
             "methods": {
                 "inTransaction": "inTransaction(): ?bool"
+            }
+        },
+        "RivetCore\\Database\\TransactionLostException": {
+            "kind": "final class",
+            "extends": "RivetCore\\Database\\DatabaseException",
+            "implements": [
+                "Stringable",
+                "Throwable"
+            ],
+            "methods": {
+                "of": "static of(Throwable $e): RivetCore\\Database\\TransactionLostException"
             }
         },
         "RivetCore\\Documents\\DbDocumentTemplateStore": {
@@ -11579,7 +11592,8 @@
             },
             "methods": {
                 "__construct": "__construct(?RivetCore\\Audit\\AuditService $audit = NULL)",
-                "record": "record(string $eventType, ?int $actorUserId, string $entityType, int $entityId, string $summary, array $metadata = []): void"
+                "record": "record(string $eventType, ?int $actorUserId, string $entityType, int $entityId, string $summary, array $metadata = []): void",
+                "service": "service(): ?RivetCore\\Audit\\AuditService"
             }
         },
         "RivetCore\\Security\\SecurityBaseline": {
@@ -13891,6 +13905,7 @@
         "RivetCore\\Compliance\\Migration\\Migration0046FrameworkProfiles",
         "RivetCore\\Compliance\\Profile\\ProfileText",
         "RivetCore\\Crypto\\LegacyCbc",
+        "RivetCore\\Database\\TransactionGuard",
         "RivetCore\\Documents\\Migration\\DocumentsSchema",
         "RivetCore\\Documents\\Migration\\Migration0062DocumentTemplates",
         "RivetCore\\Documents\\TemplateRules",

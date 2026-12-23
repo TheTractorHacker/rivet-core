@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace RivetCore\Security\Config;
 
+use RivetCore\Database\TransactionGuard;
 use RivetCore\Rmm\Job\JobService;
 use RivetCore\Rmm\Support\Sql;
 use RivetCore\Security\SecurityAudit;
@@ -174,7 +175,7 @@ final class ConfigAgentDispatcher
         }
         $refused = null;
         try {
-            return (string) $this->sql->transaction(function () use ($clientId, $deploymentId, $deviceId, $dev, $params, $by, &$refused): string {
+            return (string) TransactionGuard::run($this->sql->database(), function () use ($clientId, $deploymentId, $deviceId, $dev, $params, $by, &$refused): string {
                 $row = $this->sql->one('SELECT state FROM security_config_deployment_device WHERE client_id = ? AND deployment_id = ? AND device_id = ? FOR UPDATE', [$clientId, $deploymentId, $deviceId]);
                 if ($row === null || $row['state'] !== DeploymentState::Queued->value) {
                     return 'pending';
@@ -197,7 +198,7 @@ final class ConfigAgentDispatcher
                 $this->audit->record(ConfigAudit::DEVICE_STATE_CHANGED, $by, 'security_config_deployment', $deploymentId, 'Configuration jobs queued.', ['client_id' => $clientId, 'device' => $deviceId, 'files' => array_keys($params)]);
 
                 return 'queued';
-            });
+            }, $this->audit->service());
         } catch (\RuntimeException $e) {
             if ($refused === null) {
                 throw $e;
@@ -307,7 +308,7 @@ final class ConfigAgentDispatcher
         }
         $refused = false;
         try {
-            return (bool) $this->sql->transaction(function () use ($clientId, $deviceId, $profileId, $files, $os, $dev, $rev, &$refused): bool {
+            return (bool) TransactionGuard::run($this->sql->database(), function () use ($clientId, $deviceId, $profileId, $files, $os, $dev, $rev, &$refused): bool {
                 // The row of the baseline is the lock: two passes never queue the same check twice.
                 if ($this->sql->one('SELECT device_id FROM security_config_applied WHERE client_id = ? AND device_id = ? AND profile_id = ? FOR UPDATE', [$clientId, $deviceId, $profileId]) === null) {
                     return false;
@@ -329,7 +330,7 @@ final class ConfigAgentDispatcher
                 }
 
                 return true;
-            });
+            }, $this->audit->service());
         } catch (\RuntimeException $e) {
             if ($refused) {
                 return false;   // the job service said no (switch, unsupported agent): the next pass tries again
@@ -388,7 +389,7 @@ final class ConfigAgentDispatcher
                 return false;
             }
         }
-        if ($rows === [] || $this->sql->run('UPDATE security_config_job SET applied_at = ? WHERE client_id = ? AND batch = ? AND applied_at IS NULL', [$this->sql->utcNow(), $clientId, $batch]) !== count($rows)) {
+        if ($rows === [] || $this->sql->run('UPDATE security_config_job SET applied_at = ? WHERE client_id = ? AND batch = ? AND applied_at IS NULL', [$claimed = $this->sql->utcNow(), $clientId, $batch]) !== count($rows)) {
             return false;   // somebody else applied it
         }
         $first = $rows[0];
@@ -417,7 +418,14 @@ final class ConfigAgentDispatcher
                 $this->drift->reportAgentFiles($clientId, $deviceId, (int) $first['profile_id'], $outputs);
             }
         } catch (\Throwable $e) {
-            error_log('security config report: ' . get_class($e));   // e.g. the deployment was canceled meanwhile; the batch stays applied
+            error_log('security config report: ' . get_class($e));
+            if ($e->getCode() === 1205 || TransactionGuard::ended($e, $this->sql->database())) {
+                // the database ended the work, not a rule: give the batch back, so the next pass of sweep() records the report (what was already recorded is passed over)
+                $this->sql->run('UPDATE security_config_job SET applied_at = NULL WHERE client_id = ? AND batch = ? AND applied_at = ?', [$clientId, $batch, $claimed]);
+
+                return false;
+            }
+            // e.g. the deployment was canceled meanwhile: the batch stays applied
         }
 
         return true;

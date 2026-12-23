@@ -107,6 +107,8 @@ final class WazuhLinkPurger
                 }
                 $this->audit?->record(self::AUDIT_LINKS_ENDED, null, 'client', $client, 'Wazuh agent links ended', ['client_id' => $client, 'reason' => $reason, 'count' => count($ids), 'agent_ids' => array_slice($ids, 0, 50), 'findings_resolved' => $resolve]);
             }
+        } catch (\RivetCore\Database\TransactionLostException $e) {
+            throw $e;   // the caller's transaction is gone: it must not go on
         } catch (\Throwable $e) {
             error_log('security wazuh links: ' . get_class($e));
         }
