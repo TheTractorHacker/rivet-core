@@ -503,7 +503,8 @@ off for the restricted and user contexts). The unit file does not set `Delegate=
 tolerates, and `KillMode=control-group` still kills them with the agent. stdout+stderr are merged and capped at `max_output_bytes` with a
 truncation marker. Concurrency is `max_concurrent_jobs` (default 1 = strictly serial). A script that does not fit `-EncodedCommand`
 (command line limit, about 11,000 characters with the parameters) travels in the process environment (`RIVETIT_JOB_SCRIPT_1`, `_2`, ...) like the parameters:
-no file is written, the command line only puts the parts together, removes them from the environment and runs them.
+no file is written, the command line only puts the parts together, removes them from the environment and runs them. The exit code is the same in
+both forms: `exit N` is N, otherwise 1 when the last command failed, also before a top-level `return` or `break`, and 0 when it did not.
 
 **Redaction** (`internal/jobs/redact.go`) removes, before output leaves the machine: `Bearer`/`Basic` credentials, `password|secret|token|api key|...=value`
 assignments (also with a prefix such as `DB_PASSWORD=`; an unquoted value after a password-like name, `password`, `passwd`, `passphrase`, is masked to the

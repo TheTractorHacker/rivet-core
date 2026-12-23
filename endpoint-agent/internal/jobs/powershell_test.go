@@ -1,9 +1,13 @@
 package jobs
 
 import (
+	"context"
 	"encoding/base64"
+	"os/exec"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf16"
 	"unicode/utf8"
 )
@@ -63,7 +67,7 @@ func TestPowerShellScriptsOfEverySizeFit(t *testing.T) {
 			}
 			continue
 		}
-		if carried != script+scriptEnd {
+		if carried != scriptStart+script+scriptEnd {
 			t.Errorf("%s: the script changed on the way", name)
 		}
 		if len(command) > 1000 || !strings.HasSuffix(command, ");Remove-Item Env:"+scriptEnv+"*;. $RivetItJob") || strings.Contains(command, script[:20]) {
@@ -84,5 +88,69 @@ func TestPowerShellShortScriptStaysOnTheCommandLine(t *testing.T) {
 	command, carried, _ := decoded(t, args, env)
 	if carried != "" || len(env) != 0 || command != "$ProgressPreference='SilentlyContinue';[Console]::OutputEncoding=[Text.Encoding]::UTF8;Write-Output 1" {
 		t.Errorf("env %q command %q", env, command)
+	}
+}
+
+// How a script ends decides the exit code the same way in both forms: on the command line and, for a long script, as a script block. Windows PowerShell on Windows,
+// PowerShell 7 elsewhere when it is installed.
+func TestPowerShellLongAndShortScriptsEndTheSame(t *testing.T) {
+	shell, native := "pwsh", "sh -c 'exit 3'"
+	if runtime.GOOS == "windows" {
+		shell, native = "powershell.exe", "cmd /c exit 3"
+	}
+	if _, err := exec.LookPath(shell); err != nil {
+		t.Skipf("%s is not installed", shell)
+	}
+	run := func(script string) (int, string) {
+		t.Helper()
+		args, env, err := powerShellArgs(script, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := RunBounded(context.Background(), ExecSpec{Name: shell, Args: args, Env: env, Timeout: 2 * time.Minute, MaxOutput: 8192})
+		if r.StartErr != nil || !r.HaveExit {
+			t.Fatalf("start error %v, exit code known: %v", r.StartErr, r.HaveExit)
+		}
+		return r.ExitCode, r.Output
+	}
+	long := "# " + strings.Repeat("😀", 9000) + "\r\n"
+	for _, c := range []struct {
+		script string
+		code   int
+	}{
+		{"Write-Error 'x'; return", 1},
+		{"if(-not (Test-Path './no such file')){ Write-Error 'missing'; return }\r\nWrite-Output 'after'", 1},
+		{native + "; return", 1},
+		{"[int]'abc'; return", 1},
+		{"foreach($i in 1,2){ Write-Error 'x'; return }", 1},
+		{"try{ throw 'x' }catch{ Write-Error 'caught'; return }", 1},
+		{"Write-Error 'x'; break", 1},
+		{native + "; break", 1},
+		{"Write-Error 'x'; continue", 1},
+		{"return", 0},
+		{"Write-Output 'done'; return 5", 0},
+		{"Write-Output 'done'; return\r\nWrite-Output 'after'", 0},
+		{"Write-Output 'done'; break\r\nWrite-Output 'after'", 0},
+		{"Write-Error 'x'; Write-Output 'done'", 0},
+		{"Write-Error 'x'; Write-Output 'done'; return", 0},
+		{"[int]'abc'; Write-Output 'done'", 0},
+		{"exit 3", 3},
+		{"Write-Error 'x'; exit 3", 3},
+		{"Write-Error 'x'; exit 0", 0},
+		{"Write-Error 'x'", 1},
+		{"$ErrorActionPreference='Stop'; Write-Error 'x'; Write-Output 'after'", 1},
+		{"trap{ Write-Output 'trapped'; continue }; throw 'x'; Write-Output 'done'", 0},
+		{"function hello{ return 'done' }; hello", 0},
+	} {
+		shortCode, shortOut := run(c.script)
+		longCode, longOut := run(long + c.script)
+		if shortCode != c.code || longCode != c.code {
+			t.Errorf("%q: short exits with %d, long with %d, want %d\n%s", c.script, shortCode, longCode, c.code, longOut)
+		}
+		for _, word := range []string{"done", "after", "trapped"} {
+			if want := strings.Contains(shortOut, word+"\n") || strings.Contains(shortOut, word+"\r\n"); want != (strings.Contains(longOut, word+"\n") || strings.Contains(longOut, word+"\r\n")) {
+				t.Errorf("%q: output differs:\nshort %q\nlong  %q", c.script, shortOut, longOut)
+			}
+		}
 	}
 }
