@@ -800,6 +800,42 @@ final class CompanyConfigTest extends TestCase
         }
     }
 
+    public function testCancellingARolloutSaysWhichRollbacksGoOnAndACompanyPersonCanCancelThoseWithTheirJobs(): void
+    {
+        $co = $this->companyRevision();
+        $a1 = $this->device($this->a, 'a1');
+        $su = $this->actor(self::SUPER);
+        $svc = $this->h->module->configDeployments();
+        $this->go($svc->createRollout($su, $co->id, [$a1])['rollout_id']);
+        $this->agentSucceeds($a1, $co->contentHash);
+        $rev2 = $this->newCompanyRevision($co, '{"clamd.MaxThreads": 32}');
+        $rollout = $svc->createRollout($su, $rev2->id, [$a1])['rollout_id'];
+        $this->go($rollout);
+        $this->agentSucceeds($a1, $rev2->contentHash);
+        [$s, $j] = $this->call('POST', ['security_config', 'company', 'rollouts', (string) $rollout, 'rollback'], [], ['device_id' => $a1]);
+        $this->assertSame(201, $s);
+        $back = (int) $j['rollback_deployment_id'];
+        $waiting = fn (): int => count(array_filter($this->jobs($a1), static fn (array $x): bool => $x['state'] === 'queued'));
+        $this->assertSame(2, $waiting());
+
+        [$s, $j] = $this->call('POST', ['security_config', 'company', 'rollouts', (string) $rollout, 'cancel']);
+        $this->assertSame([200, [['client_id' => $this->a, 'deployment_id' => $back, 'device_id' => $a1, 'state' => 'queued']]], [$s, $j['open_rollbacks']]);
+        $this->assertSame(2, $waiting(), 'the rollback undoes the rollout: it goes on');
+
+        $cancel = fn (int $as): array => $this->call('POST', ['security_config', 'deployments', (string) $back, 'cancel'], ['client_id' => (string) $this->a], [], $as);
+        $this->assertSame(409, $cancel(self::LIM_A)[0], 'a person of the department only');
+        $this->assertSame(2, $waiting());
+        $this->scope->on = false;   // the host switch does not lock anybody out of ending what runs
+        $this->assertSame(200, $cancel(self::SUPER)[0]);
+        $this->assertSame([0, 'canceled'], [$waiting(), $this->state($back, $a1)]);
+        $this->scope->on = true;
+        $this->assertSame([], $this->call('GET', ['security_config', 'company', 'rollouts', (string) $rollout])[1]['open_rollbacks']);
+        // a department's part of a running rollout is still not cancelled on its own
+        $b1 = $this->device($this->b, 'b1');
+        $part = $svc->createRollout($su, $rev2->id, [$b1])['deployments'][0]['deployment_id'];
+        $this->assertSame(409, $this->call('POST', ['security_config', 'deployments', (string) $part, 'cancel'], ['client_id' => (string) $this->b], [])[0]);
+    }
+
     public function testMigration0079IsRepeatableAndLeavesExistingDeploymentsOutsideARollout(): void
     {
         $dev = $this->device($this->a, 'a1');
@@ -1534,6 +1570,7 @@ final class CompanyConfigTest extends TestCase
         $companyCalls = [
             'createRollout' => fn (ConfigActor $x) => $svc->createRollout($x, $co->id, [$a1]),
             'rolloutStatus' => fn (ConfigActor $x) => $svc->rolloutStatus($x, $ro),
+            'openRollbacks' => fn (ConfigActor $x) => $svc->openRollbacks($x, $ro),
             'startRollout' => fn (ConfigActor $x) => $svc->startRollout($x, $ro),
             'promoteRollout' => fn (ConfigActor $x) => $svc->promoteRollout($x, $ro),
             'removeTestDevice' => fn (ConfigActor $x) => $svc->removeTestDevice($x, $ro, $a1, 'not for you to decide'),
@@ -1545,7 +1582,7 @@ final class CompanyConfigTest extends TestCase
         ];
         foreach ($companyCalls as $name => $call) {
             foreach ([self::LIM_A, self::LIM_B, self::ZERO, self::MINUS, self::NONE, self::TECH] as $user) {
-                if ($user === self::TECH && in_array($name, ['rolloutStatus', 'uncovered'], true)) {
+                if ($user === self::TECH && in_array($name, ['rolloutStatus', 'openRollbacks', 'uncovered'], true)) {
                     continue;   // the technician role may VIEW (it holds security.view and all departments); every other call needs deploy
                 }
                 try {

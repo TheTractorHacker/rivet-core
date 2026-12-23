@@ -79,6 +79,7 @@ final class TenantIsolationMatrixTest extends TestCase
         'ConfigDeploymentService::page' => self::CONFIG_DEPARTMENT_WHY,
         'ConfigDeploymentService::createRollout' => self::CONFIG_COMPANY_WHY,
         'ConfigDeploymentService::rolloutStatus' => self::CONFIG_COMPANY_WHY,
+        'ConfigDeploymentService::openRollbacks' => self::CONFIG_COMPANY_WHY,
         'ConfigDeploymentService::startRollout' => self::CONFIG_COMPANY_WHY,
         'ConfigDeploymentService::promoteRollout' => self::CONFIG_COMPANY_WHY,
         'ConfigDeploymentService::removeTestDevice' => self::CONFIG_COMPANY_WHY,

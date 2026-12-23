@@ -482,7 +482,8 @@ final class SecurityConfigApi
     /** @return array<string,mixed> */
     private function rollout(ConfigActor $actor, int $id, bool $evenWhenOff = false): array
     {
-        return ['id' => $id, 'deployments' => array_map(static fn (array $k): array => ['client_id' => $k['client_id'], 'deployment_id' => $k['deployment_id'], 'state' => $k['state'], 'counts' => (object) $k['counts']], $this->deployments->rolloutStatus($actor, $id, $evenWhenOff))];
+        return ['id' => $id, 'deployments' => array_map(static fn (array $k): array => ['client_id' => $k['client_id'], 'deployment_id' => $k['deployment_id'], 'state' => $k['state'], 'counts' => (object) $k['counts']], $this->deployments->rolloutStatus($actor, $id, $evenWhenOff)),
+            'open_rollbacks' => $this->deployments->openRollbacks($actor, $id)];
     }
 
     private function dispatchRollout(ConfigActor $actor, int $id): void

@@ -263,13 +263,14 @@ final class ConfigDeploymentService
     }
 
     /**
-     * Cancels what has not reached a device yet; a device that is already working finishes and reports.
+     * Cancels what has not reached a device yet; a device that is already working finishes and reports. The rollback of a company-wide rollout's device is cancelled here too,
+     * by a person with the company-wide right (it is a deployment of its own, which {@see cancelRollout()} leaves alone).
      * A deadlock (or error 1020) is repeated up to four times when this call opens the transaction; inside a transaction the caller already opened it is NOT repeated and the exception goes up (see {@see atomically()}, which also says what an audit event's fan-out does on a repeated attempt).
      */
     public function cancel(ConfigActor $actor, int $clientId, int $deploymentId): void
     {
         $this->gate->require();
-        $this->requireDeploy($actor, $clientId, $deploymentId);
+        $this->requireDeploy($actor, $clientId, $deploymentId, true);
         $this->atomically(function () use ($actor, $clientId, $deploymentId): void {
             // the device rows first, in the order of their key (the dispatcher takes the device row before it writes anything that points at the deployment), then the deployment
             $this->sql->all('SELECT device_id FROM security_config_deployment_device WHERE client_id = ? AND deployment_id = ? ORDER BY device_id FOR UPDATE', [$clientId, $deploymentId]);
@@ -1055,7 +1056,8 @@ final class ConfigDeploymentService
     }
 
     /**
-     * Cancels what has not reached a device yet in every department deployment of the rollout.
+     * Cancels what has not reached a device yet in every department deployment of the rollout. A rollback of one of its devices goes on, because it undoes the rollout:
+     * {@see openRollbacks()} lists those, {@see cancel()} ends one.
      * A deadlock (or error 1020) is repeated up to four times when this call opens the transaction; inside a transaction the caller already opened it is NOT repeated and the exception goes up (see {@see atomically()}, which also says what an audit event's fan-out does on a repeated attempt).
      */
     public function cancelRollout(ConfigActor $actor, int $rolloutId): void
@@ -1079,6 +1081,24 @@ final class ConfigDeploymentService
                 }
             });
         });
+    }
+
+    /**
+     * The rollbacks of devices of this rollout that are not finished: deployments of their own, which cancelling the rollout does not end.
+     *
+     * @return list<array{client_id:int,deployment_id:int,device_id:int,state:string}>
+     */
+    public function openRollbacks(ConfigActor $actor, int $rolloutId): array
+    {
+        $this->gate->require();
+        $this->access->requireCompany($actor->userId, SecurityAbility::VIEW, true);
+
+        return array_map(static fn (array $r): array => ['client_id' => (int) $r['client_id'], 'deployment_id' => (int) $r['id'], 'device_id' => (int) $r['device_id'], 'state' => (string) $r['state']], $this->sql->all(
+            'SELECT b.client_id, b.id, dd.device_id, dd.state FROM security_config_deployment d JOIN security_config_deployment b ON b.rollback_of = d.id AND b.client_id = d.client_id
+             JOIN security_config_deployment_device dd ON dd.client_id = b.client_id AND dd.deployment_id = b.id
+             WHERE d.rollout_id = ? AND dd.state NOT IN (\'successful\', \'failed\', \'rolled_back\', \'canceled\') ORDER BY b.id, dd.device_id',
+            [$rolloutId]
+        ));
     }
 
     /** Puts a failed or offline device of the rollout back in the queue (a person's decision). */
@@ -1156,14 +1176,23 @@ final class ConfigDeploymentService
      * What a department person may do with a deployment: a deployment of a company-wide revision belongs to its rollout and to the company-wide right, so a
      * person with the right on this department only is refused (the message names nothing of the other departments). Everything else as before.
      */
-    private function requireDeploy(ConfigActor $actor, int $clientId, int $deploymentId): void
+    private function requireDeploy(ConfigActor $actor, int $clientId, int $deploymentId, bool $cancel = false): void
     {
         if ($this->viaRollout) {
             return;   // a rollout method checked the company-wide right
         }
         $this->access->require($actor->userId, SecurityAbility::CONFIG_DEPLOY, $clientId);
-        $rev = $this->sql->val('SELECT revision_id FROM security_config_deployment WHERE client_id = ? AND id = ?', [$clientId, $deploymentId]);
-        if ($rev !== null && $rev !== false && $this->sql->one('SELECT id FROM security_config_revision WHERE client_id = 0 AND id = ?', [(int) $rev]) !== null) {
+        $dep = $this->sql->one('SELECT revision_id, rollback_of FROM security_config_deployment WHERE client_id = ? AND id = ?', [$clientId, $deploymentId]);
+        if ($dep !== null && $this->sql->one('SELECT id FROM security_config_revision WHERE client_id = 0 AND id = ?', [(int) $dep['revision_id']]) !== null) {
+            if ($cancel && $dep['rollback_of'] !== null) {
+                try {
+                    $this->access->requireCompany($actor->userId, SecurityAbility::CONFIG_DEPLOY, true);   // ending what runs stays possible when the host switch goes off
+
+                    return;
+                } catch (\RivetCore\Contracts\AccessDenied) {
+                    // the same answer as for every other action below
+                }
+            }
             throw new ConfigConflict('This deployment is part of the company-wide configuration. Only a person with access to all departments changes it.');
         }
     }

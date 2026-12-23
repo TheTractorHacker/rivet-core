@@ -11213,6 +11213,7 @@
                 "create": "create(RivetCore\\Security\\Config\\ConfigActor $actor, int $clientId, int $revisionId, array $deviceIds, array $testDeviceIds = [], ?DateTimeImmutable $scheduledAt = NULL): int",
                 "createRollout": "createRollout(RivetCore\\Security\\Config\\ConfigActor $actor, int $revisionId, array $deviceIds, array $testDeviceIds = [], ?DateTimeImmutable $scheduledAt = NULL): array",
                 "devices": "devices(?int $actorUserId, int $clientId, int $deploymentId): array",
+                "openRollbacks": "openRollbacks(RivetCore\\Security\\Config\\ConfigActor $actor, int $rolloutId): array",
                 "overriddenLayer": "overriddenLayer(RivetCore\\Security\\Config\\ConfigRevision $rev, int $deviceId): ?string",
                 "page": "page(?int $actorUserId, int $clientId, ?RivetCore\\Security\\Config\\DeploymentState $state, int $limit, int $offset): array",
                 "plan": "plan(int $clientId, int $deploymentId, int $deviceId, ?int $actorUserId = NULL): array",
