@@ -491,7 +491,7 @@ MeshCentral installer also get the proxy variables (`http_proxy`, `https_proxy`,
 **Reboot** persists `succeeded`, reports it, and only then schedules `shutdown.exe /r /t <delay>`; it is never retried.
 
 **Execution** (`powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand <base64 UTF-16LE>`): the absolute
-`System32\WindowsPowerShell\v1.0` path is used, the script and `params` (as a `$Params` object) travel inside the encoded command so no
+`System32\WindowsPowerShell\v1.0` path is used, the script travels inside the encoded command and `params` (as a `$Params` object) in the environment, so no
 server text is ever interpolated into a command line; minimal environment; stdin closed; no console window. Timeout kills the
 process tree (EXEC-A1-6, `internal/proctree`): on Linux a per-job cgroup v2 under the agent's own cgroup, entered at clone time
 (`CLONE_INTO_CGROUP`) and killed with `cgroup.kill`, so a child that left the process group with `setsid` or was orphaned dies too; where
@@ -501,8 +501,9 @@ suspended, assigned, resumed; UNVERIFIED), else `taskkill /T /F` as before. The 
 same kind of container. A job that ends normally keeps what it deliberately left running (as before; `ExecSpec.KillTreeOnExit` turns that
 off for the restricted and user contexts). The unit file does not set `Delegate=yes`: the job cgroups enable no controller, which systemd
 tolerates, and `KillMode=control-group` still kills them with the agent. stdout+stderr are merged and capped at `max_output_bytes` with a
-truncation marker. Concurrency is `max_concurrent_jobs` (default 1 = strictly serial). Scripts longer than ~10,000 characters do not fit
-`-EncodedCommand` (command line limit) and fail with `cannot_launch`.
+truncation marker. Concurrency is `max_concurrent_jobs` (default 1 = strictly serial). A script that does not fit `-EncodedCommand`
+(command line limit, about 11,000 characters with the parameters) travels in the process environment (`RIVETIT_JOB_SCRIPT_1`, `_2`, ...) like the parameters:
+no file is written, the command line only puts the parts together, removes them from the environment and runs them.
 
 **Redaction** (`internal/jobs/redact.go`) removes, before output leaves the machine: `Bearer`/`Basic` credentials, `password|secret|token|api key|...=value`
 assignments (also with a prefix such as `DB_PASSWORD=`; an unquoted value after a password-like name, `password`, `passwd`, `passphrase`, is masked to the

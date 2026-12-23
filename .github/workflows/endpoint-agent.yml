@@ -191,7 +191,7 @@ jobs:
 
   windows-test:
     # The Windows code of the quarantine (handles opened without following reparse points, rename by handle, junctions in every position, a drive root,
-    # restore) and of the configuration apply, run on a real Windows runner (administrator rights: junctions can be created).
+    # restore), of the configuration apply and the start of PowerShell scripts, run on a real Windows runner (administrator rights: junctions can be created).
     runs-on: windows-latest
     defaults:
       run:
@@ -208,6 +208,10 @@ jobs:
       - name: go test (clamav, secconfig)
         shell: bash
         run: go test -count=1 -v ./internal/clamav ./internal/secconfig
+
+      - name: go test (PowerShell scripts longer than a command line)
+        shell: bash
+        run: go test -count=1 -v -run 'TestPowerShell' ./internal/jobs
 
   linux-session-groups:
     # The group check of current_user (an account taken out of a group while its systemd user manager runs is refused) against a REAL systemd user
