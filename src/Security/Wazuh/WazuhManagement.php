@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace RivetCore\Security\Wazuh;
 
+use RivetCore\Contracts\AccessDenied;
 use RivetCore\Contracts\AccessPolicyInterface;
 use RivetCore\Security\SecurityAbility;
 use RivetCore\Security\SecurityAccess;
@@ -53,6 +54,9 @@ final class WazuhManagement
         private readonly ?WazuhLinkStore $links = null,
         private readonly bool $autoMatchByName = false,
         private readonly ?SecurityRoleResolver $roles = null,
+        private readonly ?WazuhAgentSnapshotStore $snapshots = null,
+        private readonly ?WazuhSlowMemory $slow = null,
+        private readonly ?WazuhTransport $longTransport = null,
     ) {
         $this->access = new SecurityAccess($policy);
     }
@@ -76,13 +80,14 @@ final class WazuhManagement
         $this->access->require($actor, SecurityAbility::MANAGE, $clientId);
         $actorUserId = is_int($actor) ? $actor : null;
         $conn = $this->connection($clientId);
-        $api = new WazuhManagerClient($conn, $this->transport);
+        $api = $this->longClient($conn);
         $global = $this->usesGlobal($clientId);
         $scope = $global ? SecurityIntegrationStore::GLOBAL_CLIENT_ID : $clientId;
         // the company-wide row is the company-wide run's: a run for one client of it never writes it (only a client's own connection has a row of its own here)
         $recordState = $recordState && !$global;
         try {
             $agents = $api->agents();
+            $this->snapshots?->write($conn->identity, $agents, $scope);
         } catch (\Throwable $e) {
             if ($recordState) {
                 $this->state?->recordFailure($scope, $e instanceof WazuhException ? $e->getMessage() : 'The Wazuh sync failed.');
@@ -180,7 +185,8 @@ final class WazuhManagement
         $actorUserId = is_int($actor) ? $actor : null;
         $conn = $this->connection($served[0]);
         try {
-            $agents = (new WazuhManagerClient($conn, $this->transport))->agents();
+            $agents = $this->longClient($conn)->agents();
+            $this->snapshots?->write($conn->identity, $agents, SecurityIntegrationStore::GLOBAL_CLIENT_ID);
         } catch (\Throwable $e) {
             if ($recordState) {
                 $this->state?->recordFailure(SecurityIntegrationStore::GLOBAL_CLIENT_ID, $e instanceof WazuhException ? $e->getMessage() : 'The Wazuh sync failed.');
@@ -556,6 +562,193 @@ final class WazuhManagement
         return array_map(static fn (WazuhAgent $a): array => ['agent' => $a, 'device_id' => $links[$a->id] ?? null], $agents);
     }
 
+    /** A manual refresh within this many seconds of the stored read is answered from it (the manager is not asked again and again). */
+    public const REFRESH_MIN_SECONDS = 15;
+
+    /** After a failed live read the manager is not asked again for this long (a refused sign-in: {@see AUTH_PAUSE_SECONDS}). */
+    public const FAILED_PAUSE_SECONDS = 60;
+    public const AUTH_PAUSE_SECONDS = 300;
+
+    /**
+     * The agents of several clients in one answer, for the "Managed agents" page: the manager is asked **at most once per connection** (and not at all when the
+     * last sync stored its list, {@see WazuhAgentSnapshotStore}), however many clients share the connection. `$refresh` asks the manager live (answered from the
+     * stored list when that is younger than {@see REFRESH_MIN_SECONDS}); a connection that does not answer is shown from its stored list with its age and an `error`.
+     *
+     * The same rules as {@see agents()} and {@see groups()} hold for each client: `security.view` on the client (a client the caller may not see is left out, as
+     * is one without a Wazuh connection), {@see readableOf()} decides which agents are the client's (a waiting, hidden or suspended link shows nothing), a client
+     * of the company-wide connection sees only the agents linked to its own devices, and its groups and counts come from those agents only. An administrator also
+     * gets `unlinked` (agents of a company-wide connection that no client's link owns, with name and address) and `all_groups` (every group with the fleet's
+     * count); nobody else ever sees an agent of nobody they may see.
+     *
+     * @param list<int> $clientIds the clients to read (the caller's visible ones)
+     * @return array{
+     *   connections:list<array{scope:int,clients:list<int>,read_at:?\DateTimeImmutable,age_seconds:?int,live:bool,stored:bool,error:?string,waiting:int,complete:bool,agents_total:?int,paused_until:?\DateTimeImmutable}>,
+     *   items:list<array{client_id:int,agent:WazuhAgent,device_id:?int}>,
+     *   groups:list<WazuhGroup>,
+     *   unlinked:?list<WazuhAgent>,
+     *   all_groups:?list<WazuhGroup>
+     * }
+     * @throws WazuhException when the Wazuh switches are off
+     */
+    public function agentOverview(?int $actorUserId, array $clientIds, bool $refresh = false): array
+    {
+        $this->requireSwitches();
+        $byKey = [];   // connection identity => ['conn' => WazuhConnection, 'clients' => list<int>, 'global' => bool]
+        foreach (array_values(array_unique(array_filter(array_map('intval', $clientIds), static fn (int $c): bool => $c > 0))) as $c) {
+            try {
+                $this->access->require($actorUserId, SecurityAbility::VIEW, $c);
+                $conn = $this->connections->resolve($c);
+            } catch (AccessDenied|WazuhException) {
+                continue;
+            }
+            if ($conn === null) {
+                continue;
+            }
+            $k = $conn->identity !== '' ? $conn->identity : 'client:' . $c;
+            $byKey[$k]['conn'] = $conn;
+            $byKey[$k]['global'] = $this->usesGlobal($c);
+            $byKey[$k]['clients'][] = $c;
+        }
+        $isAdmin = true;
+        try {
+            $this->access->requireAdministrator($actorUserId, SecurityIntegrationStore::GLOBAL_CLIENT_ID, $this->roles);
+        } catch (\Throwable) {
+            $isAdmin = false;
+        }
+        $out = ['connections' => [], 'items' => [], 'groups' => [], 'unlinked' => $isAdmin ? [] : null, 'all_groups' => $isAdmin ? [] : null];
+        $groups = [];
+        $allGroups = [];
+        $now = time();
+        foreach ($byKey as $key => $c) {
+            /** @var WazuhConnection $conn */
+            $conn = $c['conn'];
+            $key = $conn->identity;
+            $stored = $key !== '' ? $this->snapshots?->read($key) : null;
+            $agents = $stored === null ? null : $stored['agents'];
+            $readAt = $stored === null ? null : $stored['read_at'];
+            $complete = $stored === null || $stored['complete'];
+            $total = $stored === null ? null : $stored['total'];
+            $live = false;
+            $error = null;
+            $pausedUntil = null;
+            $young = $readAt !== null && $now - $readAt->getTimestamp() < self::REFRESH_MIN_SECONDS;
+            if ($agents === null || ($refresh && !$young)) {
+                $pause = $key !== '' ? $this->slow?->note('live:' . $key) : null;
+                if ($pause !== null) {
+                    // a live read failed a moment ago (a refused sign-in waits longer): the manager is not asked again, the stored list is shown
+                    $pausedUntil = $pause['until'];
+                    $error = ($pause['reason'] === 'auth' ? 'The manager refused the credentials. ' : 'The manager did not give its list a moment ago. ') . 'It is not asked again until ' . $pause['until']->format('H:i') . ' UTC.';
+                } elseif ($this->snapshots !== null && !$this->snapshots->lock($key, $agents === null ? 5 : 0)) {
+                    // somebody else is reading it right now: this request shows what is stored
+                    $stored = $this->snapshots->read($key);
+                    $agents = $stored === null ? null : $stored['agents'];
+                    $readAt = $stored === null ? null : $stored['read_at'];
+                    $complete = $stored === null || $stored['complete'];
+                    $total = $stored === null ? null : $stored['total'];
+                    $error = $agents === null ? 'The list is being read by someone else. Try again in a moment.' : null;
+                } else {
+                    try {
+                        $again = $key !== '' ? $this->snapshots?->read($key) : null;   // a list stored while this request waited for the lock
+                        if ($again !== null && $agents !== null && $now - $again['read_at']->getTimestamp() < self::REFRESH_MIN_SECONDS) {
+                            [$agents, $readAt, $complete, $total] = [$again['agents'], $again['read_at'], $again['complete'], $again['total']];
+                        } else {
+                            $agents = (new WazuhManagerClient($conn, $this->transport))->agents();
+                            $readAt = new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
+                            $live = true;
+                            $complete = true;
+                            $total = count($agents);
+                            $this->snapshots?->write($key, $agents, $c['global'] ? SecurityIntegrationStore::GLOBAL_CLIENT_ID : $c['clients'][0]);
+                            if ($key !== '') {
+                                $this->slow?->clear('live:' . $key);
+                            }
+                        }
+                    } catch (\Throwable $e) {
+                        $code = $e instanceof WazuhException ? $e->getCode() : 0;
+                        $error = $e instanceof WazuhException ? $e->getMessage() : 'The Wazuh manager did not answer.';
+                        if ($key !== '' && $code !== WazuhException::SKIPPED && !($e instanceof WazuhException && !$e->fullShare)) {
+                            // not asked again for a while: a refused sign-in is not tried again and again (the manager may block our address)
+                            $secs = $code === WazuhException::AUTH ? self::AUTH_PAUSE_SECONDS : self::FAILED_PAUSE_SECONDS;
+                            $this->slow?->mark('live:' . $key, $secs, $code === WazuhException::AUTH ? 'auth' : 'failed');
+                            $error .= ' It is not asked again for ' . intdiv($secs, 60) . ' minute' . ($secs >= 120 ? 's' : '') . '.';
+                        }
+                    } finally {
+                        $this->snapshots?->unlock($key);
+                    }
+                }
+            }
+            if ($error === null && $readAt !== null && !$live && $this->state !== null) {
+                // the list is the stored one: if the last sync of this connection failed, say so (the age alone does not tell why it is old)
+                $st = $this->state->get($c['global'] ? SecurityIntegrationStore::GLOBAL_CLIENT_ID : $c['clients'][0]);
+                if ($st !== null && $st['last_error'] !== null && ($st['last_success_at'] === null || $st['last_attempt_at'] > $st['last_success_at'])) {
+                    $error = 'The last sync failed: ' . $st['last_error'];
+                }
+            }
+            $waiting = 0;
+            $linkedAny = [];
+            if ($agents !== null) {
+                $byId = self::byId($agents);
+                foreach ($c['clients'] as $client) {
+                    $ready = $this->readableOf($client, $conn, $agents);
+                    $waiting += count($ready['waiting']);
+                    $links = $ready['links'];
+                    foreach ($agents as $a) {
+                        if (isset($links[$a->id])) {
+                            $out['items'][] = ['client_id' => $client, 'agent' => $a, 'device_id' => $links[$a->id]];
+                            foreach ($a->groups as $g) {
+                                $groups[$g] = ($groups[$g] ?? 0) + 1;
+                            }
+                        } elseif (!$c['global']) {
+                            $out['items'][] = ['client_id' => $client, 'agent' => $a, 'device_id' => null];   // a client's own manager: all its agents, as agents() lists them
+                            foreach ($a->groups as $g) {
+                                $groups[$g] = ($groups[$g] ?? 0) + 1;
+                            }
+                        }
+                    }
+                }
+                if ($isAdmin && $c['global']) {
+                    // what no client owns: every readable link of every client the connection serves (also those the caller did not ask for) takes its agent out
+                    foreach ($this->globalScope()?->servedClients() ?? $c['clients'] as $served) {
+                        $linkedAny += $this->readableOf($served, $conn, $agents)['links'];
+                    }
+                    foreach ($byId as $id => $a) {
+                        if (!isset($linkedAny[$id])) {
+                            $out['unlinked'][] = $a;
+                        }
+                    }
+                    foreach ($agents as $a) {
+                        foreach ($a->groups as $g) {
+                            $allGroups[$g] = ($allGroups[$g] ?? 0) + 1;
+                        }
+                    }
+                }
+            }
+            if (!$complete) {
+                $error = ($error === null ? '' : $error . ' ') . 'The stored list is not complete: the manager has ' . (int) $total . ' agents and only the first ' . WazuhAgentSnapshotStore::MAX_AGENTS . ' are kept. Refresh to read the whole list.';
+            }
+            $out['connections'][] = [
+                'scope' => $c['global'] ? SecurityIntegrationStore::GLOBAL_CLIENT_ID : $c['clients'][0],
+                'clients' => $c['clients'],
+                'read_at' => $agents === null ? null : $readAt,
+                'age_seconds' => $agents === null || $readAt === null ? null : max(0, $now - $readAt->getTimestamp()),
+                'live' => $live,
+                'stored' => $agents !== null && !$live,
+                'error' => $error,
+                'waiting' => $waiting,
+                'complete' => $complete,
+                'agents_total' => $total,
+                'paused_until' => $pausedUntil,
+            ];
+        }
+        ksort($groups);
+        ksort($allGroups);
+        $out['groups'] = array_map(static fn (string $g, int $n): WazuhGroup => new WazuhGroup($g, $n), array_keys($groups), array_values($groups));
+        if ($isAdmin) {
+            $out['all_groups'] = array_map(static fn (string $g, int $n): WazuhGroup => new WazuhGroup($g, $n), array_keys($allGroups), array_values($allGroups));
+        }
+
+        return $out;
+    }
+
     /**
      * The manager's groups. Needs `security.view`. A client that uses the company-wide connection sees only the groups its own linked agents are in, with
      * `agentCount` counting only those agents: not the other clients' group names, and not the fleet's size.
@@ -649,9 +842,11 @@ final class WazuhManagement
      * Name matches of the company-wide connection that wait for a person: one row per agent and candidate device. They show host names of every client, so they
      * need an administrator at the role level: `security.manage` and `wazuh.manager.edit` on client 0 and the `super_admin` role.
      *
+     * One page: `$limit` rows (at most 500) with an id above `$afterId`, in id order; the next page starts after the last id.
+     *
      * @return list<array{id:int,agent_id:string,agent_name:string,client_id:int,device_id:int,device_hostname:?string,state:string,created_at:string,current_agent_name:?string,current_agent_ip:?string,current_agent_state:string}>
      */
-    public function suggestions(?int $actorUserId, string $state = WazuhLinkStore::PENDING): array
+    public function suggestions(?int $actorUserId, string $state = WazuhLinkStore::PENDING, int $limit = 500, int $afterId = 0): array
     {
         $this->requireCompanyAdmin($actorUserId);
         if (!in_array($state, [WazuhLinkStore::PENDING, WazuhLinkStore::REJECTED], true)) {
@@ -660,7 +855,7 @@ final class WazuhManagement
 
         $served = $this->globalScope()?->servedClients() ?? [];
 
-        return $this->withCurrentAgent($this->links?->suggestions($state, 500, $served === [] ? null : $this->connection($served[0])->identity) ?? []);
+        return $this->withCurrentAgent($this->links?->suggestions($state, max(1, min(500, $limit)), $served === [] ? null : $this->connection($served[0])->identity, $afterId) ?? []);
     }
 
     /**
@@ -913,21 +1108,27 @@ final class WazuhManagement
     /**
      * A person picks the agent for a computer: the way out when a restore or a confirm is refused. It is a decision of an administrator (company-wide actions need
      * `super_admin`), audited, and it clears an earlier rejection of the pair. The agent must be on the manager, the computer one of the client, and the agent not
-     * linked to another computer (of this client or, under the company-wide connection, of another client).
+     * linked to another computer (of this client or, under the company-wide connection, of another client). A computer whose link to
+     * another agent is in force is refused: unlink it first (a hidden or waiting link is what this replaces). `$expectedName` is the agent name the person saw
+     * when choosing; when the agent with that id has another name now (ids handed out again), nothing is linked.
      *
-     * @throws WazuhException when the agent is not on the manager or belongs to another computer
+     * @throws WazuhException when the agent is not on the manager, belongs to another computer, has another name than expected, or the computer is linked already
      * @throws \InvalidArgumentException when the computer is not one of the client's
      */
-    public function linkDevice(?int $actorUserId, int $clientId, int $deviceId, string $agentId): void
+    public function linkDevice(?int $actorUserId, int $clientId, int $deviceId, string $agentId, ?string $expectedName = null): void
     {
         $this->requireCompanyAdmin($actorUserId);
         $this->requireSwitches();
         $links = $this->requireLinks();
         $conn = $this->connection($clientId);
-        $byId = self::byId((new WazuhManagerClient($conn, $this->transport))->agents());
+        $all = $this->longClient($conn)->agents();
+        $byId = self::byId($all);
         $agent = $byId[$agentId] ?? null;
         if ($agent === null) {
             throw new WazuhException('That agent is not on the manager.', WazuhException::REFUSED);
+        }
+        if ($expectedName !== null && mb_strtolower(trim($agent->name)) !== mb_strtolower(trim($expectedName))) {
+            throw new WazuhException('The agent with that id is another computer now. Read the agent list again and choose the agent again.', WazuhException::REFUSED);
         }
         $known = false;
         foreach ($this->directory->candidates($clientId) as $d) {
@@ -936,6 +1137,16 @@ final class WazuhManagement
         if (!$known) {
             throw new \InvalidArgumentException('That device does not belong to this client.');
         }
+        // a link that is in force and whose agent is still on the manager is ended by a person first; one whose agent is gone from the manager (the computer enrolled
+        // again) or that waits for a person is what this action replaces, without resolving anything
+        $theirs = array_search($deviceId, $this->readableOf($clientId, $conn, $all)['links'], true);
+        $replaced = null;
+        if ($theirs !== false && (string) $theirs !== $agentId) {
+            if (isset($byId[(string) $theirs])) {
+                throw new WazuhException('That computer is linked to another agent already. Unlink it first.', WazuhException::REFUSED);
+            }
+            $replaced = (string) $theirs;
+        }
         $clients = $this->usesGlobal($clientId) ? ($this->globalScope()?->servedClients() ?? [$clientId]) : [$clientId];
         foreach ($clients as $c) {
             $owned = $this->linksOf($c, $conn, true)[$agentId] ?? null;
@@ -943,8 +1154,15 @@ final class WazuhManagement
                 throw new WazuhException('That agent is linked to another computer.', WazuhException::REFUSED);
             }
         }
-        $this->putLink($clientId, $deviceId, $agentId, $conn, $agent);
-        $links->consume($conn->identity, $agentId);
+        // every check is done: ending the old link and making the new one is one step, so a refusal never leaves a computer without its link
+        $make = function () use ($clientId, $deviceId, $agentId, $conn, $agent, $links, $replaced): void {
+            if ($replaced !== null) {
+                $this->links?->purgeAgent($clientId, $replaced);
+            }
+            $this->putLink($clientId, $deviceId, $agentId, $conn, $agent);
+            $links->consume($conn->identity, $agentId);
+        };
+        $this->links !== null ? $this->links->atomically($make) : $make();
         $this->audit->record(self::AUDIT_LINK_MANUAL, $actorUserId, 'client', $clientId, 'Wazuh agent linked to a computer by a person', ['client_id' => $clientId, 'device_id' => $deviceId, 'agent_id' => $agentId]);
     }
 
@@ -969,7 +1187,7 @@ final class WazuhManagement
             throw new WazuhException('This connection is not held.', WazuhException::REFUSED);
         }
         $conn = $this->connection($clients[0]);
-        $agents = (new WazuhManagerClient($conn, $this->transport))->agents();
+        $agents = $this->longClient($conn)->agents();
         $byId = self::byId($agents);
         $adopted = 0;
         $hide = [];
@@ -1091,6 +1309,15 @@ final class WazuhManagement
         }
 
         return $conn;
+    }
+
+    /**
+     * The client of the actions that are a decision of a person or a sync (sync, accept a rebuild, link by hand): they use the transport's own, longer limit,
+     * not the short budget of a page ({@see BudgetedWazuhTransport}). Reading a page's lists and group changes use the budgeted one.
+     */
+    private function longClient(WazuhConnection $conn): WazuhManagerClient
+    {
+        return new WazuhManagerClient($conn, $this->longTransport ?? $this->transport);
     }
 
     private function api(int $clientId): WazuhManagerApi

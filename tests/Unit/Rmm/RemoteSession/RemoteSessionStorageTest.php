@@ -105,8 +105,9 @@ final class RemoteSessionStorageTest extends TestCase
                 '0077_clamav_apply_attempts',
                 '0078_clamav_apply_claims',
                 '0079_config_rollouts',
+                '0080_wazuh_agent_snapshot',
             ],
-            array_slice($ids, -25),
+            array_slice($ids, -26),
             'update this when a later migration is added',
         );
         $this->assertSame($ids, array_values(array_unique($ids)));

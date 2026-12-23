@@ -365,6 +365,7 @@ final class SecurityIntegrationStore
             $purge->purgeClient($clientId);
         }
         $purge->forgetState($clientId);
+        (new Wazuh\WazuhAgentSnapshotStore($this->sql))->forgetScope($clientId);   // its stored agent list goes too
     }
 
     private function assertKey(int $clientId, string $provider): void
