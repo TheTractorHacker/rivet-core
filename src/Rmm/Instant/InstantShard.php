@@ -185,6 +185,7 @@ final class InstantShard
         $this->sendQueued();
         if ($now >= $this->nextSweep) {
             $this->nextSweep = $now + 1.0;
+            $this->readKey();
             $this->sweep($now);
         }
         if ($now >= $this->nextStatus) {
@@ -330,8 +331,7 @@ final class InstantShard
         }
         $who = InstantTicket::verify($this->key, $ticket, time());
         if ($who === null || $who['iat'] * 1000 <= ($this->denied[$who['device']] ?? -1)) {
-            ++$this->count['refused_ticket'];
-            $this->answer($id, 401, ['error' => 'The ticket is not valid; the next check-in brings a new one.', 'code' => 'ticket_invalid']);
+            $this->refuseTicket($id);
 
             return;
         }
@@ -372,6 +372,12 @@ final class InstantShard
         if (count($this->byDevice[$dev]) > InstantProtocol::DEVICE_HELD_MAX) {
             $this->answer($this->byDevice[$dev][0], 200, ['check_jobs' => false]);
         }
+    }
+
+    private function refuseTicket(int $id): void
+    {
+        ++$this->count['refused_ticket'];
+        $this->answer($id, 401, ['error' => 'The ticket is not valid; the next check-in brings a new one.', 'code' => 'ticket_invalid']);
     }
 
     private function allow(int $dev): bool
@@ -420,6 +426,23 @@ final class InstantShard
 
     // ------------------------------------------------------------------ upkeep
 
+    /**
+     * The web application replaces the key when instant delivery is switched off ({@see InstantFiles::rotateKey()}). Everybody who waits with a ticket of the old one is told
+     * that it is not valid any more, and waits for the next check-in. A key that cannot be read changes nothing.
+     */
+    private function readKey(): void
+    {
+        $key = $this->files->key();
+        if ($key === '' || $key === $this->key) {
+            return;
+        }
+        $this->key = $key;
+        $this->queue = [];
+        foreach (array_keys(array_filter($this->conns, static fn (array $c): bool => $c['dev'] !== 0)) as $id) {
+            $this->refuseTicket($id);
+        }
+    }
+
     private function sweep(float $now): void
     {
         foreach ($this->conns as $id => $c) {
@@ -441,7 +464,7 @@ final class InstantShard
     private function writeStatus(): void
     {
         $this->nextStatus = self::clock() + InstantProtocol::STATUS_EVERY_S;
-        $this->files->write($this->files->status($this->shard), (string) json_encode(['at' => time(), 'pid' => getmypid(), 'shard' => $this->shard, 'started_at' => $this->startedAt,
+        $this->files->write($this->files->status($this->shard), (string) json_encode(['at' => time(), 'pid' => getmypid(), 'shard' => $this->shard, 'follows_key' => true, 'started_at' => $this->startedAt,
             'connected' => count($this->byDevice), 'limit' => $this->maxConnections, 'pending' => count($this->pending), 'last_connect_at' => $this->lastConnectAt, 'last_full_at' => $this->lastFullAt] + $this->count
             + ['memory_bytes' => memory_get_peak_usage(true), 'devices' => array_keys($this->byDevice)]));
     }

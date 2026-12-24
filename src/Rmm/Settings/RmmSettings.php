@@ -326,6 +326,7 @@ final class RmmSettings
 
     /** @var (\Closure(): void)|null called after a write that touches a column the state file mirrors */
     private ?\Closure $stateListener = null;
+    private ?\Closure $instantOffListener = null;
 
     /** @var (\Closure(): void)|null called when the master switch goes from off to on (the warm start of {@see \RivetCore\Rmm\Capacity\HerdControl}) */
     private ?\Closure $enableListener = null;
@@ -349,6 +350,22 @@ final class RmmSettings
     public function onStateChange(?\Closure $listener): void
     {
         $this->stateListener = $listener;
+    }
+
+    /**
+     * Called after a {@see set()} that switched instant job delivery off: the `instant_jobs` or `jobs` sub-switch, or the module itself. A failing listener never fails the write.
+     *
+     * @internal
+     * @param \Closure(): void|null $listener
+     */
+    public function onInstantOff(?\Closure $listener): void
+    {
+        $this->instantOffListener = $listener;
+    }
+
+    private function instantOn(): bool
+    {
+        return $this->enabled() && $this->featureOn('instant_jobs') && $this->featureOn('jobs');
     }
 
     /**
@@ -479,6 +496,11 @@ final class RmmSettings
             $sets[] = "`$k` = ?";
             $params[] = $v;
         }
+        $instantWasOn = false;
+        if ($this->instantOffListener !== null && (array_key_exists('features_json', $values) || array_key_exists('enabled', $values))) {
+            $this->get(true);
+            $instantWasOn = $this->instantOn();
+        }
         if ($sets !== []) {
             $this->sql->run('UPDATE endpoint_agent_settings SET ' . implode(', ', $sets) . ' WHERE id = 1', $params);
         }
@@ -492,6 +514,15 @@ final class RmmSettings
                 ($this->stateListener)();
             } catch (\Throwable $e) {
                 error_log('rmm state file: ' . $e->getMessage());
+            }
+        }
+        if ($instantWasOn && $this->instantOffListener !== null) {
+            try {
+                if (!$this->instantOn()) {
+                    ($this->instantOffListener)();
+                }
+            } catch (\Throwable $e) {
+                error_log('rmm instant delivery: ' . get_class($e));
             }
         }
     }

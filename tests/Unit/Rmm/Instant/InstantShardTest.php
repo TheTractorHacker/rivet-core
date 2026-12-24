@@ -125,6 +125,31 @@ final class InstantShardTest extends TestCase
         self::assertNull($this->answer($this->ask($this->ticket(2))), 'other devices are untouched');
     }
 
+    /** Switching off replaces the key: nobody keeps waiting, no old ticket gets in, also after a restart. */
+    public function testANewKeyEndsEveryConnectionAndEveryOldTicket(): void
+    {
+        $old = $this->ticket(7);
+        $a = $this->ask($old);
+        $b = $this->ask($this->ticket(8));
+        self::assertNull($this->answer($a));
+        self::assertTrue($this->files->rotateKey());
+        self::assertSame([], glob($this->dir . '/*.tmp'));
+        usleep(1_050_000);
+        $this->ticks();
+        self::assertSame([401, 'ticket_invalid'], [($x = $this->answer($a))[0] ?? 0, $x[1]['code'] ?? '']);
+        self::assertSame(401, $this->answer($b)[0] ?? 0);
+        self::assertSame(401, $this->answer($this->ask($old))[0] ?? 0);
+        $new = $this->ask($this->ticket(7));
+        self::assertNull($this->answer($new), 'a ticket of the new key waits as usual');
+        file_put_contents($this->dir . '/key', 'broken');
+        usleep(1_050_000);
+        $this->ticks();
+        self::assertNull($this->answer($new), 'a key that cannot be read changes nothing');
+        self::assertTrue($this->files->rotateKey());
+        $this->start();
+        self::assertSame(401, $this->answer($this->ask($old))[0] ?? 0, 'a restarted process does not know the old key');
+    }
+
     public function testOneDeviceCannotTakeEveryPlace(): void
     {
         $s = [];

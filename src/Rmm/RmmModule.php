@@ -363,6 +363,10 @@ final class RmmModule
             $this->settings->onEnable(function (): void {
                 $this->herd()->startWarmStart();
             });
+            // Instant delivery switched off: the tickets that are out are refused from now on.
+            $this->settings->onInstantOff(function (): void {
+                $this->instantDelivery()->dropAll();
+            });
         }
 
         return $this->settings;
