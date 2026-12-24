@@ -83,6 +83,7 @@ final class SecuritySystemActorTest extends TestCase
         }
         sort($mentions);
         $this->assertSame([
+            'Security/Config/ConfigAccess.php',
             'Security/SecurityAccess.php',
             'Security/SecurityFindingStore.php',
             'Security/SecurityIntegrationStore.php',

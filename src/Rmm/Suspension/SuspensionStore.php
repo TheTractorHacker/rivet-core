@@ -67,6 +67,18 @@ final class SuspensionStore
         return array_map(self::row(...), $rows);
     }
 
+    /** {@see forDevice()} as a condition on the device table under `$alias`: an active suspension reaches the device. No parameters. */
+    public static function reaches(string $alias): string
+    {
+        return "EXISTS (SELECT 1 FROM rmm_exec_suspensions s WHERE s.active_scope IS NOT NULL AND (
+            s.scope_type = 'instance'
+            OR (s.scope_type = 'client' AND s.scope_id = $alias.client_id)
+            OR (s.scope_type = 'site' AND s.scope_id = $alias.location_id AND s.scope_id > 0 AND s.client_id = $alias.client_id)
+            OR (s.scope_type = 'device' AND s.scope_id = $alias.device_id)
+            OR (s.scope_type = 'group' AND (EXISTS (SELECT 1 FROM rmm_group_devices sgd WHERE sgd.group_id = s.scope_id AND sgd.device_id = $alias.device_id)
+                OR EXISTS (SELECT 1 FROM rmm_group_tags sgt JOIN rmm_device_tags sdt ON sdt.tag_id = sgt.tag_id WHERE sgt.group_id = s.scope_id AND sdt.device_id = $alias.device_id)))))";
+    }
+
     /** @return array<string,mixed>|null */
     public function find(int $suspensionId): ?array
     {

@@ -7,6 +7,7 @@ namespace RivetCore\Documents;
 use RivetCore\Audit\AuditService;
 use RivetCore\Contracts\ClockInterface;
 use RivetCore\Database\DatabaseInterface;
+use RivetCore\Database\TransactionGuard;
 
 /**
  * {@see DocumentTemplateStoreInterface} on the Core tables `doc_templates` and `doc_template_versions` (migration 0062).
@@ -97,7 +98,7 @@ final class DbDocumentTemplateStore implements DocumentTemplateStoreInterface
 
     public function archiveTemplate(int $templateId, ?int $actorUserId = null): DocumentTemplate
     {
-        return $this->database->transaction(function () use ($templateId, $actorUserId): DocumentTemplate {
+        return TransactionGuard::run($this->database, function () use ($templateId, $actorUserId): DocumentTemplate {
             $t = $this->lockTemplate($templateId);
             if (!$t->isArchived()) {
                 $this->database->execute('UPDATE doc_templates SET archived_at = ? WHERE id = ? AND archived_at IS NULL', [$this->now(), $templateId]);
@@ -105,7 +106,7 @@ final class DbDocumentTemplateStore implements DocumentTemplateStoreInterface
             }
 
             return $this->mustTemplate($templateId);
-        });
+        }, $this->audit);
     }
 
     public function createDraft(int $templateId, string $body, array $meta = [], ?int $actorUserId = null, string $note = '', ?int $basedOnVersionId = null, string $source = self::SOURCE_CUSTOM): DocumentTemplateVersion
@@ -166,7 +167,7 @@ final class DbDocumentTemplateStore implements DocumentTemplateStoreInterface
     {
         $first = $this->mustVersion($versionId);
 
-        return $this->database->transaction(function () use ($first, $versionId, $actorUserId): DocumentTemplateVersion {
+        return TransactionGuard::run($this->database, function () use ($first, $versionId, $actorUserId): DocumentTemplateVersion {
             $t = $this->lockTemplate($first->templateId);
             $v = $this->mustVersion($versionId);
             if (!$v->isDraft()) {
@@ -207,14 +208,14 @@ final class DbDocumentTemplateStore implements DocumentTemplateStoreInterface
             );
 
             return $this->mustVersion($versionId);
-        });
+        }, $this->audit);
     }
 
     public function archiveVersion(int $versionId, ?int $actorUserId = null): DocumentTemplateVersion
     {
         $first = $this->mustVersion($versionId);
 
-        return $this->database->transaction(function () use ($first, $versionId, $actorUserId): DocumentTemplateVersion {
+        return TransactionGuard::run($this->database, function () use ($first, $versionId, $actorUserId): DocumentTemplateVersion {
             $t = $this->lockTemplate($first->templateId);
             $v = $this->mustVersion($versionId);
             if ($v->state !== self::STATE_ARCHIVED) {
@@ -234,7 +235,7 @@ final class DbDocumentTemplateStore implements DocumentTemplateStoreInterface
             }
 
             return $this->mustVersion($versionId);
-        });
+        }, $this->audit);
     }
 
     public function version(int $versionId): ?DocumentTemplateVersion

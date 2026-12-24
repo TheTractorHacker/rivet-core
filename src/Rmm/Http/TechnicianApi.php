@@ -146,6 +146,7 @@ final class TechnicianApi
         private readonly ?SecurityApi $securityApi = null,
         private readonly ?SecurityIntegrationApi $securityIntegrationApi = null,
         private readonly ?SecurityConfigApi $securityConfigApi = null,
+        private readonly ?AppDevicesApi $appDevicesApi = null,
     ) {
     }
 
@@ -204,10 +205,13 @@ final class TechnicianApi
             if ($seg !== [] && $this->vulnApi !== null && in_array($seg[0], VulnApi::FLEET, true)) {
                 return $this->vulnApi->fleet($req, $who, $seg);
             }
+            if ($seg !== [] && $this->appDevicesApi !== null && in_array($seg[0], AppDevicesApi::FLEET, true)) {
+                return $this->appDevicesApi->fleet($req, $who, $seg);
+            }
             if ($seg !== [] && $this->securityApi !== null && in_array($seg[0], SecurityApi::FLEET, true)) {
                 return $this->securityApi->fleet($req, $who, $seg);
             }
-            if ($seg !== [] && $this->securityIntegrationApi !== null && in_array($seg[0], SecurityIntegrationApi::FLEET, true)) {
+            if ($seg !== [] && $this->securityIntegrationApi !== null && (in_array($seg[0], SecurityIntegrationApi::FLEET, true) || in_array($seg[0], SecurityIntegrationApi::APPS, true))) {
                 return $this->securityIntegrationApi->fleet($req, $who, $seg);
             }
             if ($seg !== [] && $this->securityConfigApi !== null && in_array($seg[0], SecurityConfigApi::FLEET, true)) {
@@ -672,7 +676,7 @@ final class TechnicianApi
                 if ($this->authz->visibleClientIds($uid) === null) {
                     $r = $svc->all($f + ['limit' => $limit, 'offset' => $offset]);
 
-                    return self::json(200, ['data' => $r['items'], 'total' => $r['total']]);
+                    return self::json(200, ['data' => array_map(fn (array $a): array => $this->scripts?->confirmationView($a) ?? $a, $r['items']), 'total' => $r['total']]);
                 }
                 // A restricted caller sees their own requests and those that lie inside their clients; filtering happens before the limit.
                 $items = [];
@@ -682,7 +686,7 @@ final class TechnicianApi
                     }
                 }
 
-                return self::json(200, ['data' => array_slice($items, $offset, $limit), 'total' => count($items)]);
+                return self::json(200, ['data' => array_map(fn (array $a): array => $this->scripts?->confirmationView($a) ?? $a, array_slice($items, $offset, $limit)), 'total' => count($items)]);
             }
             if ($rid === null) {
                 return self::notFound();
@@ -695,6 +699,7 @@ final class TechnicianApi
                 return self::json(404, ['error' => 'Approval not found.', 'code' => 'not_found']);
             }
             if ($sub === null && $method === 'GET') {
+                $a = $this->scripts?->confirmationView($a) ?? $a;
                 // 1.0.0: a free-form or edition-saved run froze its TEXT: whoever may approve it, may run free-form scripts on its client, or asked for it reads exactly
                 // what would run. rmm.job.run_saved alone does not (it can neither run nor approve free-form text, and the text may hold pasted credentials).
                 if ($a['kind'] === 'adhoc' && ($a['state'] ?? '') === 'pending_approval' && ($frozen = $svc->requestOf($rid)) !== null) {
@@ -749,7 +754,8 @@ final class TechnicianApi
                 if ($method === 'GET') {
                     $s = $svc->get($rid);
 
-                    return $s === null || !$this->scheduleSeen($uid, $s) ? self::json(404, ['error' => 'Schedule not found.', 'code' => 'not_found']) : self::json(200, ['schedule' => $svc->withReach([$s], $this->authz->visibleClientIds($uid))[0], 'runs' => $svc->runs($rid, 20)]);
+                    return $s === null || !$this->scheduleSeen($uid, $s) ? self::json(404, ['error' => 'Schedule not found.', 'code' => 'not_found']) : self::json(200, ['schedule' => $svc->withReach([$s], $this->authz->visibleClientIds($uid))[0], 'runs' => $svc->runsFor($rid, $this->authz->visibleClientIds($uid), 20),
+                        'start_notice' => $svc->startNotice($rid, $this->authz->visibleClientIds($uid)), 'last_result' => $svc->lastResult($rid, $this->authz->visibleClientIds($uid))]);
                 }
                 if ($put && $this->scripts !== null) {
                     [$in, $bad] = $this->jsonBody($req);
@@ -1125,7 +1131,7 @@ final class TechnicianApi
             return self::json($r->http, ['error' => $r->message, 'code' => $r->code, 'suspension_id' => $r->data['suspension_id']]);   // which suspension to lift
         }
 
-        return self::json($r->http, ['error' => $r->message, 'code' => $r->code]);
+        return self::json($r->http, ['error' => $r->message, 'code' => $r->code] + array_intersect_key($r->data, ['reasons' => 1, 'detail' => 1]));   // why no computer of a target ran a script
     }
 
     private static function notFound(): RmmResponse

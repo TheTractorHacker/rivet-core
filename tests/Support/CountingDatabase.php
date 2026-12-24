@@ -6,9 +6,10 @@ namespace RivetCore\Tests\Support;
 
 use RivetCore\Database\DatabaseInterface;
 use RivetCore\Database\ExecutionResult;
+use RivetCore\Database\TransactionAwareInterface;
 
 /** Counts the statements that reach the database (to prove what a code path does NOT touch it for). */
-final class CountingDatabase implements DatabaseInterface
+final class CountingDatabase implements DatabaseInterface, TransactionAwareInterface
 {
     public int $statements = 0;
 
@@ -42,5 +43,10 @@ final class CountingDatabase implements DatabaseInterface
         ++$this->statements;
 
         return $this->inner->transaction($callback);
+    }
+
+    public function inTransaction(): ?bool
+    {
+        return $this->inner instanceof TransactionAwareInterface ? $this->inner->inTransaction() : null;
     }
 }

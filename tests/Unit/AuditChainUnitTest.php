@@ -108,7 +108,9 @@ final class AuditChainUnitTest extends TestCase
 
             public function execute(string $sql, array $params = []): ExecutionResult
             {
-                $this->calls[] = ['sql' => $sql, 'params' => $params];
+                if (!str_starts_with($sql, 'SET TRANSACTION')) {
+                    $this->calls[] = ['sql' => $sql, 'params' => $params];
+                }
 
                 return new ExecutionResult(1, 1);
             }

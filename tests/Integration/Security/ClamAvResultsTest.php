@@ -104,7 +104,7 @@ final class ClamAvResultsTest extends TestCase
         }
         $r = $this->svc->requestScan($this->dev(), new ScanRequest(['/home']), 5);
         $this->assertTrue($r['ok'], json_encode($r));
-        $this->svc->applyJob($this->dev(), $this->finish($r['job_id'], 'succeeded', (string) json_encode(['v' => 1, 'ok' => true, 'scanner' => 'clamscan', 'scanned_files' => 10, 'error_files' => 0] + $report)));
+        $this->svc->applyJob($this->dev(), $this->finish($r['job_id'], 'succeeded', (string) json_encode($report + ['v' => 1, 'ok' => true, 'scanner' => 'clamscan', 'scanned_files' => 10, 'error_files' => 0])));
 
         return $r['job_id'];
     }
@@ -148,6 +148,15 @@ final class ClamAvResultsTest extends TestCase
     }
 
     // ---------------------------------------------------------------- the scan report
+
+    public function testANumberOfFilesTheScannerDidNotStateIsStoredAsUnknown(): void
+    {
+        foreach ([['scanner' => 'clamdscan', 'scanned_files' => null], ['scanner' => 'clamdscan', 'scanned_files' => 0]] as $report) {
+            $job = $this->scan($report + ['infected_files' => 0, 'findings' => []]);
+            $led = $this->db->fetchOne('SELECT result, scanned_files, infected_files FROM clamav_job WHERE job_id = ?', [$job]);
+            $this->assertSame(['clean', null, 0], [$led['result'], $led['scanned_files'], (int) $led['infected_files']]);
+        }
+    }
 
     public function testRc90StyleAgentFindingsAreShownAsUnverifiedAndQuarantineNeedsTheNewCapability(): void
     {

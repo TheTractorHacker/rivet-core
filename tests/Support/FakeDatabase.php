@@ -15,6 +15,7 @@ final class FakeDatabase implements DatabaseInterface
     /** @var list<array<string,mixed>> */
     public array $rows = [];
     public ?\Throwable $failWith = null;
+    public int $probes = 0;
 
     public function fetchOne(string $sql, array $params = []): ?array
     {
@@ -46,6 +47,11 @@ final class FakeDatabase implements DatabaseInterface
     {
         if ($this->failWith) {
             throw $this->failWith;
+        }
+        if ($sql === 'SET TRANSACTION READ WRITE' || str_starts_with($sql, 'SELECT @@')) {
+            ++$this->probes;   // the question whether a transaction is open; it changes nothing
+
+            return;
         }
         $this->calls[] = ['sql' => $sql, 'params' => $params];
     }

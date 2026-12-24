@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace RivetCore\Rmm\Enrollment;
 
+use RivetCore\Database\TransactionGuard;
 use RivetCore\Rmm\Assets\DeviceTypeClassifier;
 use RivetCore\Rmm\Assets\DeviceTypes;
 use RivetCore\Rmm\Capacity\HerdControl;
@@ -69,6 +70,15 @@ final class EnrollmentService
     public function onEnrolled(\Closure $f): void
     {
         $this->afterEnroll = $f;
+    }
+
+    /** @var (\Closure(int):void)|null */
+    private ?\Closure $credentialEnded = null;
+
+    /** Be told the device id when an enrollment decision ended a credential (rejected, dropped, replaced by a reinstall). RmmModule sets it. @internal */
+    public function onCredentialEnded(?\Closure $listener): void
+    {
+        $this->credentialEnded = $listener;
     }
 
     /** @var (\Closure(int,int):(array<string,mixed>|null))|null */
@@ -210,7 +220,9 @@ final class EnrollmentService
         $os = ($dev['os'] ?? '') === 'linux' ? 'linux' : 'windows';
 
         try {
-            $result = $this->sql->transaction(function () use ($d, $token, $ip, $os): array {
+            // Done again as a whole when the database ends it (a deadlock, or an audit row another request wrote in between), so everything in it may only write to this
+            // database: a new token per attempt, the asset, the audit rows; the signal of an ended credential waits for the commit.
+            $result = TransactionGuard::run($this->sql->database(), function () use ($d, $token, $ip, $os): array {
                 $now = $this->sql->utcNow();
                 $used = $this->sql->run('UPDATE endpoint_agent_enrollment_tokens SET use_count = use_count + 1, last_used_at = ?
                     WHERE token_id = ? AND use_count < max_uses AND revoked_at IS NULL AND expires_at > ?', [$now, $token['token_id'], $now]);
@@ -385,6 +397,7 @@ final class EnrollmentService
             while (count($open) >= self::REINSTALL_PENDING_MAX) {
                 $drop = (int) array_shift($open)['device_id'];
                 $this->sql->run("UPDATE endpoint_agent_devices SET revoked_at = ?, revoked_reason = 'dropped: more than " . self::REINSTALL_PENDING_MAX . " pending reinstalls of one device', link_state = 'rejected', token_hash = '' WHERE device_id = ?", [$now, $drop]);
+                $this->credentialEnded?->__invoke($drop);
                 $this->audit->record('Reinstall Dropped', "Pending reinstall $drop of device {$reinstallOf['device_id']} was dropped (the oldest of more than " . self::REINSTALL_PENDING_MAX . ' waiting)', (int) $reinstallOf['client_id'], (int) ($reinstallOf['asset_id'] ?? 0));
             }
             $match = ['asset_id' => null, 'status' => 'pending_approval', 'reason' => 'reinstall_identity',
@@ -596,6 +609,7 @@ final class EnrollmentService
         }
         if ($action === 'reject') {
             $this->sql->run("UPDATE endpoint_agent_devices SET revoked_at = ?, revoked_reason = 'rejected at approval', link_state = 'rejected', token_hash = '' WHERE device_id = ?", [$this->sql->utcNow(), $deviceId]);
+            $this->credentialEnded?->__invoke($deviceId);
             $this->audit->record('Rejected', "Pending device $deviceId rejected by user $userId", (int) $dev['client_id'], 0);
             $this->cache?->invalidate(RmmCache::GROUP_FLEET, true);
 
@@ -681,11 +695,13 @@ final class EnrollmentService
         $this->sql->run("UPDATE endpoint_agent_devices SET retired_at = ?, revoked_at = COALESCE(revoked_at, ?), revoked_reason = ?, token_hash = '' WHERE device_id = ?",
             [$now, $now, 'replaced by reinstalled device ' . (int) $new['device_id'], $oldId]);
         $this->sql->run("UPDATE endpoint_agent_jobs SET state = 'cancelled', reason = 'device_retired', finished_at = ? WHERE device_id = ? AND state = 'queued'", [$now, $oldId]);
+        $this->credentialEnded?->__invoke($oldId);
         $notes[] = ['Device Retired', "Device $oldId retired by user $userId: replaced by reinstalled device {$new['device_id']}", (int) $old['client_id'], (int) $old['asset_id']];
         foreach ($this->sql->all("SELECT device_id FROM endpoint_agent_devices WHERE link_state = 'pending_approval' AND match_reason = 'reinstall_identity' AND revoked_at IS NULL
             AND device_id <> ? AND JSON_VALUE(match_candidates_json, '$[0].device_id') = ?", [(int) $new['device_id'], (string) $oldId]) as $other) {
             $this->sql->run("UPDATE endpoint_agent_devices SET revoked_at = ?, revoked_reason = ?, link_state = 'rejected', token_hash = '' WHERE device_id = ?",
                 [$now, 'another reinstall of device ' . $oldId . ' was approved', (int) $other['device_id']]);
+            $this->credentialEnded?->__invoke((int) $other['device_id']);
             $notes[] = ['Rejected', 'Pending reinstall ' . (int) $other['device_id'] . " of device $oldId rejected: reinstall {$new['device_id']} was approved by user $userId", (int) $old['client_id'], (int) $old['asset_id']];
         }
 

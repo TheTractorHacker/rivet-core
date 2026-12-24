@@ -28,7 +28,7 @@ type ScanOut struct {
 	OK        bool   `json:"ok"`
 	Scanner   string `json:"scanner"`
 	Version   string `json:"version,omitempty"`
-	Scanned   int    `json:"scanned_files"`
+	Scanned   *int   `json:"scanned_files,omitempty"` // absent when the scanner does not say (clamdscan never does): not 0
 	Infected  int    `json:"infected_files"`
 	Errors    int    `json:"error_files"`
 	Truncated bool   `json:"truncated"`
@@ -49,6 +49,8 @@ const summaryHeader = "----------- SCAN SUMMARY -----------"
 type ParsedScan struct {
 	Findings []Finding
 	Scanned  int
+	// Counted: the scanner stated the number of files (clamdscan does not); without it Scanned is 0 and means nothing.
+	Counted  bool
 	Infected int
 	Errors   int
 	// Ambiguous is set when the output cannot be read with certainty: a file name holding a line break can make one finding look like several.
@@ -122,7 +124,8 @@ func ParseScan(out string, cut bool) ParsedScan {
 		for _, line := range lines[summary:] {
 			switch {
 			case strings.HasPrefix(line, "Scanned files:"):
-				res.Scanned, _ = strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(line, "Scanned files:")))
+				n, err := strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(line, "Scanned files:")))
+				res.Scanned, res.Counted = n, err == nil
 			case strings.HasPrefix(line, "Infected files:"):
 				stated, _ = strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(line, "Infected files:")))
 			}
@@ -199,14 +202,17 @@ func (e Engine) Scan(ctx context.Context, raw json.RawMessage, maxOut int) remot
 		return remote.Fail(DetailScanError, map[string]any{"message": clip(rerr.Error(), maxDetail)})
 	}
 	if res.ExitCode != 0 && res.ExitCode != 1 {
-		return remote.Fail(DetailScanError, map[string]any{"message": clip(firstLine(string(res.Stderr), string(res.Stdout)), maxDetail), "exit": res.ExitCode})
+		return remote.Fail(DetailScanError, map[string]any{"message": clip(scanErrorText(string(res.Stderr), string(res.Stdout)), maxDetail), "exit": res.ExitCode})
 	}
 	ps := ParseScan(string(res.Stdout), res.Truncated)
-	findings, scanned, infected, errs := ps.Findings, ps.Scanned, ps.Infected, ps.Errors
+	findings, infected, errs := ps.Findings, ps.Infected, ps.Errors
 	if res.ExitCode == 1 && infected == 0 {
 		infected = 1 // the exit code says something was found even when the output was cut before the line
 	}
-	out := ScanOut{V: 1, OK: true, Scanner: name, Scanned: scanned, Infected: infected, Errors: errs, Truncated: res.Truncated, Ambiguous: ps.Ambiguous, StartedAt: rfc3339(started), EndedAt: rfc3339(e.now()), Findings: findings}
+	out := ScanOut{V: 1, OK: true, Scanner: name, Infected: infected, Errors: errs, Truncated: res.Truncated, Ambiguous: ps.Ambiguous, StartedAt: rfc3339(started), EndedAt: rfc3339(e.now()), Findings: findings}
+	if ps.Counted {
+		out.Scanned = &ps.Scanned
+	}
 	if len(out.Findings) > p.MaxFindings {
 		out.Findings, out.Truncated = out.Findings[:p.MaxFindings], true
 	}
@@ -227,6 +233,19 @@ func (e Engine) Scan(ctx context.Context, raw json.RawMessage, maxOut int) remot
 		return remote.Fail("output_cap_too_small", nil)
 	}
 	return remote.Result{OK: true, Output: doc}
+}
+
+// scanErrorText is what a failed scan says about itself. clamdscan states the cause ("ERROR: Could not connect to clamd ...") on stdout, with --stdout, while stderr
+// only says that the walk was aborted; so the first line that starts with ERROR wins, from either stream.
+func scanErrorText(stderr, stdout string) string {
+	for _, s := range []string{stderr, stdout} {
+		for _, l := range strings.Split(s, "\n") {
+			if l = strings.TrimSpace(l); strings.HasPrefix(l, "ERROR: ") {
+				return l
+			}
+		}
+	}
+	return firstLine(stderr, stdout)
 }
 
 func firstLine(parts ...string) string {

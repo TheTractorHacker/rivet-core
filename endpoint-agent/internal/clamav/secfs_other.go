@@ -34,3 +34,8 @@ func (h *heldFile) aclString() string                  { return "" }
 func (d *secureDir) renameHeld(out *os.File, tmp, name string) error {
 	return errNoSecureFS
 }
+
+func (h *heldFile) stillAt(d *secureDir, name string) bool { return false }
+
+// copyAttrsTo: a copy takes no attribute from the source here (there is no read-only attribute to carry).
+func (h *heldFile) copyAttrsTo(out *os.File) {}

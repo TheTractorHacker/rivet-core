@@ -19,6 +19,8 @@
 /scripts/secret-scan.php -export-ignore
 # The audit hash chain verifier ships too, so an edition can run it from vendor/rivet/rivet-core/scripts/ (docs/security/AUDIT_CHAIN.md).
 /scripts/audit-verify.php -export-ignore
+# The instant job delivery service (docs/rmm/INSTANT_JOBS.md): editions run it from vendor/rivet/rivet-core/scripts/.
+/scripts/rmm-instant-hub.php -export-ignore
 /endpoint-agent export-ignore
 /phpunit.xml.dist export-ignore
 /phpstan.neon   export-ignore

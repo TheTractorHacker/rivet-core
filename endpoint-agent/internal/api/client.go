@@ -35,6 +35,8 @@ type APIError struct {
 	// module_disabled back-off uses it; everything else keeps the 1 h cap.
 	RetryAfterRaw time.Duration
 	Err           error
+	// Sent: the request went out completely before it failed without an answer (only the waiting request of instant delivery says so).
+	Sent bool
 	// Received is the "received" member of a transfer 409 answer (bytes the server
 	// already holds); nil when the body had none.
 	Received *int64
@@ -105,6 +107,9 @@ type Client struct {
 
 	dateMu sync.Mutex
 	date   time.Time // Date header of the latest response
+
+	waitOnce sync.Once
+	wait     *http.Client // the client of the waiting request (instant.go)
 }
 
 // New builds a Client. TLS verification is always on; there is no insecure

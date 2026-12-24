@@ -9,10 +9,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Refuse a tag without a matching changelog heading
+        # The editions' update check compares the first numbered heading of CHANGELOG.md with composer.lock; a mismatch locks every page after an update.
+        run: php scripts/check-release-heading.php "$GITHUB_REF_NAME"
       - name: Cut the changelog excerpt for this tag
         run: |
           v="${GITHUB_REF_NAME#v}"
-          awk -v v="$v" '$0 == "## " v {p=1; next} p && /^## / {exit} p' CHANGELOG.md > notes.md
+          awk -v v="$v" '($0 == "## " v || $0 == "## [" v "]") {p=1; next} p && /^## / {exit} p' CHANGELOG.md > notes.md
           [ -s notes.md ] || echo "Release ${GITHUB_REF_NAME}" > notes.md
       - name: Publish the release
         env:

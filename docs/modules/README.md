@@ -7,7 +7,7 @@ configuration, how it fails, security notes, which edition features use it, and 
 
 | Module | Page | Namespace | Owns tables | You supply | Fails how |
 |---|---|---|---|---|---|
-| Audit | [audit.md](audit.md) | `RivetCore\Audit` | `audit_events` | request context | Errors are thrown to the caller; wrap in try/catch if auditing must never block (editions do). The `afterLog` fan-out can never fail the write. |
+| Audit | [audit.md](audit.md) | `RivetCore\Audit` | `audit_events` | request context | Errors are thrown to the caller; wrap in try/catch if auditing must never block (editions do), but let `TransactionLostException` pass. The `afterLog` fan-out can never fail the write. |
 | Redis, health | [redis.md](redis.md) | `RivetCore\Redis`, `Health` | none | Redis client provider | Fails open: locks report "held" (degraded), rate limits allow, readiness reports Redis but never fails on it |
 | Cron | [cron.md](cron.md) | `RivetCore\Cron` | none | job catalog | Refuses unknown or non-allowlisted scripts and unsafe state directories |
 | Jobs | [jobs.md](jobs.md) | `RivetCore\Jobs` | `integration_jobs` | job handlers | Retries with backoff, then dead-letter; `PermanentJobFailure` skips retries; unknown types dead-letter |

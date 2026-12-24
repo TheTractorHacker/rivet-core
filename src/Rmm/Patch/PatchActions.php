@@ -450,6 +450,22 @@ final class PatchActions
         return ActionResult::ok($approve ? 'Approved.' : 'Rejected.', 200, $data['state'], $data);
     }
 
+    /**
+     * The approval row of a pending `patch` request with the numbers of NOW instead of the day it was made: `summary` and `device_count` are what a second person would
+     * really approve (see {@see PatchApprovalService::confirmation()}); `requested_summary` and `requested_device_count` keep the old text, and `dropped` says how many
+     * of the requested pairs no longer apply.
+     *
+     * @param array<string,mixed> $approval
+     * @param array<string,mixed> $request the frozen request
+     * @return array<string,mixed>
+     */
+    public function confirmationView(array $approval, array $request): array
+    {
+        $c = $this->approvals->confirmation($request);
+
+        return ['requested_summary' => $approval['summary'], 'requested_device_count' => $approval['device_count'], 'dropped' => $c['dropped'], 'summary' => $c['summary'], 'device_count' => $c['devices']] + $approval;
+    }
+
     // ------------------------------------------------------------------ fleet reads
 
     /**
@@ -481,6 +497,32 @@ final class PatchActions
         }
 
         return ActionResult::ok('ok', 200, 'ok', ['enabled' => $this->settings->featureOn(PatchProtocol::FEATURE)] + $this->reader->fleetUpdates($visible, $clientId, $status, $limit, $offset));
+    }
+
+    /**
+     * The computers behind one row of {@see fleetUpdates()} (the update id): see {@see \RivetCore\Rmm\Read\UpdateDeviceList} for the shape. The same access as that list: the
+     * caller's clients only, in the items and in the total; an update id nobody the caller may see has is the same 404 as one that does not exist.
+     *
+     * @param array{q:string,sort:string,dir:string,limit:int,offset:int,state:?string} $options {@see \RivetCore\Rmm\Read\UpdateDeviceList::options()}; without a state the list shows `available`, the state the row of the fleet list counts (`all` shows every state; `data.state_counts` has the number of computers in each)
+     */
+    public function updateDevices(RmmPrincipal $who, string $updateId, ?int $clientId, array $options): ActionResult
+    {
+        [$visible, $err] = $this->scope($who, RmmAbility::PATCH_VIEW);
+        if ($err !== null) {
+            return $err;
+        }
+        if ($clientId !== null && $clientId > 0 && $visible !== null && !in_array($clientId, $visible, true)) {
+            return ActionResult::fail(404, 'not_found', 'No such update.');
+        }
+        // the row of the fleet list counts the computers where the update is `available`, so that is what the list shows unless another state (or `all`) is asked for
+        $shown = $options['state'] ?? 'available';
+        $options['state'] = $shown === 'all' ? null : $shown;
+        $r = $updateId === '' || strlen($updateId) > 120 ? null : $this->reader->updateDevices($visible, $updateId, $clientId, $options);
+        if ($r === null) {
+            return ActionResult::fail(404, 'not_found', 'No such update.');
+        }
+
+        return ActionResult::ok('ok', 200, 'ok', \RivetCore\Rmm\Read\UpdateDeviceList::answer($r, $options, 'update', $updateId, ['enabled' => $this->settings->featureOn(PatchProtocol::FEATURE), 'state' => $shown, 'state_counts' => $r['counts']]));
     }
 
     // ------------------------------------------------------------------ rings, rules, policies

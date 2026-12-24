@@ -1,0 +1,2 @@
+User dave may run the following commands on b58925341471:
+    (otheradmin) NOPASSWD: ALL

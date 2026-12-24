@@ -52,13 +52,50 @@ final class TenantIsolationMatrixTest extends TestCase
         \RivetCore\Rmm\Exec\ExecAuditReader::class, \RivetCore\Rmm\Http\ExecAuditApi::class,
         // application vulnerability scanning: the REST routes (VulnActions is exercised by VulnerabilityApiTest, like StorageScanActions by StorageScanTest)
         \RivetCore\Rmm\Http\VulnApi::class,
+        // configuration deployment (departments and company-wide rollouts): its isolation is CompanyConfigTest::testEveryIdBearingMethodOfTheDeploymentServiceRefusesAPersonOfAnotherDepartment
+        \RivetCore\Security\Config\ConfigDeploymentService::class,
+        // the computers behind an update or an app: one route for three lists (its actions have no id parameter; the REST rows below go through it)
+        \RivetCore\Rmm\Http\AppDevicesApi::class,
     ];
+
+    private const CONFIG_DEPARTMENT_WHY = 'A department deployment method: SecurityAccess on the department comes first (a department outside the caller\'s list is AccessDenied whatever the id), then every statement filters on client_id, so a deployment id of another department is "no such deployment". Exercised for every such method by CompanyConfigTest::testEveryIdBearingMethodOfTheDeploymentServiceRefusesAPersonOfAnotherDepartment.';
+    private const CONFIG_COMPANY_WHY = 'A company-wide rollout method: the company-wide right (the host switch, the policy on the company subject, access to ALL departments, checked by Core against the tenancy) comes before any id is looked up, so a person limited to departments, to none, or to a list of only 0 or -1 is refused the same way for any id. Exercised for every such method by CompanyConfigTest::testEveryIdBearingMethodOfTheDeploymentServiceRefusesAPersonOfAnotherDepartment.';
+    private const CONFIG_SYSTEM_WHY = 'Called by the host or the agent job path, never with a person\'s id: the dispatcher and the job service resolve the device of the department first, and every statement filters on the client_id they name. Not reachable from a REST route (listed and checked by CompanyConfigTest::testEveryIdBearingMethodOfTheDeploymentServiceRefusesAPersonOfAnotherDepartment).';
 
     /**
      * Public methods with an id-like parameter that are legitimately NOT client-scoped, each with the reason. Everything else must be in the matrix.
      * The guard also fails on an entry that is stale (no such method) or that is also in the matrix.
      */
     private const NOT_CLIENT_SCOPED = [
+        // ---- configuration deployment: see the three reasons above
+        'ConfigDeploymentService::create' => self::CONFIG_DEPARTMENT_WHY,
+        'ConfigDeploymentService::start' => self::CONFIG_DEPARTMENT_WHY,
+        'ConfigDeploymentService::promote' => self::CONFIG_DEPARTMENT_WHY,
+        'ConfigDeploymentService::cancel' => self::CONFIG_DEPARTMENT_WHY,
+        'ConfigDeploymentService::retry' => self::CONFIG_DEPARTMENT_WHY,
+        'ConfigDeploymentService::requestRollback' => self::CONFIG_DEPARTMENT_WHY,
+        'ConfigDeploymentService::status' => self::CONFIG_DEPARTMENT_WHY,
+        'ConfigDeploymentService::devices' => self::CONFIG_DEPARTMENT_WHY,
+        'ConfigDeploymentService::page' => self::CONFIG_DEPARTMENT_WHY,
+        'ConfigDeploymentService::createRollout' => self::CONFIG_COMPANY_WHY,
+        'ConfigDeploymentService::rolloutStatus' => self::CONFIG_COMPANY_WHY,
+        'ConfigDeploymentService::openRollbacks' => self::CONFIG_COMPANY_WHY,
+        'ConfigDeploymentService::startRollout' => self::CONFIG_COMPANY_WHY,
+        'ConfigDeploymentService::promoteRollout' => self::CONFIG_COMPANY_WHY,
+        'ConfigDeploymentService::removeTestDevice' => self::CONFIG_COMPANY_WHY,
+        'ConfigDeploymentService::addTestDevice' => self::CONFIG_COMPANY_WHY,
+        'ConfigDeploymentService::cancelRollout' => self::CONFIG_COMPANY_WHY,
+        'ConfigDeploymentService::retryRolloutDevice' => self::CONFIG_COMPANY_WHY,
+        'ConfigDeploymentService::rollbackRolloutDevice' => self::CONFIG_COMPANY_WHY,
+        'ConfigDeploymentService::uncovered' => self::CONFIG_COMPANY_WHY,
+        'ConfigDeploymentService::releaseDue' => self::CONFIG_SYSTEM_WHY,
+        'ConfigDeploymentService::advance' => self::CONFIG_SYSTEM_WHY,
+        'ConfigDeploymentService::recordVerification' => self::CONFIG_SYSTEM_WHY,
+        'ConfigDeploymentService::recordRollback' => self::CONFIG_SYSTEM_WHY,
+        'ConfigDeploymentService::recordAgentReports' => self::CONFIG_SYSTEM_WHY,
+        'ConfigDeploymentService::plan' => self::CONFIG_SYSTEM_WHY,
+        'ConfigDeploymentService::unreachedDevices' => self::CONFIG_SYSTEM_WHY,
+        'ConfigDeploymentService::overriddenLayer' => self::CONFIG_SYSTEM_WHY,
         // ---- fleet-wide objects of the catalog: no client owns them
         'DeployActions::package' => 'Reads one package of the catalog, which is shared by every client; the installer address is masked for a caller who is not fleet-wide. Writes are in the matrix.',
         'AutoInstallActions::paramsOf' => 'Reads where the parameters of a catalog package are set (never a value); the client-scoped entries are filtered to the caller\'s clients. Writes are in the matrix.',
@@ -83,6 +120,7 @@ final class TenantIsolationMatrixTest extends TestCase
         'PatchApprovalService::requestSecond' => 'Service layer: called with rows PatchActions::approve() already scoped.',
         'PatchApprovalService::autoApprove' => 'Server-side rule engine (scheduler), no principal; it works device by device on the rules of the device\'s own client.',
         'PatchInstallService::queue' => 'Service layer: PatchActions::install() resolves the device, the client scope and the ability first (matrix rows).',
+        'PatchInstallService::rebootJobId' => 'Pure text: derives the id of a restart from the id of its install job; reads nothing.',
         'PatchInstallService::applyJob' => 'Agent-facing: applies the report of a job to the device that authenticated.',
         // ---- the Mesh install after approval: server side, system principal
         'RemoteActions::installMeshAgentAfterApproval' => 'Server-side (MeshAfterApproval), no principal: the administrator\'s tick-box on the installer was the decision; it takes the device row of the device that was just approved.',
@@ -110,6 +148,16 @@ final class TenantIsolationMatrixTest extends TestCase
         'suggestions', 'confirm', 'hidden_links', 'accept_rebuild', 'restore', 'discard', 'link',
         // 1.0.0: the execution-context approval policy; a client named in the BODY is checked by ExecPolicySettingsService (ExecutionApprovalChainTest)
         'exec_policy',
+    ];
+
+    /**
+     * Route words that carry no id, bound to the API class that has them (a bare word would also excuse the same word in every other class).
+     * Company-wide configuration (off unless the host switches it on): every company route needs the company-wide right (the switch, the edition policy and access
+     * to ALL departments), checked first and with the same refusal for an id that exists and one that does not; `company_applies` names its department and needs
+     * view on it. CompanyConfigTest holds the refusal matrix.
+     */
+    private const ROUTE_WORDS_WITHOUT_ID_BY_CLASS = [
+        'SecurityConfigApi.php' => ['rollout_start', 'rollout_promote', 'rollout_cancel', 'rollout_retry', 'rollout_rollback', 'rollout_remove_test', 'rollout_add_test', 'coverage', 'company', 'company_applies', 'rollouts'],
     ];
 
     private static ?E $env = null;
@@ -149,6 +197,12 @@ final class TenantIsolationMatrixTest extends TestCase
     private static function row(string $m, array $ab, string $where, bool $w, \Closure $call, array $o = []): array
     {
         return ['m' => $m, 'ab' => $ab, 'where' => $where, 'w' => $w, 'call' => $call] + $o;
+    }
+
+    /** @return array{q:string,sort:string,dir:string,limit:int,offset:int,state:?string} */
+    private static function appOptions(): array
+    {
+        return \RivetCore\Rmm\Read\UpdateDeviceList::options([], \RivetCore\Rmm\Read\UpdateDeviceList::PATCH_STATES);
     }
 
     /** @return array<string,array<string,mixed>> */
@@ -705,6 +759,17 @@ final class TenantIsolationMatrixTest extends TestCase
                 }),
             $mk('compliance', [A::PATCH_VIEW], 'a client filter outside visibleClientIds() is 404', false, fn (E $e, string $t, RmmPrincipal $p) => fn () => $pa($e)->compliance($p, ['client_id' => $e->client($t)])),
             $mk('fleetUpdates', [A::PATCH_VIEW], 'a client filter outside visibleClientIds() is 404', false, fn (E $e, string $t, RmmPrincipal $p) => fn () => $pa($e)->fleetUpdates($p, 'available', $e->client($t), 10, 0)),
+            $mk('updateDevices#client', [A::PATCH_VIEW], 'a client filter outside visibleClientIds() is 404, the same answer as an update id nobody has', false,
+                fn (E $e, string $t, RmmPrincipal $p) => fn () => $pa($e)->updateDevices($p, E::WIN_UPDATE, $e->client($t), self::appOptions())),
+            $mk('updateDevices#key', [A::PATCH_VIEW], 'the update id is looked up among the rows of the caller\'s clients only: an id that only another client has is the same 404 as one that does not exist', false,
+                function (E $e, string $t, RmmPrincipal $p) use ($pa) {
+                    $key = 'matrix-key-' . $t;
+                    if ($t !== E::MISSING) {
+                        $e->h->q("INSERT IGNORE INTO rmm_patch_available (device_id, client_id, update_id, title, kind, status, first_seen_at, last_seen_at) VALUES ({$e->dev($t)}, {$e->client($t)}, '$key', 'Matrix', 'other', 'available', NOW(), NOW())");
+                    }
+
+                    return fn () => $pa($e)->updateDevices($p, $key, null, self::appOptions());
+                }),
             $mk('savePolicy', [A::PATCH_MANAGE], 'writeGate(): a patch policy is fleet-wide, needs a caller not limited to some clients', true,
                 function (E $e, string $t, RmmPrincipal $p) use ($pa) {
                     $k = $t === E::MISSING ? E::NO_ID : $e->patchPolicyId;
@@ -1306,6 +1371,8 @@ final class TenantIsolationMatrixTest extends TestCase
             ['PatchApi', 'POST', 'patches/decline', ['update_ids' => [E::WIN_UPDATE], 'device_id' => '{dn}'], [A::PATCH_MANAGE], null, '', ['reset' => true]],
             ['PatchApi', 'GET', 'patches/compliance?client_id={client}', null, [A::PATCH_VIEW]],
             ['PatchApi', 'GET', 'patches?client_id={client}', null, [A::PATCH_VIEW]],
+            ['AppDevicesApi', 'GET', 'app_devices?kind=update&state=all&key=' . E::WIN_UPDATE . '&client_id={client}', null, [A::PATCH_VIEW], null, '', ['reset' => true]],
+            ['AppDevicesApi', 'GET', 'app_devices?kind=vulnerability&key=' . rawurlencode(E::VULN_APP) . '&client_id={client}', null, [A::DEVICE_VIEW, A::SOFTWARE_VIEW], null, '', ['resetVuln' => true]],
             ['PatchApi', 'PUT', 'patches/rules/{prule}', ['name' => 'rr', 'after_days' => 2, 'client_id' => '{ownclient}'], [A::PATCH_MANAGE]],
             ['PatchApi', 'DELETE', 'patches/rules/{prule}', null, [A::PATCH_MANAGE]],
             ['PatchApi', 'PUT', 'patch_policies/{ppolicy}', ['name' => 'pp'], [A::PATCH_MANAGE], null, 'fleet-wide', ['ctl' => 'admin']],
@@ -1353,18 +1420,21 @@ final class TenantIsolationMatrixTest extends TestCase
             $name = $api . ' ' . $method . ' ' . $path . ($note !== '' ? " ($note)" : '');
             $m = $api === 'TechnicianApi' ? 'TechnicianApi::handle' : (str_starts_with($path, '{d') ? $api . '::device' : $api . '::fleet');
             $rows[] = self::row($m, $ab, 'REST: ' . ($note !== '' ? $note : 'looked up through the same client scope as the action it calls'), $o['w'] ?? $method !== 'GET',
-                self::rest($method, $path, $body, !empty($o['reset'])), $o + ['rest' => true, 'name' => $name, 'idx' => $i]);
+                self::rest($method, $path, $body, !empty($o['reset']), !empty($o['resetVuln'])), $o + ['rest' => true, 'name' => $name, 'idx' => $i]);
         }
 
         return $rows;
     }
 
     /** @return \Closure(E,string,RmmPrincipal):\Closure():RmmResponse */
-    private static function rest(string $method, string $path, mixed $body, bool $resetPatches = false): \Closure
+    private static function rest(string $method, string $path, mixed $body, bool $resetPatches = false, bool $resetVuln = false): \Closure
     {
-        return function (E $e, string $t, RmmPrincipal $p) use ($method, $path, $body, $resetPatches): \Closure {
+        return function (E $e, string $t, RmmPrincipal $p) use ($method, $path, $body, $resetPatches, $resetVuln): \Closure {
             if ($resetPatches) {
                 $e->resetPatches();
+            }
+            if ($resetVuln) {
+                $e->resetVulnFindings();
             }
             $map = self::restTokens($e, $t, $path . json_encode($body));
             $subst = static function (mixed $v) use ($map, &$subst): mixed {
@@ -1647,7 +1717,7 @@ final class TenantIsolationMatrixTest extends TestCase
             }
             preg_match_all("/case '([a-z_]+)'|(?:\\\$what|\\\$kind|\\\$a|\\\$b|\\\$sub|\\\$sub2|\\\$second|\\\$third|\\\$op|\\\$job|\\\$seg\\[\\d\\]) (?:===|!==) '([a-z_]+)'/", (string) file_get_contents($file), $mm);
             foreach (array_filter(array_merge($mm[1], $mm[2])) as $word) {
-                if (!in_array($word, self::ROUTE_WORDS_WITHOUT_ID, true) && preg_match('#(^|[ /])' . preg_quote($word, '#') . '([ /?]|$)#', $paths) !== 1) {
+                if (!in_array($word, self::ROUTE_WORDS_WITHOUT_ID, true) && !in_array($word, self::ROUTE_WORDS_WITHOUT_ID_BY_CLASS[basename($file)] ?? [], true) && preg_match('#(^|[ /])' . preg_quote($word, '#') . '([ /?]|$)#', $paths) !== 1) {
                     $missing[basename($file) . ' ' . $word] = true;
                 }
             }

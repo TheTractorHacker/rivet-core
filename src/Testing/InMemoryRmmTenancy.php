@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace RivetCore\Testing;
 
+use RivetCore\Rmm\Contracts\RmmArchivedClientsInterface;
 use RivetCore\Rmm\Contracts\RmmTenancyInterface;
 
 /**
@@ -12,8 +13,28 @@ use RivetCore\Rmm\Contracts\RmmTenancyInterface;
  *
  * @internal
  */
-class InMemoryRmmTenancy implements RmmTenancyInterface
+class InMemoryRmmTenancy implements RmmTenancyInterface, RmmArchivedClientsInterface
 {
+    /** @var list<int> */
+    private array $archived = [];
+
+    /** Marks a client as archived (the fleet lists and bulk patch decisions then leave out its computers). */
+    public function archiveClient(int $clientId): void
+    {
+        $this->archived[] = $clientId;
+    }
+
+    /** The client is active again. */
+    public function unarchiveClient(int $clientId): void
+    {
+        $this->archived = array_values(array_diff($this->archived, [$clientId]));
+    }
+
+    public function archivedClientIds(): array
+    {
+        return $this->archived;
+    }
+
     /** @var array<int,string> */
     protected array $clients = [];
     /** @var array<int,int> location id => client id */

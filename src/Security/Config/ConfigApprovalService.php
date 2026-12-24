@@ -8,7 +8,6 @@ use RivetCore\Contracts\AccessDenied;
 use RivetCore\Contracts\AccessPolicyInterface;
 use RivetCore\Rmm\Support\Sql;
 use RivetCore\Security\SecurityAbility;
-use RivetCore\Security\SecurityAccess;
 use RivetCore\Security\SecurityAudit;
 
 /**
@@ -25,7 +24,7 @@ final class ConfigApprovalService
     public const REJECTED = 'rejected';
     public const NOT_REQUIRED = 'not_required';
 
-    private readonly SecurityAccess $access;
+    private readonly ConfigAccess $access;
     private readonly ConfigGate $gate;
 
     public function __construct(
@@ -33,9 +32,10 @@ final class ConfigApprovalService
         ?ConfigGate $gate = null,
         private readonly SecurityAudit $audit = new SecurityAudit(),
         ?AccessPolicyInterface $policy = null,
+        private readonly ?ConfigCompanyScope $company = null,
     ) {
         $this->gate = $gate ?? ConfigGate::closed();
-        $this->access = new SecurityAccess($policy);
+        $this->access = new ConfigAccess($policy, $company);
     }
 
     public function policy(int $clientId): ApprovalPolicy
@@ -231,6 +231,7 @@ final class ConfigApprovalService
     /** @return array{status:string,requested_by:int,requested_role:string,decided_by:?int,decided_role:?string,reason:string}|null */
     public function record(int $clientId, int $revisionId): ?array
     {
+        $clientId = $this->ownerOf($clientId, $revisionId);
         $r = $this->sql->one('SELECT status, requested_by, requested_role, decided_by, decided_role, reason FROM security_config_approval WHERE client_id = ? AND revision_id = ?', [$clientId, $revisionId]);
 
         return $r === null ? null : ['status' => (string) $r['status'], 'requested_by' => (int) $r['requested_by'], 'requested_role' => (string) $r['requested_role'],
@@ -248,9 +249,26 @@ final class ConfigApprovalService
         return $r !== null && in_array($r['status'], [self::APPROVED, self::NOT_REQUIRED], true) && $this->profileExists($clientId, $revisionId);
     }
 
+    /**
+     * Who owns a revision as far as a department asking about it is concerned: the department itself, or client 0 when the revision is a company-wide one and the
+     * host has a company scope (a department's deployment of a company-wide revision, already made, is checked against the company's approval; it also keeps
+     * working, and can be ended, while the switch is off). This is for the module's own services: every path that answers a person looks the revision up in the
+     * person's own department first.
+     */
+    public function ownerOf(int $clientId, int $revisionId): int
+    {
+        if ($clientId > 0 && $this->company !== null && $this->sql->one('SELECT id FROM security_config_revision WHERE client_id = 0 AND id = ?', [$revisionId]) !== null) {
+            return 0;
+        }
+
+        return $clientId;
+    }
+
     /** Whether the profile of a revision still exists (a deleted profile leaves its revisions behind). */
     public function profileExists(int $clientId, int $revisionId): bool
     {
+        $clientId = $this->ownerOf($clientId, $revisionId);
+
         return $this->sql->one('SELECT r.id FROM security_config_revision r JOIN security_config_profile p ON p.client_id = r.client_id AND p.id = r.profile_id WHERE r.client_id = ? AND r.id = ?', [$clientId, $revisionId]) !== null;
     }
 

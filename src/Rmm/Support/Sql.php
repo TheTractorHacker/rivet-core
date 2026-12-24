@@ -89,6 +89,17 @@ final class Sql
         return $this->db->transaction($callback);
     }
 
+    /**
+     * Whether a transaction is open on this connection (the caller's own, or one of ours): what the adapter says when it implements
+     * {@see \RivetCore\Database\TransactionAwareInterface}, otherwise what the server says: `@@in_transaction` on MariaDB; on MySQL a `SET TRANSACTION` with the access mode the
+     * session has, which is refused with error 1568 while a transaction is in progress and otherwise changes nothing. Null for any other answer (unknown: the caller must not
+     * repeat anything). A read only session stays read only.
+     */
+    public function inTransaction(): ?bool
+    {
+        return \RivetCore\Database\TransactionGuard::open($this->db);
+    }
+
     public function time(): int
     {
         return $this->clock->now()->getTimestamp();

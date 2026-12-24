@@ -110,7 +110,7 @@ $policy->vet('http://127.0.0.1/');             // null, loopback is never allowe
 (`body`, `contentType`, extra `headers`, such as ntfy's Title and Priority). `PayloadFormatter::FORMATS`:
 `json`, `form`, `slack`, `slack_attachments`, `teams`, `discord`, `ntfy`, `gotify`, `telegram`, `matrix`,
 `matrix_hookshot`, `apprise`, `template`. `formats()` and `isFormat()` are helpers. Options include `app_name`,
-`link_url`, `link_label`, `test`, `chat_id` (telegram, required), and `template` (required for the `template` format).
+`link_url`, `link_label`, `test`, `chat_id` (telegram, required), `template` (required for the `template` format) and `template_markup` (`slack`, `discord`, `markdown` or `teams`, anything else is an error: the VALUES in message text are escaped for that chat platform, see [../webhooks.md](../webhooks.md) for what that does and does not prevent; the template's own text, numbers, dates, simple identifiers and real addresses in address fields are not touched; none = only the encoding's escaping).
 It throws `InvalidArgumentException` for an unknown format or missing required option. `EventSummary::fromEvent($type,
 $data)` turns any event into `{type, title, summary, url, severity, actor, client, fields}`, dropping secret-looking keys
 and unsafe URLs; chat formats escape text for their platform so event data cannot ping a channel or inject markup.
@@ -119,7 +119,7 @@ and unsafe URLs; chat formats escape text for their platform so event data canno
 
 A placeholder engine with no code execution: `{{path|default:"x"|json|upper|truncate:80}}`. Filters:
 `default`, `json`, `upper`, `lower`, `trim`, `truncate`. Encodings: `json`, `text`, `form` (values are escaped for the
-chosen encoding). Limits: 8192 template bytes, 65536 rendered bytes, 100 placeholders.
+chosen encoding, and with `render(..., $markup)` for a chat platform too). Limits: 8192 template bytes, 65536 rendered bytes, 100 placeholders.
 
 <!-- skip: fragment of an edition-side example, needs a configured edition or live service -->
 ```php

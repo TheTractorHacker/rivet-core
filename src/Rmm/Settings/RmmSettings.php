@@ -71,7 +71,7 @@ final class RmmSettings
     public const MESH_TOKEN_TTL_DEFAULT_S = 300;
 
     /** Every feature a sub-switch may name (the first five are live in Phase 0; the rest are reserved for later phases). */
-    public const FEATURES = ['monitoring', 'metrics', 'jobs', 'remote', 'updates', 'inventory_software', 'policies', 'scripts', 'patching', 'software', 'software_deploy', 'logs', 'change_monitor', 'hypervisor', 'reports', 'alerting', 'remote_tools', 'filetransfer', 'remote_console', 'remote_providers', 'storage_scan', 'vulnerability_scan', 'security_config', 'security_providers', 'config_management', 'wazuh', 'clamav'];
+    public const FEATURES = ['monitoring', 'metrics', 'jobs', 'remote', 'updates', 'inventory_software', 'policies', 'scripts', 'patching', 'software', 'software_deploy', 'logs', 'change_monitor', 'hypervisor', 'reports', 'alerting', 'remote_tools', 'filetransfer', 'remote_console', 'remote_providers', 'storage_scan', 'vulnerability_scan', 'security_config', 'security_providers', 'config_management', 'wazuh', 'clamav', 'instant_jobs'];
     /**
      * Security module switches (docs/modules/security.md): `security_config` is the parent. Every other name here has no effect, and {@see features()} reports it off,
      * while the parent is off; `wazuh` and `clamav` also need `security_providers`. All five default off.
@@ -402,6 +402,22 @@ final class RmmSettings
 
     public function refresh(): void
     {
+        $this->cache = null;
+    }
+
+    /**
+     * Is there an active script schedule that runs when a computer starts? A copy the scheduler keeps in this row, so a check-in knows it without a query of its own
+     * (false when migration 0083 has not run).
+     */
+    public function startSchedules(): bool
+    {
+        return (int) ($this->get()['start_schedules'] ?? 0) === 1;
+    }
+
+    /** @internal written by {@see \RivetCore\Rmm\Scripts\ScheduleRunner} only */
+    public function setStartSchedules(bool $any): void
+    {
+        $this->sql->run('UPDATE endpoint_agent_settings SET start_schedules = ? WHERE id = 1', [$any ? 1 : 0]);
         $this->cache = null;
     }
 

@@ -58,10 +58,12 @@ use RivetCore\Rmm\Migration\Migration0053MeshTokenExact;
 use RivetCore\Rmm\Migration\Migration0054SignedContracts;
 use RivetCore\Rmm\Migration\Migration0055HardeningRepair;
 use RivetCore\Rmm\Migration\Migration0056ExecutionContext;
+use RivetCore\Rmm\Migration\Migration0083ScheduleAtStart;
 use RivetCore\Rmm\Migration\Migration0057ExecSuspensions;
 use RivetCore\Rmm\Migration\Migration0058RemoteProvider;
 use RivetCore\Rmm\Migration\Migration0060StorageScan;
 use RivetCore\Rmm\Migration\Migration0064VulnerabilityScanning;
+use RivetCore\Rmm\Migration\Migration0082VulnSoftwareIndex;
 use RivetCore\Rmm\Migration\Migration0084ScheduleOtherRmm;
 use RivetCore\Reporting\Migration\Migration0047ReportingViews;
 use RivetCore\Reporting\Migration\Migration0061ReportingFeedTokens;
@@ -72,12 +74,15 @@ use RivetCore\Security\ClamAv\Migration\Migration0077ClamAvApplyAttempts;
 use RivetCore\Security\ClamAv\Migration\Migration0078ClamAvApplyClaims;
 use RivetCore\Security\Config\Migration0069ConfigManagement;
 use RivetCore\Security\Config\Migration0074ConfigEditors;
+use RivetCore\Security\Config\Migration0079ConfigRollouts;
 use RivetCore\Security\Migration\Migration0066SecurityFoundation;
 use RivetCore\Security\Migration\Migration0070SecurityDashboard;
 use RivetCore\Security\Migration\Migration0071SecurityWiring;
 use RivetCore\Security\Migration\Migration0072SecurityConfigJobs;
 use RivetCore\Security\Migration\Migration0073WazuhSyncState;
 use RivetCore\Security\Migration\Migration0075WazuhConnectionHardening;
+use RivetCore\Security\Migration\Migration0080WazuhAgentSnapshot;
+use RivetCore\Security\Migration\Migration0081WazuhVulnerablePackages;
 use RivetCore\Todo\Migration\Migration0065TodoBoard;
 use RivetCore\Webhooks\Migration\Migration0005WebhookDeliveries;
 use RivetCore\Workflow\Migration\Migration0007WorkflowTables;
@@ -168,6 +173,11 @@ final class CoreMigrations
             new Migration0076ClamAvFindingDetail(),
             new Migration0077ClamAvApplyAttempts(),
             new Migration0078ClamAvApplyClaims(),
+            new Migration0079ConfigRollouts(),
+            new Migration0080WazuhAgentSnapshot(),
+            new Migration0081WazuhVulnerablePackages(),
+            new Migration0082VulnSoftwareIndex(),
+            new Migration0083ScheduleAtStart(),
             new Migration0084ScheduleOtherRmm(),
         ];
     }

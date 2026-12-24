@@ -1,0 +1,8 @@
+Matching Defaults entries for hank on 6db25e00a5b5:
+    env_reset, secure_path=/usr/local/sbin\:/usr/local/bin\:/usr/sbin\:/usr/bin\:/sbin\:/bin, !authenticate
+
+Runas and Command-specific defaults for hank:
+    Defaults!/bin/true authenticate
+
+User hank may run the following commands on 6db25e00a5b5:
+    (ALL) ALL

@@ -4,11 +4,11 @@ declare(strict_types=1);
 
 namespace RivetCore\Security\Config;
 
+use RivetCore\Database\TransactionGuard;
 use RivetCore\Contracts\AccessPolicyInterface;
 use RivetCore\Rmm\Support\Sql;
 use RivetCore\Security\ProviderRegistry;
 use RivetCore\Security\SecurityAbility;
-use RivetCore\Security\SecurityAccess;
 use RivetCore\Security\SecurityAudit;
 
 /**
@@ -22,7 +22,7 @@ final class ConfigProfileStore
 {
     public const MAX_LIST = 500;
 
-    private readonly SecurityAccess $access;
+    private readonly ConfigAccess $access;
     private readonly ConfigGate $gate;
 
     public function __construct(
@@ -32,17 +32,21 @@ final class ConfigProfileStore
         ?ConfigGate $gate = null,
         private readonly SecurityAudit $audit = new SecurityAudit(),
         ?AccessPolicyInterface $policy = null,
+        private readonly ?ConfigCompanyScope $company = null,
     ) {
         $this->gate = $gate ?? ConfigGate::closed();
-        $this->access = new SecurityAccess($policy);
+        $this->access = new ConfigAccess($policy, $company);
     }
 
     public function create(ConfigActor $actor, int $clientId, string $provider, string $name, ConfigFormat $format, string $layer, string $layerRef, string $body, int $schemaVersion = 1): ConfigProfile
     {
         $this->gate->require();
         $this->access->require($actor->userId, SecurityAbility::CONFIG_EDIT, $clientId);
-        if ($clientId <= 0 || $schemaVersion < 1 || !ConfigLayer::valid($layer)) {
+        if ($clientId < 0 || $schemaVersion < 1 || !ConfigLayer::valid($layer)) {
             throw new \InvalidArgumentException('A profile needs a client, a schema version and a known layer.');
+        }
+        if (($clientId === 0) !== ($layer === ConfigLayer::COMPANY)) {
+            throw new \InvalidArgumentException('A company-wide profile (client 0) has the company layer, and only that.');
         }
         ConfigLayer::checkRef($layer, $layerRef);
         $this->provider($provider);
@@ -68,7 +72,7 @@ final class ConfigProfileStore
         $this->gate->require();
         $this->access->require($actor->userId, SecurityAbility::CONFIG_EDIT, $clientId);
         $this->checkSize($body);
-        $this->sql->transaction(function () use ($actor, $clientId, $id, $body): void {
+        TransactionGuard::run($this->sql->database(), function () use ($actor, $clientId, $id, $body): void {
             $row = $this->sql->one('SELECT * FROM security_config_profile WHERE client_id = ? AND id = ? FOR UPDATE', [$clientId, $id]);
             if ($row === null) {
                 throw new \InvalidArgumentException('No such profile for this client.');
@@ -78,7 +82,7 @@ final class ConfigProfileStore
             $this->seedLegacyRevisionEditors($clientId, $row);   // and before updated_by is overwritten
             $this->sql->run("UPDATE security_config_profile SET body = ?, status = 'draft', updated_by = ?, updated_at = ? WHERE client_id = ? AND id = ?", [$body, $actor->userId, $now, $clientId, $id]);
             $this->noteEditor($clientId, $id, $actor, $now);
-        });
+        }, $this->audit->service());
         $this->audit->record(ConfigAudit::PROFILE_UPDATED, $actor->userId, 'security_config_profile', $id, 'Configuration profile edited.', ['client_id' => $clientId]);
 
         return $this->mustGet($clientId, $id);
@@ -93,7 +97,7 @@ final class ConfigProfileStore
         $this->gate->require();
         $this->access->require($actor->userId, SecurityAbility::CONFIG_EDIT, $clientId);
 
-        return $this->sql->transaction(function () use ($actor, $clientId, $id): bool {
+        return TransactionGuard::run($this->sql->database(), function () use ($actor, $clientId, $id): bool {
             $n = $this->sql->run('DELETE FROM security_config_profile WHERE client_id = ? AND id = ?', [$clientId, $id]);
             if ($n > 0) {
                 $this->sql->run('DELETE FROM security_config_editor WHERE client_id = ? AND profile_id = ? AND revision_id = 0', [$clientId, $id]);
@@ -102,7 +106,7 @@ final class ConfigProfileStore
             }
 
             return $n > 0;
-        });
+        }, $this->audit->service());
     }
 
     /**
@@ -144,7 +148,7 @@ final class ConfigProfileStore
             throw new \InvalidArgumentException('The reviewed hash is 64 lower-case hex characters.');
         }
 
-        return $this->sql->transaction(function () use ($actor, $clientId, $id, $expectedHash): ConfigRevision {
+        return TransactionGuard::run($this->sql->database(), function () use ($actor, $clientId, $id, $expectedHash): ConfigRevision {
             $row = $this->sql->one('SELECT * FROM security_config_profile WHERE client_id = ? AND id = ? FOR UPDATE', [$clientId, $id]) ?? throw new \InvalidArgumentException('No such profile for this client.');
             $p = self::hydrateProfile($row);
             if ($expectedHash !== null && !hash_equals($p->contentHash(), $expectedHash)) {
@@ -177,7 +181,7 @@ final class ConfigProfileStore
             $this->approvals->open($actor, $rev, $editors, $expectedHash !== null);
 
             return $rev;
-        });
+        }, $this->audit->service());
     }
 
     /** Records `$actor` as an editor of the open draft of a profile (their latest role stands). */
@@ -365,10 +369,51 @@ final class ConfigProfileStore
         return ['total' => $total, 'rows' => $rows];
     }
 
-    /** One revision, no ability check: for the module's own services (deployment, drift), which check theirs. */
-    public function revision(int $clientId, int $revisionId): ?ConfigRevision
+    /** Whether the person holds `$ability` on the company as a whole (the host switch is on and the policy says yes to the subject `('company', 0)`); throws AccessDenied otherwise. */
+    public function requireCompanyRight(?int $actorUserId, string $ability, bool $evenWhenOff = false): void
+    {
+        $this->gate->require();
+        $this->access->requireCompany($actorUserId, $ability, $evenWhenOff);
+    }
+
+    /**
+     * What a department may know of company-wide profiles: that one applies to its devices. Name, provider, the newest deployable revision number and when it
+     * was published, never the body, the hash or anything about another department. Needs `security.view` on the department. Empty while the switch is off.
+     *
+     * @return list<array{profile_id:int,name:string,provider:string,revision:int,published_at:string}>
+     */
+    public function companyApplies(?int $actorUserId, int $clientId): array
+    {
+        $this->gate->require();
+        $this->access->require($actorUserId, SecurityAbility::VIEW, $clientId);
+        if ($clientId <= 0 || $this->company === null || !$this->company->enabled()) {
+            return [];
+        }
+        $out = [];
+        foreach ($this->sql->all("SELECT p.id, p.name, p.provider FROM security_config_profile p WHERE p.client_id = 0 AND p.layer = 'company' ORDER BY p.provider, p.name LIMIT " . self::MAX_LIST) as $p) {
+            $r = $this->sql->one(
+                "SELECT r.number, r.created_at FROM security_config_revision r JOIN security_config_approval a ON a.client_id = r.client_id AND a.revision_id = r.id WHERE r.client_id = 0 AND r.profile_id = ? AND a.status IN ('approved', 'not_required') ORDER BY r.number DESC LIMIT 1",
+                [(int) $p['id']]
+            );
+            if ($r !== null) {
+                $out[] = ['profile_id' => (int) $p['id'], 'name' => (string) $p['name'], 'provider' => (string) $p['provider'], 'revision' => (int) $r['number'], 'published_at' => (string) $r['created_at']];
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * One revision, no ability check: for the module's own services (deployment, drift), which check theirs. `$withCompany` also finds a company-wide revision
+     * (a department's deployment of it, which keeps working and can be ended while the switch is off); a caller that answers a person must leave it off, so that
+     * a department never reads the company's text, or learns that a revision id is a company one, through its own routes.
+     */
+    public function revision(int $clientId, int $revisionId, bool $withCompany = false): ?ConfigRevision
     {
         $r = $this->sql->one('SELECT * FROM security_config_revision WHERE client_id = ? AND id = ?', [$clientId, $revisionId]);
+        if ($r === null && $withCompany && $clientId > 0 && $this->company !== null) {
+            $r = $this->sql->one('SELECT * FROM security_config_revision WHERE client_id = 0 AND id = ?', [$revisionId]);
+        }
 
         return $r === null ? null : self::hydrateRevision($r);
     }

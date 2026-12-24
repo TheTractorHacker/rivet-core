@@ -49,6 +49,9 @@ interface RmmAssetsInterface
      * {@see \RivetCore\Rmm\Assets\DeviceTypeClassifier::resolve()} (Hypervisor and Virtual Machine -> Server, Tablet, Desktop and Other -> Laptop).
      * An adapter written before rc.29 ignores both keys and keeps the old rule (Server when os_version contains "server", else Laptop): still valid, just less accurate.
      *
+     * An enrollment calls it inside a transaction, which is rolled back and done again when the database ends it (a deadlock): write to the same connection only, and send
+     * nothing (no webhook, no message) from here.
+     *
      * @param array{hostname:string, os_version:string, manufacturer:?string, model:?string, serial:?string, asset_type_hint?:string, asset_type_detected?:string} $device
      */
     public function createForDevice(array $device, int $clientId, int $locationId): int;

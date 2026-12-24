@@ -344,6 +344,9 @@ final class ScriptActions
      * caller's clients. Computers managed by another RMM are included, because a person starts the run (`include_other_rmm: false` leaves them out); the answer
      * says how many (`other_rmm_count` of `device_count`, or `skipped_other_rmm`).
      *
+     * When nothing was queued, the data says why: `reasons` (see {@see \RivetCore\Rmm\Scripts\TargetResolver::LEFT_OUT}, only computers the caller may see) and `detail`, a
+     * sentence to show ('' when a computer could have run it).
+     *
      * @param array<string,mixed> $in {library_script_id, script_version?, target:{type,id}, params?, timeout_s?, confirm?, include_other_rmm?}
      */
     public function runOnTarget(RmmPrincipal $who, array $in): ActionResult
@@ -396,7 +399,9 @@ final class ScriptActions
         $count = $reach['device_count'];
         $limits = $this->settings->limits();
         if ($count === 0) {
-            return ActionResult::fail(422, 'invalid', 'No device of this target can run that script.' . ($reach['skipped_other_rmm'] > 0 ? " {$reach['skipped_other_rmm']} managed by another RMM left out (include_other_rmm is false)." : ''));
+            $why = $this->targets->explain($target['type'], $target['id'], $visible, $platforms, \RivetCore\Rmm\Scripts\ScriptLanguage::jobType((string) $script['language']), $ctx, false, $otherRmm);
+
+            return ActionResult::fail(422, 'invalid', 'No device of this target can run that script.' . ($reach['skipped_other_rmm'] > 0 ? " {$reach['skipped_other_rmm']} managed by another RMM left out (include_other_rmm is false)." : ''), ['reasons' => $why['reasons'], 'detail' => $why['text']]);
         }
         if ($count > $limits['bulk_run_max']) {
             return ActionResult::fail(422, 'too_many', "That reaches $count devices; one run is limited to {$limits['bulk_run_max']}.");
@@ -427,6 +432,11 @@ final class ScriptActions
                 'job_type' => \RivetCore\Rmm\Scripts\ScriptLanguage::jobType((string) $script['language']), 'execution_context' => $ctx, 'user_session' => $session, 'destructive' => (int) $script['destructive'] === 1,
                 'self_approved' => $plan['self_approved'], 'device_count' => $res['device_count'], 'include_other_rmm' => $otherRmm, 'other_rmm_count' => $res['other_rmm_count'], 'skipped_other_rmm' => $res['skipped_other_rmm'], 'created' => $res['created'], 'skipped_denied' => $res['skipped_denied'], 'skipped_error' => $res['skipped_error'],
                 'skipped_suspended' => $res['skipped_suspended']]);
+
+        if ($res['created'] === 0) {
+            $why = $this->targets->explain($target['type'], $target['id'], $visible, $platforms, \RivetCore\Rmm\Scripts\ScriptLanguage::jobType((string) $script['language']), $ctx, false, $otherRmm);
+            $res += ['reasons' => $why['reasons'], 'detail' => $why['text']];
+        }
 
         return ActionResult::ok("{$res['created']} job(s) queued.", 201, 'queued', $res);
     }
@@ -992,6 +1002,23 @@ final class ScriptActions
     }
 
     /**
+     * A pending patch request as the person who confirms it sees it: the summary and the number of computers are the ones of now, with the old text kept beside them
+     * and the number of pairs that dropped out (see {@see \RivetCore\Rmm\Patch\PatchActions::confirmationView()}). Any other approval is returned as it is.
+     *
+     * @param array<string,mixed> $approval
+     * @return array<string,mixed>
+     */
+    public function confirmationView(array $approval): array
+    {
+        if ($this->patchActions === null || ($approval['kind'] ?? '') !== \RivetCore\Rmm\Patch\PatchApprovalService::KIND || ($approval['state'] ?? '') !== 'pending_approval') {
+            return $approval;
+        }
+        $req = $this->approvals->requestOf((int) $approval['approval_id']);
+
+        return $req === null ? $approval : $this->patchActions->confirmationView($approval, $req);
+    }
+
+    /**
      * May this user see the approval request? Its summary names a target and a device count, so a caller restricted to some clients sees only their own
      * requests and those whose target lies entirely inside their clients (the same answer, a 404, as for a missing one).
      *
@@ -1095,8 +1122,9 @@ final class ScriptActions
                 $plan['stages'] = [ApprovalChain::STAGE_SECOND];   // the service asked for an approval: at least one other person
             }
             $req = ['type' => 'schedule', 'schedule_id' => (int) $s['schedule_id'], 'script_id' => (int) $s['script_id'], 'script_version' => (int) $s['script_version'], 'body_sha256' => (string) $s['body_sha256'],
-                'params' => $s['params'], 'target' => $s['target'], 'include_other_rmm' => (bool) $s['include_other_rmm'], 'kind' => $s['kind'], 'interval_s' => $s['interval_s'], 'cron' => $s['cron']] + self::frozenExec($sctx, $ssession, $plan, $clients);
-            $summary = "Schedule \"{$s['name']}\" runs script #{$s['script_id']} v{$s['script_version']} as " . ExecutionContext::label($sctx) . " on {$s['target']['type']} {$s['target']['id']} ({$r['device_count']} devices" . self::otherRmmNote($r) . ')';
+                'params' => $s['params'], 'target' => $s['target'], 'include_other_rmm' => (bool) $s['include_other_rmm'], 'kind' => $s['kind'], 'interval_s' => $s['interval_s'], 'cron' => $s['cron'],
+                'timezone' => $s['timezone'], 'on_start' => $s['on_start']] + self::frozenExec($sctx, $ssession, $plan, $clients);
+            $summary = "Schedule \"{$s['name']}\" runs script #{$s['script_id']} v{$s['script_version']} as " . ExecutionContext::label($sctx) . " on {$s['target']['type']} {$s['target']['id']} ({$r['device_count']} devices" . self::otherRmmNote($r) . ')' . ($s['on_start'] ? ', also when a computer starts' : '');
             $a = $this->approvals->request('schedule', $req, $summary, $r['device_count'], (int) $s['script_id'], (int) $s['script_version'], $who->userId, ['execution_context' => $sctx, 'chain' => ApprovalChain::name($plan['stages'])]);
             $this->schedules->attachApproval((int) $s['schedule_id'], (int) $a['approval_id']);
             $this->requested($who, $a, $summary, $sctx, $plan, 0, (int) $s['script_id'], ['schedule_id' => (int) $s['schedule_id'], 'script_id' => (int) $s['script_id'], 'script_version' => (int) $s['script_version'],

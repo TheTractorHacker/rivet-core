@@ -25,6 +25,12 @@ final class SecurityAudit
     {
     }
 
+    /** @internal The service behind it, whose fan-out a repeated transaction holds back. */
+    public function service(): ?AuditService
+    {
+        return $this->audit;
+    }
+
     /** @param array<string,mixed> $metadata */
     public function record(string $eventType, ?int $actorUserId, string $entityType, int $entityId, string $summary, array $metadata = []): void
     {

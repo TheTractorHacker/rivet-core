@@ -81,6 +81,14 @@ final class WazuhLinkPurger
             foreach ($byClient as $client => $ids) {
                 foreach (array_chunk($ids, 100) as $chunk) {
                     $n += $this->sql->run('DELETE FROM security_wazuh_link WHERE client_id = ? AND agent_id IN (' . implode(',', array_fill(0, count($chunk), '?')) . ')', [$client, ...$chunk]);
+                    // the stored list of vulnerable packages of those computers goes with the link (migration 0081; an install that has not run it has nothing to remove)
+                    try {
+                        (new \RivetCore\Security\Wazuh\Packages\PackageStore($this->sql))->purgeAgents($client, $chunk);
+                    } catch (\Throwable $e) {
+                        if ($e->getCode() !== 1146 && !str_contains($e->getMessage(), "doesn't exist")) {
+                            error_log('security wazuh packages: ' . get_class($e));
+                        }
+                    }
                     $ext = [];
                     foreach ($chunk as $id) {
                         foreach (self::KINDS as $k) {
@@ -99,6 +107,8 @@ final class WazuhLinkPurger
                 }
                 $this->audit?->record(self::AUDIT_LINKS_ENDED, null, 'client', $client, 'Wazuh agent links ended', ['client_id' => $client, 'reason' => $reason, 'count' => count($ids), 'agent_ids' => array_slice($ids, 0, 50), 'findings_resolved' => $resolve]);
             }
+        } catch (\RivetCore\Database\TransactionLostException $e) {
+            throw $e;   // the caller's transaction is gone: it must not go on
         } catch (\Throwable $e) {
             error_log('security wazuh links: ' . get_class($e));
         }

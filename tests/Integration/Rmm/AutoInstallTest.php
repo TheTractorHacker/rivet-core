@@ -488,6 +488,83 @@ final class AutoInstallTest extends DeployTestCase
         $this->assertStringContainsString('paused', $this->apps($d2)[0]['reason']);
     }
 
+    // ------------------------------------------------------------------ archived clients
+
+    public function testAnArchivedClientGetsNoAppWithTheAgentAndNothingIsMadeUpFor(): void
+    {
+        $p = $this->edr();
+        $this->assertSame(200, $this->auto($p, ['scope' => 'all'])[0]);
+        $this->limits(['software_live_install' => 1]);
+        [$waiting, $t1] = $this->enrollNew('W-JOB');
+        $this->pass();
+        $this->assertSame('installing', $this->apps($waiting)[0]['status']);
+        [$planned] = $this->enrollNew('W-PLAN');
+        $chosen = $this->installerToken([$p]);
+        $this->h->tenancy->archiveClient($this->h->clientA);
+        $this->h->module->activeSelection()->forget();   // the next request
+        [$late] = $this->enrollNew('W-LATE');
+        [$ticked] = $this->enrollNew('W-TICK', $chosen);
+        $this->assertSame([[], []], [$this->apps($late), $this->apps($ticked)], 'no plan for a computer that enrolls now');
+        $r = $this->pass();
+        $this->assertSame(0, $r['autoinstall_queued'] + $r['autoinstall_dry_runs'] + $r['autoinstall_approvals'], json_encode($r));
+        $this->assertSame('client_archived', $this->h->one("SELECT reason FROM endpoint_agent_jobs WHERE device_id = $waiting AND type = 'software_install'"));
+        $this->assertNull($this->jobOf($t1, $waiting));
+        $this->h->tenancy->unarchiveClient($this->h->clientA);
+        for ($i = 0; $i < 3; ++$i) {
+            $this->assertSame(0, $this->pass()['autoinstall_queued']);
+        }
+        foreach ([$waiting, $planned] as $d) {
+            $this->assertSame(['skipped', \RivetCore\Rmm\AutoInstall\AutoInstallService::ARCHIVED], [$this->apps($d)[0]['status'], $this->apps($d)[0]['reason']]);
+        }
+        [$new] = $this->enrollNew('W-NEW');
+        $this->assertSame(1, $this->pass()['autoinstall_queued'], 'a computer that enrolls now gets the app');
+        $this->assertSame('installing', $this->apps($new)[0]['status']);
+    }
+
+    public function testAnApprovalOfAPlannedAppInstallsNothingWhileTheClientIsArchived(): void
+    {
+        $two = $this->package('Two', true);
+        $this->exe($two);
+        $this->param($two, 'account_key', self::ACCT);
+        $this->param($two, 'org_key', self::ORG);
+        [$d, $t] = $this->enrollNew('W-2P', $this->installerToken([$two]));
+        $this->pass();
+        $ap = (int) $this->h->one("SELECT approval_id FROM rmm_approvals WHERE kind = 'software' ORDER BY approval_id DESC LIMIT 1");
+        $this->h->tenancy->archiveClient($this->h->clientA);
+        $this->pass();
+        [$c, $j] = $this->api('POST', ['approvals', (string) $ap, 'approve'], $this->second);
+        $this->assertSame(200, $c, json_encode($j));
+        $this->assertNull($this->jobOf($t, $d));
+        $this->assertSame('skipped', $this->apps($d)[0]['status']);
+        $this->h->tenancy->unarchiveClient($this->h->clientA);
+        $this->pass();
+        $this->assertNull($this->jobOf($t, $d));
+    }
+
+    /** A technician asked for the same app on their own: that is a decision of two people, whatever the plan of the installer waits for. */
+    public function testATechniciansOwnTwoPersonInstallRunsOnAnArchivedClientThoughAPlanWaits(): void
+    {
+        $two = $this->package('Two', true);
+        $this->exe($two);
+        $this->param($two, 'account_key', self::ACCT);
+        $this->param($two, 'org_key', self::ORG);
+        [$d, $t] = $this->enrollNew('W-OWN', $this->installerToken([$two]));
+        $this->pass();
+        $plan = (int) $this->h->one('SELECT MAX(approval_id) FROM rmm_approvals');
+        $this->h->tenancy->archiveClient($this->h->clientA);
+        $this->pass();
+        [$c, $j] = $this->api('POST', [(string) $d, 'deployments', 'run'], $this->deployer, ['package_id' => $two, 'mode' => 'run', 'confirm' => true]);
+        $this->assertSame(202, $c, json_encode($j));
+        $own = (int) $j['approval_id'];
+        $this->assertNotSame($plan, $own);
+        $this->assertSame(200, $this->api('POST', ['approvals', (string) $own, 'approve'], $this->second)[0]);
+        $this->assertNotNull($this->jobOf($t, $d), 'their own install is queued');
+        $this->assertStringContainsString("#$plan)", $this->apps($d)[0]['reason'], 'the plan still waits for its own approval');
+        $this->assertSame(200, $this->api('POST', ['approvals', (string) $plan, 'approve'], $this->second)[0]);
+        $this->assertSame(\RivetCore\Rmm\AutoInstall\AutoInstallService::ARCHIVED, $this->apps($d)[0]['reason']);
+        $this->assertSame(1, (int) $this->h->one("SELECT COUNT(*) FROM endpoint_agent_jobs WHERE device_id = $d AND type = 'software_install'"));
+    }
+
     // ------------------------------------------------------------------ authorization
 
     /** rc.31 review F6: a client-restricted reader does not learn other clients' ids from the policy targets or the parameter scopes. */

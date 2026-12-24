@@ -21,12 +21,14 @@ namespace RivetCore\Webhooks;
  *   matrix             m.room.message content for the Matrix client API
  *   matrix_hookshot    {text, html, username} for a matrix-hookshot generic webhook
  *   apprise            {title, body, type, format} for Apprise API
- *   template           an admin-written PayloadTemplate (options template, template_encoding)
+ *   template           an admin-written PayloadTemplate (options template, template_encoding, template_markup)
  *
  * User text (subjects, client names, audit summaries) is untrusted: it is escaped for each platform so it can neither
  * mention people nor inject markup or links, truncated to the platform's limits, and secret-looking keys are never
- * copied. Options: app_name, test (bool), link_url, link_label, chat_id, username, content, ntfy_priority (1-5),
- * ntfy_tags, gotify_priority (0-10), apprise_tag, template, template_encoding.
+ * copied. In the `template` format the same escaping is applied to the VALUES in message text (not to numbers, dates, simple identifiers and real addresses in address fields), when the option
+ * `template_markup` names the chat platform (`slack`, `discord`, `markdown` for Mattermost and Rocket.Chat, `teams`); `discord` also adds allowed_mentions with an empty parse list unless the template sets it; any other value is an error; the
+ * template's own text is never touched. Without `template_markup` (a generic endpoint) only the encoding's escaping applies. Options: app_name, test (bool), link_url, link_label, chat_id, username, content, ntfy_priority (1-5),
+ * ntfy_tags, gotify_priority (0-10), apprise_tag, template, template_encoding, template_markup.
  *
  * @api
  */
@@ -111,7 +113,7 @@ final class PayloadFormatter
         $text = EventSummary::clean($text);
         $text = str_replace(['&', '<', '>'], ['&amp;', '&lt;', '&gt;'], $text);
 
-        return (string) preg_replace('/@(channel|here|everyone)\b/i', "@\u{200B}$1", $text);
+        return self::breakMentions($text);
     }
 
     /**
@@ -124,7 +126,19 @@ final class PayloadFormatter
         $text = (string) preg_replace('/([\\\\`*_{}\[\]()#+!|~>-])/', '\\\\$1', $text);
         $text = str_replace(['<', '&'], ["\u{FF1C}", $teams ? "\u{FF06}" : '&'], $text);
 
-        return (string) preg_replace('/@(channel|here|everyone|all)\b/i', "@\u{200B}$1", $text);
+        return self::breakMentions($text);
+    }
+
+    /**
+     * First the group mentions (@channel, @here, @everyone, @all), whatever stands before them (`_@channel`, `x@everyone`, a path `/@everyone`); then
+     * a single "@name" that starts a word (a letter or digit before it makes it part of an address, an underscore does not). Each gets a zero-width
+     * space after the @: no longer a mention. An e-mail address such as name@company.com is left as it is.
+     */
+    private static function breakMentions(string $text): string
+    {
+        $text = (string) preg_replace('/@(channel|here|everyone|all|room)\b/i', "@\u{200B}$1", $text);
+
+        return (string) preg_replace('/(?<![\p{L}\p{N}])@(?=[\p{L}\p{N}_])/u', "@\u{200B}", $text);
     }
 
     // ----- chat formats -----------------------------------------------------------------------------------------
@@ -364,7 +378,8 @@ final class PayloadFormatter
      */
     private static function matrix(array $s, string $label, bool $hookshot, array $options): FormattedPayload
     {
-        $esc = static fn (string $t): string => htmlspecialchars($t, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+        $raw = static fn (string $t): string => htmlspecialchars($t, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+        $esc = static fn (string $t): string => self::breakRoom($raw($t));   // @room notifies everybody in a Matrix room
         $html = '<strong>' . $esc($s['title']) . '</strong>';
         if ($s['summary'] !== '') {
             $html .= '<br>' . $esc($s['summary']);
@@ -373,9 +388,9 @@ final class PayloadFormatter
             $html .= '<br><em>' . $esc($f['name']) . ':</em> ' . $esc($f['value']);
         }
         if ($s['url'] !== null) {
-            $html .= '<br><a href="' . $esc($s['url']) . '">' . $esc($label) . '</a>';
+            $html .= '<br><a href="' . $raw($s['url']) . '">' . $esc($label) . '</a>';
         }
-        $text = self::plain($s) . ($s['url'] !== null ? "\n" . $s['url'] : '');
+        $text = self::breakRoom(self::plain($s)) . ($s['url'] !== null ? "\n" . $s['url'] : '');
         if ($hookshot) {
             $p = ['text' => $text, 'html' => $html];
             $user = EventSummary::clean((string) ($options['username'] ?? ''));
@@ -387,6 +402,12 @@ final class PayloadFormatter
         }
 
         return self::json(['msgtype' => 'm.text', 'body' => $text, 'format' => 'org.matrix.custom.html', 'formatted_body' => $html]);
+    }
+
+    /** Matrix: "@room" in event text would notify the whole room; a zero-width space after the @ stops it. */
+    private static function breakRoom(string $text): string
+    {
+        return (string) preg_replace('/@room\b/i', "@\u{200B}room", $text);
     }
 
     /**
@@ -432,11 +453,37 @@ final class PayloadFormatter
         if (trim($template) === '') {
             throw new \InvalidArgumentException('The custom template format needs a template.');
         }
-        $body = PayloadTemplate::render($template, ['event' => $type, 'timestamp' => $timestamp, 'data' => self::redact($data), 'summary' => $s], $enc);
+        $markup = $options['template_markup'] ?? null;
+        if ($markup !== null && $markup !== '' && (!is_string($markup) || !in_array($markup, PayloadTemplate::MARKUPS, true))) {
+            throw new \InvalidArgumentException('template_markup must be one of ' . implode(', ', PayloadTemplate::MARKUPS) . ' (or empty for none).');
+        }
+        $body = PayloadTemplate::render($template, ['event' => $type, 'timestamp' => $timestamp, 'data' => self::redact($data), 'summary' => $s], $enc, $markup === '' ? null : $markup);
+
+        if ($markup === 'discord' && $enc === 'json') {
+            $body = self::withoutMentions($body);
+        }
 
         return new FormattedPayload($body, match ($enc) {
             'json' => self::JSON_CT, 'form' => 'application/x-www-form-urlencoded', default => 'text/plain; charset=utf-8',
         });
+    }
+
+    /**
+     * Adds `"allowed_mentions":{"parse":[]}` to a JSON object body unless the template sets allowed_mentions itself; the administrator's bytes are kept
+     * (the key is inserted right after the opening brace). A body that is not a JSON object is returned as it is.
+     */
+    private static function withoutMentions(string $body): string
+    {
+        $d = json_decode($body, true);
+        if (!is_array($d) || array_is_list($d) && $d !== [] || array_key_exists('allowed_mentions', $d)) {
+            return $body;
+        }
+        $pos = strpos($body, '{');
+        if ($pos === false) {
+            return $body;
+        }
+
+        return substr($body, 0, $pos + 1) . '"allowed_mentions":{"parse":[]}' . ($d === [] ? '' : ',') . substr($body, $pos + 1);
     }
 
     // ----- helpers ----------------------------------------------------------------------------------------------

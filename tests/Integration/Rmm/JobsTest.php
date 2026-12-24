@@ -417,6 +417,34 @@ final class JobsTest extends RmmTestCase
         $this->assertSame(300, (int) $this->h->one("SELECT timeout_s FROM endpoint_agent_jobs WHERE job_id='$jc'"));
     }
 
+    /** A poll sweeps the overdue jobs of its device while the agent reports one of them as running: both use the row's own key first, so neither is a deadlock victim. */
+    public function testASweepOfAnOverdueJobAndItsRunningReportDoNotDeadlock(): void
+    {
+        foreach ([false, true] as $destructive) {
+            $r = $this->submit($this->A, 'powershell', 'Get-Date', [], null, $destructive);
+            $id = (string) $r['job_id'];
+            $this->h->q("UPDATE endpoint_agent_jobs SET offered_count = 9, last_offered_at = '2020-01-01 00:00:00', expires_at = '2099-01-01 00:00:00' WHERE job_id = '$id'");
+            // the statements of report(), on this connection; the sweep runs in another process and has to wait for the row
+            $this->h->mysqli->begin_transaction();
+            $this->h->mysqli->query("SELECT * FROM endpoint_agent_jobs WHERE job_id = '$id' AND device_id = {$this->A} FOR UPDATE");
+            $p = proc_open([PHP_BINARY, dirname(__DIR__, 2) . '/Support/job_sweep_worker.php', (string) $this->A], [1 => ['pipe', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes);
+            $this->assertIsResource($p);
+            $watch = \RivetCore\Tests\Support\ScratchDb::connect();
+            $this->assertNotNull($watch);
+            for ($i = 0, $waiting = 0; $i < 60 && $waiting === 0; ++$i) {
+                usleep(250000);   // innodb_trx is a cache that is not renewed while it is read more than ten times a second
+                $waiting = (int) $watch->query("SELECT COUNT(*) FROM information_schema.innodb_trx WHERE trx_state = 'LOCK WAIT'")->fetch_row()[0];
+            }
+            $this->assertSame(1, $waiting, 'the sweep waits for the row');
+            $this->h->mysqli->query("UPDATE endpoint_agent_jobs SET state = 'running', started_at = UTC_TIMESTAMP() WHERE job_id = '$id'");
+            $this->h->mysqli->commit();
+            $this->assertSame('0', stream_get_contents($pipes[1]), 'the sweep reads the row again and leaves the running job alone');
+            proc_close($p);
+            $this->assertSame('running', $this->h->one("SELECT state FROM endpoint_agent_jobs WHERE job_id = '$id'"));
+            $this->h->q("UPDATE endpoint_agent_jobs SET state = 'succeeded', started_at = '2020-01-01 00:00:00' WHERE job_id = '$id'");
+        }
+    }
+
     public function testRevokingCancelsQueuedWorkAndBlocksNewJobs(): void
     {
         $jq = $this->queue($this->B, 'later');

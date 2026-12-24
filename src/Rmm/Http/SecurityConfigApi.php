@@ -9,6 +9,8 @@ use RivetCore\Security\Config\ApprovalPolicy;
 use RivetCore\Security\Config\ConfigActor;
 use RivetCore\Security\Config\ConfigAgentDispatcher;
 use RivetCore\Security\Config\ConfigApprovalService;
+use RivetCore\Security\Config\ConfigCompanyScope;
+use RivetCore\Security\Config\ConfigLayer;
 use RivetCore\Security\Config\ConfigDeploymentService;
 use RivetCore\Security\Config\ConfigDriftDetector;
 use RivetCore\Security\Config\ConfigFormat;
@@ -46,6 +48,7 @@ final class SecurityConfigApi
         private readonly ConfigDriftDetector $drift,
         private readonly ?SecurityRoleResolver $roles = null,
         private readonly ?ConfigAgentDispatcher $agent = null,
+        private readonly ?ConfigCompanyScope $company = null,
     ) {
     }
 
@@ -58,6 +61,9 @@ final class SecurityConfigApi
         $id = SecurityHttp::id($r[1] ?? null);
         $verb = $r[2] ?? null;
         $n = count($r);
+        if ($a === 'company') {
+            return $this->companyFleet($req, $who, array_slice($r, 1));
+        }
 
         // [methods, ability, handler]; the first match wins. A path that matches nothing is a 404, a known path with another method a 405.
         $route = null;
@@ -89,6 +95,8 @@ final class SecurityConfigApi
             $route = ['GET' => [SecurityAbility::VIEW, 'listDrift']];
         } elseif ($n === 3 && $a === 'drift' && $id !== null && $verb === 'resolve') {
             $route = ['POST' => [SecurityAbility::CONFIG_DEPLOY, 'resolveDrift']];
+        } elseif ($n === 1 && $a === 'company_applies') {
+            $route = ['GET' => [SecurityAbility::VIEW, 'companyApplies']];
         } elseif ($n === 1 && $a === 'approval_policy') {
             $route = ['GET' => [SecurityAbility::VIEW, 'getPolicy'], 'PUT' => [SecurityAbility::MANAGE, 'setPolicy'], 'PATCH' => [SecurityAbility::MANAGE, 'setPolicy']];
         }
@@ -124,6 +132,8 @@ final class SecurityConfigApi
                 $p = isset($req->query['provider']) && $req->query['provider'] !== '' ? $req->query['provider'] : null;
 
                 return SecurityHttp::json(200, ['items' => array_map(self::profile(...), $this->profiles->list($uid, $client, $p, max(1, min(ConfigProfileStore::MAX_LIST, (int) ($req->query['limit'] ?? 100)))))]);
+            case 'companyApplies':
+                return SecurityHttp::json(200, ['client_id' => $client, 'items' => $this->profiles->companyApplies($uid, $client)]);
             case 'getProfile':
                 $p = $this->profiles->get($uid, $client, $id);
 
@@ -299,6 +309,188 @@ final class SecurityConfigApi
         }
 
         return SecurityHttp::notFound();
+    }
+
+    /**
+     * `security_config/company/...`: company-wide profiles (owned by client 0), their approval and their rollouts. Only while the host switch is on (404 otherwise)
+     * and for a person the access policy answers on the subject `('company', 0)` (403); the department scope of `client_id` does not apply. Profiles, revisions
+     * and the approval policy use the same routes and JSON as a department's, with `client_id` 0 and the layer `company`; deployments are rollouts.
+     *
+     * @param list<string> $r the path after `company`
+     */
+    private function companyFleet(RmmRequest $req, RmmPrincipal $who, array $r): RmmResponse
+    {
+        $gate = $this->http->gate($who, self::FEATURES);
+        if ($gate !== null) {
+            return $gate;
+        }
+        if ($this->company === null) {
+            return SecurityHttp::json(404, ['error' => 'Company-wide configuration is not enabled.', 'code' => 'disabled']);
+        }
+        $m = strtoupper($req->method);
+        $a = $r[0] ?? '';
+        $id = SecurityHttp::id($r[1] ?? null);
+        $verb = $r[2] ?? null;
+        $n = count($r);
+        $route = null;
+        if ($n === 1 && $a === 'profiles') {
+            $route = ['GET' => 'listProfiles', 'POST' => 'createProfile'];
+        } elseif ($n === 2 && $a === 'profiles' && $id !== null) {
+            $route = ['GET' => 'getProfile', 'PUT' => 'updateProfile', 'PATCH' => 'updateProfile', 'DELETE' => 'deleteProfile'];
+        } elseif ($n === 3 && $a === 'profiles' && $id !== null && in_array($verb, ['validate', 'publish', 'publish_outcome', 'revisions'], true)) {
+            $route = [$verb === 'publish_outcome' || $verb === 'revisions' ? 'GET' : 'POST' => ['validate' => 'validateProfile', 'publish' => 'publishProfile', 'publish_outcome' => 'publishOutcome', 'revisions' => 'listRevisions'][$verb]];
+        } elseif ($n === 1 && $a === 'revisions') {
+            $route = ['GET' => 'revisionQueue'];
+        } elseif ($n === 2 && $a === 'revisions' && $id !== null) {
+            $route = ['GET' => 'getRevision'];
+        } elseif ($n === 3 && $a === 'revisions' && $id !== null && ($verb === 'approve' || $verb === 'reject')) {
+            $route = ['POST' => $verb];
+        } elseif ($n === 1 && $a === 'rollouts') {
+            $route = ['POST' => 'createRollout'];
+        } elseif ($n === 2 && $a === 'rollouts' && $id !== null) {
+            $route = ['GET' => 'rolloutStatus'];
+        } elseif ($n === 3 && $a === 'rollouts' && $id !== null && in_array($verb, ['start', 'promote', 'cancel', 'retry', 'rollback', 'remove_test', 'add_test'], true)) {
+            $route = ['POST' => 'rollout_' . $verb];
+        } elseif ($n === 1 && $a === 'coverage') {
+            $route = ['GET' => 'coverage'];
+        } elseif ($n === 1 && $a === 'approval_policy') {
+            $route = ['GET' => 'getPolicy', 'PUT' => 'setPolicy', 'PATCH' => 'setPolicy'];
+        }
+        if ($route === null) {
+            return SecurityHttp::notFound();
+        }
+        if (!isset($route[$m])) {
+            return SecurityHttp::methodNotAllowed();
+        }
+        $h = $route[$m];
+        // with the host switch off only ending what already runs (cancel a rollout, roll a device back) is answered; everything else is 404, whatever the id
+        $endOnly = in_array($h, ['rollout_cancel', 'rollout_rollback'], true);
+        if (!$this->company->enabled() && !$endOnly) {
+            return SecurityHttp::json(404, ['error' => 'Company-wide configuration is not enabled.', 'code' => 'disabled']);
+        }
+        $actor = new ConfigActor($who->userId, $this->role($who->userId, 0));
+        $ability = match (true) {
+            in_array($h, ['createProfile', 'updateProfile', 'deleteProfile', 'validateProfile', 'publishProfile', 'publishOutcome'], true) => SecurityAbility::CONFIG_EDIT,
+            $h === 'approve' || $h === 'reject' => SecurityAbility::CONFIG_APPROVE,
+            $h === 'createRollout' || str_starts_with($h, 'rollout_') && $h !== 'rolloutStatus' => SecurityAbility::CONFIG_DEPLOY,
+            $h === 'setPolicy' => SecurityAbility::MANAGE,
+            default => SecurityAbility::VIEW,
+        };
+
+        return SecurityHttp::guard(function () use ($h, $ability, $req, $actor, $id, $m, $endOnly): RmmResponse {
+            // the company-wide right comes first: before the body is read and before any id is looked up, so a refusal reads the same for an id that exists and one that does not
+            $this->profiles->requireCompanyRight($actor->userId, $ability, $endOnly);
+            $in = [];
+            if ($m !== 'GET' && $m !== 'DELETE') {
+                [$in, $bad] = SecurityHttp::body($req);
+                if ($bad !== null) {
+                    return $bad;
+                }
+            }
+
+            return $this->handleCompany($h, $req, $actor, $id ?? 0, $in);
+        });
+    }
+
+    /** @param array<string,mixed> $in */
+    private function handleCompany(string $h, RmmRequest $req, ConfigActor $actor, int $id, array $in): RmmResponse
+    {
+        $uid = $actor->userId;
+        $ints = static fn (mixed $l): bool => is_array($l) && array_is_list($l) && array_filter($l, static fn ($v): bool => !is_int($v) || $v <= 0) === [];
+        switch ($h) {
+            case 'createRollout':
+                $rev = $in['revision_id'] ?? null;
+                $devices = $in['device_ids'] ?? null;
+                $tests = $in['test_device_ids'] ?? [];
+                $at = $in['scheduled_at'] ?? null;
+                if (!is_int($rev) || $rev <= 0 || !$ints($devices) || !$ints($tests) || ($at !== null && !is_string($at))) {
+                    return SecurityHttp::json(422, ['error' => 'revision_id is a number; device_ids and test_device_ids are lists of device ids; scheduled_at is an RFC 3339 time.', 'code' => 'invalid']);
+                }
+                $when = null;
+                if ($at !== null) {
+                    try {
+                        $when = new \DateTimeImmutable($at);
+                    } catch (\Exception) {
+                        return SecurityHttp::json(422, ['error' => 'scheduled_at is not a valid time.', 'code' => 'invalid']);
+                    }
+                }
+                $made = $this->deployments->createRollout($actor, $rev, $devices, $tests, $when);
+
+                return SecurityHttp::json(201, $made + ['rollout' => $this->rollout($actor, $made['rollout_id'])]);
+            case 'rolloutStatus':
+                return SecurityHttp::json(200, $this->rollout($actor, $id));
+            case 'rollout_start':
+                $this->deployments->startRollout($actor, $id);
+                $this->dispatchRollout($actor, $id);
+
+                return SecurityHttp::json(200, $this->rollout($actor, $id));
+            case 'rollout_promote':
+                $this->deployments->promoteRollout($actor, $id);
+                $this->dispatchRollout($actor, $id);
+
+                return SecurityHttp::json(200, $this->rollout($actor, $id));
+            case 'rollout_cancel':
+                $this->deployments->cancelRollout($actor, $id);
+                foreach ($this->deployments->rolloutStatus($actor, $id, true) as $k) {
+                    $this->agent?->cancelQueued($k['client_id'], $k['deployment_id'], $uid);
+                }
+
+                return SecurityHttp::json(200, $this->rollout($actor, $id, true));
+            case 'rollout_retry':
+            case 'rollout_rollback':
+            case 'rollout_remove_test':
+            case 'rollout_add_test':
+                $device = $in['device_id'] ?? null;
+                if (!is_int($device) || $device <= 0) {
+                    return SecurityHttp::json(422, ['error' => 'device_id is required.', 'code' => 'invalid']);
+                }
+                if ($h === 'rollout_add_test') {
+                    $this->deployments->addTestDevice($actor, $id, $device);
+                    $this->dispatchRollout($actor, $id);
+                } elseif ($h === 'rollout_remove_test') {
+                    if (!is_string($in['reason'] ?? null)) {
+                        return SecurityHttp::json(422, ['error' => 'reason is required.', 'code' => 'invalid']);
+                    }
+                    $this->deployments->removeTestDevice($actor, $id, $device, $in['reason']);
+                } elseif ($h === 'rollout_retry') {
+                    $this->deployments->retryRolloutDevice($actor, $id, $device);
+                    $this->dispatchRollout($actor, $id);
+                } else {
+                    $new = $this->deployments->rollbackRolloutDevice($actor, $id, $device);
+                    $this->agent?->dispatchDeployment($new['client_id'], $new['deployment_id'], $uid);   // a rollback is sent even while the switch is off: it undoes
+
+                    return SecurityHttp::json(201, ['rollback_deployment_id' => $new['deployment_id'], 'rollout' => $this->rollout($actor, $id, true)]);
+                }
+
+                return SecurityHttp::json(200, $this->rollout($actor, $id));
+            case 'coverage':
+                $pid = SecurityHttp::id($req->query['profile_id'] ?? null);
+                if ($pid === null) {
+                    return SecurityHttp::json(422, ['error' => 'profile_id is required.', 'code' => 'invalid']);
+                }
+
+                return SecurityHttp::json(200, ['profile_id' => $pid, 'items' => $this->deployments->uncovered($actor, $pid)]);
+        }
+        if ($h === 'createProfile') {
+            $in['layer'] = ConfigLayer::COMPANY;   // a company-wide profile has this layer and no other
+            $in['layer_ref'] = '';
+        }
+
+        return $this->handle($h, $req, $actor, 0, $id, $in);
+    }
+
+    /** @return array<string,mixed> */
+    private function rollout(ConfigActor $actor, int $id, bool $evenWhenOff = false): array
+    {
+        return ['id' => $id, 'deployments' => array_map(static fn (array $k): array => ['client_id' => $k['client_id'], 'deployment_id' => $k['deployment_id'], 'state' => $k['state'], 'counts' => (object) $k['counts']], $this->deployments->rolloutStatus($actor, $id, $evenWhenOff)),
+            'open_rollbacks' => $this->deployments->openRollbacks($actor, $id)];
+    }
+
+    private function dispatchRollout(ConfigActor $actor, int $id): void
+    {
+        foreach ($this->deployments->rolloutStatus($actor, $id) as $k) {
+            $this->agent?->dispatchDeployment($k['client_id'], $k['deployment_id'], $actor->userId);
+        }
     }
 
     /** @return array<string,mixed> */

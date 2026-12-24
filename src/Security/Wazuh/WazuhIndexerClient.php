@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace RivetCore\Security\Wazuh;
 
+use RivetCore\Security\Wazuh\Packages\PackageRows;
+use RivetCore\Security\Wazuh\Packages\PackageText;
+
 /**
  * Read-only counts from the Wazuh Indexer's state indices (`wazuh-states-vulnerabilities`, `wazuh-states-sca`, `wazuh-states-fim-files`), grouped per
  * agent with a terms aggregation and `size: 0`: no document is fetched, so nothing of the Wazuh index is copied. HTTP Basic auth, TLS verified.
@@ -91,25 +94,10 @@ final class WazuhIndexerClient
         if ($subField !== null) {
             $agg['aggs'] = ['sub' => ['terms' => ['field' => $subField, 'size' => 20]]];
         }
-        $body = (string) json_encode(['size' => 0, 'track_total_hits' => false, 'query' => ['bool' => ['filter' => $must]], 'aggs' => ['by_agent' => $agg]]);
-        $basic = base64_encode((string) $this->conn->indexerUser . ':' . (string) $this->conn->indexerPassword());
-        $url = rtrim((string) $this->conn->indexerUrl, '/') . '/' . $index . '/_search';
-        $r = $this->transport->send(new WazuhRequest('POST', $url, ['Authorization' => 'Basic ' . $basic, 'Content-Type' => 'application/json', 'Accept' => 'application/json'], $body, $this->conn->caPem, $this->conn->allowedNetworks));
-        if ($r->status === 401 || $r->status === 403) {
-            throw new WazuhException('The Wazuh Indexer refused the credentials.', WazuhException::AUTH);
-        }
-        if ($r->status === 404) {
-            // a missing index is not "nothing is reported": a newer Wazuh names its indexes differently, and a caller must not resolve anything from that
-            throw new WazuhException('The Wazuh Indexer has no such index (HTTP 404).', WazuhException::NOT_FOUND);
-        }
-        $d = $r->status === 200 ? $r->json() : null;
+        $d = $this->post($index, ['size' => 0, 'track_total_hits' => false, 'query' => ['bool' => ['filter' => $must]], 'aggs' => ['by_agent' => $agg]]);
         $buckets = $d['aggregations']['by_agent']['buckets'] ?? null;
         if (!is_array($buckets)) {
-            throw new WazuhException('The Wazuh Indexer answered unexpectedly (HTTP ' . $r->status . ').', WazuhException::PROTOCOL);
-        }
-        // a search that timed out or lost shards answers 200 with part of the data: that is not "nothing is reported", and must never resolve a finding
-        if (($d['timed_out'] ?? false) === true || (int) ($d['_shards']['failed'] ?? 0) > 0) {
-            throw new WazuhException('The Wazuh Indexer answered with an incomplete result.', WazuhException::PROTOCOL);
+            throw new WazuhException('The Wazuh Indexer answered unexpectedly.', WazuhException::PROTOCOL);
         }
         $out = [];
         foreach ($buckets as $b) {
@@ -130,5 +118,99 @@ final class WazuhIndexerClient
         }
 
         return $out;
+    }
+
+    /**
+     * One search. Throws for bad credentials, a missing index, an unexpected answer, a search that timed out or lost shards (a partial answer is never "nothing
+     * is reported").
+     *
+     * @param array<string,mixed> $body
+     * @return array<string,mixed>
+     */
+    private function post(string $index, array $body): array
+    {
+        if (!$this->conn->hasIndexer()) {
+            throw new WazuhException('No Wazuh Indexer is configured.', WazuhException::REFUSED);
+        }
+        $basic = base64_encode((string) $this->conn->indexerUser . ':' . (string) $this->conn->indexerPassword());
+        $url = rtrim((string) $this->conn->indexerUrl, '/') . '/' . $index . '/_search';
+        $r = $this->transport->send(new WazuhRequest('POST', $url, ['Authorization' => 'Basic ' . $basic, 'Content-Type' => 'application/json', 'Accept' => 'application/json'], (string) json_encode($body), $this->conn->caPem, $this->conn->allowedNetworks));
+        if ($r->status === 401 || $r->status === 403) {
+            throw new WazuhException('The Wazuh Indexer refused the credentials.', WazuhException::AUTH);
+        }
+        if ($r->status === 404) {
+            // a missing index is not "nothing is reported": a newer Wazuh names its indexes differently, and a caller must not resolve anything from that
+            throw new WazuhException('The Wazuh Indexer has no such index (HTTP 404).', WazuhException::NOT_FOUND);
+        }
+        $d = $r->status === 200 ? $r->json() : null;
+        if (!is_array($d) || !isset($d['aggregations'])) {
+            throw new WazuhException('The Wazuh Indexer answered unexpectedly (HTTP ' . $r->status . ').', WazuhException::PROTOCOL);
+        }
+        if (($d['timed_out'] ?? false) === true || (int) ($d['_shards']['failed'] ?? 0) > 0) {
+            throw new WazuhException('The Wazuh Indexer answered with an incomplete result.', WazuhException::PROTOCOL);
+        }
+
+        return $d;
+    }
+
+    /**
+     * One page of the vulnerable packages of one agent, as `size` composite buckets (computer, package name, version, type; OS rows have no package fields and
+     * are one bucket). Per bucket: the CVE count, the ids of the worst CVEs (at most {@see PackageRows::MAX_CVES}), the severities and the highest score of the
+     * CVEs that are evaluated, how many are still under evaluation, and the scanner's conditions. Nothing is fetched as a document. The Wazuh 5.0.0 index
+     * `wazuh-states-vulnerabilities` (strict mapping, `vulnerability.*`, `package.*`, `wazuh.agent.id`) has no field for the fixed version: `scanner.condition`
+     * ("Fixed in <version>") is the only source, see {@see PackageText::fixedIn()}.
+     *
+     * @param array<string,mixed>|null $after the `after_key` of the page before
+     * @return array{rows:list<array<string,mixed>>,after:?array<string,mixed>,skipped:int} `skipped` counts the buckets that were not understood: a read with any of them is not a complete read
+     * @throws WazuhException
+     */
+    public function vulnerablePackagesPage(string $agentId, ?array $after, int $size = 500): array
+    {
+        if (preg_match('/^\d{3,}$/D', $agentId) !== 1) {
+            return ['rows' => [], 'after' => null, 'skipped' => 0];
+        }
+        $composite = [
+            'size' => max(10, min(1000, $size)),
+            'sources' => [
+                ['name' => ['terms' => ['field' => 'package.name', 'missing_bucket' => true]]],
+                ['version' => ['terms' => ['field' => 'package.version', 'missing_bucket' => true]]],
+                ['type' => ['terms' => ['field' => 'package.type', 'missing_bucket' => true]]],
+            ],
+        ];
+        if ($after !== null) {
+            $composite['after'] = $after;
+        }
+        $notEvaluating = ['bool' => ['must_not' => [['term' => ['vulnerability.under_evaluation' => true]]]]];
+        $body = [
+            'size' => 0, 'track_total_hits' => false, 'timeout' => '20s',
+            'query' => ['bool' => ['filter' => [['term' => ['wazuh.agent.id' => $agentId]]]]],
+            'aggs' => ['pkgs' => ['composite' => $composite, 'aggs' => [
+                'ok' => ['filter' => $notEvaluating, 'aggs' => ['sev' => ['terms' => ['field' => 'vulnerability.severity', 'size' => 10]], 'score' => ['max' => ['field' => 'vulnerability.score.base']]]],
+                'evaluating' => ['filter' => ['term' => ['vulnerability.under_evaluation' => true]]],
+                'cve_n' => ['cardinality' => ['field' => 'vulnerability.id', 'precision_threshold' => 3000]],
+                'cves' => ['terms' => ['field' => 'vulnerability.id', 'size' => PackageRows::MAX_CVES, 'order' => ['top' => 'desc']], 'aggs' => ['top' => ['max' => ['field' => 'vulnerability.score.base']]]],
+                'cond' => ['terms' => ['field' => 'vulnerability.scanner.condition', 'size' => 50]],
+                'seen' => ['min' => ['field' => 'vulnerability.detected_at']],
+                'cat' => ['terms' => ['field' => 'vulnerability.category', 'size' => 4]],
+            ]]],
+        ];
+        $d = $this->post(self::INDEX_VULNERABILITIES, $body);
+        $agg = $d['aggregations']['pkgs'] ?? null;
+        if (!is_array($agg) || !is_array($agg['buckets'] ?? null)) {
+            throw new WazuhException('The Wazuh Indexer answered unexpectedly.', WazuhException::PROTOCOL);
+        }
+        $rows = [];
+        $skipped = 0;
+        foreach ($agg['buckets'] as $b) {
+            $row = is_array($b) ? PackageRows::fromBucket($b) : null;
+            if ($row !== null) {
+                $rows[] = $row;
+            } else {
+                ++$skipped;
+            }
+        }
+        $next = $agg['after_key'] ?? null;
+
+        return ['rows' => $rows, 'skipped' => $skipped, 'after' => count($agg['buckets']) < $composite['size'] || !is_array($next) ? null : $next];
     }
 }

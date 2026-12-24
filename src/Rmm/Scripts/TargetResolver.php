@@ -5,14 +5,17 @@ declare(strict_types=1);
 namespace RivetCore\Rmm\Scripts;
 
 use RivetCore\Rmm\Contracts\RmmTenancyInterface;
+use RivetCore\Rmm\Exec\ExecutionContext;
 use RivetCore\Rmm\Support\Sql;
+use RivetCore\Rmm\Suspension\SuspensionStore;
 use RivetCore\Rmm\Tags\GroupService;
 use RivetCore\Rmm\Tags\TagService;
 
 /**
  * Which devices a run or a schedule reaches. A target is `{type, id}` with type `device`, `tag`, `group`, `client`, `site`, `policy` (every device
  * a policy is assigned to) or `all`. Only live devices linked to an asset can receive a job, so only they are counted and returned; a caller
- * restricted to some clients passes the visible client ids and never sees (or reaches) a device outside them.
+ * restricted to some clients passes the visible client ids and never sees (or reaches) a device outside them. Devices of archived clients (when the edition says which,
+ * {@see \RivetCore\Rmm\Read\ActiveSelection}) are left out of every target except `device`, a person's choice of one computer; schedules leave them out there too.
  *
  * COMPUTERS MANAGED BY ANOTHER RMM (`device_automation_disabled`). They are left out unless the caller passes `$includeOtherRmm`: a script a person starts and a
  * schedule whose `include_other_rmm` is on do, everything else (the default) does not. {@see reach()} and {@see reachMany()} count both sides.
@@ -23,7 +26,7 @@ final class TargetResolver
 {
     public const TYPES = ['device', 'tag', 'group', 'client', 'site', 'policy', 'all'];
 
-    public function __construct(private readonly Sql $sql, private readonly ?RmmTenancyInterface $tenancy = null)
+    public function __construct(private readonly Sql $sql, private readonly ?RmmTenancyInterface $tenancy = null, private readonly ?\RivetCore\Rmm\Read\ActiveSelection $active = null)
     {
     }
 
@@ -108,22 +111,69 @@ final class TargetResolver
     }
 
     /**
+     * The condition a schedule adds to its target, whatever its type: no computer of an archived client.
+     *
+     * @return array{0:string,1:list<mixed>}
+     */
+    public function scheduled(): array
+    {
+        return $this->active?->notArchived() ?? ['1 = 1', []];
+    }
+
+    /**
+     * The computers of archived clients as a condition on alias d, or null when there is none.
+     *
+     * @return array{0:string,1:list<mixed>}|null
+     */
+    public function archived(): ?array
+    {
+        return $this->active?->ofArchivedClients();
+    }
+
+    /**
+     * The computers of archived clients a target would reach, in id order after a cursor.
+     *
+     * @internal
+     * @param list<string> $platforms
+     * @param array{0:string,1:list<mixed>} $extra more conditions on alias d: [sql, params]
+     * @return list<int> device ids
+     */
+    public function ofArchived(string $type, int $id, array $platforms, int $afterDeviceId, int $limit, array $extra, bool $includeOtherRmm = false): array
+    {
+        $archived = $this->archived();
+        if ($archived === null) {
+            return [];
+        }
+        [$where, $p] = $this->where($type, $id, null, $platforms, $includeOtherRmm, true);
+
+        return array_map(intval(...), array_column($this->sql->all("SELECT d.device_id FROM endpoint_agent_devices d WHERE $where AND {$archived[0]} AND ({$extra[0]}) AND d.device_id > ? ORDER BY d.device_id LIMIT " . max(1, min(10000, $limit)),
+            [...$p, ...$archived[1], ...$extra[1], $afterDeviceId]), 'device_id'));
+    }
+
+    /** @internal */
+    public function active(): ?\RivetCore\Rmm\Read\ActiveSelection
+    {
+        return $this->active;
+    }
+
+    /**
      * How many devices a target reaches now, and how many of them another RMM manages.
      *
      * @param list<int>|null $visibleClientIds null = every client; else only their devices are counted
      * @param list<string> $platforms
      * @return array{device_count:int,other_rmm_count:int,skipped_other_rmm:int} `device_count`: devices reached; `other_rmm_count`: how many of those another RMM
-     *         manages; `skipped_other_rmm`: devices left out because `$includeOtherRmm` is false
+     *         manages; `skipped_other_rmm`: devices left out because `$includeOtherRmm` is false. Computers of archived clients are in none of them
+     * @param bool $schedule a schedule leaves archived clients out for a `device` target too
      */
-    public function reach(string $type, int $id, ?array $visibleClientIds, array $platforms, bool $includeOtherRmm): array
+    public function reach(string $type, int $id, ?array $visibleClientIds, array $platforms, bool $includeOtherRmm, bool $schedule = false): array
     {
-        return $this->reachMany([['type' => $type, 'id' => $id, 'platforms' => $platforms, 'include_other_rmm' => $includeOtherRmm]], $visibleClientIds)[0];
+        return $this->reachMany([['type' => $type, 'id' => $id, 'platforms' => $platforms, 'include_other_rmm' => $includeOtherRmm, 'schedule' => $schedule]], $visibleClientIds)[0];
     }
 
     /**
      * {@see reach()} for a list of targets, with one query per target TYPE in the list (at most seven), however many targets there are.
      *
-     * @param array<array-key,array{type:string,id:int,platforms:list<string>,include_other_rmm:bool}> $targets
+     * @param array<array-key,array{type:string,id:int,platforms:list<string>,include_other_rmm:bool,schedule?:bool}> $targets
      * @param list<int>|null $visibleClientIds
      * @return array<array-key,array{device_count:int,other_rmm_count:int,skipped_other_rmm:int}> under the keys of `$targets`
      */
@@ -134,17 +184,18 @@ final class TargetResolver
             $id = $t['type'] === 'all' ? 0 : $t['id'];
             $ids[$t['type']][$id] = $id;
         }
-        /** @var array<string,array<int,list<array{os:string,other:bool,n:int}>>> $found */
+        /** @var array<string,array<int,list<array{os:string,other:bool,gone:bool,n:int}>>> $found */
         $found = [];
         [$scope, $sp] = TagService::scope($visibleClientIds, 'd');
+        [$gone, $gp] = $this->archived() ?? ['1 = 0', []];
         foreach ($ids as $type => $list) {
             [$members, $mp] = self::members($type, array_values($list));
             if ($members === null) {
                 continue;
             }
-            foreach ($this->sql->all("SELECT m.target_id, d.os, d.device_automation_disabled, COUNT(*) AS n FROM ($members) m JOIN endpoint_agent_devices d ON d.device_id = m.device_id
-                WHERE " . self::LIVE . "$scope GROUP BY m.target_id, d.os, d.device_automation_disabled", [...$mp, ...$sp]) as $r) {
-                $found[$type][(int) $r['target_id']][] = ['os' => strtolower((string) $r['os']), 'other' => (int) $r['device_automation_disabled'] !== 0, 'n' => (int) $r['n']];
+            foreach ($this->sql->all("SELECT m.target_id, d.os, d.device_automation_disabled, CASE WHEN $gone THEN 1 ELSE 0 END AS gone, COUNT(*) AS n FROM ($members) m JOIN endpoint_agent_devices d ON d.device_id = m.device_id
+                WHERE " . self::LIVE . "$scope GROUP BY m.target_id, d.os, d.device_automation_disabled, gone", [...$gp, ...$mp, ...$sp]) as $r) {
+                $found[$type][(int) $r['target_id']][] = ['os' => strtolower((string) $r['os']), 'other' => (int) $r['device_automation_disabled'] !== 0, 'gone' => (int) $r['gone'] === 1, 'n' => (int) $r['n']];
             }
         }
         $out = [];
@@ -152,7 +203,7 @@ final class TargetResolver
             $own = 0;
             $other = 0;
             foreach ($found[$t['type']][$t['type'] === 'all' ? 0 : $t['id']] ?? [] as $g) {
-                if ($t['platforms'] !== [] && !in_array($g['os'], $t['platforms'], true)) {
+                if (($t['platforms'] !== [] && !in_array($g['os'], $t['platforms'], true)) || ($g['gone'] && ($t['type'] !== 'device' || ($t['schedule'] ?? false)))) {
                     continue;
                 }
                 $g['other'] ? $other += $g['n'] : $own += $g['n'];
@@ -210,12 +261,35 @@ final class TargetResolver
      * @param list<string> $platforms
      * @return array{0:string,1:list<mixed>}
      */
-    private function where(string $type, int $id, ?array $visibleClientIds, array $platforms, bool $includeOtherRmm): array
+    private function where(string $type, int $id, ?array $visibleClientIds, array $platforms, bool $includeOtherRmm, bool $archivedToo = false): array
     {
         $w = [self::LIVE];
         if (!$includeOtherRmm) {
             $w[] = 'd.device_automation_disabled = 0';   // the safe default: a caller has to ask for these computers
         }
+        $p = [];
+        if ($platforms !== []) {
+            $w[] = 'd.os IN (' . implode(',', array_fill(0, count($platforms), '?')) . ')';
+            array_push($p, ...$platforms);
+        }
+        if (!$archivedToo && $type !== 'device' && ($archived = $this->archived()) !== null) {
+            $w[] = 'NOT ' . $archived[0];
+            array_push($p, ...$archived[1]);
+        }
+        [$mw, $mp] = $this->named($type, $id, $visibleClientIds);
+
+        return [implode(' AND ', [...$w, ...$mw]), [...$p, ...$mp]];
+    }
+
+    /**
+     * What the target names, before the question which of those devices can run anything.
+     *
+     * @param list<int>|null $visibleClientIds
+     * @return array{0:list<string>,1:list<mixed>}
+     */
+    private function named(string $type, int $id, ?array $visibleClientIds): array
+    {
+        $w = [];
         $p = [];
         switch ($type) {
             case 'device':
@@ -246,17 +320,74 @@ final class TargetResolver
             default:
                 break;
         }
-        if ($platforms !== []) {
-            $w[] = 'd.os IN (' . implode(',', array_fill(0, count($platforms), '?')) . ')';
-            array_push($p, ...$platforms);
-        }
         [$vs, $vp] = TagService::scope($visibleClientIds, 'd');
         if ($vs !== '') {
             $w[] = ltrim(substr($vs, 4));   // " AND (...)" -> "(...)"
             array_push($p, ...$vp);
         }
 
-        return [implode(' AND ', $w), $p];
+        return [$w, $p];
+    }
+
+    /** Why a computer of a target cannot run a script, in the order they are looked at: each computer is counted once. The texts are for one and for several computers. */
+    public const LEFT_OUT = [
+        'not_enrolled' => ['is no longer enrolled', 'are no longer enrolled'],
+        'not_linked' => ['is not linked to an asset', 'are not linked to an asset'],
+        'archived_client' => ['belongs to an archived client', 'belong to an archived client'],
+        'automation_disabled' => ['is managed by another RMM', 'are managed by another RMM'],
+        'wrong_os' => ['has an operating system this script is not for', 'have an operating system this script is not for'],
+        'suspended' => ['is suspended from running scripts', 'are suspended from running scripts'],
+        'agent_too_old' => ['has an agent that is too old for it', 'have an agent that is too old for it'],
+    ];
+
+    /**
+     * How many computers of a target can run a script, and why the others cannot. Counts only computers the caller may see and says nothing about the rest.
+     *
+     * @param list<int>|null $visibleClientIds null = every client
+     * @param list<string> $platforms device operating systems the script runs on
+     * @param string $jobType the job type of the script's language
+     * @param bool $schedule a schedule leaves out archived clients for a `device` target too
+     * @param bool $includeOtherRmm the run or schedule includes computers managed by another RMM: that is then no reason
+     * @return array{can_run:int,reasons:list<array{reason:string,count:int,text:string}>,text:string} `text` is a sentence when nothing can run, else ''
+     */
+    public function explain(string $type, int $id, ?array $visibleClientIds, array $platforms, string $jobType, string $context = ExecutionContext::SYSTEM, bool $schedule = false, bool $includeOtherRmm = false): array
+    {
+        $case = ['WHEN d.revoked_at IS NOT NULL OR d.retired_at IS NOT NULL THEN \'not_enrolled\'', 'WHEN d.link_state <> \'linked\' OR d.asset_id IS NULL THEN \'not_linked\''];
+        $p = [];
+        if (($schedule || $type !== 'device') && ($archived = $this->archived()) !== null) {
+            $case[] = "WHEN {$archived[0]} THEN 'archived_client'";
+            $p = $archived[1];
+        }
+        if (!$includeOtherRmm) {
+            $case[] = "WHEN d.device_automation_disabled = 1 THEN 'automation_disabled'";
+        }
+        if ($platforms !== []) {
+            $case[] = 'WHEN d.os IS NULL OR d.os NOT IN (' . implode(',', array_fill(0, count($platforms), '?')) . ") THEN 'wrong_os'";
+            array_push($p, ...$platforms);
+        }
+        $case[] = 'WHEN ' . SuspensionStore::reaches('d') . " THEN 'suspended'";
+        // as JobService: a device that announced job types runs only those; a context other than system is never assumed
+        $old = 'st.capabilities_json LIKE \'%"job:%\' AND st.capabilities_json NOT LIKE ?';
+        $p[] = '%"job:' . $jobType . '"%';
+        if (($cap = ExecutionContext::capability($context)) !== null) {
+            $old .= ' OR COALESCE(st.capabilities_json, \'\') NOT LIKE ?';
+            $p[] = '%"' . $cap . '"%';
+        }
+        $case[] = "WHEN $old THEN 'agent_too_old'";
+        [$w, $mp] = $this->named($type, $id, $visibleClientIds);
+        $rows = array_column($this->sql->all('SELECT x.why, COUNT(*) AS n FROM (SELECT CASE ' . implode(' ', $case) . " ELSE '' END AS why FROM endpoint_agent_devices d LEFT JOIN rmm_device_state st ON st.device_id = d.device_id"
+            . ($w === [] ? '' : ' WHERE ' . implode(' AND ', $w)) . ') x GROUP BY x.why', [...$p, ...$mp]), 'n', 'why');
+        $out = ['can_run' => (int) ($rows[''] ?? 0), 'reasons' => [], 'text' => ''];
+        foreach (self::LEFT_OUT as $why => [$one, $many]) {
+            if (($n = (int) ($rows[$why] ?? 0)) > 0) {
+                $out['reasons'][] = ['reason' => $why, 'count' => $n, 'text' => "$n " . ($n === 1 ? $one : $many)];
+            }
+        }
+        if ($out['can_run'] === 0) {
+            $out['text'] = 'No computer of this target can run the script' . ($out['reasons'] === [] ? '.' : ': ' . implode(', ', array_column($out['reasons'], 'text')) . '.');
+        }
+
+        return $out;
     }
 
     /**

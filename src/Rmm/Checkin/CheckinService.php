@@ -26,6 +26,7 @@ use RivetCore\Rmm\Remote\RemoteProtocol;
 use RivetCore\Rmm\Remote\RemoteSettings;
 use RivetCore\Rmm\RmmEvent;
 use RivetCore\Rmm\RmmProtocol;
+use RivetCore\Rmm\Scripts\DeviceStart;
 use RivetCore\Rmm\Software\SoftwareService;
 use RivetCore\Rmm\Settings\RmmSettings;
 use RivetCore\Rmm\Support\ConfigSequence;
@@ -87,6 +88,14 @@ final class CheckinService
         private readonly ?\RivetCore\Rmm\Hypervisor\HypervisorSettings $hypervisor = null,
         private readonly ?\RivetCore\Rmm\Hypervisor\HypervisorService $hypervisorService = null,
     ) {
+    }
+
+    private ?\RivetCore\Rmm\Instant\InstantDelivery $instant = null;
+
+    /** Instant job delivery, so that a check-in can hand a connected agent its ticket. {@see \RivetCore\Rmm\RmmModule::checkin()} sets it. @internal */
+    public function setInstantDelivery(?\RivetCore\Rmm\Instant\InstantDelivery $instant): void
+    {
+        $this->instant = $instant;
     }
 
     /**
@@ -159,6 +168,12 @@ final class CheckinService
         }
         if ($wantsSoftware) {
             $announce['software'] = SoftwareService::cleanReport($body['software'] ?? null);
+        }
+
+        // Script schedules that run when a computer starts: nothing at all while there is none (the flag is part of the settings row read above).
+        if ($features['jobs'] && $features['scripts'] && $this->settings->startSchedules()) {
+            $every = [(int) ($policy['check_in_interval_s'] ?? $cfg['check_in_interval_s']) * ((int) ($cfg['shed_level'] ?? 0) >= 2 ? 2 : 1), (int) ($policy['collect_interval_s'] ?? $cfg['collect_interval_s'])];
+            $announce['start'] = [DeviceStart::gapMin(...$every), DeviceStart::freshMax(...$every)];
         }
 
         $this->events?->hold();
@@ -267,6 +282,13 @@ final class CheckinService
                 $out['config']['hypervisor'] = $hvConfig;
             }
         }
+        // Instant job delivery, additive: only a linked device whose agent announced `instant:jobs`, while the `instant_jobs` sub-switch is on and the always-on process was seen.
+        // The ticket says which device connects and nothing else. Every other response is byte-identical to before.
+        if (($features[\RivetCore\Rmm\Instant\InstantProtocol::FEATURE] ?? false) && $this->instant !== null && $dev['link_state'] === 'linked'
+            && in_array(\RivetCore\Rmm\Instant\InstantProtocol::CAP, $this->capsOf($dev, $announce['caps']) ?? [], true) && ($instant = $this->instant->offer((int) $dev['device_id'], $interval)) !== null) {
+            $offered[] = \RivetCore\Rmm\Instant\InstantProtocol::CAP;
+            $out['instant'] = $instant;
+        }
         if ($offered !== []) {
             sort($offered, SORT_STRING);
             $out['features'] = $offered;
@@ -325,7 +347,7 @@ final class CheckinService
      * @param array<mixed> $buffered
      * @param array<string,mixed> $cfg
      * @param array<string,bool> $features
-     * @param array{clock_offset?:?int,caps?:?list<string>,platform?:?string,software?:?array<string,mixed>,alert_defs?:array<string,array<string,mixed>>,mesh_agent?:mixed,hypervisor?:mixed} $announce what the agent announced (capabilities, platform) and its validated software report
+     * @param array{clock_offset?:?int,caps?:?list<string>,platform?:?string,software?:?array<string,mixed>,alert_defs?:array<string,array<string,mixed>>,mesh_agent?:mixed,hypervisor?:mixed,start?:array{0:int,1:int}} $announce what the agent announced (capabilities, platform) and its validated software report
      * @param array{last_checkin_at:string,last_ip:string} $live the liveness columns, written with the rest of the device row in ONE statement
      * @return array<string,mixed> the device row as the check-in leaves it
      */
@@ -340,7 +362,16 @@ final class CheckinService
         $skew = $collected->getTimestamp() - $this->sql->time();
         $offset = $announce['clock_offset'] ?? null;
         if ($newer) {
-            $metricsJson = $metrics === null ? null : json_encode(self::cleanMetrics($metrics));
+            $clean = $metrics === null ? null : self::cleanMetrics($metrics);
+            $uptime = self::intOrNull($metrics['uptime_s'] ?? $inventory['uptime_s'] ?? null);
+            if (isset($announce['start'])) {
+                $this->noteStart($dev, $collected->getTimestamp(), $uptime, $buffered, $cfg, ...$announce['start']);
+            }
+            if ($clean !== null && $uptime !== null) {
+                // The next check-in compares with it. Kept without a start schedule too: a computer that is off when the first one is made is then still recognised as restarted.
+                $clean['uptime_s'] = $uptime;
+            }
+            $metricsJson = $clean === null ? null : json_encode($clean);
             $this->sql->run('UPDATE endpoint_agent_devices SET last_checkin_at = ?, last_ip = ?, agent_version = ?, last_collected_at = ?, last_seq = GREATEST(last_seq, ?),
                 last_metrics_json = ?, clock_skew_s = ?, clock_skew_at = ?, clock_offset_s = ?, last_reject_reason = NULL, last_reject_at = NULL WHERE device_id = ?',
                 [$live['last_checkin_at'], $live['last_ip'], $ver, $collectedSql, $seq, $metricsJson, $skew, $live['last_checkin_at'], $offset, $deviceId]);
@@ -385,6 +416,39 @@ final class CheckinService
 
         // The inline path may have rewritten more of the row (inventory) and recordResult() rewrote update_state_json: read it back only then.
         return ($inventory !== null && $newer) || is_array($updateResult) ? ($this->devices->find($deviceId) ?? $row) : $row;
+    }
+
+    /**
+     * Note that the computer has started since its previous check-in ({@see DeviceStart}), or that it was running during a silence. Works on the rows already in memory; one
+     * statement, and only for one of these.
+     *
+     * @param array<string,mixed> $dev the device row as the previous check-in left it
+     * @param array<mixed> $buffered
+     * @param array<string,mixed> $cfg
+     */
+    private function noteStart(array $dev, int $collected, ?int $uptime, array $buffered, array $cfg, int $gapMin, int $freshMax): void
+    {
+        if ($dev['link_state'] !== 'linked') {
+            return;
+        }
+        $last = is_string($dev['last_metrics_json'] ?? null) ? json_decode($dev['last_metrics_json'], true) : null;
+        $times = function () use ($buffered, $cfg): array {
+            $out = [];
+            foreach ($buffered as $b) {
+                try {
+                    $out[] = $this->parseTime(is_array($b) ? ($b['collected_at'] ?? null) : null, 'buffered.collected_at', $cfg)->getTimestamp();
+                } catch (ApiError) {
+                    // a bad backlog entry says nothing
+                }
+            }
+
+            return $out;
+        };
+        $start = DeviceStart::look(['last_checkin' => Sql::ts($dev['last_checkin_at']), 'last_collected' => Sql::ts($dev['last_collected_at']), 'uptime' => self::intOrNull(is_array($last) ? ($last['uptime_s'] ?? null) : null)],
+            $this->sql->time(), $collected, $uptime, $times, $freshMax, $gapMin);
+        if ($start !== null) {
+            DeviceStart::record($this->sql, (int) $dev['device_id'], $start, $gapMin);
+        }
     }
 
     /**

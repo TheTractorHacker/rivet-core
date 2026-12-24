@@ -4,8 +4,12 @@ declare(strict_types=1);
 
 namespace RivetCore\Rmm\Deploy;
 
+use RivetCore\Rmm\Contracts\RmmAuditInterface;
 use RivetCore\Rmm\Contracts\ScheduleGateInterface;
 use RivetCore\Rmm\Device\DeviceRepository;
+use RivetCore\Rmm\Job\ArchivedClientJobs;
+use RivetCore\Rmm\Job\ArchivedUnknown;
+use RivetCore\Rmm\Read\ActiveSelection;
 use RivetCore\Rmm\Settings\RmmSettings;
 use RivetCore\Rmm\Support\Sql;
 
@@ -18,6 +22,9 @@ use RivetCore\Rmm\Support\Sql;
  * `software:install`; no install is already waiting on it; fewer than `software_max_installs` devices (and `software_max_installs_per_client` per client) are installing;
  * load shedding is at level 0 or 1; and a package that failed is not retried before {@see DeployProtocol::RETRY_AFTER_S} nor more than {@see DeployProtocol::MAX_ATTEMPTS}
  * times in a row. Until the `software_live_install` limit is 1 the scheduler queues DRY RUNS only (at most one a day per device and package).
+ *
+ * ARCHIVED CLIENTS (when the edition says which, {@see ActiveSelection}). Their computers get no detection, install or removal, neither by an assignment nor with the agent, and what
+ * was queued and has not started is cancelled. A technician can still install on one computer. When the archived clients cannot be read, nothing is queued.
  *
  * CAPACITY. One pass works on at most `software_batch` devices per step, halved at shed level 1; nothing is queued at level 2 and above. With no assignment at all the
  * pass costs one indexed lookup.
@@ -42,11 +49,21 @@ final class DeployScheduler
         $this->deployHistory = $history ?? new \RivetCore\Rmm\Store\MariaDb\MariaDbDeploymentHistoryStore($sql);
     }
 
-    /** @return array<string,int> */
+    private ?ActiveSelection $active = null;
+    private ?RmmAuditInterface $audit = null;
+
+    /** Which clients are archived, and where a stop of the software deployment is noted. {@see \RivetCore\Rmm\RmmModule} sets it; without it every client is active. @internal */
+    public function setActive(?ActiveSelection $active, ?RmmAuditInterface $audit = null): void
+    {
+        $this->active = $active;
+        $this->audit = $audit;
+    }
+
+    /** @return array<string,int> `deploy_archived_unknown` 1: nothing was queued in this pass, because it cannot be determined which clients are archived */
     public function run(): array
     {
         $out = ['deploy_applied' => 0, 'deploy_evaluated' => 0, 'deploy_detects_queued' => 0, 'deploy_installs_queued' => 0, 'deploy_dry_runs_queued' => 0, 'deploy_deferred' => 0, 'deploy_pruned' => 0,
-            'autoinstall_queued' => 0, 'autoinstall_dry_runs' => 0, 'autoinstall_approvals' => 0, 'autoinstall_skipped' => 0, 'autoinstall_deferred' => 0];
+            'autoinstall_queued' => 0, 'autoinstall_dry_runs' => 0, 'autoinstall_approvals' => 0, 'autoinstall_skipped' => 0, 'autoinstall_deferred' => 0, 'deploy_archived_unknown' => 0];
         if (!$this->settings->featureOn(DeployProtocol::FEATURE)) {
             return $out;
         }
@@ -55,6 +72,19 @@ final class DeployScheduler
         $batch = max(10, intdiv($limits['software_batch'], [1, 2, 4, 4][$shed]));
         if ($shed <= 1) {
             $out['deploy_applied'] = $this->service->applyPending($batch);
+        }
+        if ($shed <= 1 && $this->active !== null && $this->settings->featureOn('jobs')) {
+            try {
+                $this->active->forget();
+                $this->endForArchived();
+            } catch (\Throwable $e) {
+                ArchivedUnknown::begin($this->sql, $this->audit, ArchivedUnknown::SOFTWARE, $e);
+                $out['deploy_archived_unknown'] = 1;
+                $out['deploy_pruned'] = $this->prune($limits);
+
+                return $out;
+            }
+            ArchivedUnknown::end($this->sql, ArchivedUnknown::SOFTWARE);
         }
         if ($shed <= 1 && $this->settings->featureOn('jobs') && $this->anythingToDo()) {
             $out['deploy_evaluated'] = $this->evaluateDue($batch);
@@ -77,6 +107,25 @@ final class DeployScheduler
         return $out;
     }
 
+    /** Cancels what was queued for computers of archived clients and has not started, and ends the plans of the apps that install with the agent. */
+    private function endForArchived(): void
+    {
+        if ($this->active?->ofArchivedClients() === null) {
+            return;
+        }
+        $jobs = ArchivedClientJobs::cancel($this->sql, $this->active, "rmm_package_jobs src WHERE src.source IN ('scheduler','autoinstall')");
+        foreach ($jobs as $id) {
+            $this->hosted?->revoke($id);
+        }
+        $this->auto?->endForArchived($this->active, $jobs);
+    }
+
+    /** @return array{0:string,1:list<int>} the condition that leaves out computers of archived clients (device table under `d`), and its parameters */
+    private function notArchived(): array
+    {
+        return $this->active?->notArchived() ?? ['1 = 1', []];
+    }
+
     private function anythingToDo(): bool
     {
         return $this->sql->one('SELECT assignment_id FROM rmm_package_assignments WHERE enabled = 1 AND activated_at IS NOT NULL LIMIT 1') !== null
@@ -87,9 +136,10 @@ final class DeployScheduler
 
     private function evaluateDue(int $batch): int
     {
+        [$active, $ids] = $this->notArchived();
         $rows = $this->sql->all("SELECT d.* FROM endpoint_agent_devices d LEFT JOIN rmm_deploy_state s ON s.device_id = d.device_id
-            WHERE d.link_state = 'linked' AND d.revoked_at IS NULL AND d.retired_at IS NULL AND d.device_automation_disabled = 0 AND (s.evaluated_at IS NULL OR s.evaluated_at <= ?)
-            ORDER BY s.evaluated_at IS NOT NULL, s.evaluated_at, d.device_id LIMIT " . max(1, $batch), [$this->sql->utcAt(-3600)]);
+            WHERE d.link_state = 'linked' AND d.revoked_at IS NULL AND d.retired_at IS NULL AND d.device_automation_disabled = 0 AND $active AND (s.evaluated_at IS NULL OR s.evaluated_at <= ?)
+            ORDER BY s.evaluated_at IS NOT NULL, s.evaluated_at, d.device_id LIMIT " . max(1, $batch), [...$ids, $this->sql->utcAt(-3600)]);
         foreach ($rows as $dev) {
             $this->expectations->evaluate($dev);
         }
@@ -107,15 +157,16 @@ final class DeployScheduler
         $interval = (int) $limits['software_detect_interval_s'];
         $cfg = $this->settings->get();
         $now = $this->sql->utcNow();
+        [$active, $ids] = $this->notArchived();
         $rows = $this->sql->all("SELECT d.* FROM endpoint_agent_devices d
             JOIN rmm_device_state st ON st.device_id = d.device_id AND st.capabilities_json LIKE '%\"software:detect\"%'
             JOIN (SELECT DISTINCT device_id FROM rmm_package_installs WHERE expected_action IS NOT NULL) e ON e.device_id = d.device_id
             LEFT JOIN rmm_deploy_state s ON s.device_id = d.device_id
-            WHERE d.link_state = 'linked' AND d.revoked_at IS NULL AND d.retired_at IS NULL AND d.device_automation_disabled = 0 AND d.last_checkin_at > ?
+            WHERE d.link_state = 'linked' AND d.revoked_at IS NULL AND d.retired_at IS NULL AND d.device_automation_disabled = 0 AND $active AND d.last_checkin_at > ?
               AND (s.detected_at IS NULL OR s.detected_at <= DATE_SUB(?, INTERVAL (? + (CRC32(d.device_id) % GREATEST(1, ?))) SECOND))
               AND (s.detect_requested_at IS NULL OR s.detect_requested_at <= DATE_SUB(?, INTERVAL GREATEST(3600, ?) SECOND))
             ORDER BY s.detected_at IS NOT NULL, s.detected_at, d.device_id LIMIT " . max(1, $batch),
-            [$this->sql->utcAt(-(int) $cfg['offline_after_s']), $now, $interval, intdiv($interval, 10), $now, intdiv($interval, 6)]);
+            [...$ids, $this->sql->utcAt(-(int) $cfg['offline_after_s']), $now, $interval, intdiv($interval, 10), $now, intdiv($interval, 6)]);
         $n = 0;
         foreach ($rows as $dev) {
             $r = $this->service->queueDetect($dev, null, 'scheduler');
@@ -146,6 +197,7 @@ final class DeployScheduler
             $perClient[(int) $r['client_id']] = (int) $r['c'];
             $total += (int) $r['c'];
         }
+        [$active, $ids] = $this->notArchived();
         // What is wrong: detected, expected, due, and not tried too often. One device may have several; it gets one job at a time.
         $rows = $this->sql->all("SELECT i.device_id, i.package_id, i.expected_action, i.expected_version_id, i.fail_count, i.last_attempt_at FROM rmm_package_installs i
             JOIN rmm_device_state st ON st.device_id = i.device_id AND st.capabilities_json LIKE '%\"software:install\"%'
@@ -153,9 +205,9 @@ final class DeployScheduler
             WHERE i.expected_action IS NOT NULL AND i.detected_at IS NOT NULL AND i.expected_since <= ?
               AND ((i.expected_action = 'install' AND COALESCE(i.satisfied, 0) = 0) OR (i.expected_action = 'uninstall' AND i.installed = 1))
               AND (i.fail_count = 0 OR (i.fail_count < ? AND (i.last_attempt_at IS NULL OR i.last_attempt_at <= ?)))
-              AND d.link_state = 'linked' AND d.revoked_at IS NULL AND d.retired_at IS NULL AND d.device_automation_disabled = 0 AND d.last_checkin_at > ?
+              AND d.link_state = 'linked' AND d.revoked_at IS NULL AND d.retired_at IS NULL AND d.device_automation_disabled = 0 AND $active AND d.last_checkin_at > ?
             ORDER BY COALESCE(i.last_attempt_at, '1970-01-01'), i.device_id, i.package_id LIMIT " . max(1, $batch),
-            [$this->sql->utcNow(), DeployProtocol::MAX_ATTEMPTS, $this->sql->utcAt(-DeployProtocol::RETRY_AFTER_S), $this->sql->utcAt(-(int) $cfg['offline_after_s'])]);
+            [$this->sql->utcNow(), DeployProtocol::MAX_ATTEMPTS, $this->sql->utcAt(-DeployProtocol::RETRY_AFTER_S), ...$ids, $this->sql->utcAt(-(int) $cfg['offline_after_s'])]);
         $doneDevices = [];
         foreach ($rows as $r) {
             $deviceId = (int) $r['device_id'];

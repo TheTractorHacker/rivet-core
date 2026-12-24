@@ -21,6 +21,9 @@ spl_autoload_register(static function (string $class) use ($root): void {
     }
     if (str_starts_with($class, 'RivetCore\\')) {
         $f = $root . '/src/' . str_replace('\\', '/', substr($class, 10)) . '.php';
+        if (!is_file($f) && $class === 'RivetCore\\Database\\TransactionAwareInterface') {
+            $f = __DIR__ . '/../src/Database/TransactionAwareInterface.php';   // the test adapter implements it; a tag before 1.0.0-rc.92 does not have it
+        }
         if (is_file($f)) {
             require $f;
         }

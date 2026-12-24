@@ -1,0 +1,2 @@
+User ivy may run the following commands on d42dfc29cd69:
+    (root) /usr/bin/apt-get, /usr/bin/apt, /usr/bin/dpkg

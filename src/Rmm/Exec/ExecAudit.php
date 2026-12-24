@@ -94,7 +94,7 @@ final class ExecAudit
      * @param int $clientId the client of the event (0: none, or several: pass them as `client_ids` in `$meta`)
      * @param int $entityId the asset id for the free-text line (0 = none)
      * @param array<string,mixed> $meta
-     * @param bool $strict rethrow when the structured row cannot be written (the caller must not go on without it)
+     * @param bool $strict rethrow when the structured row cannot be written (the caller must not go on without it); an error that ended the caller's transaction always goes up
      */
     public function event(string $event, ?string $action, string $description, int $actorUserId, int $clientId, int $entityId, string $entityType, mixed $entityRef, array $meta = [], bool $strict = false): void
     {
@@ -118,7 +118,7 @@ final class ExecAudit
         try {
             $this->structured->log(self::PREFIX . $event, $actorUserId > 0 ? $actorUserId : null, $entityType, $entityRef, $action ?? $event, $summary, self::normalise($event, $meta, $clientId));
         } catch (\Throwable $e) {
-            if ($strict) {
+            if ($strict || $e instanceof \RivetCore\Database\TransactionLostException) {
                 throw $e;
             }
             error_log('rmm exec audit (structured ' . $event . '): ' . get_class($e));

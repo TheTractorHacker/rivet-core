@@ -13,6 +13,7 @@ use RivetCore\Rmm\Deploy\DeployProtocol;
 use RivetCore\Rmm\Deploy\DeployService;
 use RivetCore\Rmm\Deploy\PackageCatalog;
 use RivetCore\Rmm\Deploy\PackageParams;
+use RivetCore\Rmm\Read\ActiveSelection;
 use RivetCore\Rmm\Settings\RmmSettings;
 use RivetCore\Rmm\Support\Sql;
 
@@ -33,6 +34,8 @@ use RivetCore\Rmm\Support\Sql;
  *  - a package marked `two_person` still waits for a second person's approval (the approval is requested in the name of the technician who ticked it, or of the
  *    administrator who switched the package to auto-install); nobody approves their own request.
  *
+ * A computer of an archived client ({@see ActiveSelection}) gets no plan and no app; its plan ends as `skipped` and is not taken up again when the client is active again.
+ *
  * Statuses: queued, installing, installed, failed, skipped (the internal `approval` is shown as `queued` with its reason).
  *
  * @api
@@ -45,6 +48,8 @@ final class AutoInstallService
     public const RETRY_AFTER_S = 300;
     public const MAX_APPS_PER_INSTALLER = 20;
     private const SOURCE = 'autoinstall';
+    /** Why a plan ended: the client is archived. */
+    public const ARCHIVED = 'not installed: the client is archived';
 
     public function __construct(
         private readonly Sql $sql,
@@ -57,6 +62,32 @@ final class AutoInstallService
         private readonly RmmTenancyInterface $tenancy,
         private readonly RmmAuditInterface $audit,
     ) {
+    }
+
+    private ?ActiveSelection $active = null;
+
+    /** Which clients are archived. {@see \RivetCore\Rmm\RmmModule} sets it; without it every client is active. @internal */
+    public function setActive(?ActiveSelection $active): void
+    {
+        $this->active = $active;
+    }
+
+    /**
+     * The plans of computers of archived clients are over: nothing is made up for when the client is active again. An app that waits for a second person's approval is decided there.
+     *
+     * @internal
+     * @param list<string> $jobs the installs that were just cancelled for this reason
+     */
+    public function endForArchived(ActiveSelection $active, array $jobs): void
+    {
+        $now = $this->sql->utcNow();
+        foreach (array_chunk($jobs, 500) as $ids) {
+            $this->sql->run("UPDATE rmm_device_apps SET status = 'skipped', reason = ?, updated_at = ? WHERE status = 'installing' AND job_id IN (" . implode(',', array_fill(0, count($ids), '?')) . ')', [self::ARCHIVED, $now, ...$ids]);
+        }
+        $archived = $active->ofArchivedClients();
+        if ($archived !== null) {
+            $this->sql->run("UPDATE rmm_device_apps a JOIN endpoint_agent_devices d ON d.device_id = a.device_id SET a.status = 'skipped', a.reason = ?, a.updated_at = ? WHERE a.status = 'queued' AND {$archived[0]}", [self::ARCHIVED, $now, ...$archived[1]]);
+        }
     }
 
     // ------------------------------------------------------------------ package settings
@@ -283,6 +314,13 @@ final class AutoInstallService
         }
         $deviceId = (int) $dev['device_id'];
         $client = (int) $dev['client_id'];
+        try {
+            if ($this->active?->isArchived($client) === true) {
+                return 0;
+            }
+        } catch (\Throwable) {
+            // unknown: the plan is made, and the scheduler queues nothing until it is known
+        }
         $loc = (int) ($dev['location_id'] ?? 0);
         $os = (string) ($dev['os'] ?? '');
         $plan = [];   // package_id => [source, selected_by, order, required]
@@ -345,12 +383,13 @@ final class AutoInstallService
             $perClient[(int) $r['client_id']] = (int) $r['c'];
             $total += (int) $r['c'];
         }
+        [$active, $ids] = $this->active?->notArchived() ?? ['1 = 1', []];
         $rows = $this->sql->all("SELECT d.* FROM endpoint_agent_devices d
             JOIN rmm_device_state st ON st.device_id = d.device_id AND st.capabilities_json LIKE '%\"software:install\"%'
-            WHERE d.link_state = 'linked' AND d.revoked_at IS NULL AND d.retired_at IS NULL AND d.device_automation_disabled = 0 AND d.last_checkin_at > ?
+            WHERE d.link_state = 'linked' AND d.revoked_at IS NULL AND d.retired_at IS NULL AND d.device_automation_disabled = 0 AND $active AND d.last_checkin_at > ?
               AND EXISTS (SELECT 1 FROM rmm_device_apps a WHERE a.device_id = d.device_id AND a.status = 'queued')
               AND NOT EXISTS (SELECT 1 FROM rmm_device_apps a WHERE a.device_id = d.device_id AND a.status IN ('installing','approval'))
-            ORDER BY d.device_id LIMIT " . max(1, $batch), [$this->sql->utcAt(-$offline)]);
+            ORDER BY d.device_id LIMIT " . max(1, $batch), [...$ids, $this->sql->utcAt(-$offline)]);
         foreach ($rows as $dev) {
             $r = $this->advanceDevice($dev, $live, $limits, $perClient, $total);
             foreach ($r as $k => $v) {
@@ -421,7 +460,7 @@ final class AutoInstallService
                 return $skip('this package needs a second person to approve it and nobody is on record as having asked for it');
             }
             $ap = $this->approvals->requestRun($dev, $v, 'install', $by, DeployProtocol::MAX_MINUTES_DEFAULT);
-            $this->setStatus($deviceId, $pid, 'approval', 'waiting for a second person to approve (approval #' . (int) $ap['approval_id'] . ')', (int) $v['version_id']);
+            $this->setStatus($deviceId, $pid, 'approval', DeployApprovalService::waitingReason((int) $ap['approval_id']), (int) $v['version_id']);
             ++$out['approvals'];
 
             return $out;

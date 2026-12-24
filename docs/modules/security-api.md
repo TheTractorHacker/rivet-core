@@ -200,7 +200,7 @@ Scans and quarantine actions are signed jobs; these routes only queue them. The 
 ]}
 ```
 
-`source` is `manual`, `schedule` and so on as recorded; `state` is the job's state (`null` if the job row is gone); `result` is what the agent's report was applied as (`completed`, `cancelled`, `error`, ... or `null` until it is applied); `scanned_files` and `infected_files` are `null` until a scan report is applied; `finished_at` is the job's finish time, else the report's end time; `summary` is `"<n> files scanned, <m> infected"` for an applied scan and otherwise the result or the job state. No path, threat name or scan output is in this list (the findings and the quarantine list hold those).
+`source` is `manual`, `schedule` and so on as recorded; `state` is the job's state (`null` if the job row is gone); `result` is what the agent's report was applied as (`completed`, `cancelled`, `error`, ... or `null` until it is applied); `scanned_files` and `infected_files` are `null` until a scan report is applied, and `scanned_files` stays `null` when the scanner does not say how many files it looked at (every scan through a running clamd: show "not reported", never 0); `finished_at` is the job's finish time, else the report's end time; `summary` is `"<n> files scanned, <m> infected"` (or `"number of files not reported, <m> infected"`) for an applied scan and otherwise the result or the job state. No path, threat name or scan output is in this list (the findings and the quarantine list hold those).
 
 ## Wazuh
 
@@ -214,6 +214,36 @@ Scans and quarantine actions are signed jobs; these routes only queue them. The 
 ```
 
 `device_id` is the linked Rivet device or `null`. `GET wazuh/groups?client_id=1`: `{"items": [{"name": "default", "agent_count": 2}]}`. A client with no connection, or a manager that does not answer, is `502 upstream`.
+
+### The agents of many clients in one answer
+
+`GET wazuh/agent_overview` (`security.view` on each client) is what the "Managed agents" page reads instead of calling `GET wazuh/agents` once per client or department. `client_ids=1,2,3` narrows it; without it, every client the caller may see. `refresh=1` asks the managers live (at most once per connection, and not when the stored list is younger than 15 seconds). The manager is asked at most once per connection and, after a sync, not at all: every complete agent read of the sync is stored (`security_wazuh_agent_snapshot`, migration 0080) with its time.
+
+```json
+{"connections": [{"scope": 0, "client_ids": [1, 2], "read_at": "2026-12-22T09:00:04Z", "age_seconds": 412, "source": "stored", "error": null, "waiting": 0}],
+ "items": [{"client_id": 1, "id": "001", "name": "web01", "ip": "10.0.0.5", "status": "active", "version": "5.0.0", "groups": ["default", "web"], "os": "Ubuntu",
+            "last_keep_alive": "2026-12-22T08:59:00Z", "device_id": 12}],
+ "groups": [{"name": "default", "agent_count": 40}, {"name": "web", "agent_count": 7}],
+ "unlinked": [{"id": "044", "name": "lab-pc", "ip": "10.0.9.4", "status": "active", "version": "5.0.0", "groups": ["lost"], "os": "Ubuntu", "last_keep_alive": null}],
+ "all_groups": [{"name": "default", "agent_count": 52}]}
+```
+
+`source` is `live` (asked just now), `stored` (the last sync's list; `age_seconds` says how old, `error` says why a live read did not happen) or `none` (nothing stored and the manager did not answer; `items` of that connection are empty). `groups` are the agents' current groups; their counts are over the agents shown, never the fleet's. `unlinked` and `all_groups` are there for administrators only (agents no client's link owns, with name and address, and every group with the fleet's count); for everybody else the keys are absent. The rules per client are those of `GET wazuh/agents` and `groups`: `WazuhLinkStore::readable()` (a waiting, hidden or suspended link shows nothing; `waiting` counts them), a client of the company-wide connection sees only the agents linked to its own computers, a person limited to some clients gets those only, also in the counts and the errors. `WazuhManagement::agentOverview($actor, $clientIds, $refresh)` is the same read.
+
+Also: `POST wazuh/devices/{device_id}/link` refuses a computer whose link is in force (`409`, "Unlink it first"; a hidden or waiting link is what it replaces) and takes the optional `agent_name` the person chose (`409` when the agent with that id has another name now). `PUT security_integrations/{provider}` accepts the `version` the caller read (the connection's `version` is now in every answer); a stale one is `409`. `GET wazuh/suggestions` takes `limit` (1 to 500) and `after_id` and answers `next_after_id` (`null` on the last page).
+
+### Apps that need updating
+
+`GET security_apps` (`security.view`; 404 while the `wazuh` switch is off): per app over the computers the caller may see. Query: `client_id`, `severity` (`low|medium|high|critical`, the minimum), `fix` (`true`: a fix is known or partly known; `false`), `q` (name contains), `sort` (`severity` default, `computers`, `cves`, `score`, `name`), `dir`, `limit` (1 to 100, default 50), `offset`. Sorting and paging are on the server.
+
+```json
+{"total": 137,
+ "items": [{"key": "<40 hex characters>", "name": "Google Chrome", "type": "msi", "computers": 12, "versions": ["124.0.1", "126.0.2"], "fixed_version": "131.0.6778.86", "fix_state": "known", "fixed_versions": [],
+            "cve_count": 41, "cve_count_exact": true, "evaluating_count": 0, "unknown_count": 2, "worst_severity": "critical", "top_score": 9.8, "sources": ["wazuh"], "can_install": false}],
+ "data": {"oldest_read_at": "2026-12-22T01:00:04Z", "newest_read_at": "2026-12-22T09:00:11Z", "computers_total": 300, "computers_read": 75, "computers_not_read": 225, "computers_cut": 2, "computers_not_shown": 1, "being_read": true, "held": false, "cut_reason": "not_understood", "cut_text": "The answer of Wazuh was not understood for some computers; their lists are shown as they were."}}
+```
+
+`GET security_apps/devices/{device_id}?client_id=1` answers the same rows for one computer (one row per app and installed version; plus `cves_cut`, `detected_at`, `read_at`; `data` is that computer's). `GET security_apps/cves?client_id=1&device_id=12&name=Google%20Chrome&type=msi&version=124.0.1` answers `{"name": "Google Chrome", "type": "msi", "version": "124.0.1", "cve_count": 31, "cves": ["CVE-2026-1"], "cves_cut": true}` (the 25 worst; `404` for a computer or app the caller may not see). `cve_count` of the grouped answer is the number of distinct CVEs when `cve_count_exact`, otherwise "at least" the highest number on one computer. See [wazuh.md](wazuh.md) ("Apps that need updating") for where the data comes from, how fixed versions are found and what `data` means. Names and versions come from the computers: they are stored as plain text and the page must escape them. A list instead of a value (`name[]=a`) or a value longer than 400 characters answers `422`. `key` of a row is the stable, URL-safe key of the app (type and name, no version; the same on every computer). The path segment is `SecurityIntegrationApi::APPS` (`FLEET` is unchanged).
 
 `POST wazuh/sync` (`security.manage`), body `{"client_id": 1}`: links agents to the client's devices by host name (see [wazuh.md](wazuh.md); ambiguous and unmatched agents are listed, never linked, never created as devices):
 
@@ -340,6 +370,29 @@ A service refusal is mapped as in Conventions; anything else (a database error) 
 
 `tests/Integration/Security/SecurityWiringApiTest.php` (scratch database): every route family with its switch off, the sub-switch rule, secrets write-only, tenant isolation (a user limited to one client, ids of another client), ability denial per route, the ClamAV flow (scan, cancel, status report through the finished-job listener, a missed report applied by housekeeping, quarantine actions), the Wazuh flow against `FakeWazuhServer` (sync, groups, scheduled findings and health, throttling), and the approval rule through the API (super admin exempt, technician needs a manager, author never approves their own, policy change).
 
+## Company-wide routes (off unless the host switches them on)
+
+Only while the host passes a `ConfigCompanyScope` that is enabled; otherwise `404 disabled`. The person needs the Security ability on the company as a whole AND access to all
+departments (a person limited to departments, to nothing, or to a list of only `0` or `-1` gets `403`, the same answer for an id that exists and one that does not). No `client_id`.
+
+| Route | Ability | Body | Result |
+|---|---|---|---|
+| `GET\|POST company/profiles`, `GET\|PUT\|PATCH\|DELETE company/profiles/{id}`, `POST company/profiles/{id}/validate\|publish`, `GET company/profiles/{id}/publish_outcome\|revisions` | as the department routes | as the department routes (layer is always `company`) | as the department routes, `client_id` 0 |
+| `GET company/revisions`, `GET company/revisions/{id}`, `POST company/revisions/{id}/approve\|reject` | `security.view`, `config.approve` | | as the department routes |
+| `POST company/rollouts` | `config.deploy` | `{"revision_id", "device_ids", "test_device_ids", "scheduled_at"}` | `201 {"rollout_id", "deployments": [{"client_id", "deployment_id", "devices"}], "skipped": [{"device_id", "reason"}], "rollout"}`; `409` when nothing is left to deploy |
+| `GET company/rollouts/{id}` | `security.view` | | `{"id", "deployments": [{"client_id", "deployment_id", "state", "counts"}], "open_rollbacks": [{"client_id", "deployment_id", "device_id", "state"}]}` (rollbacks of devices of this rollout that are not finished) |
+| `POST company/rollouts/{id}/start\|promote\|cancel` | `config.deploy` | | the rollout; `409` for a promote before the test devices succeeded. Cancel does not end a rollback, which undoes the rollout: what still runs is in `open_rollbacks`, and `POST deployments/{deployment_id}/cancel` (with the `client_id`) ends it, jobs included, for a person with the company-wide right |
+| `POST company/rollouts/{id}/retry\|rollback\|remove_test\|add_test` | `config.deploy` | `{"device_id"}`; `remove_test` also `{"reason"}` (the last test device is refused: add another first or cancel) | the rollout (`rollback`: `201 {"rollback_deployment_id", "rollout"}`) |
+| `GET company/coverage?profile_id=` | `security.view` | | `{"items": [{"device_id", "client_id", "reason"}]}` |
+| `GET\|PUT\|PATCH company/approval_policy` | `security.view`, `security.manage` | | the policy of the company (client 0) |
+| `GET company_applies?client_id=` | `security.view` on the department | | `{"items": [{"profile_id", "name", "provider", "revision", "published_at"}]}`: that a company profile applies to the department, no text |
+
+A department's own `start`, `promote`, `cancel`, `retry` and `rollback` of a deployment that belongs to a company-wide revision answer `409`. A company revision id given to a
+department route (a revision, an approval, a new deployment) answers exactly like an id that does not exist, and the department's list of deployments shows a company-wide one
+without the revision's hash or profile id (`company` is true instead). With the host switch off only `POST company/rollouts/{id}/cancel` and `.../rollback` are answered (for the
+person with the company-wide right); every other company route is `404 disabled`.
+
+
 ## Wazuh hardening, round 2
 
 See `docs/modules/wazuh.md` ("Suspended links, binding and what a person decided"). In short: links the migration cannot vouch for are suspended with their findings hidden, not deleted; incomplete agent or Indexer answers change nothing; `GET wazuh/suggestions?state=pending|rejected`; `POST wazuh/sync` and `POST wazuh/sync_now` answer `429 {"code":"busy"}` while another run holds the connection or within the 60 second cooldown; an inherited company-wide connection shows only `scope`, `provider` and `enabled` to non-super-admins.
@@ -347,3 +400,4 @@ See `docs/modules/wazuh.md` ("Suspended links, binding and what a person decided
 Round 3 (see `docs/modules/wazuh.md`, "What is hidden, missing or paused"): `GET wazuh/hidden_links` (administrator, `?client_id=`), `POST wazuh/hidden_links/{device_id}/restore` and `.../discard` (body `client_id`), `POST wazuh/accept_rebuild` (body `client_id`, 0 or none = company-wide; answers `adopted` and `waiting`). `GET security_state/devices` and the overview carry `coverage.hidden`, `findings.hidden` and a device `hidden` object; the Wazuh sync state adds `hidden_links`, `findings_hidden`, `missing_agents`, `kinds` and `hold`. Saving a connection with an outdated `version` answers `409 {"code":"conflict"}`. A run result may carry `skipped`.
 
 Round 4: `POST wazuh/devices/{device_id}/link` (administrator; body `client_id`, `agent_id`) links a computer to an agent by hand, the way out when `restore` or `confirm` answers `409`. `GET wazuh/hidden_links` and `GET wazuh/suggestions` add `current_agent_name`, `current_agent_ip` and `current_agent_state` (`same|different|gone|unknown`).
+

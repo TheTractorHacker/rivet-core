@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace RivetCore\Security\Config;
 
+use RivetCore\Database\TransactionGuard;
 use RivetCore\Rmm\Job\JobService;
 use RivetCore\Rmm\Support\Sql;
 use RivetCore\Security\SecurityAudit;
@@ -66,13 +67,16 @@ final class ConfigAgentDispatcher
         if (!$this->gate->isOn()) {
             return $out;
         }
-        $dep = $this->sql->one('SELECT revision_id, state FROM security_config_deployment WHERE client_id = ? AND id = ?', [$clientId, $deploymentId]);
+        $dep = $this->sql->one('SELECT revision_id, state, rollback_of FROM security_config_deployment WHERE client_id = ? AND id = ?', [$clientId, $deploymentId]);
         if ($dep === null || $dep['state'] !== DeploymentState::Queued->value) {
             return $out;
         }
-        $rev = $this->profiles->revision($clientId, (int) $dep['revision_id']);
-        if ($rev !== null && $this->sql->one('SELECT id FROM security_config_profile WHERE client_id = ? AND id = ?', [$clientId, $rev->profileId]) === null) {
+        $rev = $this->profiles->revision($clientId, (int) $dep['revision_id'], true);
+        if ($rev !== null && $this->sql->one('SELECT id FROM security_config_profile WHERE client_id = ? AND id = ?', [$rev->clientId, $rev->profileId]) === null) {
             return $out;   // the profile was deleted after the deployment started: nothing more is sent from it (cancel the deployment)
+        }
+        if ($rev !== null && $rev->clientId === 0 && $dep['rollback_of'] === null && !$this->deployments->companyEnabled()) {
+            return $out;   // the host switched company-wide configuration off: what is queued stays queued (it can be cancelled); only a rollback, which undoes, is still sent
         }
         $devices = $this->sql->all("SELECT device_id FROM security_config_deployment_device WHERE client_id = ? AND deployment_id = ? AND state = 'queued' ORDER BY device_id LIMIT " . ConfigDeploymentService::MAX_DEVICES, [$clientId, $deploymentId]);
         foreach ($devices as $d) {
@@ -125,7 +129,8 @@ final class ConfigAgentDispatcher
         }
         $dev = ($this->deviceLookup)($deviceId);
         if ($dev === null || (int) $dev['client_id'] !== $clientId) {
-            return $this->failDevice($clientId, $deploymentId, $deviceId, 'The device is gone.');
+            // a device that moved to another department is not sent anything by this department's deployment (its new department deploys on its own)
+            return $this->failDevice($clientId, $deploymentId, $deviceId, $dev === null ? 'The device is gone.' : 'The device is no longer in this department. Nothing was sent.');
         }
         $os = (string) ($dev['os'] ?? '');
         if (!in_array($os, ConfigAgentJobs::OSES, true)) {
@@ -139,6 +144,12 @@ final class ConfigAgentDispatcher
         }
         if ($unreached !== []) {
             return $this->failDevice($clientId, $deploymentId, $deviceId, 'The device is no longer reached by the ' . $rev->layer . ' layer of this revision. Nothing was sent.');
+        }
+        // A company-wide revision is not sent over a more specific profile (department, site, group, OS or device) the device runs or is about to run: that one wins,
+        // and a deployment of it may have been started after the rollout was made.
+        $more = $this->deployments->overriddenLayer($rev, $deviceId);
+        if ($more !== null) {
+            return $this->failDevice($clientId, $deploymentId, $deviceId, 'A more specific ' . $more . ' profile applies to this device. Nothing was sent.');
         }
         // Only the files that render at least one setting on this OS: a file without any would be sent as a header alone, which the agent refuses after the other
         // file was already replaced.
@@ -164,7 +175,7 @@ final class ConfigAgentDispatcher
         }
         $refused = null;
         try {
-            return (string) $this->sql->transaction(function () use ($clientId, $deploymentId, $deviceId, $dev, $params, $by, &$refused): string {
+            return (string) TransactionGuard::run($this->sql->database(), function () use ($clientId, $deploymentId, $deviceId, $dev, $params, $by, &$refused): string {
                 $row = $this->sql->one('SELECT state FROM security_config_deployment_device WHERE client_id = ? AND deployment_id = ? AND device_id = ? FOR UPDATE', [$clientId, $deploymentId, $deviceId]);
                 if ($row === null || $row['state'] !== DeploymentState::Queued->value) {
                     return 'pending';
@@ -187,7 +198,7 @@ final class ConfigAgentDispatcher
                 $this->audit->record(ConfigAudit::DEVICE_STATE_CHANGED, $by, 'security_config_deployment', $deploymentId, 'Configuration jobs queued.', ['client_id' => $clientId, 'device' => $deviceId, 'files' => array_keys($params)]);
 
                 return 'queued';
-            });
+            }, $this->audit->service());
         } catch (\RuntimeException $e) {
             if ($refused === null) {
                 throw $e;
@@ -283,7 +294,10 @@ final class ConfigAgentDispatcher
 
     private function queueHash(int $clientId, int $deviceId, int $profileId, int $revisionId): bool
     {
-        $rev = $this->profiles->revision($clientId, $revisionId);
+        $rev = $this->profiles->revision($clientId, $revisionId, true);
+        if ($rev !== null && $rev->clientId === 0 && !$this->deployments->companyEnabled()) {
+            return false;   // the host switched company-wide configuration off: no check is queued for a company baseline (a drift nobody could resolve)
+        }
         $config = $rev !== null && $rev->format === ConfigFormat::Json ? json_decode($rev->body, true) : null;
         $dev = ($this->deviceLookup)($deviceId);
         $os = $dev === null ? '' : (string) ($dev['os'] ?? '');
@@ -294,7 +308,7 @@ final class ConfigAgentDispatcher
         }
         $refused = false;
         try {
-            return (bool) $this->sql->transaction(function () use ($clientId, $deviceId, $profileId, $files, $os, $dev, $rev, &$refused): bool {
+            return (bool) TransactionGuard::run($this->sql->database(), function () use ($clientId, $deviceId, $profileId, $files, $os, $dev, $rev, &$refused): bool {
                 // The row of the baseline is the lock: two passes never queue the same check twice.
                 if ($this->sql->one('SELECT device_id FROM security_config_applied WHERE client_id = ? AND device_id = ? AND profile_id = ? FOR UPDATE', [$clientId, $deviceId, $profileId]) === null) {
                     return false;
@@ -316,7 +330,7 @@ final class ConfigAgentDispatcher
                 }
 
                 return true;
-            });
+            }, $this->audit->service());
         } catch (\RuntimeException $e) {
             if ($refused) {
                 return false;   // the job service said no (switch, unsupported agent): the next pass tries again
@@ -375,7 +389,7 @@ final class ConfigAgentDispatcher
                 return false;
             }
         }
-        if ($rows === [] || $this->sql->run('UPDATE security_config_job SET applied_at = ? WHERE client_id = ? AND batch = ? AND applied_at IS NULL', [$this->sql->utcNow(), $clientId, $batch]) !== count($rows)) {
+        if ($rows === [] || $this->sql->run('UPDATE security_config_job SET applied_at = ? WHERE client_id = ? AND batch = ? AND applied_at IS NULL', [$claimed = $this->sql->utcNow(), $clientId, $batch]) !== count($rows)) {
             return false;   // somebody else applied it
         }
         $first = $rows[0];
@@ -404,7 +418,14 @@ final class ConfigAgentDispatcher
                 $this->drift->reportAgentFiles($clientId, $deviceId, (int) $first['profile_id'], $outputs);
             }
         } catch (\Throwable $e) {
-            error_log('security config report: ' . get_class($e));   // e.g. the deployment was canceled meanwhile; the batch stays applied
+            error_log('security config report: ' . get_class($e));
+            if ($e->getCode() === 1205 || TransactionGuard::ended($e, $this->sql->database())) {
+                // the database ended the work, not a rule: give the batch back, so the next pass of sweep() records the report (what was already recorded is passed over)
+                $this->sql->run('UPDATE security_config_job SET applied_at = NULL WHERE client_id = ? AND batch = ? AND applied_at = ?', [$clientId, $batch, $claimed]);
+
+                return false;
+            }
+            // e.g. the deployment was canceled meanwhile: the batch stays applied
         }
 
         return true;

@@ -32,9 +32,10 @@ final class WazuhFindingsSummary
 
     /**
      * @param array<string,int> $links Wazuh agent id => device id (only linked agents are summarised)
+     * @param array<string,string> $packageText agent id => the sentence of its stored package list ({@see \RivetCore\Security\Wazuh\Packages\PackageSummary}); used instead of the total number of vulnerabilities
      * @return list<SecurityFinding>
      */
-    public function summarise(int $clientId, WazuhConnection $conn, WazuhIndexerClient $indexer, array $links, \DateTimeImmutable $now, bool $includeFim = true): array
+    public function summarise(int $clientId, WazuhConnection $conn, WazuhIndexerClient $indexer, array $links, \DateTimeImmutable $now, bool $includeFim = true, array $packageText = []): array
     {
         $ids = array_map('strval', array_keys($links));
         if ($ids === []) {
@@ -75,7 +76,7 @@ final class WazuhFindingsSummary
                     }
                 }
             }
-            $out[] = $this->finding($clientId, $conn, (string) $agent, $links, self::KIND_VULNERABILITY, $worst, $total . ' ' . ($total === 1 ? 'vulnerability' : 'vulnerabilities') . ($parts === [] ? '' : ' (' . implode(', ', $parts) . ')'), $now);
+            $out[] = $this->finding($clientId, $conn, (string) $agent, $links, self::KIND_VULNERABILITY, $worst, $packageText[(string) $agent] ?? $total . ' ' . ($total === 1 ? 'vulnerability' : 'vulnerabilities') . ($parts === [] ? '' : ' (' . implode(', ', $parts) . ')'), $now);
         }
         foreach ($read(self::KIND_SCA, static fn (): array => $indexer->scaFailedByAgent($ids)) as $agent => $n) {
             if ($n > 0) {

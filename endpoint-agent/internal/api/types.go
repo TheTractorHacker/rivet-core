@@ -325,6 +325,9 @@ type CheckinResponse struct {
 	// asks for a full re-send of a data set (e.g. "software"). Both optional.
 	Features []string `json:"features,omitempty"`
 	Resync   []string `json:"resync,omitempty"`
+	// Instant is the ticket for the waiting connection of instant job delivery (docs/rmm/INSTANT_JOBS.md); it counts only together with the feature
+	// "instant:jobs". Raw, so that an odd value can never make the whole check-in response undecodable (see InstantOffer).
+	Instant json.RawMessage `json:"instant,omitempty"`
 }
 
 // Job as delivered by GET agent_jobs. Raw keeps the exact object so the

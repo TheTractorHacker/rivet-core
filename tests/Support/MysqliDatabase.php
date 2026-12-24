@@ -7,12 +7,13 @@ namespace RivetCore\Tests\Support;
 use RivetCore\Database\DatabaseException;
 use RivetCore\Database\DatabaseInterface;
 use RivetCore\Database\ExecutionResult;
+use RivetCore\Database\TransactionAwareInterface;
 
 /**
  * Test-only mysqli implementation of DatabaseInterface. Production adapters
  * live in each edition (RivetIT, RivetMSP); keep behaviour identical to them.
  */
-final class MysqliDatabase implements DatabaseInterface
+final class MysqliDatabase implements DatabaseInterface, TransactionAwareInterface
 {
     private int $depth = 0;
 
@@ -112,6 +113,11 @@ final class MysqliDatabase implements DatabaseInterface
         } catch (\mysqli_sql_exception $e) {
             throw new DatabaseException($e->getMessage(), (int) $e->getCode(), $e);
         }
+    }
+
+    public function inTransaction(): ?bool
+    {
+        return $this->depth > 0;
     }
 
     private function guard(callable $fn): void

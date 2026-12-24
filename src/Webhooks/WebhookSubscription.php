@@ -16,7 +16,7 @@ final readonly class WebhookSubscription
         public string $secret,
         /**
          * Optional per-subscription delivery options (see WebhookDispatcher::deliverTo()): format, method, extraHeaders,
-         * template, template_encoding, format_options, and `allow_http` (true = this destination may be plain http://, see WebhookDispatcher's `requireHttps`).
+         * template, template_encoding, template_markup, format_options, and `allow_http` (true = this destination may be plain http://, see WebhookDispatcher's `requireHttps`).
          *
          * @var array<string,mixed>
          */

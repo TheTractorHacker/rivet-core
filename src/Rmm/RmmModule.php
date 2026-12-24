@@ -157,6 +157,7 @@ final class RmmModule
     private ?RmmSettings $settings = null;
     private ?DeviceRepository $devices = null;
     private ?JobService $jobs = null;
+    private ?\RivetCore\Rmm\Instant\InstantDelivery $instantDelivery = null;
     private ?CheckEvaluator $checks = null;
     private ?RmmLinker $linker = null;
     private ?UpdateService $updates = null;
@@ -283,6 +284,9 @@ final class RmmModule
     private ?\RivetCore\Rmm\Vuln\VulnService $vulnService = null;
     private ?\RivetCore\Rmm\Vuln\VulnActions $vulnActions = null;
     private ?\RivetCore\Rmm\Http\VulnApi $vulnApi = null;
+    private ?\RivetCore\Rmm\Read\ActiveSelection $activeSelection = null;
+    private ?\RivetCore\Rmm\Technician\AppDevicesActions $appDevicesActions = null;
+    private ?\RivetCore\Rmm\Http\AppDevicesApi $appDevicesApi = null;
     private ?\RivetCore\Rmm\Http\SecurityApi $securityApi = null;
     private ?\RivetCore\Rmm\Http\SecurityIntegrationApi $securityIntegrationApi = null;
     private ?\RivetCore\Rmm\Http\SecurityConfigApi $securityConfigApi = null;
@@ -290,6 +294,7 @@ final class RmmModule
     private ?\RivetCore\Security\ClamAv\ClamAvService $clamAvService = null;
     private ?\RivetCore\Security\Config\ConfigApprovalService $configApprovals = null;
     private ?\RivetCore\Security\Config\ConfigProfileStore $configProfiles = null;
+    private ?\RivetCore\Security\Config\ConfigCompanyGuard $configCompanyGuard = null;
     private ?\RivetCore\Security\Config\ConfigAgentDispatcher $configAgent = null;
 
     /** The control database as the services use it: reports its transactions to {@see WriteBehind}, which holds a PostgreSQL store's history writes until the commit. */
@@ -303,7 +308,7 @@ final class RmmModule
     private readonly RmmEventsInterface $events;
 
     /**
-     * @param array{vuln_fetcher?:\RivetCore\Rmm\Vuln\Feed\VulnFeedFetcherInterface,binary_dir?:?string,transfer_dir?:?string,allow_insecure_http?:bool,allow_linux?:bool,host_fallback?:?string,integration_name?:string,installer_prefix?:string,max_upload_bytes?:?int,hosted_max_bytes?:?int,client_label?:string,denial_reasons?:array<string,string>,remote_session_policy?:\RivetCore\Rmm\Contracts\RemoteSessionPolicyStoreInterface,escalation?:RmmEscalationInterface,audit_service?:\RivetCore\Audit\AuditService,threshold_resolver?:ThresholdResolverInterface,cache?:\Psr\SimpleCache\CacheInterface,redis?:\RivetCore\Redis\RedisClientProviderInterface,metric_reader?:RmmMetricReaderInterface,starter_packs?:list<string>,retention_floors?:\RivetCore\Rmm\Settings\RetentionFloorsInterface,postgres?:PostgresConnectionInterface|PostgresConfig|\Closure():(PostgresConnectionInterface|PostgresConfig|null)|null,security_envelope?:\RivetCore\Crypto\EnvelopeInterface,security_roles?:\RivetCore\Security\SecurityRoleResolver,wazuh_transport?:\RivetCore\Security\Wazuh\WazuhTransport,wazuh_auto_match_by_name?:bool,wazuh_sync_cooldown?:int} $options
+     * @param array{app_device_sources?:array<string,\RivetCore\Rmm\Read\AppDeviceSource|\Closure():?\RivetCore\Rmm\Read\AppDeviceSource>, vuln_fetcher?:\RivetCore\Rmm\Vuln\Feed\VulnFeedFetcherInterface,binary_dir?:?string,transfer_dir?:?string,instant_dir?:?string,allow_insecure_http?:bool,allow_linux?:bool,host_fallback?:?string,integration_name?:string,installer_prefix?:string,max_upload_bytes?:?int,hosted_max_bytes?:?int,client_label?:string,denial_reasons?:array<string,string>,remote_session_policy?:\RivetCore\Rmm\Contracts\RemoteSessionPolicyStoreInterface,escalation?:RmmEscalationInterface,audit_service?:\RivetCore\Audit\AuditService,threshold_resolver?:ThresholdResolverInterface,cache?:\Psr\SimpleCache\CacheInterface,redis?:\RivetCore\Redis\RedisClientProviderInterface,metric_reader?:RmmMetricReaderInterface,starter_packs?:list<string>,retention_floors?:\RivetCore\Rmm\Settings\RetentionFloorsInterface,postgres?:PostgresConnectionInterface|PostgresConfig|\Closure():(PostgresConnectionInterface|PostgresConfig|null)|null,security_envelope?:\RivetCore\Crypto\EnvelopeInterface,security_roles?:\RivetCore\Security\SecurityRoleResolver,config_company_scope?:\RivetCore\Security\Config\ConfigCompanyScope,wazuh_transport?:\RivetCore\Security\Wazuh\WazuhTransport,wazuh_auto_match_by_name?:bool,wazuh_sync_cooldown?:int,wazuh_request_timeout?:int|float,wazuh_request_total?:int|float,wazuh_slow_memory?:int} $options
      */
     public function __construct(
         private readonly DatabaseInterface $database,
@@ -322,7 +327,7 @@ final class RmmModule
         ?RmmEventsInterface $events = null,
     ) {
         $this->writeBehind = new WriteBehind();
-        $this->tracked = new TrackedDatabase($this->database, $this->writeBehind);
+        $this->tracked = new TrackedDatabase($this->database, $this->writeBehind, $this->structuredAudit());
         $this->audit = $audit ?? new NullRmmAudit();
         $this->baseMetrics = $metrics ?? new NullRmmMetricSink();
         $this->metrics = $this->routedMetrics($this->baseMetrics);
@@ -363,6 +368,15 @@ final class RmmModule
         return $this->settings;
     }
 
+    /**
+     * Instant job delivery (docs/rmm/INSTANT_JOBS.md, `instant_jobs` switch, default off): its state for a status page. Needs the module option `instant_dir`, the directory
+     * the application shares with the always-on process `scripts/rmm-instant-hub.php`.
+     */
+    public function instantDelivery(): \RivetCore\Rmm\Instant\InstantDelivery
+    {
+        return $this->instantDelivery ??= new \RivetCore\Rmm\Instant\InstantDelivery($this->options['instant_dir'] ?? null, $this->settings(), $this->sql(), $this->writeBehind);
+    }
+
     /** The effective module switch (state file first, database second), see {@see RmmState}. */
     public function state(): RmmState
     {
@@ -393,6 +407,8 @@ final class RmmModule
             $this->jobs->setExecOutcomes($this->execOutcomes());   // 1.0.0: a script job's reported outcome goes to the execution audit trail at once
             // Execution hardening P2: the emergency suspension of script execution is enforced when a job is created and when it is offered.
             $this->jobs->setExecutionGate($this->executionGate());
+            // Instant delivery: tell a connected agent at once that a person queued a job for it (nothing happens while the switch is off).
+            $this->jobs->onJobQueued(fn (int $deviceId) => $this->instantDelivery()->signal($deviceId));
             // Phase 4: a finished patch job is applied as soon as its report arrives (the patch services are only built when one does).
             $this->jobs->onJobFinished(function (array $dev, string $jobId, string $type, string $state): void {
                 if (PatchProtocol::isPatchJob($type) && $this->settings()->featureOn(PatchProtocol::FEATURE)) {
@@ -467,7 +483,7 @@ final class RmmModule
     /** Queue a (gated) patch install and apply its result. */
     public function patchInstalls(): PatchInstallService
     {
-        return $this->patchInstalls ??= new PatchInstallService($this->sql(), $this->settings(), $this->jobs(), $this->patchScans(), $this->patchPolicies(), $this->eventPublisher(), $this->patchCompliance(), $this->dataStores()->patchHistory());
+        return $this->patchInstalls ??= new PatchInstallService($this->sql(), $this->settings(), $this->jobs(), $this->patchScans(), $this->patchPolicies(), $this->eventPublisher(), $this->patchCompliance(), $this->dataStores()->patchHistory(), $this->activeSelection());
     }
 
     /** Windows Update control: the policy-driven `patch_configure` job, the reported state and the reconciler. */
@@ -479,7 +495,7 @@ final class RmmModule
     /** Approve, decline, approval rules and automatic approval. */
     public function patchApprovals(): PatchApprovalService
     {
-        return $this->patchApprovals ??= new PatchApprovalService($this->sql(), $this->patchPolicies(), $this->approvals(), $this->eventPublisher());
+        return $this->patchApprovals ??= new PatchApprovalService($this->sql(), $this->patchPolicies(), $this->approvals(), $this->eventPublisher(), $this->activeSelection());
     }
 
     /** The `patch.compliance` and `patch.install_failed` checks. */
@@ -488,10 +504,16 @@ final class RmmModule
         return $this->patchCompliance ??= new PatchComplianceService($this->sql(), $this->settings(), $this->checks(), $this->patchPolicies());
     }
 
+    /** Which computers a fleet list counts and a bulk decision acts on: active ones (see {@see \RivetCore\Rmm\Read\ActiveSelection}); archived clients when the tenancy adapter says which. */
+    public function activeSelection(): \RivetCore\Rmm\Read\ActiveSelection
+    {
+        return $this->activeSelection ??= new \RivetCore\Rmm\Read\ActiveSelection($this->tenancy instanceof \RivetCore\Rmm\Contracts\RmmArchivedClientsInterface ? $this->tenancy : null);
+    }
+
     /** Patch reads: one device, the fleet's compliance. */
     public function patchReader(): PatchReader
     {
-        return $this->patchReader ??= new PatchReader($this->sql(), $this->settings(), $this->patchPolicies(), $this->tenancy, $this->dataStores()->patchHistory(), $this->patchConfigure());
+        return $this->patchReader ??= new PatchReader($this->sql(), $this->settings(), $this->patchPolicies(), $this->tenancy, $this->dataStores()->patchHistory(), $this->patchConfigure(), $this->assets instanceof RmmAssetNamesInterface ? $this->assets : null, $this->activeSelection());
     }
 
     /** What technicians do with patching (shared by the REST API and the edition's pages). */
@@ -611,7 +633,7 @@ final class RmmModule
     /** The read model of vulnerability findings (per device, client, fleet; scope aware). */
     public function vulnerabilityReader(): \RivetCore\Rmm\Vuln\VulnReadModel
     {
-        return new \RivetCore\Rmm\Vuln\VulnReadModel($this->sql(), $this->settings());
+        return new \RivetCore\Rmm\Vuln\VulnReadModel($this->sql(), $this->settings(), $this->assets instanceof RmmAssetNamesInterface ? $this->assets : null, $this->activeSelection());
     }
 
     /** Read findings, mute, rescan, sync, import: shared by the REST API and the edition's pages. */
@@ -678,6 +700,7 @@ final class RmmModule
     }
 
     private ?\RivetCore\Security\Wazuh\WazuhProvider $wazuhProviderObj = null;
+    private ?\RivetCore\Security\Wazuh\WazuhProvider $wazuhProviderSyncObj = null;
 
     private function wazuhResolver(): ?\RivetCore\Security\Wazuh\WazuhConnectionResolver
     {
@@ -687,22 +710,46 @@ final class RmmModule
         return $store === null ? null : new \RivetCore\Security\Wazuh\StoreWazuhConnectionResolver(new \RivetCore\Security\SecurityIntegrationStore($this->sql(), $this->securityEnvelope() ?? throw new \LogicException('no envelope'), $this->securityAudit()));
     }
 
-    private function wazuhTransport(): \RivetCore\Security\Wazuh\WazuhTransport
+    /**
+     * `$budgeted` is the transport of a page request: option `wazuh_request_timeout` (seconds in total for everything the request asks of the manager and the
+     * Indexer, per manager or Indexer address, bounds 0.2 to 30, default 5), `wazuh_request_total` (the cap for the whole request over all addresses, default 20, at
+     * least the per-address limit, at most 60) and `wazuh_slow_memory` (seconds a manager that did not answer in time is not asked again, 0 to 600, default 60; 0 = no
+     * memory); not per connection. The scheduled sync, "sync now", the sync by hand, accepting a rebuild and linking a computer by hand are not budgeted (they keep the transport's own, longer limit; {@see WazuhManagement::longClient()}).
+     */
+    private function wazuhTransport(bool $budgeted = false): \RivetCore\Security\Wazuh\WazuhTransport
     {
         $t = $this->options['wazuh_transport'] ?? null;
+        $inner = $t instanceof \RivetCore\Security\Wazuh\WazuhTransport ? $t : new \RivetCore\Security\Wazuh\CurlWazuhTransport($this->urlPolicy ?? new UrlPolicy(false));
+        if (!$budgeted) {
+            return $inner;
+        }
+        $limit = $this->options['wazuh_request_timeout'] ?? 5;
+        $remember = $this->options['wazuh_slow_memory'] ?? 60;
+        $own = max(0.2, min(30.0, (float) $limit));
+        $total = max($own, min(60.0, (float) ($this->options['wazuh_request_total'] ?? 20)));
 
-        return $t instanceof \RivetCore\Security\Wazuh\WazuhTransport ? $t : new \RivetCore\Security\Wazuh\CurlWazuhTransport($this->urlPolicy ?? new UrlPolicy(false));
+        return new \RivetCore\Security\Wazuh\BudgetedWazuhTransport(
+            $inner,
+            $own,
+            new \RivetCore\Security\Wazuh\WazuhSlowMemory($this->sql()),
+            max(0, min(600, $remember)),
+            $total,
+        );
     }
 
-    public function wazuhProvider(): ?\RivetCore\Security\Wazuh\WazuhProvider
+    /** @param bool $budgeted true (the default) for a page request: it waits at most `wazuh_request_timeout` seconds in total; the sync passes false */
+    public function wazuhProvider(bool $budgeted = true): ?\RivetCore\Security\Wazuh\WazuhProvider
     {
         $res = $this->wazuhResolver();
+        if ($res !== null && !$budgeted) {
+            return $this->wazuhProviderSyncObj ??= new \RivetCore\Security\Wazuh\WazuhProvider($res, $this->wazuhTransport(), new \RivetCore\Security\Wazuh\SqlWazuhDeviceDirectory($this->sql()), $this->clock, null, new \RivetCore\Security\Wazuh\WazuhLinkStore($this->sql()), new \RivetCore\Security\Wazuh\Packages\PackageSummary($this->sql()));
+        }
 
-        return $res === null ? null : ($this->wazuhProviderObj ??= new \RivetCore\Security\Wazuh\WazuhProvider($res, $this->wazuhTransport(), new \RivetCore\Security\Wazuh\SqlWazuhDeviceDirectory($this->sql()), $this->clock, null, new \RivetCore\Security\Wazuh\WazuhLinkStore($this->sql())));
+        return $res === null ? null : ($this->wazuhProviderObj ??= new \RivetCore\Security\Wazuh\WazuhProvider($res, $this->wazuhTransport(true), new \RivetCore\Security\Wazuh\SqlWazuhDeviceDirectory($this->sql()), $this->clock, null, new \RivetCore\Security\Wazuh\WazuhLinkStore($this->sql()), new \RivetCore\Security\Wazuh\Packages\PackageSummary($this->sql())));
     }
 
     /** @param bool $asSystem true for the scheduled pass: no acting user, so no policy question (the sync was authorized when the integration was saved) */
-    public function wazuhManagement(bool $asSystem = false): ?\RivetCore\Security\Wazuh\WazuhManagement
+    public function wazuhManagement(bool $asSystem = false, ?bool $budgeted = null): ?\RivetCore\Security\Wazuh\WazuhManagement
     {
         $res = $this->wazuhResolver();
         if ($res === null) {
@@ -710,9 +757,9 @@ final class RmmModule
         }
         $settings = $this->settings();
 
-        return new \RivetCore\Security\Wazuh\WazuhManagement($res, $this->wazuhTransport(), new \RivetCore\Security\Wazuh\SqlWazuhDeviceDirectory($this->sql()), $this->securityAudit(), $asSystem ? null : $this->policy, static fn (string $f): bool => $settings->featureOn($f), new \RivetCore\Security\Wazuh\WazuhSyncStateStore($this->sql()),
+        return new \RivetCore\Security\Wazuh\WazuhManagement($res, $this->wazuhTransport($budgeted ?? !$asSystem), new \RivetCore\Security\Wazuh\SqlWazuhDeviceDirectory($this->sql()), $this->securityAudit(), $asSystem ? null : $this->policy, static fn (string $f): bool => $settings->featureOn($f), new \RivetCore\Security\Wazuh\WazuhSyncStateStore($this->sql()),
             new \RivetCore\Security\Wazuh\WazuhLinkStore($this->sql(), $this->securityAudit()), ($this->options['wazuh_auto_match_by_name'] ?? false) === true,
-            ($r = $this->options['security_roles'] ?? null) instanceof \RivetCore\Security\SecurityRoleResolver ? $r : null);
+            ($r = $this->options['security_roles'] ?? null) instanceof \RivetCore\Security\SecurityRoleResolver ? $r : null, new \RivetCore\Security\Wazuh\WazuhAgentSnapshotStore($this->sql()), new \RivetCore\Security\Wazuh\WazuhSlowMemory($this->sql()), $this->wazuhTransport(false));
     }
 
     /**
@@ -721,10 +768,10 @@ final class RmmModule
      */
     public function wazuhSync(bool $asSystem = false): ?\RivetCore\Security\Wazuh\WazuhScheduledSync
     {
-        $m = $this->wazuhManagement($asSystem);
-        $p = $this->wazuhProvider();
+        $m = $this->wazuhManagement($asSystem, false);   // a sync keeps the longer limit, also when a person starts it
+        $p = $this->wazuhProvider(false);
 
-        return $m === null || $p === null ? null : new \RivetCore\Security\Wazuh\WazuhScheduledSync($this->sql(), $m, $p, $this->securityFindings(), new \RivetCore\Security\Wazuh\WazuhSyncStateStore($this->sql()), max(0, (int) ($this->options['wazuh_sync_cooldown'] ?? \RivetCore\Security\Wazuh\WazuhScheduledSync::MANUAL_COOLDOWN_SECONDS)));
+        return $m === null || $p === null ? null : new \RivetCore\Security\Wazuh\WazuhScheduledSync($this->sql(), $m, $p, $this->securityFindings(), new \RivetCore\Security\Wazuh\WazuhSyncStateStore($this->sql()), max(0, (int) ($this->options['wazuh_sync_cooldown'] ?? \RivetCore\Security\Wazuh\WazuhScheduledSync::MANUAL_COOLDOWN_SECONDS)), new \RivetCore\Security\Wazuh\Packages\PackageSync(new \RivetCore\Security\Wazuh\Packages\PackageStore($this->sql())));
     }
 
     /**
@@ -778,14 +825,29 @@ final class RmmModule
         );
     }
 
+    /**
+     * The host's company-wide configuration scope (host option `config_company_scope`, a {@see \RivetCore\Security\Config\ConfigCompanyScope}); null when the
+     * host passes none, which is the default and keeps company-wide profiles switched off.
+     */
+    public function configCompany(): ?\RivetCore\Security\Config\ConfigCompanyScope
+    {
+        $c = $this->options['config_company_scope'] ?? null;
+        if (!$c instanceof \RivetCore\Security\Config\ConfigCompanyScope) {
+            return null;
+        }
+
+        // "all departments" is also judged by Core's own tenancy: only an unrestricted person counts (see ConfigCompanyGuard)
+        return $this->configCompanyGuard ??= new \RivetCore\Security\Config\ConfigCompanyGuard($c, fn (int $userId): ?array => $this->authorizer()->visibleClientIds($userId));
+    }
+
     public function configApprovals(): \RivetCore\Security\Config\ConfigApprovalService
     {
-        return $this->configApprovals ??= new \RivetCore\Security\Config\ConfigApprovalService($this->sql(), \RivetCore\Security\Config\ConfigGate::fromSettings($this->settings()), $this->securityAudit(), $this->policy);
+        return $this->configApprovals ??= new \RivetCore\Security\Config\ConfigApprovalService($this->sql(), \RivetCore\Security\Config\ConfigGate::fromSettings($this->settings()), $this->securityAudit(), $this->policy, $this->configCompany());
     }
 
     public function configProfiles(): \RivetCore\Security\Config\ConfigProfileStore
     {
-        return $this->configProfiles ??= new \RivetCore\Security\Config\ConfigProfileStore($this->sql(), $this->securityProviders(), $this->configApprovals(), \RivetCore\Security\Config\ConfigGate::fromSettings($this->settings()), $this->securityAudit(), $this->policy);
+        return $this->configProfiles ??= new \RivetCore\Security\Config\ConfigProfileStore($this->sql(), $this->securityProviders(), $this->configApprovals(), \RivetCore\Security\Config\ConfigGate::fromSettings($this->settings()), $this->securityAudit(), $this->policy, $this->configCompany());
     }
 
     public function configDeployments(): \RivetCore\Security\Config\ConfigDeploymentService
@@ -823,7 +885,7 @@ final class RmmModule
             return $out;
         };
 
-        return new \RivetCore\Security\Config\ConfigDeploymentService($sql, $this->configProfiles(), $this->configApprovals(), $this->securityProviders(), $scope, \RivetCore\Security\Config\ConfigGate::fromSettings($this->settings()), $this->securityAudit(), $this->policy, $context);
+        return new \RivetCore\Security\Config\ConfigDeploymentService($sql, $this->configProfiles(), $this->configApprovals(), $this->securityProviders(), $scope, \RivetCore\Security\Config\ConfigGate::fromSettings($this->settings()), $this->securityAudit(), $this->policy, $context, $this->configCompany());
     }
 
     /** Queues the agent jobs of configuration deployments and drift checks and applies what the agents report (see {@see \RivetCore\Security\Config\ConfigAgentDispatcher}). */
@@ -844,7 +906,7 @@ final class RmmModule
 
     public function configDrift(): \RivetCore\Security\Config\ConfigDriftDetector
     {
-        return new \RivetCore\Security\Config\ConfigDriftDetector($this->sql(), \RivetCore\Security\Config\ConfigGate::fromSettings($this->settings()), $this->securityAudit(), $this->policy);
+        return new \RivetCore\Security\Config\ConfigDriftDetector($this->sql(), \RivetCore\Security\Config\ConfigGate::fromSettings($this->settings()), $this->securityAudit(), $this->policy, $this->configCompany());
     }
 
     private function securityHttp(): \RivetCore\Rmm\Http\SecurityHttp
@@ -869,7 +931,26 @@ final class RmmModule
             fn () => $this->wazuhManagement(),
             ($r = $this->options['security_roles'] ?? null) instanceof \RivetCore\Security\SecurityRoleResolver ? $r : null,
             fn () => $this->wazuhSync(),
+            fn () => $this->wazuhPackageReader(),
         );
+    }
+
+    /**
+     * The "apps to update" list of the Wazuh-linked computers (stored data only; `null` while the `wazuh` switch is off). It also answers `endpoint_devices/app_devices?kind=wazuh`
+     * ({@see \RivetCore\Rmm\Read\AppDeviceSource}): an edition hands it over as the option `app_device_sources` (`['wazuh' => fn () => $module->wazuhPackageReader()]`).
+     */
+    public function wazuhPackageReader(): ?\RivetCore\Security\Wazuh\Packages\WazuhPackageReader
+    {
+        return $this->settings()->featureOn('wazuh')
+            ? new \RivetCore\Security\Wazuh\Packages\WazuhPackageReader(
+                $this->sql(),
+                $this->policy,
+                5000,
+                $this->activeSelection(),
+                $this->assets instanceof RmmAssetNamesInterface ? $this->assets : null,
+                fn (): string => $this->sql()->utcAt(-(int) $this->settings()->get()['offline_after_s']),
+            )
+            : null;
     }
 
     /** Configuration management routes (`security_config/...`; 404 while `config_management` is off). */
@@ -878,7 +959,7 @@ final class RmmModule
         $roles = $this->options['security_roles'] ?? null;
 
         return $this->securityConfigApi ??= new \RivetCore\Rmm\Http\SecurityConfigApi($this->securityHttp(), $this->configProfiles(), $this->configApprovals(), $this->configDeployments(), $this->configDrift(),
-            $roles instanceof \RivetCore\Security\SecurityRoleResolver ? $roles : null, $this->configAgent());
+            $roles instanceof \RivetCore\Security\SecurityRoleResolver ? $roles : null, $this->configAgent(), $this->configCompany());
     }
 
     /** The read-only Security dashboard routes (mounted by {@see technicianApi()}; they answer 404 while the `security_config` switch is off). */
@@ -972,7 +1053,12 @@ final class RmmModule
     /** Two-person approval of software runs and assignments. */
     public function deployApprovals(): \RivetCore\Rmm\Deploy\DeployApprovalService
     {
-        return $this->deployApprovals ??= new \RivetCore\Rmm\Deploy\DeployApprovalService($this->sql(), $this->approvals(), $this->deployService(), $this->deployExpectations(), $this->devices(), $this->packageCatalog());
+        if ($this->deployApprovals === null) {
+            $this->deployApprovals = new \RivetCore\Rmm\Deploy\DeployApprovalService($this->sql(), $this->approvals(), $this->deployService(), $this->deployExpectations(), $this->devices(), $this->packageCatalog());
+            $this->deployApprovals->setActive($this->activeSelection());
+        }
+
+        return $this->deployApprovals;
     }
 
     /** Deployment reads: one device, the fleet report. */
@@ -1002,8 +1088,13 @@ final class RmmModule
     /** The software work of the housekeeping pass. */
     public function deployScheduler(): \RivetCore\Rmm\Deploy\DeployScheduler
     {
-        return $this->deployScheduler ??= new \RivetCore\Rmm\Deploy\DeployScheduler($this->sql(), $this->settings(), $this->devices(), $this->deployService(), $this->deployExpectations(),
-            $this->scheduleGate ?? new MaintenanceScheduleGate($this->maintenance(), $this->settings()), $this->autoInstall(), $this->hostedFiles(), $this->dataStores()->deploymentHistory());
+        if ($this->deployScheduler === null) {
+            $this->deployScheduler = new \RivetCore\Rmm\Deploy\DeployScheduler($this->sql(), $this->settings(), $this->devices(), $this->deployService(), $this->deployExpectations(),
+                $this->scheduleGate ?? new MaintenanceScheduleGate($this->maintenance(), $this->settings()), $this->autoInstall(), $this->hostedFiles(), $this->dataStores()->deploymentHistory());
+            $this->deployScheduler->setActive($this->activeSelection(), $this->audit);
+        }
+
+        return $this->deployScheduler;
     }
 
     /** What technicians and administrators do with auto-install (shared by the REST API and the edition's pages). */
@@ -1023,6 +1114,7 @@ final class RmmModule
         if ($this->autoInstall === null) {
             $this->autoInstall = new \RivetCore\Rmm\AutoInstall\AutoInstallService($this->sql(), $this->settings(), $this->deployService(), $this->packageCatalog(), $this->deployExpectations(), $this->packageParams(),
                 $this->deployApprovals(), $this->tenancy, $this->audit);
+            $this->autoInstall->setActive($this->activeSelection());
         }
 
         return $this->autoInstall;
@@ -1031,8 +1123,13 @@ final class RmmModule
     /** The patch work of the housekeeping pass. */
     public function patchScheduler(): PatchScheduler
     {
-        return $this->patchScheduler ??= new PatchScheduler($this->sql(), $this->settings(), $this->devices(), $this->patchScans(), $this->patchInstalls(), $this->patchApprovals(), $this->patchCompliance(), $this->patchPolicies(), $this->maintenance(),
-            $this->scheduleGate ?? new MaintenanceScheduleGate($this->maintenance(), $this->settings()), $this->dataStores()->patchHistory(), $this->patchConfigure());
+        if ($this->patchScheduler === null) {
+            $this->patchScheduler = new PatchScheduler($this->sql(), $this->settings(), $this->devices(), $this->patchScans(), $this->patchInstalls(), $this->patchApprovals(), $this->patchCompliance(), $this->patchPolicies(), $this->maintenance(),
+                $this->scheduleGate ?? new MaintenanceScheduleGate($this->maintenance(), $this->settings()), $this->dataStores()->patchHistory(), $this->patchConfigure(), $this->activeSelection());
+            $this->patchScheduler->setAudit($this->audit);
+        }
+
+        return $this->patchScheduler;
     }
 
     public function checks(): CheckEvaluator
@@ -1199,6 +1296,7 @@ final class RmmModule
                     $this->meshAfterApproval()->plan($dev, $tokenId);
                 }
             });
+            $this->enrollment->onCredentialEnded(fn (int $deviceId) => $this->instantDelivery()->drop($deviceId));
             $this->enrollment->onApproved(function (int $deviceId, int $userId): array {
                 // One approval for the device and its own pending Mesh node (a person's approval only); then the "install after approval" plan moves on.
                 $mesh = $this->meshAgents()->approveWithDevice($deviceId, $userId);
@@ -1216,6 +1314,7 @@ final class RmmModule
     public function deviceService(): DeviceService
     {
         $service = new DeviceService($this->sql(), $this->devices(), $this->settings(), $this->jobs(), $this->checks(), $this->linker(), $this->bridge, $this->assets, $this->tenancy, $this->audit, $this->enrollment(), $this->cache(), $this->dataStores());
+        $service->onCredentialEnded(fn (int $deviceId) => $this->instantDelivery()->drop($deviceId));
         $service->setStorageScans($this->storageScans());   // a retired device keeps no path listings
 
         return $service;
@@ -1223,10 +1322,13 @@ final class RmmModule
 
     public function checkin(): CheckinService
     {
-        return new CheckinService($this->sql(), $this->settings(), $this->devices(), $this->checks(), $this->jobs(), $this->updates(), $this->linker(), $this->assets, $this->metrics,
+        $checkin = new CheckinService($this->sql(), $this->settings(), $this->devices(), $this->checks(), $this->jobs(), $this->updates(), $this->linker(), $this->assets, $this->metrics,
             function (array $work): void {
                 $this->ingestQueue()->enqueue($work);
             }, $this->deviceState(), $this->software(), $this->eventPublisher(), $this->effectivePolicy(), $this->remoteSettings(), $this->meshAgents(), $this->changeSettings(), $this->meshAfterApproval(), $this->hypervisorSettings(), $this->hypervisorService());
+        $checkin->setInstantDelivery($this->instantDelivery());
+
+        return $checkin;
     }
 
     /** Capabilities, presence and software bookkeeping of a device (table rmm_device_state). */
@@ -1648,7 +1750,7 @@ final class RmmModule
     /** Which devices a run or schedule target reaches. */
     public function targets(): TargetResolver
     {
-        return $this->targetResolver ??= new TargetResolver($this->sql(), $this->tenancy);
+        return $this->targetResolver ??= new TargetResolver($this->sql(), $this->tenancy, $this->activeSelection());
     }
 
     /** Library script plus parameters to a queued job on one device. */
@@ -2078,7 +2180,21 @@ final class RmmModule
     /** The technician REST API handler (`endpoint_devices`): the edition authenticates and passes the principal. */
     public function technicianApi(): TechnicianApi
     {
-        return new TechnicianApi($this->authorizer(), $this->technician(), $this->readModel(), $this->inventory(), $this->policyActions(), $this->scriptActions(), $this->fieldActions(), $this->alertingApi(), $this->remoteApi(), $this->starterApi(), $this->patchApi(), $this->deployApi(), $this->changeApi(), $this->autoInstallApi(), $this->hypervisorApi(), $this->execPolicySettings(), $this->suspensionApi(), $this->execAuditApi(), $this->vulnApi(), $this->securityApi(), $this->securityIntegrationApi(), $this->securityConfigApi());
+        return new TechnicianApi($this->authorizer(), $this->technician(), $this->readModel(), $this->inventory(), $this->policyActions(), $this->scriptActions(), $this->fieldActions(), $this->alertingApi(), $this->remoteApi(), $this->starterApi(), $this->patchApi(), $this->deployApi(), $this->changeApi(), $this->autoInstallApi(), $this->hypervisorApi(), $this->execPolicySettings(), $this->suspensionApi(), $this->execAuditApi(), $this->vulnApi(), $this->securityApi(), $this->securityIntegrationApi(), $this->securityConfigApi(), $this->appDevicesApi());
+    }
+
+    /** "The computers behind this row" for the update, vulnerability and (with the option `app_device_sources`) Wazuh lists. */
+    public function appDevicesActions(): \RivetCore\Rmm\Technician\AppDevicesActions
+    {
+        $wazuh = ($this->options['app_device_sources'] ?? [])['wazuh'] ?? null;
+        $wazuh = $wazuh instanceof \Closure ? $wazuh() : $wazuh;
+
+        return $this->appDevicesActions ??= new \RivetCore\Rmm\Technician\AppDevicesActions($this->patchActions(), $this->vulnerabilityActions(), $this->authorizer(), $wazuh === null ? [] : ['wazuh' => $wazuh], $this->sql(), $this->policy, $this->settings());
+    }
+
+    public function appDevicesApi(): \RivetCore\Rmm\Http\AppDevicesApi
+    {
+        return $this->appDevicesApi ??= new \RivetCore\Rmm\Http\AppDevicesApi($this->appDevicesActions());
     }
 
     /** The alerts, maintenance windows, escalation policies and thresholds routes (mounted by {@see technicianApi()}). */

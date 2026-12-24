@@ -164,6 +164,122 @@ final class PatchSchedulerTest extends PatchTestCase
         $this->assertSame(['cancelled', 'automation_disabled'], array_values((array) $this->h->rows("SELECT state, reason FROM endpoint_agent_jobs WHERE job_id = '$jobId'")[0]));
     }
 
+    // ------------------------------------------------------------------ archived clients
+
+    private function installResult(array $job, bool $reboot = true): void
+    {
+        $this->report($this->tok, $job, 'succeeded', (string) json_encode(['v' => 1, 'ok' => true, 'mode' => 'install', 'manager' => 'wua', 'reboot_required' => $reboot, 'truncated' => false,
+            'results' => [['id' => self::WIN_KB, 'title' => 'A', 'result' => 'installed', 'code' => '', 'detail' => '', 'reboot_required' => $reboot]]]));
+    }
+
+    public function testAnArchivedClientGetsNoAutomaticApprovalOrInstallInAnyWindowAndNothingIsMadeUpForAtOnce(): void
+    {
+        [$other, $otherTok] = $this->linked('S2', $this->h->clientB);
+        foreach ([[$this->dev, $this->tok], [$other, $otherTok]] as [$d, $t]) {
+            $this->scanWith($d, $t, self::winScan([self::WIN_KB => ['security', 'A'], self::WIN_KB2 => ['optional', 'B']]));
+        }
+        $this->api('POST', ['patches', 'approve'], $this->tech, ['update_ids' => [self::WIN_KB]]);
+        $this->h->tenancy->archiveClient($this->h->clientA);
+        $this->switchOn(['patching', 'alerting']);
+        [$c, $j] = $this->api('POST', ['maintenance'], $this->admin, ['name' => 'Patch night', 'kind' => 'once', 'starts_at' => gmdate('Y-m-d\TH:i:s\Z', time() - 600), 'ends_at' => gmdate('Y-m-d\TH:i:s\Z', time() + 3600), 'scope_type' => 'all', 'mode' => 'suppress']);
+        $this->assertSame(201, $c, json_encode($j));
+        $wid = (int) $j['window']['window_id'];
+        $this->policy(['install_enabled' => true, 'approval_mode' => 'auto', 'auto_days_optional' => 0, 'window_mode' => 'maintenance', 'window_maintenance_id' => $wid]);
+        $this->limits(['patch_live_install' => 1]);
+        $this->h->q('UPDATE rmm_patch_scans SET evaluated_at = NULL');
+        $r = $this->pass();
+        $this->assertSame([2, 1, 1], [$r['patch_evaluated'], $r['patch_approved'], $r['patch_installs_queued']], 'both are looked at; only the computer of the other client gets an approval and an install');
+        $this->assertSame([$other], array_map(intval(...), array_column($this->h->rows("SELECT device_id FROM endpoint_agent_jobs WHERE type = 'patch_install'"), 'device_id')));
+        $this->assertSame('available', $this->h->one("SELECT status FROM rmm_patch_available WHERE device_id = {$this->dev} AND update_id = '" . self::WIN_KB2 . "'"));
+
+        // active again: the ordinary rules, window included, and one job with what is approved then
+        $this->h->tenancy->unarchiveClient($this->h->clientA);
+        $this->h->q("UPDATE rmm_maintenance_windows SET enabled = 0 WHERE window_id = $wid");
+        $this->assertSame(0, $this->pass()['patch_installs_queued'], 'no window is open: nothing is made up for');
+        $this->h->q("UPDATE rmm_maintenance_windows SET enabled = 1 WHERE window_id = $wid");
+        $this->assertSame(1, $this->pass()['patch_installs_queued']);
+        $this->assertSame(1, (int) $this->h->one("SELECT COUNT(*) FROM endpoint_agent_jobs WHERE type = 'patch_install' AND device_id = {$this->dev}"));
+    }
+
+    public function testUnknownArchivedClientsStopTheInstallsAndAreShownOnce(): void
+    {
+        $this->approvedUpdate();
+        $this->policy(['install_enabled' => true]);
+        $this->limits(['patch_live_install' => 1]);
+        $tenancy = new class extends \RivetCore\Testing\InMemoryRmmTenancy {
+            public bool $down = true;
+
+            public function archivedClientIds(): array
+            {
+                return $this->down ? throw new \RuntimeException('no answer') : [];
+            }
+        };
+        $m = $this->h->module;
+        $scheduler = new \RivetCore\Rmm\Patch\PatchScheduler($m->sql(), $m->settings(), $m->devices(), $m->patchScans(), $m->patchInstalls(), $m->patchApprovals(), $m->patchCompliance(), $m->patchPolicies(),
+            active: new \RivetCore\Rmm\Read\ActiveSelection($tenancy));
+        $scheduler->setAudit($this->h->audit);
+        $lines = fn (): array => array_values(array_filter($this->h->audit->records(), static fn (array $r): bool => $r['action'] === 'Archived Clients Unknown'));
+        $m->settings()->refresh();
+        $log = ini_set('error_log', '/dev/null');
+        for ($i = 0; $i < 3; ++$i) {
+            $this->assertSame([1, 0], [$scheduler->run()['patch_archived_unknown'], $this->installJobs()]);
+            $this->assertCount(1, $lines());
+        }
+        ini_set('error_log', (string) $log);
+        $this->assertStringContainsString('Automatic updates are stopped for ALL clients', $lines()[0]['description']);
+        $tenancy->down = false;
+        $this->assertSame([0, 1], [$scheduler->run()['patch_archived_unknown'], $this->installJobs()]);
+        $this->assertSame(0, (int) $this->h->one('SELECT COUNT(*) FROM rmm_scheduler_watch WHERE id > 1'));
+    }
+
+    public function testAWaitingAutomaticInstallAndItsRestartEndWhenTheClientIsArchivedAPersonsInstallDoesNot(): void
+    {
+        $this->approvedUpdate();
+        $this->policy(['install_enabled' => true, 'reboot_policy' => 'if_required_now', 'reboot_confirm' => true]);
+        $this->limits(['patch_live_install' => 1]);
+        $states = fn (string $type): array => array_map(static fn (array $j): array => [$j['state'], $j['reason']], $this->h->rows("SELECT state, reason FROM endpoint_agent_jobs WHERE type = '$type' ORDER BY created_at, job_id"));
+        $this->assertSame(1, $this->pass()['patch_installs_queued']);
+        $this->h->tenancy->archiveClient($this->h->clientA);
+        $this->pass();
+        $this->assertSame([['cancelled', 'client_archived']], $states('patch_install'));
+        $this->assertSame('approved', $this->h->one('SELECT status FROM rmm_patch_available'), 'the decision stays, for the next window after the client is active again');
+
+        // a technician still installs on this one computer, with the restart they asked for
+        [$c] = $this->api('POST', [(string) $this->dev, 'patches', 'install'], $this->installer, ['mode' => 'install', 'confirm' => true, 'reboot_policy' => 'if_required_now', 'confirm_reboot' => true]);
+        $this->assertSame(202, $c);
+        $this->pass();
+        $job = array_values(array_filter($this->offered($this->tok), static fn (array $j): bool => $j['type'] === 'patch_install'))[0];
+        $this->installResult($job);
+        $this->pass();
+        $this->assertSame([['queued', null]], $states('reboot'), 'the restart belongs to a person\'s install');
+    }
+
+    public function testTheRestartOfAScheduledInstallFollowsTheClient(): void
+    {
+        foreach ([true, false] as $archivedDuringTheInstall) {
+            $this->h->q("DELETE FROM endpoint_agent_jobs");
+            $this->h->q('DELETE FROM rmm_patch_jobs');
+            $this->h->q('DELETE FROM rmm_patch_available');
+            $this->h->q('DELETE FROM rmm_patch_policies');
+            $this->approvedUpdate();
+            $this->policy(['install_enabled' => true, 'reboot_policy' => 'if_required_now', 'reboot_confirm' => true], name: 'p' . (int) $archivedDuringTheInstall);
+            $this->limits(['patch_live_install' => 1]);
+            $this->assertSame(1, $this->pass()['patch_installs_queued']);
+            $job = array_values(array_filter($this->offered($this->tok), static fn (array $j): bool => $j['type'] === 'patch_install'))[0];
+            if ($archivedDuringTheInstall) {
+                $this->h->tenancy->archiveClient($this->h->clientA);
+                $this->h->module->activeSelection()->forget();
+            }
+            $this->installResult($job);
+            $this->assertSame($archivedDuringTheInstall ? 0 : 1, (int) $this->h->one("SELECT COUNT(*) FROM endpoint_agent_jobs WHERE type = 'reboot'"));
+            $this->h->tenancy->archiveClient($this->h->clientA);
+            $this->pass();
+            $this->assertSame(0, (int) $this->h->one("SELECT COUNT(*) FROM endpoint_agent_jobs WHERE type = 'reboot' AND state <> 'cancelled'"));
+            $this->h->tenancy->unarchiveClient($this->h->clientA);
+            $this->h->module->activeSelection()->forget();
+        }
+    }
+
     public function testADeclinedOrUnapprovedUpdateIsNeverScheduled(): void
     {
         $this->scanWith($this->dev, $this->tok, self::winScan([self::WIN_KB => ['security', 'A'], self::WIN_KB2 => ['security', 'B']]));

@@ -22,6 +22,8 @@ final class WazuhRequest
         public readonly ?string $body = null,
         public readonly ?string $caPem = null,
         public readonly array $allowedNetworks = [],
+        /** The most this one request may take, in milliseconds (connect and answer together); null = the transport's own limit. */
+        public readonly ?int $timeoutMs = null,
     ) {
     }
 

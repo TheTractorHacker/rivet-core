@@ -1,0 +1,8 @@
+Matching Defaults entries for frank on 6db25e00a5b5:
+    env_reset, secure_path=/usr/local/sbin\:/usr/local/bin\:/usr/sbin\:/usr/bin\:/sbin\:/bin
+
+Runas and Command-specific defaults for frank:
+    Defaults!/bin/true authenticate
+
+User frank may run the following commands on 6db25e00a5b5:
+    (root) /bin/true, /bin/false, /usr/bin/id, /usr/bin/whoami, /usr/bin/uname, /usr/bin/date, /usr/bin/hostname, /usr/bin/df, /usr/bin/free, /usr/bin/uptime, /usr/bin/ls, /usr/bin/stat, /usr/bin/head, /usr/bin/tail, /usr/bin/wc

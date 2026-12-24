@@ -209,6 +209,57 @@ jobs:
         shell: bash
         run: go test -count=1 -v ./internal/clamav ./internal/secconfig
 
+  linux-session-groups:
+    # The group check of current_user (an account taken out of a group while its systemd user manager runs is refused) against a REAL systemd user
+    # manager: this runner is a throwaway VM with real systemd. Only throwaway accounts and groups made here, no secrets, no container.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: endpoint-agent/go.mod
+          check-latest: true
+          cache-dependency-path: endpoint-agent/go.sum
+
+      - name: Build the test binary
+        run: CGO_ENABLED=0 go test -c -o "$RUNNER_TEMP/jobs.test" ./internal/jobs
+
+      - name: Real user manager, account removed from a group, manager restarted
+        shell: bash
+        run: |
+          set -euo pipefail
+          T="$RUNNER_TEMP/jobs.test"
+          sudo groupadd -g 2901 rivetgrptest
+          sudo useradd -m -G rivetgrptest -s /bin/bash rivetgrouptest
+          UIDN=$(id -u rivetgrouptest)
+          sudo loginctl enable-linger rivetgrouptest
+          wait_manager() { for i in $(seq 1 60); do systemctl is-active --quiet "user@$UIDN.service" && return 0; sleep 1; done; return 1; }
+          wait_manager
+          echo "manager pid: $(systemctl show --property=MainPID --value "user@$UIDN.service")"
+          grep -E '^(Name|Groups)' "/proc/$(systemctl show --property=MainPID --value "user@$UIDN.service")/status"
+          run() { sudo env RIVET_GROUPS_USER=rivetgrouptest RIVET_GROUPS_EXTRA="$1" "$T" -test.run '^TestRealUserManagerGroups$' -test.v -test.count=1; }
+          echo "--- 1. in the group, manager running: allowed"
+          run none
+          echo "--- 2. removed from the group while the manager runs: refused"
+          sudo gpasswd -d rivetgrouptest rivetgrptest
+          id -G rivetgrouptest
+          run 2901
+          echo "--- 3. manager restarted: allowed again"
+          sudo systemctl restart "user@$UIDN.service"
+          wait_manager
+          grep -E '^Groups' "/proc/$(systemctl show --property=MainPID --value "user@$UIDN.service")/status"
+          run none
+
+      - name: Remove the throwaway account and group
+        if: always()
+        shell: bash
+        run: |
+          sudo loginctl disable-linger rivetgrouptest || true
+          sudo loginctl terminate-user rivetgrouptest || true
+          sudo userdel -r rivetgrouptest || true
+          sudo groupdel rivetgrptest || true
+
   msi:
     # The Windows Installer template (windows/amd64 only: msitools' wixl cannot build arm64). Built on Linux in a pinned image, twice, compared byte for byte,
     # table-checked and read back by the Go trailer reader. Parse-checked only: it has never been run on Windows (docs/rmm/MSI_VERIFY.md).
