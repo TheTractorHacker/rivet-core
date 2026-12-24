@@ -447,6 +447,24 @@ final class SchedulesTest extends AutomationTestCase
         $this->assertCount(1, $this->jobs($this->d1));
     }
 
+    public function testTheStateOfTheSchedulersSaysWhatIsStoppedAndSinceWhen(): void
+    {
+        $state = function (): array {
+            [$c, $j] = $this->h->tech('GET', ['schedules', 'state'], $this->viewer);
+            $this->assertSame(200, $c);
+            $this->assertSame($this->h->module->schedulerWatch()->state(), $j);
+
+            return $j;
+        };
+        $this->assertSame(['last_pass_at' => null, 'archived_unknown' => [], 'start_notices' => []], $state());
+        $this->h->module->scheduleRunner()->run();
+        $this->assertNotNull($state()['last_pass_at']);
+        $this->h->q("INSERT INTO rmm_scheduler_watch (id, last_pass_at) VALUES (2, '2026-01-02 03:04:05'), (3, '2026-01-02 03:04:06')");
+        $this->assertSame([['part' => 'scripts', 'since' => \RivetCore\Rmm\Support\Sql::iso('2026-01-02 03:04:05'),
+            'text' => 'Script schedules are stopped for every client: it cannot be determined which client is archived.']], $state()['archived_unknown'], 'automatic updates are switched off here, so their old note means nothing');
+        $this->assertSame(405, $this->h->tech('POST', ['schedules', 'state'], $this->admin, [])[0]);
+    }
+
     public function testNothingIsQueuedWhileTheArchivedClientsAreUnknown(): void
     {
         $tenancy = new class extends \RivetCore\Testing\InMemoryRmmTenancy {

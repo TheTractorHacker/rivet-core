@@ -212,4 +212,34 @@ final class EditionOptionsTest extends RmmTestCase
         }
         $this->assertSame([60, 3600, 300], [\RivetCore\Rmm\Settings\RmmSettings::MESH_TOKEN_TTL_MIN_S, \RivetCore\Rmm\Settings\RmmSettings::MESH_TOKEN_TTL_MAX_S, \RivetCore\Rmm\Settings\RmmSettings::MESH_TOKEN_TTL_DEFAULT_S]);
     }
+
+    /** Who reads "department" everywhere must not be told about clients; the codes stay. */
+    public function testTheTextsAboutArchivedClientsUseTheLabel(): void
+    {
+        $this->h->enable();
+        $this->h->asset(['name' => 'PC-L', 'serial' => 'SER-L']);
+        $dev = (int) $this->h->enroll($this->h->token(), $this->h::device(['serial' => 'SER-L', 'hostname' => 'PC-L']))[2]['device_id'];
+        $this->h->tenancy->archiveClient($this->h->clientA);
+        $m = $this->h->module;
+        $m->activeSelection()->forget();
+        $r = $m->targets()->explain('all', 0, null, [], 'powershell');
+        $this->assertSame([['reason' => 'archived_client', 'count' => 1, 'text' => '1 belongs to an archived department']], $r['reasons'], (string) $dev);
+        $this->assertSame('No computer of this target can run the script: 1 belongs to an archived department.', $r['text']);
+        $this->assertSame('not installed: the department is archived', \RivetCore\Rmm\AutoInstall\AutoInstallService::archivedReason($m->clientLabel()));
+
+        $tenancy = new class extends \RivetCore\Testing\InMemoryRmmTenancy {
+            public function archivedClientIds(): array
+            {
+                throw new \RuntimeException('no answer');
+            }
+        };
+        $this->assertSame([], $m->settings()->update(['features_json' => ['jobs' => true, 'software_deploy' => true]]));
+        $m->deployScheduler()->setActive(new \RivetCore\Rmm\Read\ActiveSelection($tenancy), $this->h->audit);
+        $log = ini_set('error_log', '/dev/null');
+        $m->deployScheduler()->run();
+        ini_set('error_log', (string) $log);
+        $lines = array_values(array_filter($this->h->audit->records(), static fn (array $r): bool => $r['action'] === 'Archived Clients Unknown'));
+        $this->assertStringContainsString('Software deployment is stopped for EVERY department: it cannot be determined which department is archived', $lines[0]['description'] ?? '');
+        $this->assertSame('Software deployment is stopped for every department: it cannot be determined which department is archived.', $m->schedulerWatch()->state()['archived_unknown'][0]['text'] ?? '');
+    }
 }

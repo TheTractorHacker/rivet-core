@@ -53,11 +53,16 @@ A message that comes between two requests is not lost: the service remembers it 
 | No free place | `503` with a `Retry-After`; that agent closes its connection and uses its check-ins, so agents above the limit do not fill the web server. The status page says so |
 | Device revoked, retired or its credential rotated | Its request is answered at once, its next poll gets `401 revoked` and it goes dormant within seconds; its old tickets are refused. The same happens for a rejected enrollment and a device replaced by a reinstall |
 | The service misses that message, or restarts and forgets the refused tickets | The old ticket works until it expires: 15 minutes at the default check-in interval (twice the interval plus 5 minutes, at least 15 minutes, at most 5 hours). Until then its holder can keep one waiting request open and learns nothing: no jobs are queued for such a device, and the job path refuses its credential |
+| The feature is switched off | See "Switching off" below: every connection ends and every ticket is refused within about a second, also after a restart of the service |
 | Clock of the server set back | A stamp in the future is ignored on both sides, so no signal is hidden |
 | Client without a ticket | Refused as soon as its request head is complete, without a database query. A head must come within 3 s and stay below 8 KB. Such connections have their own pool of 50 per process, where a new one pushes out the oldest; only agents with a valid ticket count against the limit |
 | One enrolled device that misbehaves | At most 2 open requests per process and 20 requests, then one every 2 s. A ticket names one device, so it can neither listen to nor wake another one |
 | Tenants | The service knows device ids and nothing about clients. A device hears only about itself, and the message has no content |
 | A long job is running | The agent runs one job at a time by default (`max_concurrent_jobs`). The next one is fetched at once and starts when the first ends |
+
+**Switching off.** Tickets carry an HMAC of the key file in the shared directory. When `instant_jobs`, `jobs` or the module is switched off through `RmmSettings`, Core replaces that key. The service reads the file once a second: it answers every waiting request with `401`, refuses all older tickets, and a restarted service does the same because the old key is gone. The number of devices and a service that is behind make no difference, since nothing is queued. The agents then use their check-ins and get a new ticket at the next one after the feature is on again. A check-in that is being answered in that very moment can still hand out a ticket of the new key; it brings no signal, because none is sent while the feature is off, and expires like any other.
+
+An edition that switches the feature off in another way calls `instantDelivery()->dropAll()`. It answers `false` when it could not be done: a service from before 1.0.0-rc.94 still runs (restart it after the update), the key file cannot be written by the web application (it must belong to the user PHP-FPM runs as, as in the templates), or a transaction is open (then it happens after the commit). The first two are also written to the error log, because the call Core makes itself has nobody to answer to; an edition that wants to show them calls `dropAll()` after saving (a second call does no harm). For a number of single devices there is `dropMany($deviceIds)`: it sends up to 500 ids in a message, waits up to two seconds for a busy service, and answers whether every running process has got everything. `drop($deviceId)` stays as it was.
 
 **Logging.** The service logs its start, its stop and a process that ended, never a ticket, a device or an address. Numbers (connected, refused, signalled) are in its state file. The sample web route switches the access log off for this path.
 
@@ -84,6 +89,7 @@ Then start the service with `--max-connections=5000` (rule: at most a quarter of
 3. **The route**: [templates/instant/nginx-location.conf](templates/instant/nginx-location.conf) in the managed web routes.
 4. **The switch** `instant_jobs` in the RMM settings, and the line of `RmmModule::instantDelivery()->health()`: `summary` ("Instant delivery: working" or "Instant delivery: not reachable, using check-ins") and `detail` (what to do). `connected($deviceId)` tells whether one device would get a job at once.
 5. An edition that queues jobs inside its own database transaction calls `instantDelivery()->signal($deviceId)` again after its commit. Transactions opened through Core are handled.
+6. **Switching off** needs no call when the switch is saved through `RmmSettings`; a loop over all devices with `drop()` is not needed any more (section 3).
 
 There is no migration.
 

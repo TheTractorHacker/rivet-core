@@ -147,6 +147,10 @@ the moment of the run. A viewer limited to some clients gets numbers for the com
 | `suspended` | script execution is suspended there |
 | `agent_too_old` | the agent did not announce the job type or the execution context |
 
+The texts use the edition's word for a client, the module option `client_label` (default `client`; `department` gives "1 belongs to an archived department"). The same goes for
+the reason of an app that is not installed there and the audit lines about archived clients. Field names and `reason` codes, such as `archived_client`, never change: decide by
+the code, show the text.
+
 A computer counts once, with the first reason that applies in this order.
 
 ## Archived clients
@@ -159,6 +163,18 @@ computer (reason `client_archived`). Two things are not taken back: a job that i
 until it expires; cancel it on the computer). When the archived clients cannot be read, the pass queues nothing and what is due stays due.
 That stops the schedules of ALL clients, so it is shown: housekeeping answers `schedule_archived_unknown` 1 (`patch_archived_unknown` for automatic updates, `deploy_archived_unknown` for software deployment), and one audit line
 "Archived Clients Unknown" is written when it begins.
+
+## State of the schedulers
+
+`GET schedules/state` answers in one call what a page or a banner shows; in PHP `RmmModule::schedulerWatch()->state($visibleClientIds)`:
+
+| Field | Meaning |
+|---|---|
+| `last_pass_at` | when the script scheduler last ran, or null; it runs only while the module and the `jobs` and `scripts` switches are on |
+| `archived_unknown` | one entry (`part`: `scripts`, `patching` or `software`; `since`; `text`) for each part that is stopped because the archived clients cannot be read; empty when all work, and without the parts that are switched off |
+| `start_notices` | `schedule_id`, `name`, `at`, `computers` and `text` of the latest held-back starts of each schedule in the last seven days, newest first |
+
+A viewer limited to some clients gets the start notices for the computers of those clients only. Do not read the table `rmm_scheduler_watch`: its rows are internal and can change.
 
 ## Cost
 

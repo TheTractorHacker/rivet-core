@@ -27,6 +27,9 @@ final class InstantDelivery
     public const STATE_FULL = 'full';
     public const STATE_WORKING = 'working';
 
+    /** How long {@see dropMany()} waits for a slow service. */
+    private const HAND_OVER_S = 2.0;
+
     private readonly ?InstantFiles $files;
     /**
      * The devices signalled inside the open transaction. Only the queued write owns it, so a rollback forgets it.
@@ -93,6 +96,85 @@ final class InstantDelivery
         } catch (\Throwable) {
             // the ticket is useless for anything but "check for jobs", and expires by itself
         }
+    }
+
+    /**
+     * {@see drop()} for many devices, in messages of up to 500 ids. Unlike drop() it waits for a slow service (at most about two seconds in all) and says whether every
+     * message was handed to every process that runs. False: call it again, or let the tickets expire. When no process runs there is nothing to end and the answer is true.
+     * Inside a transaction the messages wait for the commit, so the answer is false: call it after the commit to know. To switch the whole feature off use {@see dropAll()}.
+     * Never throws.
+     *
+     * @param list<int> $deviceIds
+     */
+    public function dropMany(array $deviceIds): bool
+    {
+        try {
+            $ids = array_values(array_unique(array_filter($deviceIds, static fn (int $id): bool => $id > 0)));
+            if ($ids === [] || $this->files === null) {
+                return true;
+            }
+            if ($this->behind->inTransaction()) {
+                $this->behind->defer(function () use ($ids): void {
+                    $this->handOver('drop', $ids);
+                });
+
+                return false;
+            }
+
+            return $this->handOver('drop', $ids);
+        } catch (\Throwable $e) {
+            error_log('rmm instant delivery: ' . get_class($e) . ': ' . $e->getMessage());
+
+            return false;
+        }
+    }
+
+    /**
+     * End every connection and refuse every ticket handed out so far, whatever the number of devices: the ticket key is replaced, and the service notices it within about a
+     * second. It holds after a restart of the service too. Core calls it when `instant_jobs`, `jobs` or the module is switched off through {@see RmmSettings}; an edition calls
+     * it when it stops the feature in another way. Agents get a new ticket at their next check-in once it is on again.
+     *
+     * True: done, or there is nothing to end (no shared directory). False: not done; the key file cannot be written by this process, a service from before 1.0.0-rc.94 still
+     * runs (restart it), or a transaction is open (it is done after the commit). Then {@see dropMany()}, or the tickets expire by themselves. Never throws.
+     */
+    public function dropAll(): bool
+    {
+        try {
+            if ($this->files === null || !is_dir($this->files->dir)) {
+                return true;
+            }
+            if ($this->behind->inTransaction()) {
+                $this->behind->defer(function (): void {   // before the commit a check-in would still hand out a ticket of the new key
+                    $this->replaceKey();
+                });
+
+                return false;
+            }
+
+            return $this->replaceKey();
+        } catch (\Throwable $e) {
+            error_log('rmm instant delivery: ' . get_class($e) . ': ' . $e->getMessage());
+
+            return false;
+        }
+    }
+
+    private function replaceKey(): bool
+    {
+        foreach ($this->fresh() as $s) {
+            if (($s['follows_key'] ?? false) !== true) {
+                error_log('rmm instant delivery: the tickets that are out stay valid until they expire: the running service is older than the application, restart it');
+
+                return false;   // it read the key at its start only, and would refuse every new ticket until it is restarted
+            }
+        }
+        if ($this->files === null || !$this->files->rotateKey()) {
+            error_log('rmm instant delivery: the tickets that are out stay valid until they expire: the key file cannot be replaced by this user');
+
+            return false;
+        }
+
+        return true;
     }
 
     /**
@@ -225,5 +307,43 @@ final class InstantDelivery
             }
             fclose($sock);
         }
+    }
+
+    /**
+     * Send to every process and wait for room in its queue.
+     *
+     * @param list<int> $ids
+     */
+    private function handOver(string $kind, array $ids): bool
+    {
+        if ($this->files === null) {
+            return true;
+        }
+        $at = (int) (microtime(true) * 1000);
+        $until = microtime(true) + self::HAND_OVER_S;
+        $reached = 0;
+        $all = true;
+        foreach (glob($this->files->dir . '/signal-*.sock') ?: [] as $path) {
+            $sock = @stream_socket_client('udg://' . $path, $no, $why, 0.05);
+            if ($sock === false) {
+                continue;   // left behind by a process that is gone; one that lives is missed below
+            }
+            ++$reached;
+            stream_set_blocking($sock, false);
+            foreach (array_chunk($ids, InstantProtocol::IDS_PER_MESSAGE) as $chunk) {
+                $msg = (string) json_encode([$kind => $chunk, 'at' => $at]);
+                while (@fwrite($sock, $msg) !== strlen($msg)) {
+                    if (microtime(true) >= $until) {
+                        $all = false;
+
+                        break 2;
+                    }
+                    usleep(2000);
+                }
+            }
+            fclose($sock);
+        }
+
+        return $all && $reached >= count($this->fresh());
     }
 }

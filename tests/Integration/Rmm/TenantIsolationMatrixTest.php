@@ -136,6 +136,8 @@ final class TenantIsolationMatrixTest extends TestCase
         'assignments', 'resolve', 'remote', 'mesh', 'changes', 'fields', 'patches', 'deployments', 'autoinstall', 'approvals', 'schedules', 'scripts', 'logs', 'files', 'processes', 'services',
         'software_files', 'software_params', 'software_templates', 'software_autoinstall', 'software_assignments', 'software_packages', 'patch_policies', 'escalation_policies', 'maintenance',
         'alerts', 'vms', 'parent', 'verify',
+        // schedules/state takes no id; its held-back starts are cut to the caller's clients. Cross-client behaviour: ScheduleAtStartTest::testAViewerLimitedToSomeClientsSeesOnlyTheirCounts
+        'state',
         // application vulnerability scanning: the fleet routes (a client named in the query is checked by VulnActions::fleet, tested in VulnerabilityApiTest) and the advisory id, which is not a client's
         'mutes', 'advisories',
         // Security dashboard: the fleet route takes an optional client_id and the device route resolves the device inside the caller's clients first; both answer 404 while the switch is off. Cross-client behaviour: SecurityDashboardTest::testRoutesAreGatedScopedAndReadOnly

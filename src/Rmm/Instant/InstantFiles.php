@@ -56,6 +56,29 @@ final class InstantFiles
         return $k;
     }
 
+    /**
+     * Replace the key: every ticket made so far is refused, also after a restart of the service. The running processes notice it within about a second
+     * ({@see InstantShard}). Only when the new file belongs to the same user as the old one, or the service might not be able to read it. False: nothing was changed.
+     */
+    public function rotateKey(): bool
+    {
+        $path = $this->dir . '/key';
+        $new = $path . '.new.' . bin2hex(random_bytes(4)) . '.tmp';
+        if (!$this->write($new, bin2hex(random_bytes(32)) . "\n")) {
+            @unlink($new);
+
+            return false;
+        }
+        clearstatcache();
+        if ((is_file($path) && fileowner($path) !== fileowner($new)) || !@rename($new, $path)) {
+            @unlink($new);
+
+            return false;
+        }
+
+        return true;
+    }
+
     /** Replace a file in one step, readable by its owner and group only. */
     public function write(string $path, string $data): bool
     {

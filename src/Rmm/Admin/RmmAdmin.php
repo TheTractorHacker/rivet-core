@@ -127,7 +127,7 @@ final class RmmAdmin
 
     /**
      * Set the sub-switches from a preset (`light`, `standard`) or back to today's behaviour (`legacy`: monitoring, metrics, jobs and
-     * updates on, remote following the MeshCentral switch).
+     * updates on, remote following the MeshCentral switch). No preset turns remote sessions back on after an administrator switched them off.
      */
     public function applyFeaturePreset(RmmPrincipal $by, string $preset): ActionResult
     {
@@ -137,7 +137,11 @@ final class RmmAdmin
         if ($preset !== 'legacy' && !isset(self::FEATURE_PRESETS[$preset])) {
             return ActionResult::fail(422, 'invalid', 'Unknown preset. Choose light, standard or legacy.');
         }
-        $errors = $this->settings->update(['features_json' => $preset === 'legacy' ? null : self::FEATURE_PRESETS[$preset]]);
+        $list = $preset === 'legacy' ? null : self::FEATURE_PRESETS[$preset];
+        if ($list !== null && !$this->settings->remoteSessionsOn()) {
+            unset($list['remote']);   // remote sessions that an administrator switched off come back only by that switch, never with a preset
+        }
+        $errors = $this->settings->update(['features_json' => $list]);
         if ($errors !== []) {
             return ActionResult::fail(422, 'invalid', implode(' ', $errors), ['errors' => $errors]);
         }

@@ -118,6 +118,29 @@ final class AdminTest extends RmmTestCase
         $this->assertSame(422, $a->applyFeaturePreset($this->admin, 'everything')->http);
     }
 
+    /** A preset is no decision about remote sessions: it neither stops them where nobody decided nor brings them back. */
+    public function testNoPresetChangesWhetherRemoteSessionsMayStart(): void
+    {
+        $a = $this->h->module->admin();
+        $s = $this->h->module->settings();
+        foreach (['light', 'standard', 'legacy'] as $preset) {
+            $this->assertTrue($a->applyFeaturePreset($this->admin, $preset)->ok);
+            $this->assertTrue($s->remoteSessionsOn(), "$preset: nobody decided");
+        }
+        foreach ([false, true] as $on) {
+            foreach (['light', 'standard', 'legacy'] as $preset) {
+                $s->switchRemoteSessions($on);
+                $this->assertTrue($a->applyFeaturePreset($this->admin, $preset)->ok);
+                $this->assertSame($on, $s->remoteSessionsOn(), $preset);
+            }
+        }
+        // "on" said on purpose is a decision as well: from then on the list counts
+        $this->assertTrue($a->applyFeaturePreset($this->admin, 'legacy')->ok);
+        $s->switchRemoteSessions(true);
+        $this->assertSame([], $s->update(['features_json' => ['jobs' => true, 'remote' => false]]));
+        $this->assertFalse($s->remoteSessionsOn());
+    }
+
     public function testStateFollowsTheSwitchInTheSameRequest(): void
     {
         $dir = sys_get_temp_dir() . '/rmm_state_' . bin2hex(random_bytes(4));

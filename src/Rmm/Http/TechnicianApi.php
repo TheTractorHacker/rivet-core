@@ -747,6 +747,15 @@ final class TechnicianApi
 
                 return $noMethod;
             }
+            if ($seg[1] === 'state' && $sub === null && ($watch = $read->schedulerWatch()) !== null) {
+                if ($method !== 'GET') {
+                    return $noMethod;
+                }
+                $state = $watch->state($this->authz->visibleClientIds($uid));
+                $state['start_notices'] = array_values(array_filter($state['start_notices'], fn (array $n): bool => ($s = $svc->get($n['schedule_id'])) !== null && $this->scheduleSeen($uid, $s)));
+
+                return self::json(200, $state);
+            }
             if ($rid === null) {
                 return self::notFound();
             }

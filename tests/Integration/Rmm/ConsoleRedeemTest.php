@@ -466,6 +466,53 @@ final class ConsoleRedeemTest extends ConsoleTestCase
         $this->assertSame(400, $this->redeemCode($code)->status);
     }
 
+    /** The `remote` switch: on whatever an update finds stored, off for every way to start a session once somebody switched it off. */
+    public function testRemoteSessionsCanBeSwitchedOff(): void
+    {
+        $s = $this->h->module->settings();
+        $tech = $this->h->module->technician();
+        $actions = $this->h->module->remoteActions();
+        $set = fn (bool $on): bool => $actions->updateSettings($this->admin, ['features' => ['remote' => $on]])->ok;
+        // what installations have: null, false without a decision, or no word about it
+        $rest = ['jobs' => true, 'monitoring' => true, 'remote_tools' => true, 'remote_console' => true];
+        foreach ([null, ['remote' => false] + $rest, $rest] as $stored) {
+            $this->assertSame([], $s->update(['features_json' => $stored]));
+            $this->assertTrue($s->remoteSessionsOn());
+            $this->assertTrue($tech->launchRemote($this->tech, $this->devA)->ok);
+        }
+        $this->assertTrue($actions->settings($this->admin)->data['features']['remote']);
+        [$code] = $this->launch($this->tech, $this->devA);
+        $this->assertFalse($actions->updateSettings($this->tech, ['features' => ['remote' => false]])->ok, 'administrators only');
+        $this->assertTrue($set(false));
+        $this->assertFalse($actions->settings($this->admin)->data['features']['remote']);
+        foreach (['desktop', 'terminal', 'files'] as $view) {
+            $r = $tech->launchRemote($this->tech, $this->devA, view: $view);
+            $this->assertSame([409, 'feature_disabled', []], [$r->http, $r->code, $r->data]);
+        }
+        $direct = $this->h->module->mesh()->launch((array) $this->h->module->devices()->find($this->devA), 'Tech', 18);
+        $this->assertSame([false, 'feature_disabled'], [$direct['ok'], $direct['code']]);
+        $this->assertSame(400, $this->redeemCode($code)->status, 'a link that was not opened yet');
+        $info = $actions->meshInfo($this->tech, $this->devA)->data;
+        $this->assertSame([[], false, true], [$info['views'], $info['sessions_enabled'], $info['mapped']]);
+        $head = $actions->headerRemote($this->tech, $this->devA)->data;
+        $this->assertSame(['disabled', null, 'Starting remote sessions is switched off.'], [$head['state'], $head['primary'], $head['views'][0]['reason']]);
+        // other saves keep the decision: with the list as it is, without a word about it, and back to the defaults
+        $this->assertTrue($actions->updateSettings($this->admin, ['features' => ['remote_tools' => false]])->ok);
+        $this->assertFalse($s->remoteSessionsOn());
+        foreach ([$rest, null, $s->get()['features_json']] as $list) {
+            $this->assertSame([], $s->update(['features_json' => $list]));
+            $this->assertFalse($s->remoteSessionsOn());
+        }
+        $this->assertTrue($s->featureOn('monitoring'));
+        // on again, and from now on the value counts in the edition's own form too
+        $this->assertTrue($set(true));
+        $this->assertTrue($tech->launchRemote($this->tech, $this->devA)->ok);
+        $this->assertSame([], $s->update(['features_json' => $rest]));
+        $this->assertTrue($s->remoteSessionsOn());
+        $this->assertSame([], $s->update(['features_json' => ['remote' => false] + $rest]));
+        $this->assertFalse($s->remoteSessionsOn());
+    }
+
     // ------------------------------------------------------------------ no secret anywhere
 
     public function testNoLogAuditRowEventOrTableHoldsTheCodeItsHashTheCookieOrTheToken(): void

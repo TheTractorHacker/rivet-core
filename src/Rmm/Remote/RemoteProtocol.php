@@ -42,6 +42,8 @@ final class RemoteProtocol
     public const LOGS_SIGN_DOMAIN = 'rivetit-logs-config-v1';
 
     // ---- sub-switches (RmmSettings::FEATURES)
+    /** Starting remote sessions; ask {@see \RivetCore\Rmm\Settings\RmmSettings::remoteSessionsOn()}, not the stored value. */
+    public const FEATURE_REMOTE = 'remote';
     public const FEATURE_REMOTE_TOOLS = 'remote_tools';
     public const FEATURE_FILE_TRANSFER = 'filetransfer';
     public const FEATURE_LOGS = 'logs';

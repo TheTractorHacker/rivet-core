@@ -48,7 +48,7 @@ final class AutoInstallService
     public const RETRY_AFTER_S = 300;
     public const MAX_APPS_PER_INSTALLER = 20;
     private const SOURCE = 'autoinstall';
-    /** Why a plan ended: the client is archived. */
+    /** Why a plan ended: the client is archived. What is stored has the edition's word for a client ({@see archivedReason()}). */
     public const ARCHIVED = 'not installed: the client is archived';
 
     public function __construct(
@@ -65,6 +65,19 @@ final class AutoInstallService
     }
 
     private ?ActiveSelection $active = null;
+    private string $clientLabel = 'client';
+
+    /** What the edition calls a client in text a person reads (module option `client_label`). @internal */
+    public function setClientLabel(string $label): void
+    {
+        $this->clientLabel = $label;
+    }
+
+    /** @internal {@see ARCHIVED} in the edition's words */
+    public static function archivedReason(string $clientLabel): string
+    {
+        return str_replace('client', $clientLabel, self::ARCHIVED);
+    }
 
     /** Which clients are archived. {@see \RivetCore\Rmm\RmmModule} sets it; without it every client is active. @internal */
     public function setActive(?ActiveSelection $active): void
@@ -82,11 +95,11 @@ final class AutoInstallService
     {
         $now = $this->sql->utcNow();
         foreach (array_chunk($jobs, 500) as $ids) {
-            $this->sql->run("UPDATE rmm_device_apps SET status = 'skipped', reason = ?, updated_at = ? WHERE status = 'installing' AND job_id IN (" . implode(',', array_fill(0, count($ids), '?')) . ')', [self::ARCHIVED, $now, ...$ids]);
+            $this->sql->run("UPDATE rmm_device_apps SET status = 'skipped', reason = ?, updated_at = ? WHERE status = 'installing' AND job_id IN (" . implode(',', array_fill(0, count($ids), '?')) . ')', [self::archivedReason($this->clientLabel), $now, ...$ids]);
         }
         $archived = $active->ofArchivedClients();
         if ($archived !== null) {
-            $this->sql->run("UPDATE rmm_device_apps a JOIN endpoint_agent_devices d ON d.device_id = a.device_id SET a.status = 'skipped', a.reason = ?, a.updated_at = ? WHERE a.status = 'queued' AND {$archived[0]}", [self::ARCHIVED, $now, ...$archived[1]]);
+            $this->sql->run("UPDATE rmm_device_apps a JOIN endpoint_agent_devices d ON d.device_id = a.device_id SET a.status = 'skipped', a.reason = ?, a.updated_at = ? WHERE a.status = 'queued' AND {$archived[0]}", [self::archivedReason($this->clientLabel), $now, ...$archived[1]]);
         }
     }
 

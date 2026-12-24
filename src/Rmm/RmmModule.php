@@ -363,6 +363,10 @@ final class RmmModule
             $this->settings->onEnable(function (): void {
                 $this->herd()->startWarmStart();
             });
+            // Instant delivery switched off: the tickets that are out are refused from now on.
+            $this->settings->onInstantOff(function (): void {
+                $this->instantDelivery()->dropAll();
+            });
         }
 
         return $this->settings;
@@ -1056,6 +1060,7 @@ final class RmmModule
         if ($this->deployApprovals === null) {
             $this->deployApprovals = new \RivetCore\Rmm\Deploy\DeployApprovalService($this->sql(), $this->approvals(), $this->deployService(), $this->deployExpectations(), $this->devices(), $this->packageCatalog());
             $this->deployApprovals->setActive($this->activeSelection());
+            $this->deployApprovals->setClientLabel($this->clientLabel());
         }
 
         return $this->deployApprovals;
@@ -1092,6 +1097,7 @@ final class RmmModule
             $this->deployScheduler = new \RivetCore\Rmm\Deploy\DeployScheduler($this->sql(), $this->settings(), $this->devices(), $this->deployService(), $this->deployExpectations(),
                 $this->scheduleGate ?? new MaintenanceScheduleGate($this->maintenance(), $this->settings()), $this->autoInstall(), $this->hostedFiles(), $this->dataStores()->deploymentHistory());
             $this->deployScheduler->setActive($this->activeSelection(), $this->audit);
+            $this->deployScheduler->setClientLabel($this->clientLabel());
         }
 
         return $this->deployScheduler;
@@ -1115,6 +1121,7 @@ final class RmmModule
             $this->autoInstall = new \RivetCore\Rmm\AutoInstall\AutoInstallService($this->sql(), $this->settings(), $this->deployService(), $this->packageCatalog(), $this->deployExpectations(), $this->packageParams(),
                 $this->deployApprovals(), $this->tenancy, $this->audit);
             $this->autoInstall->setActive($this->activeSelection());
+            $this->autoInstall->setClientLabel($this->clientLabel());
         }
 
         return $this->autoInstall;
@@ -1127,6 +1134,7 @@ final class RmmModule
             $this->patchScheduler = new PatchScheduler($this->sql(), $this->settings(), $this->devices(), $this->patchScans(), $this->patchInstalls(), $this->patchApprovals(), $this->patchCompliance(), $this->patchPolicies(), $this->maintenance(),
                 $this->scheduleGate ?? new MaintenanceScheduleGate($this->maintenance(), $this->settings()), $this->dataStores()->patchHistory(), $this->patchConfigure(), $this->activeSelection());
             $this->patchScheduler->setAudit($this->audit);
+            $this->patchScheduler->setClientLabel($this->clientLabel());
         }
 
         return $this->patchScheduler;
@@ -1750,7 +1758,12 @@ final class RmmModule
     /** Which devices a run or schedule target reaches. */
     public function targets(): TargetResolver
     {
-        return $this->targetResolver ??= new TargetResolver($this->sql(), $this->tenancy, $this->activeSelection());
+        if ($this->targetResolver === null) {
+            $this->targetResolver = new TargetResolver($this->sql(), $this->tenancy, $this->activeSelection());
+            $this->targetResolver->setClientLabel($this->clientLabel());
+        }
+
+        return $this->targetResolver;
     }
 
     /** Library script plus parameters to a queued job on one device. */
@@ -1762,6 +1775,14 @@ final class RmmModule
     public function bulkRunner(): BulkRunner
     {
         return $this->bulkRunner ??= new BulkRunner($this->targets(), $this->scriptRunner(), $this->sql());
+    }
+
+    /**
+     * The state of the schedulers for a page: what is stopped and since when, held-back starts. Read this, not the table `rmm_scheduler_watch`.
+     */
+    public function schedulerWatch(): \RivetCore\Rmm\Job\SchedulerWatch
+    {
+        return new \RivetCore\Rmm\Job\SchedulerWatch($this->sql(), $this->settings(), $this->schedules(), $this->clientLabel());
     }
 
     /** Scheduled scripts: definitions and history. */
@@ -1887,7 +1908,12 @@ final class RmmModule
     /** The Phase 2 reads (also reachable as `readModel()->automation()`). */
     public function automationReader(): AutomationReader
     {
-        return $this->automationReader ??= new AutomationReader($this->sql(), $this->policyStore(), $this->effectivePolicy(), $this->scripts(), $this->approvals(), $this->schedules(), $this->customFields(), $this->deviceState());
+        if ($this->automationReader === null) {
+            $this->automationReader = new AutomationReader($this->sql(), $this->policyStore(), $this->effectivePolicy(), $this->scripts(), $this->approvals(), $this->schedules(), $this->customFields(), $this->deviceState());
+            $this->automationReader->setSchedulerWatch($this->schedulerWatch());
+        }
+
+        return $this->automationReader;
     }
 
     /** Policy administration (needs the edition's AccessPolicy). */

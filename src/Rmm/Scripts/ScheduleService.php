@@ -407,6 +407,26 @@ final class ScheduleService
     }
 
     /**
+     * {@see startNotice()} for every schedule that has one, newest first.
+     *
+     * @param list<int>|null $visibleClientIds only computers of these clients count (null = all)
+     * @return list<array{schedule_id:int,name:string,at:string,computers:int,text:string}>
+     */
+    public function startNotices(?array $visibleClientIds = null): array
+    {
+        $out = [];
+        foreach ($this->sql->all("SELECT s.schedule_id, s.name FROM rmm_schedules s WHERE EXISTS (SELECT 1 FROM rmm_schedule_runs r WHERE r.schedule_id = s.schedule_id AND r.run_trigger = 'held' AND r.started_at >= ?)", [$this->sql->utcAt(-7 * 86400)]) as $s) {
+            $n = $this->startNotice((int) $s['schedule_id'], $visibleClientIds);
+            if ($n !== null) {
+                $out[] = ['schedule_id' => (int) $s['schedule_id'], 'name' => (string) $s['name']] + $n;
+            }
+        }
+        usort($out, static fn (array $a, array $b): int => [$b['at'], $b['schedule_id']] <=> [$a['at'], $a['schedule_id']]);
+
+        return $out;
+    }
+
+    /**
      * A run record as a viewer limited to some clients may see it, or null when none of their computers is in it.
      *
      * @param array<string,mixed> $r

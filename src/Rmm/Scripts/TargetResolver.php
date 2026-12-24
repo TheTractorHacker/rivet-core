@@ -30,6 +30,20 @@ final class TargetResolver
     {
     }
 
+    private string $clientLabel = 'client';
+
+    /** What the edition calls a client in text a person reads (module option `client_label`). @internal */
+    public function setClientLabel(string $label): void
+    {
+        $this->clientLabel = $label;
+    }
+
+    /** @internal */
+    public function clientLabel(): string
+    {
+        return $this->clientLabel;
+    }
+
     /**
      * @param mixed $in {type, id?}
      * @return array{0:?array{type:string,id:int},1:?string} [target, error]
@@ -329,7 +343,10 @@ final class TargetResolver
         return [$w, $p];
     }
 
-    /** Why a computer of a target cannot run a script, in the order they are looked at: each computer is counted once. The texts are for one and for several computers. */
+    /**
+     * Why a computer of a target cannot run a script, in the order they are looked at: each computer is counted once. The texts are for one and for several computers;
+     * {@see explain()} puts the edition's word (`client_label`) in the place of "client".
+     */
     public const LEFT_OUT = [
         'not_enrolled' => ['is no longer enrolled', 'are no longer enrolled'],
         'not_linked' => ['is not linked to an asset', 'are not linked to an asset'],
@@ -380,7 +397,7 @@ final class TargetResolver
         $out = ['can_run' => (int) ($rows[''] ?? 0), 'reasons' => [], 'text' => ''];
         foreach (self::LEFT_OUT as $why => [$one, $many]) {
             if (($n = (int) ($rows[$why] ?? 0)) > 0) {
-                $out['reasons'][] = ['reason' => $why, 'count' => $n, 'text' => "$n " . ($n === 1 ? $one : $many)];
+                $out['reasons'][] = ['reason' => $why, 'count' => $n, 'text' => "$n " . str_replace('client', $this->clientLabel, $n === 1 ? $one : $many)];
             }
         }
         if ($out['can_run'] === 0) {

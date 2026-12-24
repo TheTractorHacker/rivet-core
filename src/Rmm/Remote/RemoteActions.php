@@ -469,7 +469,8 @@ final class RemoteActions
             }
         }
 
-        return ActionResult::ok('ok', 200, 'ok', ['configured' => $configured, 'mapped' => $node !== null, 'node_id' => $views === [] ? null : $node, 'views' => $configured && $node !== null ? $views : [],
+        return ActionResult::ok('ok', 200, 'ok', ['configured' => $configured, 'mapped' => $node !== null, 'node_id' => $views === [] ? null : $node, 'views' => $configured && $node !== null && $this->settings->remoteSessionsOn() ? $views : [],
+            'sessions_enabled' => $this->settings->remoteSessionsOn(),
             'terminal_files_enabled' => $this->settings->featureOn(RemoteProtocol::FEATURE_REMOTE_TOOLS)]);
     }
 
@@ -503,6 +504,7 @@ final class RemoteActions
             'offline' => in_array($state['state'], ['offline', 'stale', 'never'], true),
             'can_launch' => $this->authz->allowed($who->userId, RmmAbility::REMOTE_LAUNCH, $client),
             'can_manage' => $this->authz->allowed($who->userId, RmmAbility::REMOTE_MANAGE, $client),
+            'sessions_on' => $this->settings->remoteSessionsOn(),
             'tools_on' => $this->settings->featureOn(RemoteProtocol::FEATURE_REMOTE_TOOLS),
         ]));
     }
@@ -728,7 +730,7 @@ final class RemoteActions
     {
         $f = $this->settings->features();
 
-        return ['features' => [RemoteProtocol::FEATURE_REMOTE_TOOLS => $f[RemoteProtocol::FEATURE_REMOTE_TOOLS], RemoteProtocol::FEATURE_FILE_TRANSFER => $f[RemoteProtocol::FEATURE_FILE_TRANSFER],
+        return ['features' => [RemoteProtocol::FEATURE_REMOTE => $this->settings->remoteSessionsOn(), RemoteProtocol::FEATURE_REMOTE_TOOLS => $f[RemoteProtocol::FEATURE_REMOTE_TOOLS], RemoteProtocol::FEATURE_FILE_TRANSFER => $f[RemoteProtocol::FEATURE_FILE_TRANSFER],
             RemoteProtocol::FEATURE_LOGS => $f[RemoteProtocol::FEATURE_LOGS],
             RemoteProtocol::FEATURE_REMOTE_CONSOLE => $f[RemoteProtocol::FEATURE_REMOTE_CONSOLE], RemoteProtocol::FEATURE_REMOTE_PROVIDERS => $f[RemoteProtocol::FEATURE_REMOTE_PROVIDERS]], 'transfer_storage_error' => $this->transfers->unavailable()] + $this->remote->summary()
             + ($this->console?->view() ?? ['console_public_url' => '', 'min_console_version' => '', 'console_log_file_paths' => false, 'console_cookie_once' => true]);
@@ -766,13 +768,15 @@ final class RemoteActions
      * Change the remote-tools settings. Turning `filetransfer` on needs `accept_filetransfer_risk: true`, turning `logs` on needs `accept_logs_storage: true`: the
      * request is refused with the plain-language text when the acknowledgement is missing, so no client can switch them on by accident.
      *
+     * `remote` is the switch for starting remote sessions ({@see RmmSettings::remoteSessionsOn()}): on until it is switched off here. Open sessions go on.
+     *
      * `remote_console` (the optional Rivet Console desktop app) needs no acknowledgement: it grants nothing (the same abilities apply, the deep link carries no credential).
      *
      * The Rivet Console settings ride along as flat keys ({@see ConsoleSettings}): `console_public_url` (a bare https origin, empty clears it), `min_console_version` (`x.y.z`, empty
      * enforces nothing), `console_log_file_paths` and `console_cookie_once` (booleans). They are validated before anything is written, audited as `Remote Settings Changed` (no
      * secret is involved) and read back by {@see settings()}. Only administrators can change them; the audit row cannot be turned off.
      *
-     * @param array<string,mixed> $in features {remote_tools, filetransfer, logs, remote_console, remote_providers}, console_public_url, min_console_version, console_log_file_paths, console_cookie_once, transfer_allow, logs_collect, limits, accept_filetransfer_risk, accept_logs_storage, accept_background_risk,
+     * @param array<string,mixed> $in features {remote, remote_tools, filetransfer, logs, remote_console, remote_providers}, console_public_url, min_console_version, console_log_file_paths, console_cookie_once, transfer_allow, logs_collect, limits, accept_filetransfer_risk, accept_logs_storage, accept_background_risk,
      *        compliance_baseline_if_unset (true with the first enable: store the compliance log-preset baseline if no preset choice was ever saved)
      */
     public function updateSettings(RmmPrincipal $who, array $in): ActionResult
@@ -794,12 +798,13 @@ final class RemoteActions
         if (!is_array($wanted)) {
             return ActionResult::fail(422, 'invalid', 'features must be an object of switch name to true or false.');
         }
+        $sessions = $this->settings->remoteSessionsOn();
         $changed = [];
         foreach ($wanted as $k => $v) {
-            if (!in_array($k, [RemoteProtocol::FEATURE_REMOTE_TOOLS, RemoteProtocol::FEATURE_FILE_TRANSFER, RemoteProtocol::FEATURE_LOGS, RemoteProtocol::FEATURE_REMOTE_CONSOLE, RemoteProtocol::FEATURE_REMOTE_PROVIDERS], true) || !is_bool($v)) {
-                return ActionResult::fail(422, 'invalid', 'features takes remote_tools, filetransfer, logs, remote_console and remote_providers, each true or false.');
+            if (!in_array($k, [RemoteProtocol::FEATURE_REMOTE, RemoteProtocol::FEATURE_REMOTE_TOOLS, RemoteProtocol::FEATURE_FILE_TRANSFER, RemoteProtocol::FEATURE_LOGS, RemoteProtocol::FEATURE_REMOTE_CONSOLE, RemoteProtocol::FEATURE_REMOTE_PROVIDERS], true) || !is_bool($v)) {
+                return ActionResult::fail(422, 'invalid', 'features takes remote, remote_tools, filetransfer, logs, remote_console and remote_providers, each true or false.');
             }
-            if ($features[$k] !== $v) {
+            if (($k === RemoteProtocol::FEATURE_REMOTE ? $sessions : $features[$k]) !== $v) {
                 $changed[$k] = $v;
             }
         }
@@ -824,11 +829,15 @@ final class RemoteActions
         if ($errors !== []) {
             return ActionResult::fail(422, 'invalid', implode(' ', $errors));
         }
-        if ($changed !== []) {
-            $errors = $this->settings->update(['features_json' => array_merge($features, $changed)]);
+        $others = array_diff_key($changed, [RemoteProtocol::FEATURE_REMOTE => true]);
+        if ($others !== []) {
+            $errors = $this->settings->update(['features_json' => array_merge($features, $others)]);
             if ($errors !== []) {
                 return ActionResult::fail(422, 'invalid', implode(' ', $errors));
             }
+        }
+        if (isset($changed[RemoteProtocol::FEATURE_REMOTE])) {
+            $this->settings->switchRemoteSessions($changed[RemoteProtocol::FEATURE_REMOTE]);
         }
         $what = [];
         foreach ($changed as $k => $v) {

@@ -18,7 +18,7 @@ who switched the module off on purpose must not be switched back on by an upgrad
 |---|---|---|
 | Edition kill switch | `RmmModuleStateInterface::editionAllows()` | RivetMSP: `settings.config_core_rmm_enabled`. RivetIT: always true. Must not throw; false on any failure |
 | Master | `endpoint_agent_settings.enabled` | Administration > RMM > "Enable RMM module". Disabling deletes nothing |
-| Sub-switches | `endpoint_agent_settings.features_json` | `monitoring`, `metrics`, `jobs`, `remote`, `updates`, later more. `NULL` = the legacy defaults (monitoring, metrics, jobs, updates on; remote follows `mesh_enabled`) |
+| Sub-switches | `endpoint_agent_settings.features_json` | `monitoring`, `metrics`, `jobs`, `remote`, `updates`, later more. `NULL` = the legacy defaults (monitoring, metrics, jobs, updates on; remote follows `mesh_enabled`). `remote` counts only after it was switched on purpose ([REMOTE_AND_LOGS.md](REMOTE_AND_LOGS.md)). `reports` is unused: it was reserved for the RMM reports, which need no switch; nothing reads it, an edition should not show it |
 
 Effective state: `enabled = editionAllows() AND master`; a feature is active when `enabled` and its sub-switch is on. In code: `RmmModule::enabled()` and
 `RmmModule::featureOn($name)` (state file first, database second, cached for the request).

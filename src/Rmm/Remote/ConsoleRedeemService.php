@@ -26,7 +26,7 @@ use RivetCore\Rmm\Support\RmmEventPublisher;
  * lost) is the same 400 `{"ok":false,"error":"invalid_or_expired"}`. Only a valid code can reach 403 `approval_required` (the client's policy is `approve`, which Core cannot
  * arrange yet), so that answer reveals nothing to someone without a code.
  *
- * THE GATE at redeem time (the whole existing launch gate, re-run): the `remote_console` switch; `rmm.device.view`, `rmm.remote.launch` (and `rmm.remote.manage` plus the
+ * THE GATE at redeem time (the whole existing launch gate, re-run): the `remote` and `remote_console` switches; `rmm.device.view`, `rmm.remote.launch` (and `rmm.remote.manage` plus the
  * `remote_tools` switch for a terminal or the files) for the device's CURRENT client, which includes the module switch, the user being active and the client being inside
  * their scope; the device still existing, not retired or revoked, and still mapped to the node the code names; then the client's remote session policy ({@see RemoteSessionPolicy}): `approve` refuses (403), `notify` is passed on as the `notice`. Whether the device is online is checked at launch only.
  * A console session is a standard session: nothing else is issued (no chat, no unattended mode).
@@ -150,7 +150,7 @@ final class ConsoleRedeemService
             if ($row['mode'] !== 'standard' || !ConsoleLink::validKind($row['kind'])) {
                 return 'forbidden';   // only standard sessions are issued, whatever a row says
             }
-            if (!$this->rmmSettings->featureOn(RemoteProtocol::FEATURE_REMOTE_CONSOLE)) {
+            if (!$this->rmmSettings->remoteSessionsOn() || !$this->rmmSettings->featureOn(RemoteProtocol::FEATURE_REMOTE_CONSOLE)) {
                 return 'forbidden';
             }
             $dev = $this->devices->find($row['device_id']);

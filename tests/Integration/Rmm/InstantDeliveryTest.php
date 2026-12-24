@@ -60,7 +60,7 @@ final class InstantDeliveryTest extends RmmTestCase
     /** @param array<string,mixed> $over */
     private function processState(array $over = []): void
     {
-        $this->files->write($this->files->status(0), (string) json_encode($over + ['at' => time(), 'started_at' => time() - 3600, 'connected' => 1, 'limit' => 190, 'last_full_at' => 0, 'devices' => [$this->dev]]));
+        $this->files->write($this->files->status(0), (string) json_encode($over + ['at' => time(), 'started_at' => time() - 3600, 'connected' => 1, 'limit' => 190, 'last_full_at' => 0, 'follows_key' => true, 'devices' => [$this->dev]]));
     }
 
     /** @return list<array<string,mixed>> the messages the process would have read */
@@ -190,6 +190,79 @@ final class InstantDeliveryTest extends RmmTestCase
             self::assertSame([], $this->heard(), 'after the commit');
         });
         self::assertSame([['drop' => [$this->dev]]], $this->heard());
+    }
+
+    public function testManyDevicesAreDroppedInFewMessagesAndTheAnswerSaysWhetherAllOfThemWereHandedOver(): void
+    {
+        $d = $this->h->module->instantDelivery();
+        self::assertTrue($d->dropMany([]));
+        self::assertTrue($d->dropMany([...range(1, 1200), 5, 0, -1]));
+        $heard = $this->heard();
+        self::assertSame([500, 500, 200], array_map(static fn (array $m): int => count($m['drop']), $heard));
+        self::assertSame(range(1, 1200), array_merge(...array_column($heard, 'drop')));
+        $this->h->module->sql()->transaction(function () use ($d): void {
+            self::assertFalse($d->dropMany([1]), 'not yet: it waits for the commit');
+            self::assertSame([], $this->heard());
+        });
+        self::assertSame([['drop' => [1]]], $this->heard());
+        // the service does not read: the queue of its socket is full
+        $path = $this->files->socket(0);
+        $full = [];
+        do {
+            $s = stream_socket_client('udg://' . $path);
+            self::assertIsResource($s);
+            stream_set_blocking($s, false);
+            $full[] = $s;   // each sender has a limit of its own, so several are needed
+            for ($n = 0; @fwrite($s, '{}') === 2; ++$n);
+        } while ($n > 0 && count($full) < 200);
+        $began = microtime(true);
+        self::assertFalse($d->dropMany([1, 2]));
+        self::assertGreaterThan(1.5, microtime(true) - $began);
+        self::assertLessThan(4.0, microtime(true) - $began);
+        // it runs (its state is fresh) but its socket is gone; then it does not run at all
+        fclose($this->hub);
+        unlink($path);
+        self::assertFalse($d->dropMany([1]));
+        unlink($this->files->status(0));
+        self::assertTrue($d->dropMany([1]));
+    }
+
+    public function testSwitchingOffRefusesEveryTicketThatIsOut(): void
+    {
+        $ticket = fn (): string => $this->checkin()['instant']['ticket'];
+        $valid = fn (string $t): bool => InstantTicket::verify($this->files->key(), $t, time()) !== null;
+        $all = ['monitoring' => true, 'metrics' => true, 'jobs' => true, 'updates' => true, 'scripts' => true, 'instant_jobs' => true];
+        $t = $ticket();
+        $this->features(['instant_jobs' => true, 'patching' => true]);
+        self::assertTrue($valid($t), 'another change leaves the tickets alone');
+        foreach ([['features_json' => ['instant_jobs' => false] + $all], ['features_json' => ['jobs' => false] + $all], ['enabled' => 0]] as $off) {
+            $t = $ticket();
+            self::assertSame([], $this->h->module->settings()->update($off));
+            self::assertFalse($valid($t));
+            self::assertSame([], $this->h->module->settings()->update(['enabled' => 1, 'features_json' => $all]));
+            self::assertTrue($valid($ticket()), 'on again: the next check-in brings a new one');
+        }
+        // after the commit, and not at all after a rollback
+        $t = $ticket();
+        $this->h->module->sql()->transaction(function () use ($valid, $t): void {
+            $this->features(['instant_jobs' => false]);
+            self::assertTrue($valid($t));
+        });
+        self::assertFalse($valid($t));
+        $this->features(['instant_jobs' => true]);
+
+        $d = $this->h->module->instantDelivery();
+        $t = $ticket();
+        $this->processState(['follows_key' => false]);
+        $log = ini_set('error_log', '/dev/null');
+        self::assertFalse($d->dropAll(), 'a service from before this release would refuse the new tickets too');
+        ini_set('error_log', (string) $log);
+        self::assertTrue($valid($t));
+        $this->processState();
+        self::assertTrue($d->dropAll());
+        self::assertFalse($valid($t));
+        $bare = new RmmHarness();
+        self::assertTrue($bare->module->instantDelivery()->dropAll(), 'nothing is set up');
     }
 
     /** The other ways a credential ends: a rejected enrollment, and a device that a reinstall replaces. */

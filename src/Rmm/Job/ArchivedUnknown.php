@@ -21,8 +21,18 @@ final class ArchivedUnknown
 
     private const WHAT = [self::SCRIPTS => 'Script schedules are', self::PATCHING => 'Automatic updates are', self::SOFTWARE => 'Software deployment is'];
 
+    /**
+     * The start of a sentence: "Script schedules are".
+     *
+     * @param self::SCRIPTS|self::PATCHING|self::SOFTWARE $row
+     */
+    public static function what(int $row): string
+    {
+        return self::WHAT[$row];
+    }
+
     /** @param self::SCRIPTS|self::PATCHING|self::SOFTWARE $row */
-    public static function begin(Sql $sql, ?RmmAuditInterface $audit, int $row, \Throwable $why): void
+    public static function begin(Sql $sql, ?RmmAuditInterface $audit, int $row, \Throwable $why, string $clientLabel = 'client'): void
     {
         error_log('rmm ' . self::WHAT[$row] . ' stopped (archived clients unknown): ' . get_class($why));   // the class only: a database message may quote values
         if ($audit === null) {
@@ -33,7 +43,8 @@ final class ArchivedUnknown
                 return;   // noted already
             }
             try {
-                $audit->record('Archived Clients Unknown', self::WHAT[$row] . ' stopped for ALL clients: it cannot be determined which clients are archived (' . get_class($why) . '). '
+                $audit->record('Archived Clients Unknown', self::WHAT[$row] . ($clientLabel === 'client' ? ' stopped for ALL clients: it cannot be determined which clients are archived ('
+                    : " stopped for EVERY $clientLabel: it cannot be determined which $clientLabel is archived (") . get_class($why) . '). '
                     . 'Every pass tries again; the server\'s error log names each failure.', 0, 0);
             } catch (\Throwable $e) {
                 self::end($sql, $row);   // the next pass tells
