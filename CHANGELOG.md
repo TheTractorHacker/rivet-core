@@ -13,6 +13,8 @@ All notable changes to RivetCore. Semantic versioning.
 
 - **RMM texts about archived clients use the edition's word (option `client_label`).** The reasons when nobody can run a script ("1 belongs to an archived department"), the reason of an app that is not installed, the state of the schedulers and the audit lines about archived clients and cancelled jobs said "client" in every edition. Fields, `reason` codes and the audit action names are unchanged, and so is every text of an edition that did not set the option. Texts already stored stay as they are.
 
+- **RMM: the `remote` switch works; nothing changes until somebody uses it (additive, no migration).** `RmmSettings::FEATURES` listed `remote`, but nothing read it. It now decides whether a remote session may be started through Core, for all providers and views: `PUT endpoint_devices/remote/settings` with `features: {remote: false}`, or `RmmSettings::switchRemoteSessions()`; ask with `remoteSessionsOn()`. A stored `remote: false` from before is ignored, because every save of another switch wrote one without a decision, so remote access goes on after the update. Off: launches answer `409 feature_disabled`, Rivet Console links that were not opened yet are refused, the device page data shows no views (new field `sessions_enabled`); open sessions go on until they are ended in MeshCentral. **Editions:** a switch for `remote` in an own settings form has to call one of the two; saving the list alone does not count before that. `reports` is documented as unused; it stays valid in stored lists.
+
 ## 1.0.0-rc.93
 
 **Before you update.**

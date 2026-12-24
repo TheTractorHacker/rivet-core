@@ -322,6 +322,7 @@ final class TechnicianActions
      * one (`url`, `session_id`). With it ON the same checks and the same stock URL apply and the result also carries `console` ({@see ConsoleLink::descriptor()}):
      * `url` (the `rivetconsole://connect?v=1&origin=...&code=...` deep link, carrying a single-use code valid 60 seconds and no login token, see {@see ConsoleSessionService})
      * and `fallback_url` (the stock URL, for when the app is not installed). `$consoleKind` may be `terminal-ps` for a terminal view; by default the kind follows `$view`.
+     * While remote sessions are switched off ({@see \RivetCore\Rmm\Settings\RmmSettings::remoteSessionsOn()}) every launch is refused (409 `feature_disabled`, audited).
      * Without a configured `console_public_url` the launch is refused (409 `not_configured`, audited, nothing minted); a denied launch mints nothing.
      */
     public function launchRemote(RmmPrincipal $who, int $deviceId, bool $force = false, ?string $ip = null, ?string $userAgent = null, string $view = 'desktop', bool $console = false, ?string $consoleKind = null): ActionResult
@@ -340,6 +341,11 @@ final class TechnicianActions
             $this->audit->record('Remote Denied', "User {$who->userId} denied remote session on device $deviceId: $denied", $client, $asset);
 
             return ActionResult::fail(403, 'forbidden', $denied);
+        }
+        if ($this->settings !== null && !$this->settings->remoteSessionsOn()) {
+            $this->audit->record('Remote Denied', "User {$who->userId} denied remote session on device $deviceId: remote sessions are switched off", $client, $asset);
+
+            return ActionResult::fail(409, 'feature_disabled', MeshService::SESSIONS_OFF);
         }
         if ($view !== 'desktop') {
             $why = $this->authz->check($who->userId, RmmAbility::REMOTE_MANAGE, $client);

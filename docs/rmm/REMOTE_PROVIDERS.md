@@ -10,7 +10,7 @@ does exactly what it did before; the only visible difference is one extra field,
 
 A provider never decides **whether** a technician may connect. Core runs all of this first, for every provider:
 
-- the abilities (`rmm.device.view`, `rmm.remote.launch`, plus `rmm.remote.manage` for terminal and files) and the `remote_tools` / `remote_console` switches;
+- the abilities (`rmm.device.view`, `rmm.remote.launch`, plus `rmm.remote.manage` for terminal and files) and the `remote` / `remote_tools` / `remote_console` switches;
 - the client scope (a device outside the technician's clients is the same 404 as a missing one);
 - the client session policy (`allow`, `notify`, `approve`);
 - the single-use redeem code, its rate limits and the redeem-time re-check of the gate;

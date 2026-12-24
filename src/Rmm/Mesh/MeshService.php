@@ -79,6 +79,9 @@ final class MeshService
         return $url;
     }
 
+    /** @internal why a launch is refused while the `remote` switch is off */
+    public const SESSIONS_OFF = 'Starting remote sessions is switched off. An administrator can turn it on in the RMM remote-tools settings.';
+
     /** True when MeshCentral is switched on and has an address and a login key. The same test {@see self::launch()} and {@see self::consoleCredentials()} start with. */
     public function isConfigured(): bool
     {
@@ -105,6 +108,9 @@ final class MeshService
      */
     public function launch(array $dev, string $username, int $userId, bool $force = false, string $view = 'desktop'): array
     {
+        if (!$this->settings->remoteSessionsOn()) {
+            return self::fail('feature_disabled', self::SESSIONS_OFF);
+        }
         $cfg = $this->settings->get();
         if ((int) $cfg['mesh_enabled'] !== 1 || (string) $cfg['mesh_url'] === '' || empty($cfg['mesh_login_key_enc'])) {
             return self::fail('not_configured', 'Remote access through MeshCentral is not configured.');

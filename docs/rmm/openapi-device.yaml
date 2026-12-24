@@ -489,7 +489,7 @@ paths:
         minted for this request (never stored or logged) and a safe session id; only the session id is written to the edition's remote-session
         log. An unmapped device is 404 (`unmapped`); an offline-looking device, a missing configuration or a retired device is 409 (set
         `force` to launch an offline-looking device anyway); MeshCentral unreachable, or refused by the network policy, is 503
-        (`mesh_unavailable`).
+        (`mesh_unavailable`). While the `remote` switch is off it is 409 `feature_disabled`.
       security: [{userToken: []}]
       parameters:
         - {$ref: '#/components/parameters/DeviceId'}
@@ -2576,7 +2576,7 @@ paths:
       responses:
         '200':
           description: Mesh information
-          content: {application/json: {schema: {type: object, properties: {configured: {type: boolean}, mapped: {type: boolean}, node_id: {type: [string, 'null']}, views: {type: array, items: {type: string, enum: [desktop, terminal, files]}}, terminal_files_enabled: {type: boolean}}}}}
+          content: {application/json: {schema: {type: object, properties: {configured: {type: boolean}, sessions_enabled: {type: boolean, description: 'false: the `remote` switch is off, `views` is empty'}, mapped: {type: boolean}, node_id: {type: [string, 'null']}, views: {type: array, items: {type: string, enum: [desktop, terminal, files]}}, terminal_files_enabled: {type: boolean}}}}}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFoundOrDisabled'}
@@ -2734,7 +2734,7 @@ paths:
       tags: [Technician]
       operationId: getRemoteSettings
       summary: Remote-tools and log-collection settings (administrators)
-      description: The sub-switches (`remote_tools`, `filetransfer`, `logs`), the folders file transfer may touch, the log sources, the caps and the plain-language risk and storage texts to show before switching them on.
+      description: The sub-switches (`remote`, `remote_tools`, `filetransfer`, `logs`), the folders file transfer may touch, the log sources, the caps and the plain-language risk and storage texts to show before switching them on.
       security: [{userToken: []}]
       responses:
         '200': {description: Settings, content: {application/json: {schema: {$ref: '#/components/schemas/RemoteSettings'}}}}
@@ -2751,7 +2751,7 @@ paths:
       security: [{userToken: []}]
       requestBody:
         required: true
-        content: {application/json: {schema: {type: object, properties: {features: {type: object, properties: {remote_tools: {type: boolean}, filetransfer: {type: boolean}, logs: {type: boolean}}}, transfer_allow: {type: object, properties: {linux: {type: array, items: {type: string}}, windows: {type: array, items: {type: string}}}}, logs_collect: {type: object}, limits: {type: object, additionalProperties: {type: integer}}, accept_filetransfer_risk: {type: boolean}, accept_logs_storage: {type: boolean}}}}}
+        content: {application/json: {schema: {type: object, properties: {features: {type: object, properties: {remote: {type: boolean, description: 'Starting remote sessions; on until switched off here'}, remote_tools: {type: boolean}, filetransfer: {type: boolean}, logs: {type: boolean}}}, transfer_allow: {type: object, properties: {linux: {type: array, items: {type: string}}, windows: {type: array, items: {type: string}}}}, logs_collect: {type: object}, limits: {type: object, additionalProperties: {type: integer}}, accept_filetransfer_risk: {type: boolean}, accept_logs_storage: {type: boolean}}}}}
       responses:
         '200': {description: Saved, content: {application/json: {schema: {$ref: '#/components/schemas/RemoteSettings'}}}}
         '401': {$ref: '#/components/responses/Unauthorized'}
@@ -4638,7 +4638,7 @@ components:
     RemoteSettings:
       type: object
       properties:
-        features: {type: object, properties: {remote_tools: {type: boolean}, filetransfer: {type: boolean}, logs: {type: boolean}}}
+        features: {type: object, properties: {remote: {type: boolean, description: 'Starting remote sessions; on until switched off here'}, remote_tools: {type: boolean}, filetransfer: {type: boolean}, logs: {type: boolean}}}
         transfer_allow: {type: object, properties: {linux: {type: array, items: {type: string}}, windows: {type: array, items: {type: string}}}}
         logs_collect: {type: object}
         limits: {type: object, additionalProperties: {type: integer}}

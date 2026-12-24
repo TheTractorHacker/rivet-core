@@ -70,7 +70,10 @@ final class RmmSettings
     public const MESH_TOKEN_TTL_MAX_S = 3600;
     public const MESH_TOKEN_TTL_DEFAULT_S = 300;
 
-    /** Every feature a sub-switch may name (the first five are live in Phase 0; the rest are reserved for later phases). */
+    /**
+     * Every feature a sub-switch may name. Two are special: `remote` decides about remote sessions only after it was switched with {@see switchRemoteSessions()}, ask
+     * {@see remoteSessionsOn()}; `reports` was reserved for the RMM reports, which came without a switch: nothing reads it, and it stays only so that stored lists remain valid.
+     */
     public const FEATURES = ['monitoring', 'metrics', 'jobs', 'remote', 'updates', 'inventory_software', 'policies', 'scripts', 'patching', 'software', 'software_deploy', 'logs', 'change_monitor', 'hypervisor', 'reports', 'alerting', 'remote_tools', 'filetransfer', 'remote_console', 'remote_providers', 'storage_scan', 'vulnerability_scan', 'security_config', 'security_providers', 'config_management', 'wazuh', 'clamav', 'instant_jobs'];
     /**
      * Security module switches (docs/modules/security.md): `security_config` is the parent. Every other name here has no effect, and {@see features()} reports it off,
@@ -81,6 +84,9 @@ final class RmmSettings
     public const SECURITY_REQUIRES = ['security_providers' => ['security_config'], 'config_management' => ['security_config'], 'wazuh' => ['security_config', 'security_providers'], 'clamav' => ['security_config', 'security_providers']];
     /** What a NULL features_json means: today's behaviour. `remote` follows mesh_enabled. */
     public const LEGACY_FEATURES = ['monitoring', 'metrics', 'jobs', 'updates'];
+
+    /** In features_json: `remote` was switched on purpose. Before 1.0.0-rc.94 nothing read `remote`, and every save of another switch stored it as it happened to be, often false. */
+    private const REMOTE_DECIDED = 'remote_switch';
 
     public const INGEST_MODES = ['sync', 'queued'];
 
@@ -607,7 +613,7 @@ final class RmmSettings
             if ($e !== null) {
                 $err[] = $e;
             } else {
-                $out['features_json'] = $f;
+                $out['features_json'] = $this->keepRemoteSwitch($f);
             }
         }
         if (array_key_exists('limits_json', $in)) {
@@ -788,6 +794,53 @@ final class RmmSettings
         return $features;
     }
 
+    /** @return array<string,mixed> the stored list, [] when there is none */
+    private function storedFeatures(): array
+    {
+        $raw = $this->get()['features_json'] ?? null;
+        $d = is_string($raw) && $raw !== '' ? json_decode($raw, true) : null;
+
+        return is_array($d) ? $d : [];
+    }
+
+    /**
+     * May a remote session be started through Core? On, until an administrator switched it off with {@see switchRemoteSessions()}: the value of `remote` in {@see features()}
+     * alone says nothing, because installations have `false` stored there without anybody having decided it.
+     */
+    public function remoteSessionsOn(): bool
+    {
+        $d = $this->storedFeatures();
+
+        return empty($d[self::REMOTE_DECIDED]) || !empty($d['remote']);
+    }
+
+    /**
+     * Allow or stop starting remote sessions through Core (docs/rmm/REMOTE_AND_LOGS.md). From the first call on, the sub-switch `remote` counts, also when it is saved with the
+     * others through {@see update()}; a save that does not name it leaves it alone. Sessions that are open already go on. The caller checks the right and writes the audit line,
+     * as `RemoteActions::updateSettings()` does.
+     */
+    public function switchRemoteSessions(bool $on): void
+    {
+        $this->get(true);
+        if ($this->remoteSessionsOn() !== $on) {
+            $this->set(['features_json' => (string) json_encode(['remote' => $on, self::REMOTE_DECIDED => true] + $this->features())]);
+        }
+    }
+
+    /** A list that is about to be stored, with the decision about `remote` kept. */
+    private function keepRemoteSwitch(?string $features): ?string
+    {
+        $stored = $this->storedFeatures();
+        if (empty($stored[self::REMOTE_DECIDED])) {
+            return $features;
+        }
+        if ($features === null) {   // back to the legacy defaults
+            return $this->remoteSessionsOn() ? null : (string) json_encode(array_fill_keys(self::LEGACY_FEATURES, true) + ['remote' => false, self::REMOTE_DECIDED => true]);
+        }
+
+        return (string) json_encode((array) json_decode($features, true) + ['remote' => !empty($stored['remote']), self::REMOTE_DECIDED => true]);
+    }
+
     public function featureOn(string $feature): bool
     {
         return $this->features()[$feature] ?? false;
@@ -873,6 +926,7 @@ final class RmmSettings
         if (!is_array($d) || ($d !== [] && array_is_list($d))) {
             return [null, 'Features must be a JSON object of feature name to true or false.'];
         }
+        unset($d[self::REMOTE_DECIDED]);   // in a list that was copied from the row; only switchRemoteSessions() sets it
         $out = [];
         foreach ($d as $k => $v) {
             if (!in_array($k, self::FEATURES, true)) {
