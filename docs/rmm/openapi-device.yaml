@@ -1599,6 +1599,17 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '422': {description: Invalid, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+  /endpoint_devices/schedules/state:
+    get:
+      tags: [Technician]
+      operationId: getSchedulerState
+      summary: What the schedulers are doing, what is stopped and which starts were held back
+      description: Needs `rmm.device.view`. `start_notices` has only computers and schedules the caller may see.
+      security: [{userToken: []}]
+      responses:
+        '200': {description: The state, content: {application/json: {schema: {$ref: '#/components/schemas/SchedulerState'}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
   /endpoint_devices/schedules/{schedule_id}:
     parameters:
       - {name: schedule_id, in: path, required: true, schema: {type: integer}}
@@ -5300,6 +5311,18 @@ components:
         reason: {type: string, enum: [not_enrolled, not_linked, archived_client, automation_disabled, wrong_os, suspended, agent_too_old]}
         count: {type: integer}
         text: {type: string}
+    SchedulerState:
+      type: object
+      properties:
+        last_pass_at: {type: [string, 'null'], format: date-time, description: When the script scheduler last ran}
+        archived_unknown:
+          type: array
+          description: The parts that queue nothing for anybody because it cannot be determined which clients are archived; empty when all work
+          items: {type: object, properties: {part: {type: string, enum: [scripts, patching, software]}, since: {type: string, format: date-time}, text: {type: string}}}
+        start_notices:
+          type: array
+          description: The latest held-back starts of each schedule in the last seven days, newest first
+          items: {type: object, properties: {schedule_id: {type: integer}, name: {type: string}, at: {type: string, format: date-time}, computers: {type: integer}, text: {type: string}}}
     ScheduleStartNotice:
       type: [object, 'null']
       description: '`start_notice` of GET schedules/{id}: starts that were held back in the last seven days (only computers of clients the caller may see)'

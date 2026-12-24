@@ -1768,6 +1768,14 @@ final class RmmModule
         return $this->bulkRunner ??= new BulkRunner($this->targets(), $this->scriptRunner(), $this->sql());
     }
 
+    /**
+     * The state of the schedulers for a page: what is stopped and since when, held-back starts. Read this, not the table `rmm_scheduler_watch`.
+     */
+    public function schedulerWatch(): \RivetCore\Rmm\Job\SchedulerWatch
+    {
+        return new \RivetCore\Rmm\Job\SchedulerWatch($this->sql(), $this->settings(), $this->schedules(), $this->clientLabel());
+    }
+
     /** Scheduled scripts: definitions and history. */
     public function schedules(): ScheduleService
     {
@@ -1891,7 +1899,12 @@ final class RmmModule
     /** The Phase 2 reads (also reachable as `readModel()->automation()`). */
     public function automationReader(): AutomationReader
     {
-        return $this->automationReader ??= new AutomationReader($this->sql(), $this->policyStore(), $this->effectivePolicy(), $this->scripts(), $this->approvals(), $this->schedules(), $this->customFields(), $this->deviceState());
+        if ($this->automationReader === null) {
+            $this->automationReader = new AutomationReader($this->sql(), $this->policyStore(), $this->effectivePolicy(), $this->scripts(), $this->approvals(), $this->schedules(), $this->customFields(), $this->deviceState());
+            $this->automationReader->setSchedulerWatch($this->schedulerWatch());
+        }
+
+        return $this->automationReader;
     }
 
     /** Policy administration (needs the edition's AccessPolicy). */

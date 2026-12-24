@@ -160,6 +160,18 @@ until it expires; cancel it on the computer). When the archived clients cannot b
 That stops the schedules of ALL clients, so it is shown: housekeeping answers `schedule_archived_unknown` 1 (`patch_archived_unknown` for automatic updates, `deploy_archived_unknown` for software deployment), and one audit line
 "Archived Clients Unknown" is written when it begins.
 
+## State of the schedulers
+
+`GET schedules/state` answers in one call what a page or a banner shows; in PHP `RmmModule::schedulerWatch()->state($visibleClientIds)`:
+
+| Field | Meaning |
+|---|---|
+| `last_pass_at` | when the script scheduler last ran, or null; it runs only while the module and the `jobs` and `scripts` switches are on |
+| `archived_unknown` | one entry (`part`: `scripts`, `patching` or `software`; `since`; `text`) for each part that is stopped because the archived clients cannot be read; empty when all work, and without the parts that are switched off |
+| `start_notices` | `schedule_id`, `name`, `at`, `computers` and `text` of the latest held-back starts of each schedule in the last seven days, newest first |
+
+A viewer limited to some clients gets the start notices for the computers of those clients only. Do not read the table `rmm_scheduler_watch`: its rows are internal and can change.
+
 ## Cost
 
 A check-in learns from the settings row it reads anyway whether there is an active start schedule. `uptime_s` is kept in the device's last metrics either way, in the same

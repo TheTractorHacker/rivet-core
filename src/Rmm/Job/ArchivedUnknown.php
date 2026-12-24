@@ -21,6 +21,16 @@ final class ArchivedUnknown
 
     private const WHAT = [self::SCRIPTS => 'Script schedules are', self::PATCHING => 'Automatic updates are', self::SOFTWARE => 'Software deployment is'];
 
+    /**
+     * The start of a sentence: "Script schedules are".
+     *
+     * @param self::SCRIPTS|self::PATCHING|self::SOFTWARE $row
+     */
+    public static function what(int $row): string
+    {
+        return self::WHAT[$row];
+    }
+
     /** @param self::SCRIPTS|self::PATCHING|self::SOFTWARE $row */
     public static function begin(Sql $sql, ?RmmAuditInterface $audit, int $row, \Throwable $why): void
     {

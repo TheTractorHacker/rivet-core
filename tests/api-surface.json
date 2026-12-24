@@ -6166,6 +6166,13 @@
                 "withDefaults": "static withDefaults(): RivetCore\\Rmm\\Job\\JobTypeRegistry"
             }
         },
+        "RivetCore\\Rmm\\Job\\SchedulerWatch": {
+            "kind": "final class",
+            "methods": {
+                "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Rmm\\Settings\\RmmSettings $settings, RivetCore\\Rmm\\Scripts\\ScheduleService $schedules, string $clientLabel = 'client')",
+                "state": "state(?array $visibleClientIds = NULL): array"
+            }
+        },
         "RivetCore\\Rmm\\Link\\RmmLinker": {
             "kind": "final class",
             "methods": {
@@ -7262,8 +7269,10 @@
                 "policyDetail": "policyDetail(int $policyId, bool $withVersions = true): array",
                 "policyStore": "policyStore(): RivetCore\\Rmm\\Policy\\PolicyStore",
                 "scheduleService": "scheduleService(): RivetCore\\Rmm\\Scripts\\ScheduleService",
+                "schedulerWatch": "schedulerWatch(): ?RivetCore\\Rmm\\Job\\SchedulerWatch",
                 "scriptRuns": "scriptRuns(int $scriptId, int $limit = 50, ?array $visibleClientIds = NULL, int $offset = 0): array",
-                "scriptService": "scriptService(): RivetCore\\Rmm\\Scripts\\ScriptService"
+                "scriptService": "scriptService(): RivetCore\\Rmm\\Scripts\\ScriptService",
+                "setSchedulerWatch": "setSchedulerWatch(?RivetCore\\Rmm\\Job\\SchedulerWatch $watch): void"
             }
         },
         "RivetCore\\Rmm\\Read\\RmmReadModel": {
@@ -8154,6 +8163,7 @@
                 "remoteSessionPolicyStore": "remoteSessionPolicyStore(): RivetCore\\Rmm\\Contracts\\RemoteSessionPolicyStoreInterface",
                 "remoteSettings": "remoteSettings(): RivetCore\\Rmm\\Remote\\RemoteSettings",
                 "scheduleRunner": "scheduleRunner(): RivetCore\\Rmm\\Scripts\\ScheduleRunner",
+                "schedulerWatch": "schedulerWatch(): RivetCore\\Rmm\\Job\\SchedulerWatch",
                 "schedules": "schedules(): RivetCore\\Rmm\\Scripts\\ScheduleService",
                 "scopes": "scopes(): RivetCore\\Rmm\\Alerting\\ScopeMatcher",
                 "scriptActions": "scriptActions(): RivetCore\\Rmm\\Technician\\ScriptActions",
@@ -8541,6 +8551,7 @@
                 "save": "save(?int $id, array $in, int $userId, ?Closure $needsApproval = NULL): array",
                 "setEnabled": "setEnabled(int $scheduleId, bool $enabled): bool",
                 "startNotice": "startNotice(int $scheduleId, ?array $visibleClientIds = NULL): ?array",
+                "startNotices": "startNotices(?array $visibleClientIds = NULL): array",
                 "withReach": "withReach(array $schedules, ?array $visibleClientIds): array"
             }
         },

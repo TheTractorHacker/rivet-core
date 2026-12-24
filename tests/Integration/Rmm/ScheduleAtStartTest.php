@@ -1000,6 +1000,7 @@ final class ScheduleAtStartTest extends AutomationTestCase
         $this->fleetPass(120);
         $this->assertSame([2, [['held', 0, 2]]], array_slice($get($this->admin), 0, 2), 'the two whose agents lost the backlog; the others were running');
         $this->assertSame([null, [], ''], $get($this->scoped));
+        $this->assertSame([], $this->h->tech('GET', ['schedules', 'state'], $this->scoped)[1]['start_notices']);
         // the site of A and one of B: one
         $this->quiet();
         $this->fleet(array_fill(0, 6, 30), 36000, ran: true);
@@ -1007,6 +1008,9 @@ final class ScheduleAtStartTest extends AutomationTestCase
         $this->fleetPass(120);
         $this->assertSame([3, [['held', 0, 3]]], array_slice($get($this->admin), 0, 2));
         $this->assertSame([1, [['held', 0, 1]], 'Not started: 1 computer came back after a silence, which looks like an outage. The scheduled times are not affected.'], $get($this->scoped));
+        // the same in one list for all schedules
+        $list = fn (\RivetCore\Rmm\Authz\RmmPrincipal $who): array => array_map(static fn (array $n): array => [$n['schedule_id'], $n['computers']], $this->h->tech('GET', ['schedules', 'state'], $who)[1]['start_notices'] ?? ['none']);
+        $this->assertSame([[[$id, 3]], [[$id, 1]]], [$list($this->admin), $list($this->scoped)]);
         // jobs of a start: only the own ones, and no record without one
         $this->quiet();
         $this->fleet([30, 30, ...array_fill(0, 8, null)], 36000);

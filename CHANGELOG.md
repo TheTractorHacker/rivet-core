@@ -9,6 +9,8 @@ All notable changes to RivetCore. Semantic versioning.
 
 - **Instant delivery: switching off is reliable for any number of devices (additive).** When `instant_jobs`, `jobs` or the module is switched off through `RmmSettings`, the ticket key is replaced: the service ends every waiting request and refuses every older ticket within about a second, also after its restart. New `InstantDelivery::dropAll(): bool` (the same by hand) and `dropMany(array $deviceIds): bool` (500 ids in a message, waits for a busy service, says whether everything was handed over); `drop()` is unchanged. **Restart the instant delivery service after the update**: `dropAll()` answers false while an older one runs. Editions: a loop with `drop()` over all devices can go.
 
+- **Schedules: the state of the schedulers has a public method (additive).** `RmmModule::schedulerWatch()->state($visibleClientIds)` and `GET endpoint_devices/schedules/state` return when the script scheduler last ran, which parts are stopped because the archived clients cannot be read (`scripts`, `patching`, `software`) and since when, and the held-back starts per schedule (also new: `ScheduleService::startNotices()`). Editions: use it instead of reading `rmm_scheduler_watch`, whose rows are internal.
+
 ## 1.0.0-rc.93
 
 **Before you update.**

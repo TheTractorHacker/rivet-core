@@ -48,6 +48,20 @@ final class AutomationReader
         return $this->approvals;
     }
 
+    private ?\RivetCore\Rmm\Job\SchedulerWatch $watch = null;
+
+    /** @internal {@see \RivetCore\Rmm\RmmModule::automationReader()} sets it */
+    public function setSchedulerWatch(?\RivetCore\Rmm\Job\SchedulerWatch $watch): void
+    {
+        $this->watch = $watch;
+    }
+
+    /** What is stopped and which starts were held back; null when the reader was built without it. */
+    public function schedulerWatch(): ?\RivetCore\Rmm\Job\SchedulerWatch
+    {
+        return $this->watch;
+    }
+
     public function scheduleService(): ScheduleService
     {
         return $this->schedules;
