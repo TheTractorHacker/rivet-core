@@ -58,6 +58,14 @@ final class PatchScheduler
 
     private ?RmmAuditInterface $audit = null;
 
+    private string $clientLabel = 'client';
+
+    /** What the edition calls a client in text a person reads (module option `client_label`). @internal */
+    public function setClientLabel(string $label): void
+    {
+        $this->clientLabel = $label;
+    }
+
     /** Where a stop of the automatic updates is noted. {@see \RivetCore\Rmm\RmmModule} sets it. @internal */
     public function setAudit(?RmmAuditInterface $audit): void
     {
@@ -83,7 +91,7 @@ final class PatchScheduler
                 $this->active?->forget();
                 $this->cancelForArchived();
             } catch (\Throwable $e) {
-                ArchivedUnknown::begin($this->sql, $this->audit, ArchivedUnknown::PATCHING, $e);
+                ArchivedUnknown::begin($this->sql, $this->audit, ArchivedUnknown::PATCHING, $e, $this->clientLabel);
                 $out['patch_archived_unknown'] = 1;
                 $out['patch_pruned'] = $this->prune($limits);
 

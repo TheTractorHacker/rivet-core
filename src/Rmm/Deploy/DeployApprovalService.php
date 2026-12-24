@@ -30,6 +30,13 @@ final class DeployApprovalService
     }
 
     private ?\RivetCore\Rmm\Read\ActiveSelection $active = null;
+    private string $clientLabel = 'client';
+
+    /** What the edition calls a client in text a person reads (module option `client_label`). @internal */
+    public function setClientLabel(string $label): void
+    {
+        $this->clientLabel = $label;
+    }
 
     /** Which clients are archived. {@see \RivetCore\Rmm\RmmModule} sets it; without it every client is active. @internal */
     public function setActive(?\RivetCore\Rmm\Read\ActiveSelection $active): void
@@ -91,7 +98,7 @@ final class DeployApprovalService
             } elseif ($this->active !== null && $this->waitingForAutoInstall((int) $dev['device_id'], (int) $v['package_id'], $approvalId) && ($archived = $this->archived((int) $dev['client_id'])) !== false) {
                 // The same for a client that was archived since. Unknown: asked for again when it is known.
                 $this->sql->run("UPDATE rmm_device_apps SET status = ?, reason = ?, updated_at = ? WHERE device_id = ? AND package_id = ? AND status = 'approval'",
-                    [$archived === true ? 'skipped' : 'queued', $archived === true ? \RivetCore\Rmm\AutoInstall\AutoInstallService::ARCHIVED : 'paused: it cannot be determined whether the client is archived',
+                    [$archived === true ? 'skipped' : 'queued', $archived === true ? \RivetCore\Rmm\AutoInstall\AutoInstallService::archivedReason($this->clientLabel) : "paused: it cannot be determined whether the {$this->clientLabel} is archived",
                         $this->sql->utcNow(), (int) $dev['device_id'], (int) $v['package_id']]);
                 $out['reason'] = $archived === true ? 'client_archived' : 'archived_unknown';
             } elseif ($this->argsChanged($request, $dev, $v, (string) $action)) {

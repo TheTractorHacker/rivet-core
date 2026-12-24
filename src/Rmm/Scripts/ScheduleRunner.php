@@ -107,7 +107,7 @@ final class ScheduleRunner
             $this->endForArchived($now);
         } catch (\Throwable $e) {
             // Without knowing which clients are archived nothing is queued: what is due stays due for the next pass.
-            ArchivedUnknown::begin($this->sql, $this->audit, ArchivedUnknown::SCRIPTS, $e);
+            ArchivedUnknown::begin($this->sql, $this->audit, ArchivedUnknown::SCRIPTS, $e, $this->targets->clientLabel());
             $out['archived_unknown'] = 1;
 
             return $out;
@@ -165,7 +165,7 @@ final class ScheduleRunner
         $active = $this->targets->active();
         $n = $active === null ? 0 : count(ArchivedClientJobs::cancel($this->sql, $active, 'rmm_job_extra src WHERE src.schedule_id > 0', $this->extras));
         if ($n > 0) {
-            $this->audit?->record('Scheduled Jobs Cancelled', "$n waiting job(s) of script schedules were cancelled: the client of the computer is archived.", 0, 0);
+            $this->audit?->record('Scheduled Jobs Cancelled', "$n waiting job(s) of script schedules were cancelled: the {$this->targets->clientLabel()} of the computer is archived.", 0, 0);
         }
     }
 

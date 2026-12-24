@@ -51,6 +51,13 @@ final class DeployScheduler
 
     private ?ActiveSelection $active = null;
     private ?RmmAuditInterface $audit = null;
+    private string $clientLabel = 'client';
+
+    /** What the edition calls a client in text a person reads (module option `client_label`). @internal */
+    public function setClientLabel(string $label): void
+    {
+        $this->clientLabel = $label;
+    }
 
     /** Which clients are archived, and where a stop of the software deployment is noted. {@see \RivetCore\Rmm\RmmModule} sets it; without it every client is active. @internal */
     public function setActive(?ActiveSelection $active, ?RmmAuditInterface $audit = null): void
@@ -78,7 +85,7 @@ final class DeployScheduler
                 $this->active->forget();
                 $this->endForArchived();
             } catch (\Throwable $e) {
-                ArchivedUnknown::begin($this->sql, $this->audit, ArchivedUnknown::SOFTWARE, $e);
+                ArchivedUnknown::begin($this->sql, $this->audit, ArchivedUnknown::SOFTWARE, $e, $this->clientLabel);
                 $out['deploy_archived_unknown'] = 1;
                 $out['deploy_pruned'] = $this->prune($limits);
 

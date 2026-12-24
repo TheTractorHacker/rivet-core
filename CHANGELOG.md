@@ -11,6 +11,8 @@ All notable changes to RivetCore. Semantic versioning.
 
 - **Schedules: the state of the schedulers has a public method (additive).** `RmmModule::schedulerWatch()->state($visibleClientIds)` and `GET endpoint_devices/schedules/state` return when the script scheduler last ran, which parts are stopped because the archived clients cannot be read (`scripts`, `patching`, `software`) and since when, and the held-back starts per schedule (also new: `ScheduleService::startNotices()`). Editions: use it instead of reading `rmm_scheduler_watch`, whose rows are internal.
 
+- **RMM texts about archived clients use the edition's word (option `client_label`).** The reasons when nobody can run a script ("1 belongs to an archived department"), the reason of an app that is not installed, the state of the schedulers and the audit lines about archived clients and cancelled jobs said "client" in every edition. Fields, `reason` codes and the audit action names are unchanged, and so is every text of an edition that did not set the option. Texts already stored stay as they are.
+
 ## 1.0.0-rc.93
 
 **Before you update.**

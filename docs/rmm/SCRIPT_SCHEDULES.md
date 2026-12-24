@@ -147,6 +147,10 @@ the moment of the run. A viewer limited to some clients gets numbers for the com
 | `suspended` | script execution is suspended there |
 | `agent_too_old` | the agent did not announce the job type or the execution context |
 
+The texts use the edition's word for a client, the module option `client_label` (default `client`; `department` gives "1 belongs to an archived department"). The same goes for
+the reason of an app that is not installed there and the audit lines about archived clients. Field names and `reason` codes, such as `archived_client`, never change: decide by
+the code, show the text.
+
 A computer counts once, with the first reason that applies in this order.
 
 ## Archived clients

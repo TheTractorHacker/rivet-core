@@ -3997,6 +3997,7 @@
             "methods": {
                 "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Rmm\\Settings\\RmmSettings $settings, RivetCore\\Rmm\\Deploy\\DeployService $service, RivetCore\\Rmm\\Deploy\\PackageCatalog $catalog, RivetCore\\Rmm\\Deploy\\DeployExpectations $expectations, RivetCore\\Rmm\\Deploy\\PackageParams $params, RivetCore\\Rmm\\Deploy\\DeployApprovalService $approvals, RivetCore\\Rmm\\Contracts\\RmmTenancyInterface $tenancy, RivetCore\\Rmm\\Contracts\\RmmAuditInterface $audit)",
                 "advance": "advance(int $batch): array",
+                "archivedReason": "static archivedReason(string $clientLabel): string",
                 "deviceApps": "deviceApps(int $deviceId): array",
                 "endForArchived": "endForArchived(RivetCore\\Rmm\\Read\\ActiveSelection $active, array $jobs): void",
                 "onInstallResult": "onInstallResult(int $deviceId, int $packageId, array $parsed, string $mode, bool $lost): void",
@@ -4007,6 +4008,7 @@
                 "selectable": "selectable(int $clientId, int $locationId, string $os = 'windows'): array",
                 "setActive": "setActive(?RivetCore\\Rmm\\Read\\ActiveSelection $active): void",
                 "setAuto": "setAuto(int $packageId, array $in, int $userId): array",
+                "setClientLabel": "setClientLabel(string $label): void",
                 "settingsFor": "settingsFor(int $packageId): array"
             }
         },
@@ -4742,6 +4744,7 @@
                 "requestAssignment": "requestAssignment(array $assignment, string $packageName, int $userId): array",
                 "requestRun": "requestRun(array $dev, array $v, string $action, int $userId, int $maxMinutes): array",
                 "setActive": "setActive(?RivetCore\\Rmm\\Read\\ActiveSelection $active): void",
+                "setClientLabel": "setClientLabel(string $label): void",
                 "waitingReason": "static waitingReason(int $approvalId): string"
             }
         },
@@ -4911,7 +4914,8 @@
             "methods": {
                 "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Rmm\\Settings\\RmmSettings $settings, RivetCore\\Rmm\\Device\\DeviceRepository $devices, RivetCore\\Rmm\\Deploy\\DeployService $service, RivetCore\\Rmm\\Deploy\\DeployExpectations $expectations, ?RivetCore\\Rmm\\Contracts\\ScheduleGateInterface $gate = NULL, ?RivetCore\\Rmm\\AutoInstall\\AutoInstallService $auto = NULL, ?RivetCore\\Rmm\\Deploy\\HostedFiles $hosted = NULL, ?RivetCore\\Rmm\\Store\\DeploymentHistoryStore $history = NULL)",
                 "run": "run(): array",
-                "setActive": "setActive(?RivetCore\\Rmm\\Read\\ActiveSelection $active, ?RivetCore\\Rmm\\Contracts\\RmmAuditInterface $audit = NULL): void"
+                "setActive": "setActive(?RivetCore\\Rmm\\Read\\ActiveSelection $active, ?RivetCore\\Rmm\\Contracts\\RmmAuditInterface $audit = NULL): void",
+                "setClientLabel": "setClientLabel(string $label): void"
             }
         },
         "RivetCore\\Rmm\\Deploy\\DeployService": {
@@ -6993,7 +6997,8 @@
             "methods": {
                 "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, RivetCore\\Rmm\\Settings\\RmmSettings $settings, RivetCore\\Rmm\\Device\\DeviceRepository $devices, RivetCore\\Rmm\\Patch\\PatchScanService $scans, RivetCore\\Rmm\\Patch\\PatchInstallService $installs, RivetCore\\Rmm\\Patch\\PatchApprovalService $approvals, RivetCore\\Rmm\\Patch\\PatchComplianceService $compliance, RivetCore\\Rmm\\Patch\\PatchPolicyStore $policies, ?RivetCore\\Rmm\\Alerting\\MaintenanceService $maintenance = NULL, ?RivetCore\\Rmm\\Contracts\\ScheduleGateInterface $gate = NULL, ?RivetCore\\Rmm\\Store\\PatchHistoryStore $history = NULL, ?RivetCore\\Rmm\\Patch\\PatchConfigureService $configures = NULL, ?RivetCore\\Rmm\\Read\\ActiveSelection $active = NULL)",
                 "run": "run(): array",
-                "setAudit": "setAudit(?RivetCore\\Rmm\\Contracts\\RmmAuditInterface $audit): void"
+                "setAudit": "setAudit(?RivetCore\\Rmm\\Contracts\\RmmAuditInterface $audit): void",
+                "setClientLabel": "setClientLabel(string $label): void"
             }
         },
         "RivetCore\\Rmm\\Patch\\WindowsUpdatePlan": {
@@ -8654,6 +8659,7 @@
                 "__construct": "__construct(RivetCore\\Rmm\\Support\\Sql $sql, ?RivetCore\\Rmm\\Contracts\\RmmTenancyInterface $tenancy = NULL, ?RivetCore\\Rmm\\Read\\ActiveSelection $active = NULL)",
                 "active": "active(): ?RivetCore\\Rmm\\Read\\ActiveSelection",
                 "archived": "archived(): ?array",
+                "clientLabel": "clientLabel(): string",
                 "count": "count(string $type, int $id, ?array $visibleClientIds, array $platforms = [], bool $includeOtherRmm = false): int",
                 "devices": "devices(string $type, int $id, ?array $visibleClientIds, array $platforms, int $afterDeviceId, int $limit, ?array $extra = NULL, bool $includeOtherRmm = false): array",
                 "explain": "explain(string $type, int $id, ?array $visibleClientIds, array $platforms, string $jobType, string $context = 'system', bool $schedule = false, bool $includeOtherRmm = false): array",
@@ -8661,6 +8667,7 @@
                 "reach": "reach(string $type, int $id, ?array $visibleClientIds, array $platforms, bool $includeOtherRmm, bool $schedule = false): array",
                 "reachMany": "reachMany(array $targets, ?array $visibleClientIds): array",
                 "scheduled": "scheduled(): array",
+                "setClientLabel": "setClientLabel(string $label): void",
                 "validate": "validate(mixed $in): array",
                 "validateFor": "validateFor(mixed $in, ?array $visibleClientIds): array"
             }
