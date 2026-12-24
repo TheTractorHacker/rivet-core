@@ -166,6 +166,8 @@ func TestPowerShellLongAndShortScriptsRunTheSame(t *testing.T) {
 		{"param, a date as text", "param([string]$at='never')\n$at", `{"at":"2026-01-02T03:04:05Z"}`, 0, "2026-01-02T03:04:05Z", false},
 		{"server parameters without param", "\"$n $name $($Params.n)\"", server, 0, "7 José 7", false},
 		{"param, a server parameter it does not have", "param($z='own')\n\"$z $n\"", server, 0, "own 7", false},
+		{"param, the value has the name of an alias: not bound", "param([Alias('server')]$computer='own')\n\"$computer $server\"", `{"server":"PC-1"}`, 0, "own PC-1", false},
+		{"param, null replaces the default", "param($n=5,[string]$z='own',[int]$k=3)\n\"[$n][$z][$k]\"", `{"n":null,"z":null,"k":null}`, 0, "[][][0]", false},
 		{"param of a type the value does not fit", "param([datetime]$name)\n'NOT RUN'", server, 1, "José", true},
 		{"mandatory param without a value", "param([Parameter(Mandatory=$true)]$q)\n\"q=$q\"", "", 1, "", true},
 		{"CmdletBinding", "[CmdletBinding()]\nparam([int]$n=5)\nWrite-Verbose 'quiet'\n\"n=$n\"", "", 0, "n=5", false},

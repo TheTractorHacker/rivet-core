@@ -15,6 +15,8 @@ All notable changes to RivetCore. Semantic versioning.
 
 - **RMM: the `remote` switch works; nothing changes until somebody uses it (additive, no migration).** `RmmSettings::FEATURES` listed `remote`, but nothing read it. It now decides whether a remote session may be started through Core, for all providers and views: `PUT endpoint_devices/remote/settings` with `features: {remote: false}`, or `RmmSettings::switchRemoteSessions()`; ask with `remoteSessionsOn()`. A stored `remote: false` from before is ignored, because every save of another switch wrote one without a decision, so remote access goes on after the update. Off: launches answer `409 feature_disabled`, Rivet Console links that were not opened yet are refused, the device page data shows no views (new field `sessions_enabled`); open sessions go on until they are ended in MeshCentral. **Editions:** a switch for `remote` in an own settings form has to call one of the two; saving the list alone does not count before that. `reports` is documented as unused; it stays valid in stored lists.
 
+- **Docs: job parameters of PowerShell scripts with a `param` block.** A parameter named like an `[Alias()]` of a variable is not bound (the default is used without a message), and a JSON `null` replaces the default. PROTOCOL.md 3.3 and the RMM module page say so, and tests of the agent pin both. No change in behaviour.
+
 ## 1.0.0-rc.93
 
 **Before you update.**
