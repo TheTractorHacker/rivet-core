@@ -822,7 +822,7 @@ final class RmmSettings
     public function switchRemoteSessions(bool $on): void
     {
         $this->get(true);
-        if ($this->remoteSessionsOn() !== $on) {
+        if (empty($this->storedFeatures()[self::REMOTE_DECIDED]) || $this->remoteSessionsOn() !== $on) {   // the first "on" is a decision too
             $this->set(['features_json' => (string) json_encode(['remote' => $on, self::REMOTE_DECIDED => true] + $this->features())]);
         }
     }
