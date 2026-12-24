@@ -5,6 +5,8 @@ All notable changes to RivetCore. Semantic versioning.
 
 ## [Unreleased]
 
+- **Endpoint agent 0.10.0: PowerShell scripts of any length the server accepts, and scripts that start with `param` (no server change).** A script that does not fit a Windows command line (near 10,000 characters with many parameters, or with characters that take two units) was saved and approved but failed on every device (`cannot_launch`). A script that starts with a `param` block lost it: `param` was taken for an unknown command, and the script went on without its parameters and defaults; `using`, `[CmdletBinding()]` and begin/process/end blocks failed. Both kinds now travel in the environment of the new process, like the parameters (no file is written), and run unchanged as a script of their own; job parameters are passed to the `param` block by name. **Check saved scripts that start with `param`: their defaults now count.** All other scripts start as before. Output and exit code are the same for short and long scripts, also when a script fails and then ends with a top-level `return` or `break`. A byte order mark at the start is taken off; before, the first command of such a script was lost. In constrained language mode (WDAC, AppLocker) a script that starts with `param` runs too, but not with job parameters or with a process block, and a script that is too long does not run: each ends with exit code 1 and a clear message. The error about `OutputEncoding` before every script's output there is gone. `#requires` lines are not checked, as before. Tested with Windows PowerShell 5.1 in CI, also in constrained language mode; the run as SYSTEM through the service was not tried.
+
 ## 1.0.0-rc.93
 
 **Before you update.**

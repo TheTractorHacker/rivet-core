@@ -191,7 +191,7 @@ jobs:
 
   windows-test:
     # The Windows code of the quarantine (handles opened without following reparse points, rename by handle, junctions in every position, a drive root,
-    # restore) and of the configuration apply, run on a real Windows runner (administrator rights: junctions can be created).
+    # restore), of the configuration apply and the start of PowerShell scripts, run on a real Windows runner (administrator rights: junctions can be created).
     runs-on: windows-latest
     defaults:
       run:
@@ -208,6 +208,22 @@ jobs:
       - name: go test (clamav, secconfig)
         shell: bash
         run: go test -count=1 -v ./internal/clamav ./internal/secconfig
+
+      - name: go test (PowerShell scripts longer than a command line)
+        shell: bash
+        run: go test -count=1 -timeout 30m -v -run 'TestPowerShell' ./internal/jobs
+
+      - name: PowerShell in constrained language mode (what WDAC and AppLocker set)
+        shell: bash
+        env:
+          RIVET_TEST_CONSTRAINED: "1"
+        run: |
+          set -euo pipefail
+          go test -c -o "$RUNNER_TEMP/jobs.test.exe" ./internal/jobs
+          key='HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment'
+          trap 'MSYS_NO_PATHCONV=1 reg delete "$key" /v __PSLockdownPolicy /f' EXIT
+          MSYS_NO_PATHCONV=1 reg add "$key" /v __PSLockdownPolicy /t REG_SZ /d 4 /f
+          "$RUNNER_TEMP/jobs.test.exe" -test.run '^TestConstrainedPowerShell$' -test.v -test.count=1 -test.timeout 20m
 
   linux-session-groups:
     # The group check of current_user (an account taken out of a group while its systemd user manager runs is refused) against a REAL systemd user
