@@ -369,15 +369,39 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write       # build provenance: sign with this run's OIDC identity
+      attestations: write   # build provenance: store the attestation
     defaults:
       run:
         working-directory: .
     steps:
+      # A tag can point at any commit: publish only what is on main. This stops a mistaken tag, not somebody who may push tags and edits this file on
+      # their commit; that needs a tag ruleset or a protected environment in the repository settings.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Refuse a release commit that is not on main
+        run: |
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main; then
+            echo "::error::commit $GITHUB_SHA is not on main; nothing is published"; exit 1
+          fi
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: rivetit-agent*
           path: release
           merge-multiple: true
+
+      # Says which workflow run and commit built each file: `gh attestation verify <file> --repo <owner>/<repo>`.
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            release/rivetit-agent-*
+            release/packages/*
+            release/install-linux.sh
+            release/SHA256SUMS*
 
       - uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
         with:
@@ -406,6 +430,7 @@ jobs:
             download per-department installers from there. Linux: `install-linux.sh` verifies and installs a binary
             (see docs/rmm/AGENT_BUILD.md in the repository).
             Binaries are UNSIGNED unless this release says otherwise. Verify with `sha256sum --ignore-missing -c SHA256SUMS`.
+            Before a first install also check where the file was built: `gh attestation verify <file> --repo ${{ github.repository }}`.
             BETA: the Windows agent has not yet been run on a real Windows machine (pilot one PC first). The Linux agent
             passes its tests and an end-to-end run as root in a container; it has not yet been run under a real systemd
             on a physical host.

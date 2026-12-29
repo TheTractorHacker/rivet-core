@@ -167,7 +167,7 @@ make vet test                       # go vet (linux + windows/amd64 + windows/ar
 make build VERSION=1.0.0            # dist/rivetit-agent-windows-{amd64,arm64}.exe and dist/rivetit-agent-linux-{amd64,arm64}
 make tarballs                       # reproducible dist/rivetit-agent-linux-<arch>.tar.gz (binary + install-linux.sh)
 make dist VERSION=0.1.0             # clean dist/: Windows exes, Linux binaries, tarballs, install-linux.sh and SHA256SUMS (what CI builds)
-make packages VERSION=0.1.0         # .deb/.rpm in dist/packages/ (nfpm in Docker; not part of SHA256SUMS)
+make packages VERSION=0.1.0         # .deb/.rpm in dist/packages/ (nfpm in Docker; added to SHA256SUMS after `make dist`)
 make msi VERSION=0.1.0              # dist/rivetit-agent-windows-amd64.msi (msitools wixl in Docker, built twice and compared; then `make checksums`)
 make checksums                      # dist/SHA256SUMS only
 make syso                           # regenerate rsrc_windows_*.syso (needs goversioninfo; see winres/gen.sh)
