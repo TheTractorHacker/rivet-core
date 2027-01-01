@@ -60,15 +60,20 @@ tarballs: linux
 	done
 
 # .deb and .rpm for both architectures with nfpm (https://nfpm.goreleaser.com), run in Docker so the host needs no
-# tooling. NOT part of `dist`/SHA256SUMS: packaging tools stamp their own metadata. Output: $(DIST)/packages/.
-NFPM_IMAGE ?= goreleaser/nfpm:v2.41.1
+# tooling. NOT part of `dist` (packaging tools stamp their own metadata, so they are not compared for reproducibility), but listed in SHA256SUMS: run after
+# `dist`, this target rewrites it. The image is pinned by digest (the tag is for people); the container has no network and can write only to the output folder.
+# Output: $(DIST)/packages/.
+NFPM_IMAGE ?= goreleaser/nfpm:v2.41.1@sha256:ae35b40d48105782d4c29fc392ec5bb81439cc13a40bbd4eeea111e4842f3ca9
 packages: linux
 	mkdir -p $(DIST)/packages
+	rm -f $(DIST)/packages/*.deb $(DIST)/packages/*.rpm
 	@set -e; for a in amd64 arm64; do for f in deb rpm; do \
 	  docker run --rm -u "$$(id -u):$$(id -g)" -e SOURCE_DATE_EPOCH=946684800 -e VERSION='$(VERSION)' -e ARCH=$$a \
-	    -e BIN=$(DIST)/rivetit-agent-linux-$$a -v "$$PWD":/src -w /src $(NFPM_IMAGE) \
-	    package --config packaging/nfpm.yaml --packager $$f --target $(DIST)/packages/; \
+	    -e BIN=$(DIST)/rivetit-agent-linux-$$a --network none \
+	    -v "$$PWD":/src:ro -v "$$PWD/$(DIST)/packages":/out -w /src $(NFPM_IMAGE) \
+	    package --config packaging/nfpm.yaml --packager $$f --target /out/; \
 	done; done
+	@if [ -f $(DIST)/SHA256SUMS ]; then $(MAKE) --no-print-directory checksums; fi
 
 # The Windows MSI TEMPLATE (windows/amd64 only: wixl cannot build arm64), built on Linux by msitools wixl in a pinned Docker image, built TWICE and compared
 # (byte-identical), table-checked by packaging/msi/build.sh and read back by the Go trailer reader. The server appends the per-client payload to a COPY of it.
@@ -123,11 +128,13 @@ fuzz:
 e2e:
 	./e2e/run_e2e.sh
 
-# Checksums cover exactly the release artifacts (no dev tools, no stale files).
+# Checksums cover exactly the release artifacts (no dev tools, no stale files). Packages are listed by file name, without packages/: a release serves all
+# files side by side, where `sha256sum --ignore-missing -c SHA256SUMS` would silently skip a name with a folder.
 checksums:
 	cd $(DIST) && sha256sum rivetit-agent-windows-amd64.exe rivetit-agent-windows-arm64.exe \
 	  rivetit-agent-linux-amd64 rivetit-agent-linux-arm64 rivetit-agent-linux-amd64.tar.gz rivetit-agent-linux-arm64.tar.gz install-linux.sh \
 	  $(notdir $(wildcard $(DIST)/rivetit-agent-windows-amd64.msi)) > SHA256SUMS
+	@set -e; if ls $(DIST)/packages/*.deb >/dev/null 2>&1; then (cd $(DIST)/packages && sha256sum *.deb *.rpm) >> $(DIST)/SHA256SUMS; fi
 
 # Clean, reproducible release set: the two Windows exes, the two Linux binaries, their tarballs, install-linux.sh and SHA256SUMS.
 dist: clean-dist build tarballs checksums

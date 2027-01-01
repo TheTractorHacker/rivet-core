@@ -73,7 +73,7 @@ Proven so far (build host script only; the server side is a separate work item):
 | `rivetit-agent-linux-amd64`, `rivetit-agent-linux-arm64` | static, no cgo |
 | `rivetit-agent-linux-amd64.tar.gz`, `-arm64.tar.gz` | `rivetit-agent` + `install-linux.sh`; deterministic tar (sorted, owner 0, fixed mtime) and `gzip -n` |
 | `install-linux.sh` | the script from `scripts/` |
-| `SHA256SUMS` | covers every file above |
+| `SHA256SUMS` | covers every file above, and the Linux packages once `make packages` ran after `make dist` |
 
 All builds use `-trimpath -buildvcs=false`, `CGO_ENABLED=0`, `-ldflags "-s -w -X main.version=... -X main.commit=..."`. The Windows resources (manifest `asInvoker`, version info) are the committed static
 `rsrc_windows_{amd64,arm64}.syso` (regenerate with `make syso`). Two builds with the same Go toolchain, `VERSION` and `COMMIT` are byte-identical; CI runs `make dist` a second time and `diff -r`s the two trees.
@@ -154,9 +154,9 @@ first valid message wins. Then rebuild with the new key only.
 
 ### Linux packages
 
-`make packages VERSION=X.Y.Z` runs nfpm (`goreleaser/nfpm` image, `NFPM_IMAGE=` to change the tag) in Docker and writes `dist/packages/rivetit-agent_<ver>_<arch>.deb` and `.rpm` for amd64 and arm64
+`make packages VERSION=X.Y.Z` runs nfpm (`goreleaser/nfpm` image pinned by digest, `NFPM_IMAGE=` to change it; no network, the source mounted read-only) in Docker and writes `dist/packages/rivetit-agent_<ver>_<arch>.deb` and `.rpm` for amd64 and arm64
 from `packaging/nfpm.yaml` and `packaging/{postinstall,preremove,postremove}.sh`. They install the binary (`/opt/rivetit-agent/rivetit-agent`) and an empty 0700 `/var/lib/rivetit-agent`; they never enroll or
-start anything. An upgrade restarts the service when `install` created one. Packages are kept out of `SHA256SUMS`: with `SOURCE_DATE_EPOCH` fixed the `.deb` files were byte-identical across two builds, the `.rpm` files were not (rpm embeds build metadata). The binary inside every package
+start anything. An upgrade restarts the service when `install` created one. `SHA256SUMS` lists the packages by file name. It describes the files of that build: with `SOURCE_DATE_EPOCH` fixed the `.deb` files were byte-identical across two builds, the `.rpm` files were not (rpm embeds build metadata). The binary inside every package
 is the reproducible one from `dist/`.
 
 ## The Windows MSI template (1.0.0-rc.16)
@@ -189,6 +189,8 @@ The server can hand out the per-client installer as an `.msi` as well as the sta
    `AGENT_RELEASE_KEYS` must hold the release public key, or the release gate fails the tag build (see "Release signing key" above).
 2. Tag `agent-vX.Y.Z[-beta.N]` on that commit **in rivet-core** (`git tag agent-v0.1.0-beta.2 && git push origin agent-v0.1.0-beta.2`). A suffixed tag is published as a pre-release.
 3. The `release` job attaches the Windows exes, the Windows amd64 MSI template (with `SHA256SUMS.msi`), Linux binaries, tarballs, packages, `install-linux.sh` and `SHA256SUMS` to that GitHub Release of rivet-core (title and notes are edition-neutral).
+   It refuses a commit that is not on `main`, and it attaches a build provenance attestation to every file. Before a first install, `gh attestation verify <file> --repo TheTractorHacker/rivet-core`
+   shows that this repository's workflow built the file; a checksum from the same release page only shows that the download is intact.
 4. In each edition: Administration > Endpoint agent (RMM) > Agent binaries > upload the binaries for the architectures you use (the server signs the update manifest with its own ed25519 key) together with
    the offline release signature of each binary (above, "Release signing key"): an agent built with `RELEASE_KEYS` refuses an update without one. Download per-department installers from there. Linux installers need a server with Linux support (RMM module).
 5. Optional Authenticode signing: enable the gated step in the workflow *before* the checksums are computed.
